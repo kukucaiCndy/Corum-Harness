@@ -9,6 +9,9 @@ dist/
 *.tsbuildinfo
 .DS_Store
 .env
+# `.env.local` = 本机 dev 栈秘密（docs/user-management/server/：PG 密码 / JWT 私钥 /
+# IP_HASH_SALT / MinIO 凭据）。任何层级一律不入库，防误提交泄漏。
+.env.local
 
 # corum MCP tool npm cache (chrome-devtools-mcp 拉取隔离)
 .npm-cache-mcp/
