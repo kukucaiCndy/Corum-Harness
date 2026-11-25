@@ -1,4 +1,4 @@
-import Fastify, { type FastifyInstance } from 'fastify'
+import Fastify, { LogController, type FastifyInstance } from 'fastify'
 
 import type { AppConfig } from './config.js'
 import { installRequestContext, normalizeRequestId, REQUEST_ID_HEADER } from './http/context.js'
@@ -27,6 +27,14 @@ export interface HealthPayload {
   uptimeSeconds: number
 }
 
+/**
+ * 框架请求日志里 requestId 的字段名（**单一定义**，测试与 `buildApp` 共用）。
+ *
+ * 默认值 `reqId` 会让同一行日志同时出现 `reqId`（Fastify 写）与 `requestId`
+ * （`src/http/context.ts` 的 child 绑定）两个恒等的 id。设成同名后两者合并成一个字段。
+ */
+export const REQUEST_ID_LOG_LABEL = 'requestId'
+
 export interface BuildAppOptions {
   config: AppConfig
   /** 供测试注入的时钟（毫秒）；缺省 `Date.now`。 */
@@ -48,6 +56,14 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     // requestId 的唯一来源：合法的入站 `x-request-id` 沿用（跨服务串联），否则新 UUID。
     // 于是 `request.id === requestId`，logger 的 reqId / 响应头 / 上下文三处恒等。
     genReqId: (raw) => normalizeRequestId(raw.headers[REQUEST_ID_HEADER]),
+    // 让框架自己的请求日志用 **`requestId`** 作字段名（默认是 `reqId`）。否则同一行日志里
+    // 会同时出现 `reqId`（Fastify 写）与 `requestId`（`context.ts` 的 child 绑定）两个
+    // 恒等的 id —— 域日志看起来「重复」，聚合侧还要猜哪个是权威。设成同名后 child 绑定
+    // 与框架标签合并成**一个**字段（同名覆盖、值恒等），见 `http/context.ts`。
+    //
+    // 形态用 `logController`（Fastify 5.12 起顶层 `requestIdLogLabel` 已标 deprecated，
+    // 且会在 boot 时每次打一条 FSTDEP024 警告；`fastify@6` 将移除该顶层键）。
+    logController: new LogController({ requestIdLogLabel: REQUEST_ID_LOG_LABEL }),
     // 反代在最外层（OPS-1：nginx 终止 TLS）之后再打开；dev 直连时保持 false，
     // 否则任何客户端都能伪造 X-Forwarded-For 绕过限流（SEC-1）。
     trustProxy: false,

@@ -55,6 +55,80 @@ export type SerializedError = {
   [key: string]: unknown
 }
 
+/**
+ * `cause` 链的最大记录深度。
+ *
+ * 为什么要有上限：`ApiError` 用 `new Error(msg, { cause })` 包住底层异常，而底层异常
+ * 自己可能还包着下一个（`fetch` → `undici` → `ECONNRESET`）。① 无上限时一条
+ * 循环引用 / 自引用 cause 会让序列化**无限递归**（pino 只会给出一个被截断的
+ * `[Circular]`，真实原因全丢）；② 纯链式深度 3~4 已足够定位，再深只是噪音。
+ */
+const MAX_CAUSE_DEPTH = 5
+
+/** 错误对象上可能携带的、**稳定可枚举**的补充字段（不含自定义结构，避免带出原始入参）。 */
+type ErrorWithCode = {
+  code?: unknown
+  name?: unknown
+  message?: unknown
+  stack?: unknown
+  cause?: unknown
+}
+
+/** 单个错误节点的标准字段（`type` 保持 `code` 优先，便于按 `FST_ERR_*` / `ENOENT` 聚合）。 */
+function serializeErrorNode(error: unknown): SerializedError {
+  if (error instanceof Error) {
+    const code = (error as ErrorWithCode).code
+    return {
+      type: typeof code === 'string' ? code : error.name,
+      message: error.message,
+      stack: error.stack ?? `${error.name}: ${error.message}`,
+      /** 原始 `code` 单列（`type` 会把非字符串 code 忽略掉，这里保住数值 code）。 */
+      ...(code === undefined ? {} : { code }),
+    }
+  }
+  return { type: 'unknown', message: String(error), stack: '' }
+}
+
+/**
+ * 错误序列化：记录**整条 `cause` 链**（限深 `MAX_CAUSE_DEPTH`）的标准字段
+ * （`name` / `message` / `stack` / `code`）。
+ *
+ * 为什么必须沿 cause 走：`apiErrors.internal(cause)` 的**对外文案恒为固定值**，
+ * 真实原因只存在于 `cause` 里 —— 序列化器不在 cause 上走，等于「5xx 不泄露」变成
+ * 「5xx 完全不可诊断」。
+ *
+ * 三条约束：
+ *  1. **不遍历自定义字段**：异常上挂的结构化数据可能是入参原文（口令、token）；
+ *  2. 链上的每个节点都是**扁平的标准字段**（`cause` 换成 `cause` 数组之外的兄弟键
+ *     `cause: {...}`，深度最多 5 层）；
+ *  3. 循环引用就地截断（`seen` 集合按对象身份判）。
+ */
+export function serializeError(error: unknown): SerializedError {
+  const root = serializeErrorNode(error)
+  const seen = new Set<unknown>([error])
+  let cursor = typeof error === 'object' && error !== null ? (error as ErrorWithCode).cause : undefined
+  let node: SerializedError = root
+  let depth = 0
+  while (cursor !== undefined && cursor !== null && depth < MAX_CAUSE_DEPTH) {
+    // 循环引用（`a.cause = a`，或 a→b→a）：停在这里，不留悬空引用
+    if (typeof cursor === 'object' && seen.has(cursor)) {
+      node.cause = '[circular]'
+      break
+    }
+    if (typeof cursor === 'object') seen.add(cursor)
+    const child = serializeErrorNode(cursor)
+    node.cause = child
+    node = child
+    cursor = typeof cursor === 'object' ? (cursor as ErrorWithCode).cause : undefined
+    depth += 1
+  }
+  if (cursor !== undefined && cursor !== null && depth >= MAX_CAUSE_DEPTH) {
+    // 明确记录「真实原因没记全」，而不是静默截断
+    node.cause = '[truncated: cause chain deeper than 5]'
+  }
+  return root
+}
+
 /** 序列化器看到的请求（只声明真的要用到的字段；`http.IncomingMessage` 结构上满足它）。 */
 type RequestLogView = {
   id?: string
@@ -85,22 +159,6 @@ type ResponseLogLine = {
 type LoggerBase = {
   service: string
   version: string
-}
-
-/**
- * 错误序列化：保留 `type`（Fastify 的 `code` 优先，便于按 `FST_ERR_*` 聚合）、
- * `message`、`stack`。**不遍历自定义字段**——异常上挂的结构化数据可能是入参原文。
- */
-function serializeError(error: unknown): SerializedError {
-  if (error instanceof Error) {
-    const code = (error as { code?: unknown }).code
-    return {
-      type: typeof code === 'string' ? code : error.name,
-      message: error.message,
-      stack: error.stack ?? `${error.name}: ${error.message}`,
-    }
-  }
-  return { type: 'unknown', message: String(error), stack: '' }
 }
 
 function serializeRequest(request: RequestLogView): RequestLogLine {

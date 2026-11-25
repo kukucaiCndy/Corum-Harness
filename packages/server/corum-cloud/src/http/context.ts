@@ -97,9 +97,10 @@ export function getRequestContext(request: FastifyRequest): RequestContext {
 function createRequestContext(request: FastifyRequest): RequestContext {
   const requestId =
     typeof request.id === 'string' && request.id !== '' ? request.id : newRequestId()
-  // 结构化日志注入点：把 requestId 作为绑定字段挂到**本请求的 logger** 上（连同 Fastify 的
-  // `reqId`），并写回 `request.log` —— 于是框架自身的请求日志与域内 `request.log.info()`
-  // 带的是同一个 id，不需要第三条通道。
+  // 结构化日志注入点：把 requestId 作为绑定字段挂到**本请求的 logger** 上。
+  // `app` 侧已把 Fastify 的 `requestIdLogLabel` 设成 `requestId` ⇒ 框架写的字段与这里
+  // child 绑定的字段**同名同值**，合并成一个（不会出现 `reqId` + `requestId` 两份）。
+  // 保留 child 绑定的理由：兜底路径（`request.id` 为空 ⇒ 现生成 id）需要能覆盖标签值。
   request.log = request.log.child({ requestId })
   const log = request.log
   const context: RequestContext = { requestId, startedAt: Date.now(), log, actor: null }

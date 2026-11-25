@@ -70,7 +70,7 @@ export type ValidationDetails = {
 export type ErrorDetails = Record<string, unknown>
 
 export interface ApiErrorInput {
-  /** HTTP 状态码（4xx/5xx）。 */
+  /** HTTP 状态码（**必须是 400..599**；越界在构造期就炸，见 `ApiError`）。 */
   status: number
   /** `error.code`（取自 `ERROR_CODES` 或契约里点名的域码）。 */
   code: string
@@ -85,6 +85,12 @@ export interface ApiErrorInput {
  *
  * 带 `statusCode` 是刻意为之——Fastify 的错误处理与 `@fastify/*` 错误都按这个字段分流；
  * 同时 `name` 保持 `ApiError`，日志里能一眼区分「业务拒绝」与「真崩了」。
+ *
+ * **状态码必须是 400..599，构造期硬校验**：`status: 200` 会让错误层走
+ * 「status < 500 ⇒ 原样外发业务文案」的分支，于是 `throw apiErrors.…(200)` 这类笔误
+ * 会把一次失败**伪装成成功**（响应码 200 但 body 是错误信封，桌面侧按 JSON 解析骗过
+ * 类型检查）；`status: 0` / `999` 则会落到 `reply.code()` 抛 `FST_ERR_INVALID_STATUS`，
+ * 把一个域错误变成 500。两种都必须在写错的那一行当场炸，而不是请求期才现形。
  */
 export class ApiError extends Error {
   readonly statusCode: number
@@ -94,6 +100,11 @@ export class ApiError extends Error {
   constructor(input: ApiErrorInput) {
     super(input.message, input.cause === undefined ? undefined : { cause: input.cause })
     this.name = 'ApiError'
+    if (!Number.isInteger(input.status) || input.status < 400 || input.status > 599) {
+      throw new RangeError(
+        `ApiError 的 status 必须是 400..599 的整数（收到 ${String(input.status)}，code=${input.code}）`,
+      )
+    }
     this.statusCode = input.status
     this.code = input.code
     this.details = input.details
