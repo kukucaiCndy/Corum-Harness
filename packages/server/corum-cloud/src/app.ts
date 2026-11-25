@@ -1,6 +1,14 @@
 import Fastify, { LogController, type FastifyInstance } from 'fastify'
 
+import { CLOUD_API_PREFIX } from '@corum/corum-cloud-contract'
+
 import type { AppConfig } from './config.js'
+import { createAppDb, type CorumCloudDb } from './db/client.js'
+import { createClock, type Clock } from './domains/auth/clock.js'
+import type { AuthLimits } from './domains/auth/limits.js'
+import type { Mailer } from './domains/auth/mailer.js'
+import { registerAuthRoutes } from './domains/auth/routes.js'
+import { createAuthServices, type AuthServices } from './domains/auth/services.js'
 import { installRequestContext, normalizeRequestId, REQUEST_ID_HEADER } from './http/context.js'
 import { installErrorHandling } from './http/errors.js'
 import { buildHttpLoggerOptions } from './http/logger.js'
@@ -8,16 +16,29 @@ import { buildHttpLoggerOptions } from './http/logger.js'
 /**
  * Fastify 实例装配（**HTTP 层接线点**）。
  *
- * 归属：本文件由后续 **HTTP worker**（BE-4 公共层 + 各域路由）继续填充；
- *      `src/index.ts` 由后续 **jobs worker**（BE-7）接线。
+ * 归属：本文件由 **HTTP worker**（BE-4 公共层 + 各域路由）继续填充；
+ *      `src/index.ts` 由 **jobs worker**（BE-7）接线。
  *      两人改不同文件 —— 这是刻意的边界，避免并行 worker 抢同一个文件。
  *
- * 已接线（BE-1 + BE-4 HTTP 公共层）：
+ * 已接线：
  *   `GET /healthz` → `{ ok: true, version, service, uptimeSeconds }`（形状与状态码冻结）
  *   请求上下文：`requestId`（响应头 `x-request-id`）+ `actor` + 请求级 logger（`src/http/context.ts`）
  *   统一错误层：4xx/5xx **一律** `{ error: { code, message, details? } }`，404 也是信封
  *     （`src/http/errors.ts`）；入参校验 `src/http/validate.ts`（zod）。
- * 不含任何业务路由（登录/上传/审核属 Step 2..5）。
+ *   **认证域（Step 2）**：`/api/v1/auth/**` + `/api/v1/me/password`
+ *     （`registerAuthRoutes`，挂 `CLOUD_API_PREFIX` 前缀）。
+ *
+ * ## DB 句柄的生命周期（Step 2 定稿）
+ *
+ * 认证路由需要 DB，而 Fastify 实例是**进程级**的 ⇒ 连接池必须挂在实例上，**绝不能**在
+ * handler 里 `createAppDb()`（那等于每个请求新建一个池，几秒内打满 PostgreSQL 的连接上限）。
+ * 因此：
+ *  - `buildApp` 只在**调用方没给** `options.db` 时才自己建池，并在 `onClose` 里关掉它
+ *    （谁建谁关）；
+ *  - 测试/上层注入了 `db`（`test/helpers/app.ts` 就是这么做的）⇒ 本文件**不重复建池、
+ *    不 decorate `db`**，生命周期留在调用方手里；
+ *  - 认证域服务（时钟 / 令牌 / 邮件队列）装配后 `decorate('auth', …)`，
+ *    测试通过 `app.auth` 取那组接缝（`overrideClock` / `mailQueue` / `mailer`）。
  */
 
 export interface HealthPayload {
@@ -37,8 +58,21 @@ export const REQUEST_ID_LOG_LABEL = 'requestId'
 
 export interface BuildAppOptions {
   config: AppConfig
-  /** 供测试注入的时钟（毫秒）；缺省 `Date.now`。 */
+  /** 供测试注入的时钟（毫秒）；缺省 `Date.now`。健康检查与认证域共用这一个时间源。 */
   now?: () => number
+  /** 注入的时钟对象（优先级高于 `now`；认证域的一切时间判定走它）。 */
+  clock?: Clock
+  /**
+   * 业务 DB 句柄。缺省 ⇒ `buildApp` 用 `createAppDb(config)` 自建并在 `onClose` 关闭；
+   * 注入 ⇒ 生命周期归调用方（测试库）。
+   */
+  db?: CorumCloudDb
+  /** 邮件驱动（测试传 `createMemoryMailer()`）。缺省按 `config.mail.driver` 装配。 */
+  mailer?: Mailer
+  /** 认证域参数覆盖（宽限期等；见 `domains/auth/limits.ts`）。 */
+  authLimits?: Partial<AuthLimits>
+  /** 邮件里链接的 base URL（缺省 `http://HOST:PORT`，与 HTTP 服务同源）。 */
+  webBaseUrl?: string
 }
 
 export function buildApp(options: BuildAppOptions): FastifyInstance {
@@ -84,30 +118,62 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     uptimeSeconds: Math.max(0, Math.round((now() - startedAt) / 1000)),
   }))
 
+  // ── 业务 DB 句柄（进程级，绝不 per-request）────────────────────────────────
+  const ownDb = options.db === undefined ? createAppDb(config) : null
+  const db = options.db ?? (ownDb as NonNullable<typeof ownDb>).db
+  if (ownDb !== null) {
+    // 测试 helper（`test/helpers/app.ts`）在建好实例后自己还会 `decorate('db', …)`
+    // （它注入测试库，而这里并不认识那个库）。同一个键二次 decorate 会被 Fastify 判成
+    // `FST_ERR_DEC_ALREADY_PRESENT` 直接抛错，所以只在**本实例还没有**这个装饰时安装；
+    // 池的生命周期照旧由 `onClose` 负责（谁建谁关）。
+    if (!app.hasDecorator('db')) {
+      app.decorate('db', db)
+    }
+    app.addHook('onClose', async () => {
+      await ownDb.close()
+    })
+  }
+
+  // ── 认证域（Step 2）────────────────────────────────────────────────────────
+  const clock = options.clock ?? createClock(now)
+  const auth: AuthServices = createAuthServices({
+    config,
+    db,
+    clock,
+    mailer: options.mailer,
+    limits: options.authLimits,
+    webBaseUrl: options.webBaseUrl,
+    logger: app.log,
+  })
+  app.decorate('auth', auth)
+  app.addHook('onClose', async () => {
+    await auth.close()
+  })
+
+  // 路由挂在 `/api/v1` 前缀下；`register()` 是排队注册，`ready()` 时完成。
+  void app.register(registerAuthRoutes, { prefix: CLOUD_API_PREFIX, services: auth })
+
   // ───────────────────────────────────────────────────────────────────────────
-  // 扩展点（后续 worker 在这里接线，**不要**在 src/index.ts 里注册路由）
+  // 后续 worker 的扩展点（**不要**在 src/index.ts 里注册路由）
   //
-  // BE-4（HTTP 公共层）**已接线**（见上方两次 install 调用）。业务路由只需：
-  //   · 域内预期失败：`throw apiErrors.notFound(...)`（`src/http/errors.ts`）
-  //   · 入参校验：`const body = validateBody(request, xxxRequestSchema)`（zod，
-  //     `src/http/validate.ts`）；契约 schema 从 `@corum/corum-cloud-contract` 取
-  //   · 当前登录者：`const actor = requireActor(request)`；admin 闸门 `requireAdmin`
-  //   · 日志：`request.log.info(...)`（已绑定 requestId）
+  // 域内预期失败：`throw apiErrors.notFound(...)` / `createApiError(status, 'domain_code', msg)`
+  // 入参校验：`const body = validateBody(request, xxxRequestSchema)`（契约 schema）
+  // 当前登录者：`requireActor(request)`；admin 闸门 `requireAdmin`
+  // DB：`app.auth.db`（或注入的 `options.db`）—— **不要**再建连接池
   //
-  // 各域路由（domains → http，**domains 不得 import http/web/admin**）：
-  //   await app.register(registerAuthRoutes,    { prefix: '/api/v1', config })
+  // 待接线（各域 worker 在此追加一行）：
   //   await app.register(registerProfileRoutes, { prefix: '/api/v1', config })
   //   await app.register(registerMarketRoutes,  { prefix: '/api/v1', config })
   //   await app.register(registerReviewRoutes,  { prefix: '/api/v1', config })
   //   await app.register(registerStatsRoutes,   { prefix: '/api/v1', config })
-  //   await app.register(registerRegistryRoutes, { prefix: '/registry', config })
+  //   await app.register(registerRegistryRoutes,{ prefix: '/registry', config })
   //   await app.register(registerAdminRoutes,   { prefix: '/admin', config })
-  //
-  // DB 句柄：用 `createAppDb(config)`（src/db/client.ts，走 corum_app 角色），
-  //   由 app.decorate('db', db) 挂上去，不要在本文件里直接 new 连接池。
   //
   // readiness（带上 DB ping 的 /readyz）属 OPS-1，届时在 OPS 的 compose 健康检查里用。
   // ───────────────────────────────────────────────────────────────────────────
 
   return app
 }
+
+/** 认证路由的装配点（测试可直接 `app.register(registerAuthRoutes, { prefix, services })`）。 */
+export { registerAuthRoutes }
