@@ -12,9 +12,12 @@ import { createAuthServices, defaultWebBaseUrl, type AuthServices } from './doma
 import { registerAvatarStaticRoutes } from './domains/profile/avatar-static.js'
 import { registerProfileRoutes } from './domains/profile/me.js'
 import { installRequestContext, normalizeRequestId, REQUEST_ID_HEADER } from './http/context.js'
+import { installCsrf } from './http/csrf.js'
 import { installErrorHandling } from './http/errors.js'
 import { buildHttpLoggerOptions } from './http/logger.js'
+import { installWebSession } from './http/web-session.js'
 import { createStorage, type ObjectStorage } from './storage/index.js'
+import { registerWebRoutes } from './web/routes.js'
 
 /**
  * Fastify 实例装配（**HTTP 层接线点**）。
@@ -176,6 +179,20 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     })
   }
 
+  // ── 网页面的两枚 cookie 插件（AUTH‑10 的接线点；WEB‑1 起用）─────────────────
+  // 两者都装**根实例**（不经 `app.register`）：`/api/v1/**`（auth/profile）、网页面
+  // （`src/web/**`）、以及后续 Step 3/5 的 `/device/**` 与 `/admin/**` 分属不同封装上下文，
+  // 用 `register()` 装只会覆盖一个域（症状：网页登录后 `requireActor` 仍 401，见
+  // `installWebSession()` 的文件头）。
+  //
+  // **顺序是判据的一部分**：根实例的 `onRequest` 钩子只继承给**之后**注册的上下文，
+  // 所以这两行必须早于下面的 `registerAuthRoutes` / `registerProfileRoutes`。
+  //
+  // 副作用（写清楚，别当成 bug）：此后**每个**响应都会带一枚 `corum_csrf` cookie
+  // （匿名请求也要先拿到令牌才能提交表单）；`corum_session` 只在登录/续期/登出时出现。
+  installCsrf(app)
+  installWebSession(app, { db, clock, log: app.log })
+
   // 路由挂在 `/api/v1` 前缀下；`register()` 是排队注册，`ready()` 时完成。
   void app.register(registerAuthRoutes, { prefix: CLOUD_API_PREFIX, services: auth })
 
@@ -194,6 +211,20 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   // 进 `<img src>` 被页面缓存）。与 `avatarUrlForKey()` 共用同一个前缀常量。
   void app.register(registerAvatarStaticRoutes, { storage })
 
+  // ── 网页面（Step 2 WEB‑1，服务端模板）──────────────────────────────────────
+  // `/login`、`/register`、`/verify-email`、`/forgot`、`/reset-password`（别名 `/reset`）、
+  // `/error/:code`、`/terms`、`/privacy`、`/account`、`/logout`。
+  // 表单 POST 一律 `preHandler: csrfGuard`；业务动作调用的是**认证域同一批函数**
+  // （`login()` / `registerUser()` / `passwordReset()` / `verifyEmailToken()`）。
+  // 不挂 `/device/approve`（Step 3）与 `/admin/**`（Step 5）：它们各自的 worker 接。
+  void app.register(registerWebRoutes, {
+    services: auth,
+    db,
+    clock,
+    webBaseUrl,
+    log: app.log,
+  })
+
   // ───────────────────────────────────────────────────────────────────────────
   // 后续 worker 的扩展点（**不要**在 src/index.ts 里注册路由）
   //
@@ -209,10 +240,11 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   //   await app.register(registerRegistryRoutes,{ prefix: '/registry', config })
   //   await app.register(registerAdminRoutes,   { prefix: '/admin', config })
   //
-  // **AUTH‑10 的两枚 cookie 插件还没挂**（`src/http/web-session.ts` 的 `webSessionPlugin`
-  // 与 `src/http/csrf.ts` 的 `csrfPlugin`）：它们要落在**网页面（WEB‑1）那个 worker** 的
-  // 接线上（`/login`、`/device/approve`、`/admin/**` 都属那个文件面）。认证核心与本域
-  // 只依赖「cookie 已被解析成 actor（`via: 'webSession'`）」这一条契约。
+  // **AUTH‑10 的两枚 cookie 插件已挂**（`installCsrf` / `installWebSession`，见上面的
+  // 认证域段）：装的是**根实例**钩子，因此后续 Step 3 的 `/device/**` 与 Step 5 的
+  // `/admin/**` 只要在**这些钩子之后**注册，就自动拿到同一份 cookie 解析与 actor。
+  // 它们**不要**再装一次 `installCsrf` / `installWebSession`（同一请求上装两遍会各造一枚
+  // 令牌并各发一条 `Set-Cookie`，见证据文档 docs/user-management/server/EVIDENCE/step2-web.md）。
   //
   // readiness（带上 DB ping 的 /readyz）属 OPS-1，届时在 OPS 的 compose 健康检查里用。
   // ───────────────────────────────────────────────────────────────────────────
