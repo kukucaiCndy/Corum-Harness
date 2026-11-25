@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { mkdir, open, readFile, rename, stat, unlink } from 'node:fs/promises'
-import { dirname, join, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Readable } from 'node:stream'
 
 import {
@@ -14,6 +14,7 @@ import {
   type PutOptions,
   type StorageBody,
   StorageObjectNotFoundError,
+  normalizeByteRange,
   objectKeyToLocalPath,
   readStorageBody,
 } from './index.js'
@@ -42,7 +43,7 @@ export interface LocalStorageOptions {
 }
 
 /** 运行期平台的 path 能力面（分隔符由 node:path 自己回答，不写死）。 */
-const RUNTIME_PATH_OPS: PathOps = { join, resolve, sep }
+const RUNTIME_PATH_OPS: PathOps = { join, resolve, sep, relative, isAbsolute }
 
 export class LocalStorage implements ObjectStorage {
   readonly driver = 'local' as const
@@ -113,22 +114,19 @@ export class LocalStorage implements ObjectStorage {
     const metadata = await this.head(key)
     if (metadata === null) throw new StorageObjectNotFoundError(key)
 
-    // MK-5⑦：`Range` 请求不能崩 —— 越界/负值在这里夹到合法区间（与 s3 驱动同语义）
-    const range = options.range
-    if (range === undefined) {
+    // MK-5⑦：`Range` 语义**只在 `normalizeByteRange()` 里定义**（与 s3 驱动同一实现），
+    // 这里只按结论分派 —— 越界 / `end<start` / 空对象一律空流，不抛
+    const plan = normalizeByteRange(metadata.size, options.range)
+    if (plan.kind === 'whole') {
       return { metadata, body: createReadStream(target) }
     }
-    const start = Math.max(0, range.start)
-    if (metadata.size === 0 || start >= metadata.size) {
-      // 起点超过末尾 ⇒ 空流（s3 驱动对同一情形也是空流，不是抛错）
+    if (plan.kind === 'empty') {
       return { metadata, body: Readable.from([]) }
     }
-    const lastByte = metadata.size - 1
-    const body =
-      range.end === undefined
-        ? createReadStream(target, { start })
-        : createReadStream(target, { start, end: Math.max(start, Math.min(range.end, lastByte)) })
-    return { metadata, body }
+    return {
+      metadata,
+      body: createReadStream(target, { start: plan.start, end: plan.end }),
+    }
   }
 
   async head(key: string): Promise<ObjectMetadata | null> {

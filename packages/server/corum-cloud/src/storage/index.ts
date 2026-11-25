@@ -1,4 +1,10 @@
-import { isAbsolute, join as joinPath, resolve as resolvePath, sep as pathSep } from 'node:path'
+import {
+  isAbsolute as isAbsolutePath,
+  join as joinPath,
+  relative as relativePath,
+  resolve as resolvePath,
+  sep as pathSep,
+} from 'node:path'
 import type * as nodePath from 'node:path'
 import { Readable } from 'node:stream'
 
@@ -59,8 +65,12 @@ export class StorageObjectNotFoundError extends Error {
 /**
  * `path` 模块的最小能力面（`node:path` 与 `node:path.win32` 都满足）。
  * 注入它是为了让 win32 行为能在任何宿主上被**真实断言**，而不是 mock 平台后自欺。
+ *
+ * `relative` / `isAbsolute` 是「根目录包含断言」用的（见 `objectKeyToLocalPath`）：
+ * 用前缀比较判定包含关系在**根目录本身**上会失真（`resolve('/')` = `/`，而
+ * `'/' + sep` = `'//'` ⇒ 根下的任何键都被误判为逃逸），换成相对路径判定就没有这个坑。
  */
-export type PathOps = Pick<typeof nodePath, 'join' | 'resolve' | 'sep'>
+export type PathOps = Pick<typeof nodePath, 'join' | 'resolve' | 'sep' | 'relative' | 'isAbsolute'>
 
 /** 键长上限（对齐 S3 的 1024 字节键上限）。 */
 const MAX_KEY_LENGTH = 1024
@@ -74,9 +84,34 @@ const MAX_KEY_LENGTH = 1024
 const ILLEGAL_KEY_CHAR = /[<>:"|?*\u0000-\u001f\u007f]/
 
 /**
+ * Windows 保留设备名（**大小写不敏感，且带扩展名也算**：`nul.txt` 在 Windows 上
+ * 仍然等于 NUL 设备）。
+ *
+ * 为什么要拦：这些名字在 POSIX 上是普通文件名，落盘成功；到了 Windows 上则指向
+ * 字符设备 —— `put` 会「成功」但字节消失在设备里，`head` 永远 `ENOENT`，`delete`
+ * 删不掉。同一个对象键在两个平台上行为完全不同（三平台红线 7 的典型静默分叉），
+ * 所以当成**非法键**当场拒绝，而不是让它在 Windows 上悄悄坏掉。
+ */
+const WINDOWS_RESERVED_NAMES = new Set([
+  'CON',
+  'PRN',
+  'AUX',
+  'NUL',
+  ...Array.from({ length: 9 }, (_, index) => `COM${index + 1}`),
+  ...Array.from({ length: 9 }, (_, index) => `LPT${index + 1}`),
+])
+
+/** 段的「设备名主干」是否命中 Windows 保留名（`NUL`、`nul.tar.gz` 都命中）。 */
+function isWindowsReservedName(segment: string): boolean {
+  const stem = segment.split('.')[0] ?? ''
+  return WINDOWS_RESERVED_NAMES.has(stem.toUpperCase())
+}
+
+/**
  * 键 → 段数组（**唯一的校验入口**，返回的段里不含任何分隔符）。
  * 拒绝：空键 / 超长 / NUL / 反斜杠 / 以 `/` 开头 / 盘符开头 / 空段（含 `//`、结尾 `/`）/
- * `.` 与 `..` 段 / win32 非法字符 / 段尾的 `.` 或空格（Windows 会静默吃掉它们）。
+ * `.` 与 `..` 段 / win32 非法字符 / win32 保留设备名（`CON`/`PRN`/`AUX`/`NUL`/`COM1..9`/
+ * `LPT1..9`，含带扩展名的形态）/ 段尾的 `.` 或空格（Windows 会静默吃掉它们）。
  */
 export function objectKeyToSegments(key: string): string[] {
   if (typeof key !== 'string') throw new StorageKeyError(String(key), '不是字符串')
@@ -98,6 +133,9 @@ export function objectKeyToSegments(key: string): string[] {
     if (ILLEGAL_KEY_CHAR.test(segment)) {
       throw new StorageKeyError(key, '含 win32 非法字符或控制字符')
     }
+    if (isWindowsReservedName(segment)) {
+      throw new StorageKeyError(key, `段 "${segment}" 是 Windows 保留设备名`)
+    }
     if (/[ .]$/.test(segment)) {
       throw new StorageKeyError(key, '段尾是 `.` 或空格（Windows 会静默改写文件名）')
     }
@@ -115,13 +153,24 @@ export function assertObjectKey(key: string): string {
  * 默认的 path 能力面 = 运行期平台（`node:path` 的默认导出）。
  * 分隔符不写死：由运行期 path 自己回答（平台硬编码是红线）。
  */
-const defaultPathOps: PathOps = { join: joinPath, resolve: resolvePath, sep: pathSep }
+const defaultPathOps: PathOps = {
+  join: joinPath,
+  resolve: resolvePath,
+  sep: pathSep,
+  relative: relativePath,
+  isAbsolute: isAbsolutePath,
+}
 
 /**
  * 键 → 本地盘绝对路径。
  *
  * 逐段传给 `path.resolve`/`path.join`（**不在字符串上拼分隔符**），并断言结果仍在
  * `root` 之内 —— 即便校验被绕过，逃逸也会在这里被拦下（防逃逸的独立第二道腿）。
+ *
+ * 包含断言用**相对路径**判，不用字符串前缀：前缀写法在「根目录本身」上必错
+ * （`resolve('/')` = `/`，`'/' + sep` = `'//'` ⇒ 根下的键全被误判逃逸；win32 的
+ * `C:\` 同理得到 `C:\\`）。相对路径判定对这两者天然成立，且跨盘符时
+ * `relative()` 返回绝对路径 ⇒ 由 `isAbsolute` 兜住。
  *
  * @param root 存储根目录（可相对；相对路径按进程 cwd 解析）
  * @param key 已校验或未校验的对象键（本函数自己会校验）
@@ -135,12 +184,26 @@ export function objectKeyToLocalPath(
   const segments = objectKeyToSegments(key)
   const rootAbs = pathOps.resolve(root)
   const target = pathOps.resolve(rootAbs, ...segments)
-  // win32 路径大小写不敏感（同一个文件 `C:\A` 与 `c:\a` 等价）⇒ 比较时统一小写
-  const caseFold = (value: string): string => (pathOps.sep === '\\' ? value.toLowerCase() : value)
-  if (!caseFold(target).startsWith(caseFold(rootAbs) + pathOps.sep)) {
+  const contained = isContainedInPath(rootAbs, target, pathOps)
+  if (!contained) {
     throw new StorageKeyError(key, '解析后的文件系统路径逃出存储根目录')
   }
   return pathOps.join(rootAbs, ...segments)
+}
+
+/**
+ * `target` 是否**严格落在** `rootAbs` 之内（等于根目录本身不算，键至少是一段文件）。
+ *
+ * 三个平台判据一致：`relative()` 的结果为空 ⇒ 就是根目录本身；以 `..` 段起头 ⇒ 向上
+ * 逃逸；是绝对路径 ⇒ 换了盘符/根（win32 的 `C:` ↔ `D:`）。大小写不敏感由 `relative()`
+ * 自己处理（win32 实现内建大小写折叠），不需要再手工 `toLowerCase()`。
+ */
+function isContainedInPath(rootAbs: string, target: string, pathOps: PathOps): boolean {
+  const rel = pathOps.relative(rootAbs, target)
+  if (rel === '') return false
+  if (pathOps.isAbsolute(rel)) return false
+  const segments = rel.split(pathOps.sep)
+  return segments[0] !== '..'
 }
 
 // ─────────────────────────── 驱动接口 ───────────────────────────
@@ -159,13 +222,67 @@ export interface PutOptions {
 /**
  * `getStream` 的可选参数（MK-5⑦ 的 `Range` 请求就走这里）。
  *
- * **越界语义两个驱动一致**：`start` 超过对象末尾时返回**空流**（不抛；本地驱动夹到合法
- * 区间，S3 驱动的 416 `InvalidRange` 被翻译成空流）—— 下载端点因此不会因为一个坏
- * `Range` 头崩掉。
+ * **Range 语义的唯一定义在 `normalizeByteRange()`**（本文件）：两个驱动都先 `head()`
+ * 拿到**真实对象大小**再调用它，因此「越界 / `end<start` / 空对象 / 缺 `end`」四种情形
+ * 在两个驱动上给出**逐字节相同**的结果 —— 下载端点不需要按驱动分支。
+ *
+ * 语义摘要：
+ *   · `range` 缺省 ⇒ 整对象；
+ *   · `start` 为负 ⇒ 夹到 0；`end` 超过末尾 ⇒ 夹到 `size-1`；
+ *   · `start >= size`（起点越界）或 `end < start` ⇒ **空流**（不抛；本地与 S3 同语义）；
+ *   · 对象大小为 0 ⇒ 空流。
  */
 export interface GetStreamOptions {
   /** 字节闭区间；`end` 缺省表示到末尾。 */
   range?: { start: number; end?: number }
+}
+
+/** `normalizeByteRange()` 的结论（驱动按 `kind` 分派，不再各自夹区间）。 */
+export type ByteRangePlan =
+  /** 整个对象（不发 Range 头）。 */
+  | { kind: 'whole' }
+  /** 空流（附原因，便于日志/证据区分是「对象空」还是「Range 越界」）。 */
+  | { kind: 'empty'; reason: 'zero-size' | 'start-past-end' | 'end-before-start' }
+  /** 闭区间 `[start, end]`，两端都已夹进 `[0, size-1]`。 */
+  | { kind: 'slice'; start: number; end: number }
+
+/**
+ * `Range` 归一（**两驱动共用的唯一实现**，纯函数、可单测）。
+ *
+ * 为什么必须共用：此前 local 与 s3 各写一份夹区间逻辑，且 S3 还把自己的
+ * `metadata.size` 改成「本次响应体长度」⇒ 同一个键在两个驱动上 `metadata.size` 不同、
+ * 越界行为也不同（S3 靠翻译 416 才发现，local 是本地夹）。这类分叉不会报错，
+ * 只会让下载端点在换驱动那天开始给出错误的 `Content-Length`。
+ *
+ * @param size 对象的**真实字节数**（调用方必须先 `head()`，不得传区间长度）
+ * @param range 调用方给的闭区间
+ */
+export function normalizeByteRange(
+  size: number,
+  range: { start: number; end?: number } | undefined,
+): ByteRangePlan {
+  if (!Number.isInteger(size) || size < 0) {
+    throw new RangeError(`normalizeByteRange: size 必须是非负整数（收到 ${String(size)}）`)
+  }
+  if (range === undefined) return { kind: 'whole' }
+  if (size === 0) return { kind: 'empty', reason: 'zero-size' }
+  if (!Number.isFinite(range.start)) {
+    throw new RangeError(`normalizeByteRange: start 必须是有限数字（收到 ${String(range.start)}）`)
+  }
+  if (range.end !== undefined && !Number.isFinite(range.end)) {
+    throw new RangeError(`normalizeByteRange: end 必须是有限数字（收到 ${String(range.end)}）`)
+  }
+
+  const lastByte = size - 1
+  // 起点按字节计，负数没有意义 ⇒ 夹到 0（不实现 RFC 的「负值 = 从末尾数」：
+  // 那是整条 `Range` 头解析层（Step 4 下载端点）的职责，驱动层只认已解析的闭区间）
+  const start = Math.max(0, Math.floor(range.start))
+  if (start > lastByte) return { kind: 'empty', reason: 'start-past-end' }
+
+  const rawEnd = range.end === undefined ? lastByte : Math.floor(range.end)
+  const end = Math.min(rawEnd, lastByte)
+  if (end < start) return { kind: 'empty', reason: 'end-before-start' }
+  return { kind: 'slice', start, end }
 }
 
 /** 对象元数据（`head` 的返回值；`get`/`put` 也带同一形状）。 */
@@ -276,7 +393,7 @@ export interface CreateStorageOptions {
  * 一律按**本包根目录**解析 —— 与进程 cwd 解耦（`tsx` 在哪个目录被启动都落在同一处）。
  */
 export function resolveLocalStorageRoot(localRoot: string): string {
-  return isAbsolute(localRoot) ? localRoot : resolvePath(PKG_ROOT, localRoot)
+  return isAbsolutePath(localRoot) ? localRoot : resolvePath(PKG_ROOT, localRoot)
 }
 
 /**

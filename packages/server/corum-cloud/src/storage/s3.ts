@@ -21,6 +21,7 @@ import {
   type StorageBody,
   StorageObjectNotFoundError,
   assertObjectKey,
+  normalizeByteRange,
   readStorageBody,
 } from './index.js'
 
@@ -67,7 +68,9 @@ export class S3Storage implements ObjectStorage {
     try {
       await this.#client.send(new HeadBucketCommand({ Bucket: this.#bucket }))
     } catch (error) {
-      if (!isNotFound(error)) throw error
+      // 这里要认 `NoSuchBucket`/404（**桶**级 404）；业务路径上的「对象不存在」不认，
+      // 见 `isObjectNotFound` 的注释
+      if (!isBucketMissing(error)) throw error
       await this.#client.send(new CreateBucketCommand({ Bucket: this.#bucket }))
     }
   }
@@ -108,22 +111,33 @@ export class S3Storage implements ObjectStorage {
         body: Buffer.from(bytes ?? new Uint8Array()),
       }
     } catch (error) {
-      if (isNotFound(error)) throw new StorageObjectNotFoundError(key)
+      if (isObjectNotFound(error)) throw new StorageObjectNotFoundError(key)
       throw error
     }
   }
 
+  /**
+   * 读成流（支持 `Range`）。
+   *
+   * 与 local 驱动**同一套 Range 语义**：先 `head()` 拿**真实对象大小**，再交给
+   * `normalizeByteRange()` 定案，最后按结论发（或不发）`Range` 头。
+   * 代价是带 `Range` 的读多一次 HEAD 往返 —— 换来三件事：
+   *   ① `metadata.size` 恒为**对象真实大小**（此前 S3 把区间长度写进 `size`，与 local 分叉）；
+   *   ② 越界 / `end<start` / 空对象在**本地就判空流**，不依赖服务端返回 416（MinIO 与
+   *      云 S3 对 416 的报错形状并不一致）；
+   *   ③ 两端夹出来的区间逐字节相同，下载端点不必按驱动分支。
+   */
   async getStream(key: string, options: GetStreamOptions = {}): Promise<ObjectStreamResult> {
     assertObjectKey(key)
-    const range = options.range
+    const metadata = await this.head(key)
+    if (metadata === null) throw new StorageObjectNotFoundError(key)
+
+    const plan = normalizeByteRange(metadata.size, options.range)
+    if (plan.kind === 'empty') {
+      return { metadata, body: Readable.from([]) }
+    }
     const rangeHeader =
-      range === undefined
-        ? undefined
-        : `bytes=${Math.max(0, range.start)}-${range.end === undefined ? '' : Math.max(0, range.end)}`
-    const contentLength =
-      range === undefined || range.end === undefined
-        ? undefined
-        : Math.max(0, range.end - Math.max(0, range.start) + 1)
+      plan.kind === 'slice' ? `bytes=${plan.start}-${plan.end}` : undefined
     try {
       const result = await this.#client.send(
         new GetObjectCommand({
@@ -137,31 +151,10 @@ export class S3Storage implements ObjectStorage {
         // 理论上不会发生（GET 必有 Body）；按缺对象处理而不是返回空流
         throw new StorageObjectNotFoundError(key)
       }
-      const metadata = metadataOf(
-        key,
-        contentLength ?? result.ContentLength,
-        result.ContentType,
-        result.ETag,
-        result.LastModified,
-        result.Metadata,
-      )
+      // metadata 用 head() 的那一份（size 是真实大小，不是本次响应体长度）
       return { metadata, body: toByteReadable(body) }
     } catch (error) {
-      if (isNotFound(error)) throw new StorageObjectNotFoundError(key)
-      if (isInvalidRange(error)) {
-        // 起点超过末尾：与 local 驱动同语义 —— 空流，不抛（MK-5⑦「带 Range 不崩」）
-        return {
-          metadata: {
-            key,
-            size: 0,
-            contentType: null,
-            etag: null,
-            lastModified: null,
-            metadata: {},
-          },
-          body: Readable.from([]),
-        }
-      }
+      if (isObjectNotFound(error)) throw new StorageObjectNotFoundError(key)
       throw error
     }
   }
@@ -181,7 +174,7 @@ export class S3Storage implements ObjectStorage {
         result.Metadata,
       )
     } catch (error) {
-      if (isNotFound(error)) return null
+      if (isObjectNotFound(error)) return null
       throw error
     }
   }
@@ -192,7 +185,7 @@ export class S3Storage implements ObjectStorage {
     try {
       await this.#client.send(new DeleteObjectCommand({ Bucket: this.#bucket, Key: key }))
     } catch (error) {
-      if (!isNotFound(error)) throw error
+      if (!isObjectNotFound(error)) throw error
     }
     return existed
   }
@@ -234,19 +227,58 @@ function toByteReadable(body: unknown): Readable {
   return Readable.fromWeb(body as Parameters<typeof Readable.fromWeb>[0])
 }
 
-function isInvalidRange(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false
-  const typed = error as { name?: unknown; $metadata?: { httpStatusCode?: unknown } }
-  return typed.name === 'InvalidRange' || typed.$metadata?.httpStatusCode === 416
+/** 从 SDK 错误里取稳定判据（`name` / `Code` 都可能承载 XML 里的错误码）。 */
+function sdkErrorCode(error: unknown): { code: string; status: number | undefined } | null {
+  if (typeof error !== 'object' || error === null) return null
+  const typed = error as {
+    name?: unknown
+    Code?: unknown
+    code?: unknown
+    $metadata?: { httpStatusCode?: unknown }
+  }
+  // 优先级：`name`（SDK 从响应 Code 映射而来）→ `Code`（部分实现原样保留）→ `code`
+  const raw =
+    typeof typed.name === 'string' && typed.name !== 'Error' && typed.name !== ''
+      ? typed.name
+      : typeof typed.Code === 'string'
+        ? typed.Code
+        : typeof typed.code === 'string'
+          ? typed.code
+          : ''
+  const status =
+    typeof typed.$metadata?.httpStatusCode === 'number' ? typed.$metadata.httpStatusCode : undefined
+  return { code: raw, status }
 }
 
-function isNotFound(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false
-  const typed = error as { name?: unknown; $metadata?: { httpStatusCode?: unknown } }
-  return (
-    typed.name === 'NotFound' ||
-    typed.name === 'NoSuchKey' ||
-    typed.name === 'NoSuchBucket' ||
-    typed.$metadata?.httpStatusCode === 404
-  )
+/**
+ * 「**桶**不存在」：只给 `ensureReady()` 用（要建桶）。
+ *
+ * 桶级判定可以放心吃 404：`HeadBucket` 是**桶级**操作，404 除了「桶不在」没有别的含义。
+ */
+function isBucketMissing(error: unknown): boolean {
+  const info = sdkErrorCode(error)
+  if (info === null) return false
+  return info.code === 'NoSuchBucket' || info.code === 'NotFound' || info.status === 404
+}
+
+/**
+ * 「**对象**不存在」：`get`/`getStream`/`head`/`delete` 只认这个。
+ *
+ * 判据按错误码/名字**精确区分**，不靠「404 就等于对象不在」：
+ *   · `NoSuchKey` —— GET 命中缺对象（响应 XML 里有 Code，SDK 映射到 `name`）；
+ *   · `NotFound`  —— HEAD 的形态（HEAD 无 body，SDK 只能给通用名）；
+ *   · `NoSuchBucket` —— **桶级**错误，**原样上抛**（2026-11-26 修）。MinIO 与云 S3 在
+ *     「桶不存在」时同样回 404，旧实现把 404 一律当对象不存在 ⇒「桶没建 / `S3_BUCKET`
+ *     写错」在业务层表现成 404「插件包不存在」，运维看不出是部署问题；而
+ *     `ensureReady()` 又把同一事实当「桶不存在」去建桶 —— 同一事实两处相反处置。
+ *
+ * 兜底那条裸 404（`code` 为空）保留：HEAD 之外仍可能出现不带 Code 的 404，此时按
+ * 对象不存在处理是历史行为；但**只要带了 `NoSuchBucket` 就绝不会走到兜底**。
+ */
+function isObjectNotFound(error: unknown): boolean {
+  const info = sdkErrorCode(error)
+  if (info === null) return false
+  if (info.code === 'NoSuchBucket') return false
+  if (info.code === 'NoSuchKey' || info.code === 'NotFound') return true
+  return info.status === 404
 }

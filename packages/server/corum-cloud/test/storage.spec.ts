@@ -25,6 +25,7 @@ import {
   StorageObjectNotFoundError,
   assertObjectKey,
   createStorage,
+  normalizeByteRange,
   objectKeyToLocalPath,
   objectKeyToSegments,
   pluginIconKey,
@@ -141,6 +142,27 @@ describe('对象键规则（BE-5④ / data-model §6.6）', () => {
     expect(() => assertObjectKey(key)).toThrow(StorageKeyError)
   })
 
+  /**
+   * Windows 保留设备名（2026-11-26 补）：这些名字在 POSIX 上落盘成功、在 Windows 上
+   * 指向字符设备 ⇒ 同一个键两平台行为完全不同（三平台红线 7）。必须当非法键拒绝。
+   */
+  it.each([
+    ['CON', 'plugins/CON'],
+    ['PRN', 'plugins/prn/1.0.0/x.tgz'],
+    ['AUX', 'plugins/Aux/1.0.0/README.md'],
+    ['NUL', 'plugins/p-1/1.0.0/NUL'],
+    ['COM1', 'plugins/p-1/1.0.0/COM1.tgz'],
+    ['COM9', 'plugins/p-1/1.0.0/com9'],
+    ['LPT1', 'plugins/p-1/1.0.0/LPT1.md'],
+    ['LPT9', 'plugins/p-1/1.0.0/lpt9.tar.gz'],
+    ['带扩展名的保留名（Windows 同样解析成设备）', 'plugins/p-1/1.0.0/nul.txt'],
+  ])('拒绝 Windows 保留设备名 %s', (_label, key) => {
+    expect(() => objectKeyToSegments(key)).toThrow(StorageKeyError)
+    // 不是「保留名」的邻居不能被误杀（避免规则过宽）
+    expect(() => objectKeyToSegments('plugins/CONSOLE/x.tgz')).not.toThrow()
+    expect(() => objectKeyToSegments('plugins/p-1/1.0.0/COM10.tgz')).not.toThrow()
+  })
+
   it('拒绝时抛的是带 code/key/reason 的 StorageKeyError（HTTP 层可映射 400）', () => {
     try {
       assertObjectKey('../etc/passwd')
@@ -219,6 +241,93 @@ describe('win32 落盘路径（path.win32 纯函数；不 mock process.platform�
     const absolute = joinPath(tmpdir(), 'abs-root')
     expect(resolveLocalStorageRoot(absolute)).toBe(absolute)
     expect(isAbsolute(resolveLocalStorageRoot('var/storage'))).toBe(true)
+  })
+})
+
+// ─────────────── ②b 根目录包含断言（根就是文件系统根的场景） ───────────────
+
+/**
+ * 这条用例锁的是「包含断言用相对路径而不是字符串前缀」这个修法。
+ *
+ * 旧实现 `target.startsWith(rootAbs + sep)` 在**根目录本身**上必错：
+ * POSIX 的 `resolve('/')` = `'/'` ⇒ `'/' + '/'` = `'//'`，根下任何键都被误判为逃逸；
+ * win32 的 `resolve('C:\\')` = `'C:\\'` ⇒ `'C:\\\\'` 同理。用一个把存储根放在
+ * 文件系统根的配置就能稳定复现（不依赖平台）。
+ */
+describe('根目录包含断言（含「根就是 / 或 C:\\」的边界）', () => {
+  const KEY = 'plugins/p-1/1.0.0/x.tgz'
+
+  it('POSIX：root = `/` 时键仍判为「在内」（旧前缀写法会在这里误报逃逸）', () => {
+    if (sep !== '/') return // 非 POSIX 宿主跳过（win32 由下一条覆盖）
+    expect(() => objectKeyToLocalPath('/', KEY)).not.toThrow()
+    expect(objectKeyToLocalPath('/', KEY)).toBe(joinPath('/', ...KEY.split('/')))
+  })
+
+  it('win32：root = `C:\\` 时键仍判为「在内」', () => {
+    expect(() => objectKeyToLocalPath('C:\\', KEY, win32)).not.toThrow()
+    expect(objectKeyToLocalPath('C:\\', KEY, win32)).toBe(`C:\\${KEY.split('/').join('\\')}`)
+  })
+
+  it('逃逸仍然被拒（修根目录判据不能顺手把逃逸放过）', () => {
+    // 键本身先被 `..` 规则拦下；这里再断言一次「包含判定」这条独立腿
+    expect(() => objectKeyToLocalPath('/srv/storage', '../x', win32)).toThrow(StorageKeyError)
+    expect(() => objectKeyToLocalPath('/', 'C:\\x', win32)).toThrow(StorageKeyError)
+  })
+})
+
+// ─────────────── ②c Range 归一（两驱动共用的唯一实现） ───────────────
+
+describe('normalizeByteRange：两驱动共用的 Range 语义', () => {
+  it('未给 range ⇒ whole（整对象）', () => {
+    expect(normalizeByteRange(16, undefined)).toEqual({ kind: 'whole' })
+  })
+
+  it('正常闭区间 ⇒ slice，两端都在 [0, size-1]', () => {
+    expect(normalizeByteRange(16, { start: 4, end: 7 })).toEqual({ kind: 'slice', start: 4, end: 7 })
+  })
+
+  it('end 缺省 ⇒ 到末尾', () => {
+    expect(normalizeByteRange(16, { start: 4 })).toEqual({ kind: 'slice', start: 4, end: 15 })
+  })
+
+  it('end 越界 ⇒ 夹到 size-1', () => {
+    expect(normalizeByteRange(16, { start: 4, end: 999 })).toEqual({
+      kind: 'slice',
+      start: 4,
+      end: 15,
+    })
+  })
+
+  it('start 为负 ⇒ 夹到 0（驱动层不实现「负值=从末尾数」，那是 Range 头解析层的职责）', () => {
+    expect(normalizeByteRange(16, { start: -5, end: 3 })).toEqual({ kind: 'slice', start: 0, end: 3 })
+  })
+
+  it('start 等于 size ⇒ 空（起点越界）', () => {
+    expect(normalizeByteRange(16, { start: 16 })).toEqual({ kind: 'empty', reason: 'start-past-end' })
+  })
+
+  it('start 远大于 size ⇒ 空（不抛）', () => {
+    expect(normalizeByteRange(16, { start: 9999 })).toEqual({
+      kind: 'empty',
+      reason: 'start-past-end',
+    })
+  })
+
+  it('end < start ⇒ 空（RFC 的不可满足区间；两驱动同语义）', () => {
+    expect(normalizeByteRange(16, { start: 10, end: 3 })).toEqual({
+      kind: 'empty',
+      reason: 'end-before-start',
+    })
+  })
+
+  it('size = 0 的对象 ⇒ 空（先判空对象，再谈区间）', () => {
+    expect(normalizeByteRange(0, { start: 0, end: 0 })).toEqual({ kind: 'empty', reason: 'zero-size' })
+    expect(normalizeByteRange(0, undefined)).toEqual({ kind: 'whole' })
+  })
+
+  it('size 非法 ⇒ 当场抛（调用方必须先 head() 拿真实大小，不许传区间长度）', () => {
+    expect(() => normalizeByteRange(-1, undefined)).toThrow(RangeError)
+    expect(() => normalizeByteRange(1.5, undefined)).toThrow(RangeError)
   })
 })
 
@@ -307,6 +416,44 @@ function defineObjectStorageContract(label: string, makeHarness: () => Promise<D
       const beyondChunks: Buffer[] = []
       for await (const chunk of beyond.body) beyondChunks.push(Buffer.from(chunk as Uint8Array))
       expect(Buffer.concat(beyondChunks).byteLength).toBeLessThanOrEqual(1)
+    })
+
+    it('getStream 的 Range 语义两驱动一致：越界/end<start/空对象都是空流，metadata.size 恒为真实大小', async () => {
+      const payload = Buffer.from('0123456789abcdef')
+      const objectKey = key(`range-semantics-${(seq += 1)}.txt`)
+      await harness.storage.put(objectKey, payload)
+
+      /** 读完整个流（无 chunk 也算读过）。 */
+      const drain = async (stream: Readable): Promise<Buffer> => {
+        const chunks: Buffer[] = []
+        for await (const chunk of stream) chunks.push(Buffer.from(chunk as Uint8Array))
+        return Buffer.concat(chunks)
+      }
+
+      // 正常区间：字节对，且 metadata.size 是**对象真实大小**（不是本次区间长度）
+      const sliced = await harness.storage.getStream(objectKey, { range: { start: 4, end: 7 } })
+      expect(sliced.metadata.size).toBe(payload.byteLength)
+      expect((await drain(sliced.body)).toString()).toBe('4567')
+
+      // end 越界 ⇒ 夹到末尾（不是报错）
+      const clamped = await harness.storage.getStream(objectKey, { range: { start: 14, end: 999 } })
+      expect((await drain(clamped.body)).toString()).toBe('ef')
+
+      // 起点越界 ⇒ 空流（S3 侧不再依赖服务端 416）
+      const past = await harness.storage.getStream(objectKey, { range: { start: 9999 } })
+      expect((await drain(past.body)).byteLength).toBe(0)
+      expect(past.metadata.size).toBe(payload.byteLength)
+
+      // end < start ⇒ 空流
+      const inverted = await harness.storage.getStream(objectKey, { range: { start: 10, end: 3 } })
+      expect((await drain(inverted.body)).byteLength).toBe(0)
+
+      // 空对象 + 任意区间 ⇒ 空流（不是抛错）
+      const emptyKey = key(`empty-${(seq += 1)}.txt`)
+      await harness.storage.put(emptyKey, Buffer.alloc(0))
+      const empty = await harness.storage.getStream(emptyKey, { range: { start: 0, end: 0 } })
+      expect((await drain(empty.body)).byteLength).toBe(0)
+      expect(empty.metadata.size).toBe(0)
     })
 
     it('流式上传（Readable）与 Buffer 上传等价', async () => {
@@ -545,6 +692,35 @@ describe.skipIf(!s3Reachable)(`s3 驱动（MinIO：${s3ConfigSource?.storage.s3?
     // 本用例自己建、自己拆（这条用例排在契约 cleanup 之后，别留残留桶）
     await purgeBucket(s3Config, bucket)
     await storage.close()
+  })
+
+  /**
+   * `NoSuchBucket` **不得**映射成「对象不存在」（2026-11-26 修）。
+   *
+   * 桶没建 / 桶名写错是**部署配置问题**；折成 `StorageObjectNotFoundError` 之后，
+   * 业务层会回 404「资源不存在」，运维完全看不出该去看 `S3_BUCKET`。
+   */
+  it('桶不存在 ⇒ 原样上抛（不是 StorageObjectNotFoundError）', async () => {
+    const base = s3ConfigSource?.storage.s3
+    if (base === null || base === undefined) throw new Error('S3 配置缺失（本组应已 skip）')
+    const missingBucket = `corum-cloud-missing-${randomBytes(3).toString('hex')}`
+    const storage = new S3Storage({ ...base, bucket: missingBucket })
+    try {
+      await expect(storage.get('plugins/p/1.0.0/x.tgz')).rejects.not.toBeInstanceOf(
+        StorageObjectNotFoundError,
+      )
+      let caught: unknown
+      try {
+        await storage.get('plugins/p/1.0.0/x.tgz')
+      } catch (error) {
+        caught = error
+      }
+      expect(caught).toBeInstanceOf(Error)
+      // MinIO / 云 S3 的桶级错误名（至少不是被我们改写成 NotFound）
+      expect(String((caught as { name?: unknown }).name)).not.toBe('StorageObjectNotFoundError')
+    } finally {
+      await storage.close()
+    }
   })
 })
 
