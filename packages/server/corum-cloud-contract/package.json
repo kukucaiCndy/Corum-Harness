@@ -1,0 +1,35 @@
+{
+  "name": "@corum/corum-cloud-contract",
+  "version": "0.0.0",
+  "private": true,
+  "description": "corum 云端共享线协议（wire 类型 + zod schema）：corum-cloud 后端与桌面 corum-account / corum-ui-account 共用同一份入参、出参与统一错误信封定义。纯 schema、零 IO，运行时依赖只有 zod（不引 Node 内置 / fastify / pg / drizzle），因此可被桌面打包闭包安全引用。字段口径逐条对齐 docs/user-management/reference/api.md。",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "package.json"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b --pretty false"
+  },
+  "dependencies": {
+    "zod": "4.4.3"
+  },
+  "devDependencies": {
+    "typescript": "^6.0.3"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kukucaiCndy/Corum-Harness.git",
+    "directory": "packages/server/corum-cloud-contract"
+  }
+}

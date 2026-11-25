@@ -1,0 +1,107 @@
+/**
+ * B 用户资料线协议（api.md §5.3 B‑a ~ B‑f）。
+ *
+ * `meSchema` 是**双端共享的核心对象**：A‑d/A‑n 的 `user` 字段就是它（见 `auth.ts`），
+ * 桌面 `corum-account` 的用户快照也落在它上面（desktop-wiring：用户快照走 `grant` record）。
+ *
+ * @module @corum/corum-cloud-contract/profile
+ */
+
+import { z } from 'zod'
+import {
+  bioSchema,
+  cloudEmailSchema,
+  cloudIdSchema,
+  cloudTimestampSchema,
+  displayNameSchema,
+  userRoleSchema,
+} from './common.ts'
+
+/**
+ * B‑a `GET /me` 的用户面（B‑b 返回「更新后的 `Me`」，同一形状）。
+ *
+ * 可空列按 data-model §6.1 落值：`avatar_key` / `bio` / `publisher_name` 是 `text NULL`
+ * ⇒ 对应 wire 字段 nullable（不用 optional，避免「缺键」与「显式 null」两种空在双端分叉）；
+ * `display_name` / `locale` / `email` 非空列 ⇒ 非 nullable。`emailVerified` 是
+ * `email_verified_at IS NOT NULL` 的布尔投影（API 不暴露时间戳）。
+ */
+export const meSchema = z.object({
+  id: cloudIdSchema,
+  email: cloudEmailSchema,
+  emailVerified: z.boolean(),
+  displayName: z.string(),
+  avatarUrl: z.string().min(1).nullable(),
+  bio: z.string().nullable(),
+  locale: z.string(),
+  role: userRoleSchema,
+  publisherName: z.string().nullable(),
+  createdAt: cloudTimestampSchema,
+})
+export type Me = z.infer<typeof meSchema>
+
+/**
+ * B‑b `PATCH /me` 入参。
+ *
+ * `publisherName` 的规则不在这里表达（唯一、非保留名、占用后不可改）——那是服务端判据，
+ * 违规返回 `422 name_reserved`（data-model §6.4）或 `409`。
+ */
+export const profileUpdateRequestSchema = z.object({
+  displayName: displayNameSchema.optional(),
+  bio: bioSchema.optional(),
+  locale: z.string().min(1).optional(),
+  publisherName: z.string().min(1).optional(),
+})
+export type ProfileUpdateRequest = z.infer<typeof profileUpdateRequestSchema>
+
+/** B‑c 头像上限（api.md B‑c：≤2MiB）。 */
+export const AVATAR_MAX_BYTES = 2 * 1024 * 1024
+
+/**
+ * B‑c 允许的图片类型（api.md B‑c 白名单）。服务端**按 magic bytes 判**，不信
+ * multipart 的 `Content-Type`——这里的声明是给客户端做前置提示用的同一份名单。
+ */
+export const AVATAR_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const
+/**
+ * 注意：`z.enum()` 的形参约束是**可变** `string[]`（zod 4.4.3 `_enum<const T extends string[]>`）
+ * ⇒ 传 readonly 元组会 typecheck 失败，必须展开一次。
+ */
+export const avatarMimeTypeSchema = z.enum([...AVATAR_MIME_TYPES])
+
+/** B‑c `POST /me/avatar` 出参。 */
+export const avatarUploadResponseSchema = z.object({ avatarUrl: z.string().min(1) })
+export type AvatarUploadResponse = z.infer<typeof avatarUploadResponseSchema>
+
+/** 第三方身份提供方（data-model §6.1 `user_identities.provider`）。P0 无 OAuth 路由（E‑2），类型保留供账户面展示已绑定身份。 */
+export const identityProviderSchema = z.enum(['github', 'google'])
+
+/** B‑d `GET /me/identities` 的一条。 */
+export const userIdentitySchema = z.object({
+  provider: identityProviderSchema,
+  providerEmail: cloudEmailSchema,
+  linkedAt: cloudTimestampSchema,
+})
+export type UserIdentity = z.infer<typeof userIdentitySchema>
+
+/** B‑d 出参（裸数组，同 A‑g 的形态）。 */
+export const identitiesResponseSchema = z.array(userIdentitySchema)
+export type IdentitiesResponse = z.infer<typeof identitiesResponseSchema>
+
+/** B‑e `DELETE /me/identities/:provider` 的路径参数。解绑最后一个可用登录方式 ⇒ `409 last_login_method`。 */
+export const identityProviderParamSchema = z.object({ provider: identityProviderSchema })
+
+/** B‑f `GET /users/:publisherName` 的路径参数。 */
+export const publisherNameParamSchema = z.object({ publisherName: z.string().min(1) })
+
+/**
+ * B‑f 公开主页（P0 最小口径：名字 + 头像 + 已上架插件数）。
+ *
+ * `pluginCount` = 该 publisher 名下**公开可见**的插件数（可见性判据见 api.md F‑6）；
+ * 计数在服务端算，客户端不要自己从别的接口凑。
+ */
+export const publicProfileSchema = z.object({
+  publisherName: z.string().min(1),
+  displayName: z.string(),
+  avatarUrl: z.string().min(1).nullable(),
+  pluginCount: z.number().int().nonnegative(),
+})
+export type PublicProfile = z.infer<typeof publicProfileSchema>
