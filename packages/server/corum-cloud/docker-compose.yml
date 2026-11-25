@@ -1,0 +1,69 @@
+# corum-cloud **dev 栈**（正式版，自 Step 1 起归本包；Step 0 的
+# docs/user-management/server/docker-compose.yml 是临时栈，两套不同项目名）。
+#
+#   docker-compose --env-file .env.local -f packages/server/corum-cloud/docker-compose.yml up -d
+#   # 或在本目录：docker-compose --env-file .env.local up -d
+#   #（本机 compose 插件不可用，用独立 `docker-compose` 可执行文件；见 README）
+#
+# 约定：
+#   ① 项目名 corum-cloud-dev，卷名同前缀 —— 与 Step 0 的 corum-um-step0 项目**互不覆盖**；
+#   ② 全部端口只绑 127.0.0.1（不暴露到局域网）；
+#   ③ 内存限额按 X-10 硬要求（PG ≤768MB / MinIO ≤512MB；4 vCPU/3.6 GiB 的生产机不设限会 OOM）；
+#   ④ 本文件是 **dev** 栈：Mailhog 常驻。生产 compose（Mailhog 不进、server 进）随 Step 9 OPS-1。
+name: corum-cloud-dev
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: corum-cloud-dev-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env.local}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.local}
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env.local}
+    ports:
+      # 宿主 5433：本机 Homebrew Postgres 占 5432，**不碰它**
+      - '127.0.0.1:5433:5432'
+    volumes:
+      - corum-cloud-dev-pgdata:/var/lib/postgresql/data
+    mem_limit: 768m
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  minio:
+    image: minio/minio:latest
+    container_name: corum-cloud-dev-minio
+    restart: unless-stopped
+    command: ['server', '/data', '--console-address', ':9001']
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER in .env.local}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in .env.local}
+    ports:
+      - '127.0.0.1:9000:9000' # S3 API
+      - '127.0.0.1:9001:9001' # 控制台
+    volumes:
+      - corum-cloud-dev-minio:/data
+    mem_limit: 512m
+    healthcheck:
+      test: ['CMD-SHELL', 'curl -fsS http://127.0.0.1:9000/minio/health/live || exit 1']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  mailhog:
+    image: mailhog/mailhog:v1.0.1
+    container_name: corum-cloud-dev-mailhog
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:1025:1025' # SMTP
+      - '127.0.0.1:8025:8025' # Web UI / REST（/api/v2/messages）
+    mem_limit: 128m
+
+volumes:
+  corum-cloud-dev-pgdata:
+    name: corum-cloud-dev-pgdata
+  corum-cloud-dev-minio:
+    name: corum-cloud-dev-minio

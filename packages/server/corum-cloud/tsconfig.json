@@ -1,0 +1,30 @@
+{
+  // corum-cloud 自己的 tsconfig：**不继承** 根 `tsconfig.base.json`。
+  // 理由：base 是「插件包」口径（`composite` + `bundler` + `allowImportingTsExtensions`
+  // + 产物进 `lib/types`），而服务端是**真正的 Node ESM 运行时**（`tsx` dev / `node dist`），
+  // 需要 `nodenext` 解析与 `.js` 显式后缀、产物进 `dist/`。混用会让 `tsc -b` 把
+  // 服务端包拖进桌面侧的 project references 图（X-1 的硬隔离面）。
+  "compilerOptions": {
+    "target": "ES2024",
+    "lib": ["ES2024"],
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "types": ["node"],
+    "strict": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "exactOptionalPropertyTypes": true,
+    "verbatimModuleSyntax": true,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "resolveJsonModule": true,
+    "skipLibCheck": true,
+    "declaration": true,
+    "sourceMap": true,
+    "outDir": "dist",
+    "rootDir": ".",
+    "noEmitOnError": true
+  },
+  "include": ["src/**/*.ts", "scripts/**/*.ts", "drizzle.config.ts"],
+  "exclude": ["dist", "node_modules"]
+}

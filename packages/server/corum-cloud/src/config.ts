@@ -1,0 +1,383 @@
+import { createPrivateKey, createPublicKey, type KeyObject } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { config as loadDotenv } from 'dotenv'
+
+/**
+ * 配置加载（fail-loud，只报键名不打印值）。
+ *
+ * 设计约束（docs/user-management/steps/step-01-backend-foundation.md BE-1③）：
+ *  - 缺失必需键 ⇒ **启动即失败**，错误信息里只有**变量名**，任何值（含密钥片段）都不出现；
+ *  - `.env.local` 优先于 `.env`；文件缺失不报错（生产用真环境变量）；
+ *  - 本模块是**唯一的 process.env 读点**：其它模块一律通过 `AppConfig` 拿值，
+ *    这样后续 worker 加新键时不会散落出一堆裸 `process.env.X`。
+ */
+
+const PKG_NAME = '@corum/corum-cloud'
+
+/** 从当前模块位置向上找本包的 package.json（dev 在 `src/`、构建后在 `dist/src/`）。 */
+function findPackageRoot(fromFile: string): string {
+  let dir = dirname(fromFile)
+  for (let i = 0; i < 8; i += 1) {
+    const manifest = join(dir, 'package.json')
+    if (existsSync(manifest)) {
+      try {
+        const parsed = JSON.parse(readFileSync(manifest, 'utf8')) as { name?: string }
+        if (parsed.name === PKG_NAME) return dir
+      } catch {
+        /* 坏 JSON 继续向上找 */
+      }
+    }
+    const parent = resolve(dir, '..')
+    if (parent === dir) break
+    dir = parent
+  }
+  // 兜底：dev 态入口永远在 <pkg>/src/*.ts
+  return resolve(dirname(fromFile), '..')
+}
+
+/** 本包根目录（`packages/server/corum-cloud`）。 */
+export const PKG_ROOT = findPackageRoot(fileURLToPath(import.meta.url))
+
+/** migrations 目录（drizzle-kit `out`）。 */
+export const MIGRATIONS_DIR = join(PKG_ROOT, 'drizzle')
+
+/** 从 package.json 读版本号（`/healthz` 回显用；不引入 JSON import assertion）。 */
+export function readPackageVersion(): string {
+  try {
+    const parsed = JSON.parse(readFileSync(join(PKG_ROOT, 'package.json'), 'utf8')) as {
+      version?: string
+    }
+    return parsed.version ?? '0.0.0'
+  } catch {
+    return '0.0.0'
+  }
+}
+
+/** 配置错误：消息里**只有键名与原因**，绝不含值。 */
+export class ConfigError extends Error {
+  readonly missingKeys: readonly string[]
+
+  constructor(message: string, missingKeys: readonly string[] = []) {
+    super(message)
+    this.name = 'ConfigError'
+    this.missingKeys = missingKeys
+  }
+}
+
+/**
+ * 必需键（缺失即启动失败）。值一律不打印。
+ * `DATABASE_URL` 用 owner 迁移/seed；业务连接串 `DATABASE_URL_APP` 可选（缺则回落 owner，
+ * 但生产必须给 —— 见 README「审计表只增不改」）。
+ */
+export const REQUIRED_ENV_KEYS = [
+  'DATABASE_URL',
+  'JWT_KEY_ID',
+  'JWT_PRIVATE_KEY',
+  'JWT_PUBLIC_KEY',
+  'JWT_ISSUER',
+  'JWT_AUDIENCE',
+  'IP_HASH_SALT',
+] as const
+
+export type RequiredEnvKey = (typeof REQUIRED_ENV_KEYS)[number]
+
+export type StorageDriver = 'local' | 's3'
+export type MailDriver = 'mailhog' | 'smtp' | 'log'
+
+export interface S3Config {
+  endpoint: string
+  region: string
+  bucket: string
+  accessKeyId: string
+  secretAccessKey: string
+  forcePathStyle: boolean
+}
+
+export interface AppConfig {
+  /** 服务标识（`/healthz` 与日志字段）。 */
+  service: string
+  version: string
+  nodeEnv: 'development' | 'test' | 'production'
+  host: string
+  port: number
+  logLevel: string
+  /** owner 连接串：迁移 / seed / 运维。 */
+  databaseUrl: string
+  /** 业务连接串（corum_app 角色）；缺省回落到 owner。 */
+  databaseUrlApp: string
+  jwt: {
+    algorithm: 'EdDSA'
+    keyId: string
+    issuer: string
+    audience: string
+    /** token 有效期（秒）；15min 是定稿值（reference/api.md §5.2）。 */
+    accessTtlSeconds: number
+    privateKey: string
+    publicKey: string
+  }
+  /** HMAC-SHA256 的盐（F-12c）：`ip_hash = HMAC(key=IP_HASH_SALT, msg=ip)`。 */
+  ipHashSalt: string
+  storage: {
+    driver: StorageDriver
+    localRoot: string
+    s3: S3Config | null
+  }
+  mail: {
+    driver: MailDriver
+    smtpHost: string
+    smtpPort: number
+    from: string
+    uiUrl: string
+  }
+  jobs: {
+    tickSeconds: number
+  }
+  /** Q-7 定值，env 可调（BE-7 / Step 3 消费）。 */
+  retention: {
+    deletionGraceDays: number
+    auditRetentionDays: number
+    downloadEventsRetentionDays: number
+  }
+}
+
+function isBlank(value: string | undefined): boolean {
+  return value === undefined || value.trim() === ''
+}
+
+/** `isBlank` 的收窄版（`value is string`），供需要 `.trim()` 的读取器使用。 */
+function isPresent(value: string | undefined): value is string {
+  return value !== undefined && value.trim() !== ''
+}
+
+/** 列出缺失的必需键（只返回键名；测试与 CLI 共用）。 */
+export function missingRequiredKeys(env: NodeJS.ProcessEnv): RequiredEnvKey[] {
+  return REQUIRED_ENV_KEYS.filter((key) => !isPresent(env[key]))
+}
+
+function readInt(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
+  const raw = env[key]
+  if (!isPresent(raw)) return fallback
+  const parsed = Number(raw)
+  if (!Number.isInteger(parsed)) {
+    throw new ConfigError(`${key} 必须是整数（当前值的类型不合法；值不打印）`)
+  }
+  return parsed
+}
+
+function readBool(env: NodeJS.ProcessEnv, key: string, fallback: boolean): boolean {
+  const raw = env[key]
+  if (!isPresent(raw)) return fallback
+  const normalized = raw.trim().toLowerCase()
+  if (['1', 'true', 'yes', 'on'].includes(normalized)) return true
+  if (['0', 'false', 'no', 'off'].includes(normalized)) return false
+  throw new ConfigError(`${key} 必须是布尔值（true/false；值不打印）`)
+}
+
+function readEnum<T extends string>(
+  env: NodeJS.ProcessEnv,
+  key: string,
+  allowed: readonly T[],
+  fallback: T,
+): T {
+  const raw = env[key]
+  if (!isPresent(raw)) return fallback
+  const value = raw.trim() as T
+  if (!allowed.includes(value)) {
+    throw new ConfigError(
+      `${key} 只能是 ${allowed.join(' | ')}（当前值不合法；值不打印）`,
+    )
+  }
+  return value
+}
+
+function readString(env: NodeJS.ProcessEnv, key: string, fallback: string): string {
+  const raw = env[key]
+  return isPresent(raw) ? raw.trim() : fallback
+}
+
+function parsePrivateKey(pem: string): KeyObject {
+  try {
+    return createPrivateKey(pem)
+  } catch {
+    throw new ConfigError(
+      'JWT_PRIVATE_KEY 不是合法的 PEM 私钥（本线定稿 EdDSA/Ed25519，PKCS#8 —— 值不打印）',
+    )
+  }
+}
+
+function parsePublicKey(pem: string): KeyObject {
+  try {
+    return createPublicKey(pem)
+  } catch {
+    throw new ConfigError(
+      'JWT_PUBLIC_KEY 不是合法的 PEM 公钥（本线定稿 EdDSA/Ed25519，SPKI —— 值不打印）',
+    )
+  }
+}
+
+/**
+ * JWT 密钥对硬校验：必须**双方都是 Ed25519**，且公钥能由私钥推导出来。
+ * 定稿依据：reference/api.md §5.2「签名 EdDSA（Ed25519）」；Step 0 的临时 RS256 已放弃。
+ * 提前到启动期炸，比签出第一枚 token 时才发现（或验签静默失败）便宜一个数量级。
+ */
+export function assertEd25519KeyPair(privatePem: string, publicPem: string): void {
+  const privateKey = parsePrivateKey(privatePem)
+  if (privateKey.asymmetricKeyType !== 'ed25519') {
+    throw new ConfigError(
+      `JWT_PRIVATE_KEY 的密钥类型是 ${privateKey.asymmetricKeyType ?? 'unknown'}，必须是 ed25519（本线定稿 EdDSA；Step 0 的临时 RS256 已放弃）`,
+    )
+  }
+  const publicKey = parsePublicKey(publicPem)
+  if (publicKey.asymmetricKeyType !== 'ed25519') {
+    throw new ConfigError(
+      `JWT_PUBLIC_KEY 的密钥类型是 ${publicKey.asymmetricKeyType ?? 'unknown'}，必须是 ed25519`,
+    )
+  }
+  const derived = createPublicKey(privateKey).export({ type: 'spki', format: 'der' })
+  const provided = publicKey.export({ type: 'spki', format: 'der' })
+  if (!Buffer.from(derived).equals(Buffer.from(provided))) {
+    throw new ConfigError('JWT_PUBLIC_KEY 与 JWT_PRIVATE_KEY 不是同一对（推导后不一致）')
+  }
+}
+
+const envFilesLoaded = new Set<string>()
+
+/**
+ * 加载 `.env.local`（优先）与 `.env`。幂等：同一组文件只加载一次，且**不覆盖**
+ * 已存在的真实环境变量（生产用真 env，本地才落文件）。
+ */
+export function loadEnvFiles(): void {
+  const key = PKG_ROOT
+  if (envFilesLoaded.has(key)) return
+  envFilesLoaded.add(key)
+  const paths = [join(PKG_ROOT, '.env.local'), join(PKG_ROOT, '.env')].filter((p) => existsSync(p))
+  if (paths.length === 0) return
+  loadDotenv({ path: paths, override: false, quiet: true })
+}
+
+/**
+ * 读环境变量并校验。缺必需键 ⇒ 抛 `ConfigError`（**只含键名**）。
+ * 纯函数：`env` 可注入，便于 BE-1③ 的「缺 DATABASE_URL fail-loud」用例与 VF-1 复用。
+ */
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+  const missing = missingRequiredKeys(env)
+  if (missing.length > 0) {
+    throw new ConfigError(
+      [
+        `缺少必需环境变量：${missing.join(', ')}`,
+        '（只报键名，不打印值。）请按 .env.example 补齐 .env.local，或注入真实环境变量。',
+      ].join('\n'),
+      missing,
+    )
+  }
+
+  const jwtKeyId = env.JWT_KEY_ID as string
+  const privateKey = env.JWT_PRIVATE_KEY as string
+  const publicKey = env.JWT_PUBLIC_KEY as string
+  assertEd25519KeyPair(privateKey, publicKey)
+
+  const ipHashSalt = env.IP_HASH_SALT as string
+  if (ipHashSalt.length < 32) {
+    throw new ConfigError(
+      'IP_HASH_SALT 至少 32 字符（无盐的裸 SHA256 对 IPv4 空间可离线穷举 ⇒ F-12c；值不打印）',
+    )
+  }
+
+  const storageDriver = readEnum<StorageDriver>(env, 'STORAGE_DRIVER', ['local', 's3'], 'local')
+  const s3: S3Config | null =
+    storageDriver === 's3'
+      ? {
+          endpoint: readString(env, 'S3_ENDPOINT', 'http://127.0.0.1:9000'),
+          region: readString(env, 'S3_REGION', 'us-east-1'),
+          bucket: readString(env, 'S3_BUCKET', 'corum-plugins-local'),
+          accessKeyId: env.S3_ACCESS_KEY_ID ?? '',
+          secretAccessKey: env.S3_SECRET_ACCESS_KEY ?? '',
+          forcePathStyle: readBool(env, 'S3_FORCE_PATH_STYLE', true),
+        }
+      : null
+  if (s3 !== null && (isBlank(s3.accessKeyId) || isBlank(s3.secretAccessKey))) {
+    throw new ConfigError(
+      'STORAGE_DRIVER=s3 时必须提供 S3_ACCESS_KEY_ID 与 S3_SECRET_ACCESS_KEY（值不打印）',
+    )
+  }
+
+  const databaseUrl = env.DATABASE_URL as string
+  const databaseUrlApp = isBlank(env.DATABASE_URL_APP) ? databaseUrl : (env.DATABASE_URL_APP as string)
+
+  return {
+    service: 'corum-cloud',
+    version: readPackageVersion(),
+    nodeEnv: readEnum<'development' | 'test' | 'production'>(
+      env,
+      'NODE_ENV',
+      ['development', 'test', 'production'],
+      'development',
+    ),
+    host: readString(env, 'HOST', '127.0.0.1'),
+    port: readInt(env, 'PORT', 8787),
+    logLevel: readString(env, 'LOG_LEVEL', 'info'),
+    databaseUrl,
+    databaseUrlApp,
+    jwt: {
+      algorithm: 'EdDSA',
+      keyId: jwtKeyId,
+      issuer: env.JWT_ISSUER as string,
+      audience: env.JWT_AUDIENCE as string,
+      accessTtlSeconds: readInt(env, 'JWT_ACCESS_TTL_SECONDS', 900),
+      privateKey,
+      publicKey,
+    },
+    ipHashSalt,
+    storage: {
+      driver: storageDriver,
+      localRoot: readString(env, 'STORAGE_LOCAL_ROOT', 'var/storage'),
+      s3,
+    },
+    mail: {
+      driver: readEnum<MailDriver>(env, 'MAIL_DRIVER', ['mailhog', 'smtp', 'log'], 'mailhog'),
+      smtpHost: readString(env, 'SMTP_HOST', '127.0.0.1'),
+      smtpPort: readInt(env, 'SMTP_PORT', 1025),
+      from: readString(env, 'SMTP_FROM', 'noreply@corum-harness.local'),
+      uiUrl: readString(env, 'MAILHOG_UI_URL', 'http://127.0.0.1:8025'),
+    },
+    jobs: {
+      tickSeconds: readInt(env, 'JOB_TICK_SECONDS', 30),
+    },
+    retention: {
+      deletionGraceDays: readInt(env, 'DELETION_GRACE_DAYS', 14),
+      auditRetentionDays: readInt(env, 'AUDIT_RETENTION_DAYS', 365),
+      downloadEventsRetentionDays: readInt(env, 'DOWNLOAD_EVENTS_RETENTION_DAYS', 90),
+    },
+  }
+}
+
+/** `loadEnvFiles()` + `loadConfig()`（入口与脚本共用）。 */
+export function bootstrapConfig(): AppConfig {
+  loadEnvFiles()
+  return loadConfig(process.env)
+}
+
+/** 打日志用的安全快照：**只含非敏感项**（键存在性用布尔表示）。 */
+export function describeConfigSafely(config: AppConfig): Record<string, unknown> {
+  return {
+    service: config.service,
+    version: config.version,
+    nodeEnv: config.nodeEnv,
+    host: config.host,
+    port: config.port,
+    logLevel: config.logLevel,
+    jwtAlgorithm: config.jwt.algorithm,
+    jwtKeyId: config.jwt.keyId,
+    jwtIssuer: config.jwt.issuer,
+    jwtAudience: config.jwt.audience,
+    storageDriver: config.storage.driver,
+    mailDriver: config.mail.driver,
+    jobsTickSeconds: config.jobs.tickSeconds,
+    // 只报「有没有」，不报值
+    hasDatabaseUrlApp: config.databaseUrlApp !== config.databaseUrl,
+    hasS3Credentials: config.storage.s3 !== null,
+  }
+}
