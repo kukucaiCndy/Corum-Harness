@@ -31,7 +31,10 @@ export async function resetDatabase(options: ResetDatabaseOptions): Promise<void
     await sql.unsafe('CREATE SCHEMA public')
     // PG 15+ 起 public schema 默认不再对 PUBLIC 授予 CREATE；owner 自己要用，显式给
     await sql.unsafe('GRANT ALL ON SCHEMA public TO CURRENT_USER')
-    await sql.unsafe('GRANT USAGE ON SCHEMA public TO PUBLIC')
+    // ⚠️ 这里**刻意不** `GRANT USAGE ON SCHEMA public TO PUBLIC`（2026-11-26 删除）：
+    // 那会把 corum_app 的显式授权模型绕开 —— 任何新角色一建出来就能看见全部表名与列名，
+    // 「最小权限」只剩一句口号。corum_app 的 USAGE 由 roles.sql 第 2 段显式给；
+    // 其它角色（含未来只读/审计角色）一律按需单独授权，没授权就看不见。
     log('[reset] 已清空 public / drizzle')
   } finally {
     await sql.end({ timeout: 5 })

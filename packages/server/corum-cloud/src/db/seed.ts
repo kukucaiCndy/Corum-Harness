@@ -93,7 +93,18 @@ export async function verifyPassword(hash: string, plain: string): Promise<boole
   }
 }
 
-export type PasswordSource = 'cli' | 'env:SEED_PASSWORD' | 'env:SEED_ADMIN_PASSWORD' | 'random'
+/**
+ * 本次写入的密码来源。
+ *
+ * `'kept:existing'` = **重跑且未注入密码** ⇒ 保留库里已有的 `password_hash`（不轮换）：
+ * 未注入 ≠ 想改口令，静默轮换会把开发者的登录口令换掉（而新口令可能根本没人记下来）。
+ */
+export type PasswordSource =
+  | 'cli'
+  | 'env:SEED_PASSWORD'
+  | 'env:SEED_ADMIN_PASSWORD'
+  | 'random'
+  | 'kept:existing'
 
 export interface SeededUser {
   role: SeedRole
@@ -130,8 +141,14 @@ export interface SeedResult {
 /**
  * 造种子用户（幂等：按 email upsert）。
  *
- * 密码解析优先级：`options.password`（--password / SEED_PASSWORD）> admin 专属
- * `options.adminPassword`（SEED_ADMIN_PASSWORD）> 现场随机生成（只回显一次）。
+ * 密码解析优先级：`options.password`（`SEED_PASSWORD` / `--password`）> admin 专属
+ * `options.adminPassword`（`SEED_ADMIN_PASSWORD`）> 现场随机生成（只回显一次）。
+ *
+ * **重跑不轮换口令**（2026-11-26 修正）：未注入密码而该邮箱已存在时，`password_hash`
+ * **不进 UPDATE 的 set 列表** ⇒ 库里旧 hash 原样保留，`passwordSource='kept:existing'`，
+ * 也不回显任何口令。只有**显式注入**（env 或 CLI）才会更新哈希。
+ * 旧行为是「重跑即静默换一个新随机口令并回显一次」—— 那会把联调中的口令换掉，
+ * 而没人记得住新口令（尤其 CI / 非交互跑 seed 的场合）。
  */
 export async function seedUsers(options: SeedOptions): Promise<SeedResult> {
   const { db } = options
@@ -165,7 +182,8 @@ export async function seedUsers(options: SeedOptions): Promise<SeedResult> {
         target: users.email,
         set: {
           emailVerifiedAt: values.emailVerifiedAt,
-          passwordHash: values.passwordHash,
+          // 未注入密码 ⇒ **不带 passwordHash**：库里旧 hash 原样保留（不静默轮换）
+          ...(injected === undefined ? {} : { passwordHash: values.passwordHash }),
           displayName: values.displayName,
           role: values.role,
           publisherName: values.publisherName,
@@ -181,12 +199,15 @@ export async function seedUsers(options: SeedOptions): Promise<SeedResult> {
       throw new Error(`seed 失败：${spec.email} 未返回行`)
     }
 
-    const passwordSource: PasswordSource =
-      injected === undefined
+    // 只有「真的写进了新口令」才算注入/随机；重跑保留旧 hash 时不能声称给了新口令
+    const applied = injected !== undefined || row.inserted
+    const passwordSource: PasswordSource = !applied
+      ? 'kept:existing'
+      : injected === undefined
         ? 'random'
         : options.password !== undefined
           ? (options.passwordSource ?? 'cli')
-          : 'env:SEED_ADMIN_PASSWORD'
+          : (options.passwordSource ?? 'env:SEED_ADMIN_PASSWORD')
 
     const entry: SeededUser = {
       role: spec.role,
@@ -196,7 +217,8 @@ export async function seedUsers(options: SeedOptions): Promise<SeedResult> {
       action: row.inserted ? 'created' : 'updated',
       passwordSource,
     }
-    if (generated !== undefined) entry.generatedPassword = generated
+    // 随机口令只在**本次真写入了它**时回显（保留旧 hash 时绝不回显一个不生效的口令）
+    if (generated !== undefined && row.inserted) entry.generatedPassword = generated
     seeded.push(entry)
   }
 

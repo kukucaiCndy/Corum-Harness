@@ -251,30 +251,22 @@ export interface JobScheduler {
 }
 
 /**
- * tick 间隔解析：`JOB_TICK_INTERVAL_MS`（毫秒，优先）→ `config.jobs.tickSeconds`（秒）× 1000。
+ * tick 间隔解析：**只读配置里的唯一最终值** `config.jobs.tickIntervalMs`。
  *
- * 为什么这里读 env：`src/config.ts` 是「唯一 process.env 读点」，但本单元（BE-7）的写面
- * 只到 `src/jobs/**` + `src/index.ts`（config.ts 属 BE-1 的写面，并行 worker 可能同时在写）。
- * 因此毫秒级覆盖在这里就地解析，`env` 可注入（纯函数、可测），并在 config.ts 下次动它时
- * 收敛成正式键。默认值仍是 30s（= BE-7 口径），值不打印。
+ * 历史：本单元此前在就地读 `JOB_TICK_INTERVAL_MS`（因为 `src/config.ts` 属 BE-1 的写面），
+ * 于是「秒 / 毫秒」两个键各有一份真值、谁生效取决于调用路径。现在键已收进
+ * `config.ts`（`resolveJobTickIntervalMs`：`JOB_TICK_INTERVAL_MS` 优先，
+ * `JOB_TICK_SECONDS` 兼容），jobs 层**不再有任何 `process.env` 读点**。
+ *
+ * 保留本函数的理由：它是「值必须为正整数毫秒」的**单点校验**（`AppConfig` 可被测试直接
+ * 构造，注入非法值在这里当场炸，而不是让 `setInterval` 静默变成 1ms 热循环）。
  */
-export function resolveTickIntervalMs(
-  config: AppConfig,
-  env: NodeJS.ProcessEnv = process.env,
-): number {
-  const raw = env.JOB_TICK_INTERVAL_MS
-  if (raw !== undefined && raw.trim() !== '') {
-    const parsed = Number(raw)
-    if (!Number.isInteger(parsed) || parsed <= 0) {
-      throw new Error('JOB_TICK_INTERVAL_MS 必须是正整数（毫秒；值不打印）')
-    }
-    return parsed
+export function resolveTickIntervalMs(config: AppConfig): number {
+  const tickIntervalMs = config.jobs.tickIntervalMs
+  if (!Number.isInteger(tickIntervalMs) || tickIntervalMs <= 0) {
+    throw new Error('config.jobs.tickIntervalMs 必须是正整数（毫秒；值不打印）')
   }
-  const seconds = config.jobs.tickSeconds
-  if (!Number.isFinite(seconds) || seconds <= 0) {
-    throw new Error('config.jobs.tickSeconds 必须是正数（秒）')
-  }
-  return Math.round(seconds * 1000)
+  return tickIntervalMs
 }
 
 /** 建循环器。`start()` 前不产生任何副作用（不发 SQL）。 */

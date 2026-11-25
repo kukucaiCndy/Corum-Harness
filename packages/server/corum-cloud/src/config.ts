@@ -11,8 +11,15 @@ import { config as loadDotenv } from 'dotenv'
  * 设计约束（docs/user-management/steps/step-01-backend-foundation.md BE-1③）：
  *  - 缺失必需键 ⇒ **启动即失败**，错误信息里只有**变量名**，任何值（含密钥片段）都不出现；
  *  - `.env.local` 优先于 `.env`；文件缺失不报错（生产用真环境变量）；
- *  - 本模块是**唯一的 process.env 读点**：其它模块一律通过 `AppConfig` 拿值，
- *    这样后续 worker 加新键时不会散落出一堆裸 `process.env.X`。
+ *  - 本模块是**运行期唯一的 process.env 读点**：服务进程（HTTP / jobs / 调度）里其它模块
+ *    一律通过 `AppConfig` 拿值，这样后续 worker 加新键时不会散落出一堆裸 `process.env.X`。
+ *    跑起来以后仍有 `env` 读点的地方，只允许是**一次性 CLI 操作**的键（不是运行期配置），
+ *    当前合法例外共三处，新增必须在这里登记：
+ *      · `DATABASE_APP_PASSWORD` —— `db:migrate` / `db:reset`（给 `corum_app` 角色轮换口令，
+ *        属迁移期动作，不是服务的运行期配置）；
+ *      · `SEED_PASSWORD` / `SEED_ADMIN_PASSWORD` —— `pnpm seed`（种子口令，`scripts/seed.ts`
+ *        读；绝不进 `AppConfig`，因为 `describeConfigSafely()` 会把配置摘要打进日志）；
+ *      · 命令行没有的运维开关同样走 CLI 参数（如 `pnpm seed --password`），不新增 env 键。
  */
 
 const PKG_NAME = '@corum/corum-cloud'
@@ -133,7 +140,15 @@ export interface AppConfig {
     uiUrl: string
   }
   jobs: {
-    tickSeconds: number
+    /**
+     * job 调度 tick 间隔（**毫秒，唯一的最终值**）。
+     *
+     * 两个 env 键收敛到这里，只有一个结果值（不再有「秒 / 毫秒两份真值」）：
+     *   · `JOB_TICK_INTERVAL_MS` —— 毫秒，优先（BE-7 的双进程压测需要 300ms 级间隔）；
+     *   · `JOB_TICK_SECONDS` —— 秒，兼容键（步长 30s 是 BE-7 口径的默认值）。
+     * 两个都没给 ⇒ 30000ms。
+     */
+    tickIntervalMs: number
   }
   /** Q-7 定值，env 可调（BE-7 / Step 3 消费）。 */
   retention: {
@@ -344,7 +359,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       uiUrl: readString(env, 'MAILHOG_UI_URL', 'http://127.0.0.1:8025'),
     },
     jobs: {
-      tickSeconds: readInt(env, 'JOB_TICK_SECONDS', 30),
+      tickIntervalMs: resolveJobTickIntervalMs(env),
     },
     retention: {
       deletionGraceDays: readInt(env, 'DELETION_GRACE_DAYS', 14),
@@ -352,6 +367,29 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       downloadEventsRetentionDays: readInt(env, 'DOWNLOAD_EVENTS_RETENTION_DAYS', 90),
     },
   }
+}
+
+/**
+ * job tick 间隔的唯一解析点（`JOB_TICK_INTERVAL_MS` → `JOB_TICK_SECONDS` → 30s）。
+ *
+ * 只产出**一个**毫秒值：jobs 层不再自己读 env（此前 `src/jobs/index.ts` 就地读
+ * `JOB_TICK_INTERVAL_MS`，形成第二份真值 —— 两个键同时存在时「谁生效」取决于调用路径）。
+ * 值不打印。
+ */
+function resolveJobTickIntervalMs(env: NodeJS.ProcessEnv): number {
+  const rawMs = env.JOB_TICK_INTERVAL_MS
+  if (isPresent(rawMs)) {
+    const parsed = Number(rawMs)
+    if (!Number.isInteger(parsed) || parsed <= 0) {
+      throw new ConfigError('JOB_TICK_INTERVAL_MS 必须是正整数（毫秒；值不打印）')
+    }
+    return parsed
+  }
+  const seconds = readInt(env, 'JOB_TICK_SECONDS', 30)
+  if (!Number.isFinite(seconds) || seconds <= 0) {
+    throw new ConfigError('JOB_TICK_SECONDS 必须是正数（秒；值不打印）')
+  }
+  return Math.round(seconds * 1000)
 }
 
 /** `loadEnvFiles()` + `loadConfig()`（入口与脚本共用）。 */
@@ -375,7 +413,7 @@ export function describeConfigSafely(config: AppConfig): Record<string, unknown>
     jwtAudience: config.jwt.audience,
     storageDriver: config.storage.driver,
     mailDriver: config.mail.driver,
-    jobsTickSeconds: config.jobs.tickSeconds,
+    jobsTickIntervalMs: config.jobs.tickIntervalMs,
     // 只报「有没有」，不报值
     hasDatabaseUrlApp: config.databaseUrlApp !== config.databaseUrl,
     hasS3Credentials: config.storage.s3 !== null,
