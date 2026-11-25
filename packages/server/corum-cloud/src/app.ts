@@ -198,18 +198,24 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
 
   // ── 资料域（Step 2 PROF‑1/2）──────────────────────────────────────────────
   // `/api/v1/me` + `/api/v1/me/avatar`（Bearer 面）
+  //
+  // **限流器是 `auth.rateLimiter` 那一个实例**（不新建）：`upload`（上传）与 `search`
+  // （头像静态读面）两个桶必须与认证路由共享同一份计数，否则「同 IP 打满登录桶」与
+  // 「上传桶」各算一份，SEC‑1① 的「桶之间独立、端点之间共享」就无从断言。
   void app.register(registerProfileRoutes, {
     prefix: CLOUD_API_PREFIX,
     db,
     config,
     tokens: auth.tokens,
     storage,
+    rateLimiter: auth.rateLimiter,
     webBaseUrl,
     clock,
   })
   // 头像的静态读面（`<webBaseUrl>/avatars/...`；**不带** `/api/v1` 前缀 —— 它要能直接
   // 进 `<img src>` 被页面缓存）。与 `avatarUrlForKey()` 共用同一个前缀常量。
-  void app.register(registerAvatarStaticRoutes, { storage })
+  // 匿名可达 ⇒ 按 IP 走 `search` 桶（理由见 `avatar-static.ts` 的选项注释）。
+  void app.register(registerAvatarStaticRoutes, { storage, rateLimiter: auth.rateLimiter })
 
   // ── 网页面（Step 2 WEB‑1，服务端模板）──────────────────────────────────────
   // `/login`、`/register`、`/verify-email`、`/forgot`、`/reset-password`（别名 `/reset`）、

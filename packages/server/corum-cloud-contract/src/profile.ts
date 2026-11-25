@@ -14,6 +14,8 @@ import {
   cloudIdSchema,
   cloudTimestampSchema,
   displayNameSchema,
+  localeSchema,
+  publisherNameSchema,
   userRoleSchema,
 } from './common.ts'
 
@@ -48,8 +50,16 @@ export type Me = z.infer<typeof meSchema>
 export const profileUpdateRequestSchema = z.object({
   displayName: displayNameSchema.optional(),
   bio: bioSchema.optional(),
-  locale: z.string().min(1).optional(),
-  publisherName: z.string().min(1).optional(),
+  /**
+   * 语言/地区标签。上限 50（`LOCALE_MAX_LENGTH`）—— 没有上限时任意长串会原样落进
+   * `users.locale`，而它是 `NOT NULL` 且进出参投影，等于让入参决定行宽。
+   */
+  locale: localeSchema.optional(),
+  /**
+   * 发布者名。上限 100（`PUBLISHER_NAME_MAX_LENGTH`）—— `publisher_name` 是 `citext`
+   * 唯一列，且要进 `GET /users/:publisherName` 的路由段与页面渲染：无上限就在三处放大。
+   */
+  publisherName: publisherNameSchema.optional(),
   /**
    * 已上架插件后改 `publisherName` 的**二次确认位**（PROF‑1⑤）。
    *

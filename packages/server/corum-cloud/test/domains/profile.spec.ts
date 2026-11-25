@@ -1,15 +1,26 @@
-import { readFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it } from 'vitest'
 
+import {
+  LOCALE_MAX_LENGTH,
+  PUBLISHER_NAME_MAX_LENGTH,
+} from '@corum/corum-cloud-contract'
+
+import type { CorumCloudDb } from '../../src/db/client.js'
+import { updateMe } from '../../src/domains/profile/me.js'
 import {
   checkPluginName,
   checkReservedName,
   NEVER_PUBLISH,
   OFFICIAL_SCOPE,
 } from '../../src/domains/shared/reserved-names.js'
+import { ApiError } from '../../src/http/errors.js'
+import { LocalStorage } from '../../src/storage/index.js'
 import {
   API,
   bearer,
@@ -17,6 +28,7 @@ import {
   registerAndVerify,
   useAuthHarness,
 } from '../auth/support.js'
+import { FAKE_IP, useTestApp } from '../helpers/app.js'
 import { expectDbError, useTestDatabase } from '../helpers/db.js'
 import { createFactory, TEST_EMAIL_DOMAIN, uniqueName } from '../helpers/factory.js'
 
@@ -248,8 +260,6 @@ describe('PROF‑1 · GET/PATCH /api/v1/me（真 token）', () => {
 
   it('④ 保留名 ⇒ 422 name_reserved + details.rule（且原名保持不变）', async () => {
     const user = await signUp()
-    const before = await harness.factory().user({ email: `keep-${uniqueName('x')}@${TEST_EMAIL_DOMAIN}` })
-    expect(before.publisherName).toBeNull()
 
     const res = await harness.api.patch(
       `${API}/me`,
@@ -297,6 +307,77 @@ describe('PROF‑1 · GET/PATCH /api/v1/me（真 token）', () => {
     expect(ok.json<{ publisherName: string }>().publisherName).toBe(target)
   })
 
+  it('⑥ 契约上限：publisherName >100 / locale >50 ⇒ 400（契约层拦下）；边界值放行', async () => {
+    const user = await signUp()
+
+    const tooLongPublisher = await harness.api.patch(
+      `${API}/me`,
+      { publisherName: 'p'.repeat(PUBLISHER_NAME_MAX_LENGTH + 1) },
+      { headers: user.headers },
+    )
+    expect(tooLongPublisher.statusCode).toBe(400)
+    expect(tooLongPublisher.json<{ error: { code: string } }>().error.code).toBe('validation_failed')
+
+    const tooLongLocale = await harness.api.patch(
+      `${API}/me`,
+      { locale: 'l'.repeat(LOCALE_MAX_LENGTH + 1) },
+      { headers: user.headers },
+    )
+    expect(tooLongLocale.statusCode).toBe(400)
+
+    // 边界值本身必须放行（上限不是「小于」）
+    const atLimit = await harness.api.patch(
+      `${API}/me`,
+      { publisherName: 'a'.repeat(PUBLISHER_NAME_MAX_LENGTH), locale: 'x'.repeat(LOCALE_MAX_LENGTH) },
+      { headers: user.headers },
+    )
+    expect(atLimit.statusCode).toBe(200)
+    const body = atLimit.json<{ publisherName: string; locale: string }>()
+    expect(body.publisherName).toHaveLength(PUBLISHER_NAME_MAX_LENGTH)
+    expect(body.locale).toHaveLength(LOCALE_MAX_LENGTH)
+  })
+
+  it('⑦ 唯一约束冲突沿 cause 链识别（drizzle 把 23505 包在 cause 里的真实形态）⇒ 409 publisher_taken', async () => {
+    const user = await signUp()
+
+    // 判据不是「手写一个带 code 的裸对象能过」（那是假绿：真实链路上 drizzle 抛的是
+    // `DrizzleQueryError`，SQLSTATE 在 `cause` 里）。这里直接造那个形态：
+    // 外层错误没有 `code`，`cause.code === '23505'`。
+    const wrapped = Object.assign(new Error('Failed query: update "users" …'), {
+      cause: { code: '23505', constraint_name: 'users_publisher_name_unique' },
+    })
+
+    // 只在 `update().set().where().returning()` 那一跳抛错，其余（select 等）照常用真库
+    const racingDb = new Proxy(harness.database.db, {
+      get(target, property, receiver) {
+        if (property !== 'update') return Reflect.get(target, property, receiver)
+        return () => ({
+          set: () => ({
+            where: () => ({
+              returning: async (): Promise<never> => {
+                throw wrapped
+              },
+            }),
+          }),
+        })
+      },
+    }) as CorumCloudDb
+
+    const error = await updateMe(
+      {
+        db: racingDb,
+        webBaseUrl: 'http://profile.test',
+        clock: harness.services.clock,
+      },
+      user.userId,
+      { publisherName: uniqueName('RacePublisher') },
+    ).catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(ApiError)
+    expect((error as ApiError).statusCode).toBe(409)
+    expect((error as ApiError).code).toBe('publisher_taken')
+  })
+
   it('未带 token / token 非法 ⇒ 401（错误码分档是 token_expired / token_invalid）', async () => {
     const anonymous = await harness.api.get(`${API}/me`)
     expect(anonymous.statusCode).toBe(401)
@@ -309,6 +390,197 @@ describe('PROF‑1 · GET/PATCH /api/v1/me（真 token）', () => {
     // PATCH 同样被守（守卫挂在路由上，不是只挂在 GET 上）
     const patch = await harness.api.patch(`${API}/me`, { displayName: 'x' })
     expect(patch.statusCode).toBe(401)
+  })
+})
+
+/**
+ * PROF‑2 · `POST /api/v1/me/avatar`（B‑c）+ 头像静态读面（`GET /avatars/*`）。
+ *
+ * 这一组的**判据是「跟着 URL 走一遍」**，不是「返回了一个字符串」：
+ *  · ① 上传 ≤2MiB 的 png ⇒ 200 + `avatarUrl`；
+ *  · ② **拿这个 `avatarUrl` 去 GET** ⇒ 200、字节与上传的完全一致、`Cache-Control: immutable`
+ *       （上一版 URL 里多了一段 `/avatars/avatars/…`，上传 200 而这条 GET 是 404 —— 只有
+ *       真的走一遍才会红）；
+ *  · ③ 非白名单媒体类型（按 magic bytes 判）⇒ 415；
+ *  · ④ 换头像 ⇒ 旧键被删（旧 URL 404）；
+ *  · ⑤ 限流接线：上传走 `upload` 桶（ip + account 双维），静态读面走 `search` 桶（按 IP）。
+ *
+ * 存储注入**临时目录**的 `LocalStorage`（`useTestApp({ storage })`，`buildApp` 的唯一注入口）：
+ * 不写进包的 `var/storage`（那是 dev 的落盘点，用例不该在那里留残渣）。
+ */
+describe('PROF‑2 · 头像上传与静态读面（B‑c，真存储 + 真 URL）', () => {
+  const database = useTestDatabase()
+  const avatarRoot = mkdtempSync(join(tmpdir(), 'corum-avatar-'))
+  const storage = new LocalStorage(avatarRoot)
+  const api = useTestApp({ database, storage })
+
+  afterAll(() => {
+    rmSync(avatarRoot, { recursive: true, force: true })
+  })
+
+  /** PNG 签名 + 一段可辨认的负载（≥12 字节才会被 `sniffImageType` 判定）。 */
+  function pngBytes(tag: string): Buffer {
+    return Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.from(`corum-avatar-${tag}`, 'utf8'),
+      Buffer.alloc(32, 0x01),
+    ])
+  }
+
+  const BOUNDARY = 'corumAvatarTestBoundary'
+
+  /** 单文件 `multipart/form-data` 体（与 `parseMultipart()` 的子集对齐）。 */
+  function multipartPayload(data: Buffer, contentType = 'image/png'): Buffer {
+    return Buffer.concat([
+      Buffer.from(
+        `--${BOUNDARY}\r\n` +
+          `Content-Disposition: form-data; name="avatar"; filename="avatar.png"\r\n` +
+          `Content-Type: ${contentType}\r\n\r\n`,
+        'latin1',
+      ),
+      data,
+      Buffer.from(`\r\n--${BOUNDARY}--\r\n`, 'latin1'),
+    ])
+  }
+
+  /** 建一个用户并签一枚真 Bearer token（Bearer 链路本身由 PROF‑1 用真登录覆盖）。 */
+  async function makeUserWithToken(): Promise<{ userId: string; headers: Record<string, string> }> {
+    const user = await createFactory(database.db).user()
+    // 真 token 走生产装配的 token 服务（不是伪造 actor）——`fakeAuth` 全程关闭
+    const signed = await api.app.auth.tokens.sign({
+      userId: user.id,
+      role: 'user',
+      deviceId: randomUUID(),
+    })
+    return { userId: user.id, headers: bearer(signed.token) }
+  }
+
+  async function upload(
+    headers: Record<string, string>,
+    data: Buffer,
+    options: { contentType?: string; remoteAddress?: string } = {},
+  ): Promise<Awaited<ReturnType<typeof api.post>>> {
+    return api.post(`${API}/me/avatar`, multipartPayload(data, options.contentType), {
+      headers: { ...headers, 'content-type': `multipart/form-data; boundary=${BOUNDARY}` },
+      ...(options.remoteAddress === undefined ? {} : { remoteAddress: options.remoteAddress }),
+    })
+  }
+
+  /** `avatarUrl` ⇒ 可以喂给 `inject` 的路径（只取 pathname，主机名与端口不参与判据）。 */
+  function pathOf(avatarUrl: string): string {
+    return new URL(avatarUrl).pathname
+  }
+
+  it('① 上传 ⇒ 200 + avatarUrl；② 跟着这个 URL GET ⇒ 200 且字节完全一致', async () => {
+    const { userId, headers } = await makeUserWithToken()
+    const bytes = pngBytes('roundtrip')
+
+    const res = await upload(headers, bytes)
+    expect(res.statusCode).toBe(200)
+    const { avatarUrl } = res.json<{ avatarUrl: string }>()
+
+    // 旧 bug 的判据：键本身已含 `avatars/`，URL 里不许再出现第二段
+    expect(avatarUrl).not.toContain('/avatars/avatars/')
+    // 形状：`<base>/avatars/<userId>/<sha256>.png`
+    expect(pathOf(avatarUrl)).toMatch(
+      new RegExp(`^/avatars/${userId}/[0-9a-f]{64}\\.png$`),
+    )
+
+    const got = await api.get(pathOf(avatarUrl))
+    expect(got.statusCode).toBe(200)
+    expect(got.headers['content-type']).toBe('image/png')
+    expect(got.headers['x-content-type-options']).toBe('nosniff')
+    expect(String(got.headers['cache-control'])).toContain('immutable')
+    // 关键判据：**逐字节一致**（不是「有个 200」）
+    expect(Buffer.from(got.rawPayload).equals(bytes)).toBe(true)
+
+    // `GET /me` 的 avatarUrl 必须是同一份投影（同一个键、同一个 URL）
+    const me = await api.get(`${API}/me`, { headers })
+    expect(me.statusCode).toBe(200)
+    expect(me.json<{ avatarUrl: string }>().avatarUrl).toBe(avatarUrl)
+  })
+
+  it('③ 非白名单媒体类型（按 magic bytes 判，不看声明的 Content-Type）⇒ 415', async () => {
+    const { headers } = await makeUserWithToken()
+    // 内容是 SVG/HTML 之类，但**声明**成 image/png：判据只看前 12 字节
+    const disguised = Buffer.from('<svg onload="alert(1)"></svg>'.padEnd(64, ' '), 'utf8')
+
+    const res = await upload(headers, disguised, { contentType: 'image/png' })
+    expect(res.statusCode).toBe(415)
+    expect(res.json<{ error: { code: string } }>().error.code).toBe('unsupported_media_type')
+  })
+
+  it('④ 换头像 ⇒ 旧键被删（旧 URL 404），新 URL 仍逐字节一致', async () => {
+    const { headers } = await makeUserWithToken()
+    const first = pngBytes('first')
+    const second = pngBytes('second')
+
+    const firstRes = await upload(headers, first)
+    expect(firstRes.statusCode).toBe(200)
+    const firstUrl = firstRes.json<{ avatarUrl: string }>().avatarUrl
+
+    const secondRes = await upload(headers, second)
+    expect(secondRes.statusCode).toBe(200)
+    const secondUrl = secondRes.json<{ avatarUrl: string }>().avatarUrl
+    expect(secondUrl).not.toBe(firstUrl)
+
+    expect((await api.get(pathOf(firstUrl))).statusCode).toBe(404)
+    const stillThere = await api.get(pathOf(secondUrl))
+    expect(stillThere.statusCode).toBe(200)
+    expect(Buffer.from(stillThere.rawPayload).equals(second)).toBe(true)
+  })
+
+  it('⑤ 限流接线：上传按 `upload` 桶（ip + account 双维）计数，超限 ⇒ 429 + Retry-After', async () => {
+    const { userId, headers } = await makeUserWithToken()
+    const limiter = api.app.auth.rateLimiter
+    limiter.reset()
+
+    // 用同一把键把配额预先打满（判据是「路由真的接了这个桶」，不必真发 20 个请求）
+    const limit = limiter.limits.buckets.upload.limit
+    for (let i = 0; i < limit; i += 1) {
+      limiter.consume('upload', { ip: FAKE_IP, account: userId })
+    }
+
+    const blocked = await upload(headers, pngBytes('limited'))
+    expect(blocked.statusCode).toBe(429)
+    const body = blocked.json<{ error: { code: string; details?: Record<string, unknown> } }>()
+    expect(body.error.code).toBe('rate_limited')
+    expect(body.error.details?.bucket).toBe('upload')
+    expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(0)
+
+    // 换一个账户、同一个 IP ⇒ 仍被 **IP 维**拦（双维里那把更粗的锁）
+    const other = await makeUserWithToken()
+    const otherBlocked = await upload(other.headers, pngBytes('limited-other'))
+    expect(otherBlocked.statusCode).toBe(429)
+
+    limiter.reset()
+  })
+
+  it('⑥ 静态读面按 IP 走 `search` 桶（匿名可达的读面也要有天花板）⇒ 超限 429', async () => {
+    const { headers } = await makeUserWithToken()
+    const limiter = api.app.auth.rateLimiter
+    limiter.reset()
+
+    const uploaded = await upload(headers, pngBytes('searchbucket'))
+    expect(uploaded.statusCode).toBe(200)
+    const avatarPath = pathOf(uploaded.json<{ avatarUrl: string }>().avatarUrl)
+
+    // 先确认这条 URL 本身是通的（否则 429 会是「路都不通」的假象）
+    expect((await api.get(avatarPath, { remoteAddress: FAKE_IP })).statusCode).toBe(200)
+
+    const limit = limiter.limits.buckets.search.limit
+    for (let i = 0; i < limit; i += 1) limiter.consume('search', { ip: FAKE_IP })
+
+    const blocked = await api.get(avatarPath, { remoteAddress: FAKE_IP })
+    expect(blocked.statusCode).toBe(429)
+    expect(
+      blocked.json<{ error: { details?: Record<string, unknown> } }>().error.details?.bucket,
+    ).toBe('search')
+
+    // 另一个 IP 不受影响（IP 维的语义）
+    expect((await api.get(avatarPath, { remoteAddress: '198.51.100.77' })).statusCode).toBe(200)
+
+    limiter.reset()
   })
 })
 

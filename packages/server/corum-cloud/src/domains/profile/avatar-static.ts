@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 
 import { apiErrors } from '../../http/errors.js'
+import { clientIpOf, enforceRateLimit, type RateLimiter } from '../../http/rate-limit.js'
 import {
   assertObjectKey,
   StorageKeyError,
@@ -54,6 +55,17 @@ export const AVATAR_CACHE_CONTROL = 'public, max-age=31536000, immutable'
 export interface AvatarStaticRouteOptions {
   /** 对象存储（与 `POST /me/avatar` 用的是**同一个实例**，见 `app.ts`）。 */
   storage: ObjectStorage
+  /**
+   * 分桶限流器（**`search` 桶，只按 IP 计**）。
+   *
+   * 为什么要给一条「静态图片」路由限流：这条路由是**匿名可达**的（`<img src>` 直接命中，
+   * 没有 Bearer、没有会话），而且每次命中都是一次对象存储读。它按 api.md 的公开读面口径
+   * 归到 `search`（公开、成本低、但要有天花板）——**不新开桶**：新桶名是线上判据
+   * （`429` 的 `details.bucket`），加桶等于改契约。
+   *
+   * 不按账户计：读面匿名，没有账户可计；`ip` 是这个桶唯一能给的那把锁。
+   */
+  rateLimiter: RateLimiter
 }
 
 /**
@@ -130,16 +142,21 @@ async function sendAvatar(
  * 装头像静态读面（Fastify 插件形态：**导出、不自己挂 app**）。
  *
  * ```ts
- * await app.register(registerAvatarStaticRoutes, { storage })   // 根前缀，不带 /api/v1
+ * await app.register(registerAvatarStaticRoutes, { storage, rateLimiter })   // 根前缀，不带 /api/v1
  * ```
+ *
+ * 限流在**处理器里**计数（而不是 `preHandler`）：`sendAvatar()` 也是这个路由的 handler，
+ * 把闸门放进同一处可以让「按 IP 计 + 拿不到对象就 404」两条判据在同一个函数里读得出来。
+ * 超限时 `enforceRateLimit()` 抛 `429`，一个字节的对象存储读都不会发生。
  */
 export async function registerAvatarStaticRoutes(
   app: FastifyInstance,
   options: AvatarStaticRouteOptions,
 ): Promise<void> {
-  const { storage } = options
+  const { storage, rateLimiter } = options
   // 通配路由：`/avatars/*`（前缀来自 `AVATAR_STATIC_PREFIX`，与 `avatarUrlForKey()` 同源）
-  app.get(`${AVATAR_STATIC_PREFIX}/*`, async (request, reply) =>
-    sendAvatar(request, reply, storage),
-  )
+  app.get(`${AVATAR_STATIC_PREFIX}/*`, async (request, reply) => {
+    enforceRateLimit(reply, rateLimiter, { bucket: 'search', keys: { ip: clientIpOf(request) } })
+    return sendAvatar(request, reply, storage)
+  })
 }

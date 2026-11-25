@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 
 import { eq } from 'drizzle-orm'
-import type { FastifyInstance, preHandlerHookHandler } from 'fastify'
+import type { FastifyInstance, FastifyReply, FastifyRequest, preHandlerHookHandler } from 'fastify'
 
 import { AVATAR_MAX_BYTES, avatarUploadResponseSchema } from '@corum/corum-cloud-contract'
 
@@ -10,6 +10,7 @@ import { users } from '../../db/schema.js'
 import { createClock, type Clock } from '../auth/clock.js'
 import { assertObjectKey, type ObjectStorage } from '../../storage/index.js'
 import { apiErrors } from '../../http/errors.js'
+import { clientIpOf, enforceRateLimit, type RateLimiter } from '../../http/rate-limit.js'
 import { requireBearerActor } from '../../http/web-session.js'
 
 /**
@@ -44,7 +45,13 @@ import { requireBearerActor } from '../../http/web-session.js'
 /** 头像对象键前缀（`avatars/<userId>/<sha256>.<ext>`；S3 与本地盘同一套键，§6.6）。 */
 export const AVATAR_OBJECT_PREFIX = 'avatars'
 
-/** 静态路由的路径前缀（**唯一定义**：`src/web/avatar-static.ts` 与 `avatarUrlForKey()` 都取它）。 */
+/**
+ * 静态路由的**挂载**前缀（`src/domains/profile/avatar-static.ts` 取它注册 `GET /avatars/*`）。
+ *
+ * 注意它不是 `avatarUrlForKey()` 的拼接前缀：对象键本身就是 `avatars/<userId>/<file>`，
+ * URL 由「base + 键」构成（见该函数）。两处共用 `AVATAR_OBJECT_PREFIX` 这个名字，
+ * 是为了让「键从哪开始」与「路由挂在哪」不可能各自漂移。
+ */
 export const AVATAR_STATIC_PREFIX = '/avatars'
 
 /** 接受的文件部件名（表单里叫 `avatar` 或 `file` 都行；不限定时取第一个带 filename 的部件）。 */
@@ -105,12 +112,31 @@ export function avatarObjectKey(userId: string, data: Buffer, ext: string): stri
 /**
  * 对象键 ⇒ 对外 URL（**唯一定义**；`src/web/avatar-static.ts` 提供该路径的服务）。
  *
+ * ## 键里已经带了 `avatars/` 前缀 —— 不要再拼 `AVATAR_STATIC_PREFIX`
+ *
+ * 对象键的形态是 `avatars/<userId>/<sha256>.<ext>`（`avatarObjectKey()` 的唯一产物），
+ * 而静态读面挂在 `/avatars/*` 上、把 `*`（`<userId>/<hash>.<ext>`）反解回同一个键
+ * （`avatarKeyFromPath()`）。两处算的是**同一个** `avatars/` 段，于是 URL 只能是
+ * `<base>/<key>`。
+ *
+ * 上一版写成 `${base}${AVATAR_STATIC_PREFIX}/${key}`，实际产出
+ * `http://host/avatars/avatars/<userId>/<hash>.png` ⇒ 每条上传接口都 200 返回一个
+ * **404 的链接**（`avatarKeyFromPath()` 拿到三段 `avatars/<userId>/<hash>` 直接判非法）。
+ * 这个 bug 的形态值得记住：上传侧断言「返回了字符串」是通的，只有**跟着这个 URL 走一遍
+ * 静态读面**才会红（`test/domains/profile.spec.ts` 的 PROF‑2 组就是那么测的）。
+ *
  * 不为 S3 生成预签名 URL：头像要能直接进 `<img src>` 并被页面缓存（预签名有有效期，
  * 页面缓存后会烂掉）。
  */
 export function avatarUrlForKey(key: string, webBaseUrl: string): string {
   const base = webBaseUrl.endsWith('/') ? webBaseUrl.slice(0, -1) : webBaseUrl
-  return `${base}${AVATAR_STATIC_PREFIX}/${key}`
+  // 归一化而不是「再拼一次前缀」：键**本来**就带 `avatars/`，缺了才补（补完仍是同一条
+  // 静态路由的入参形状）。前缀只出现一次是这个函数唯一要保证的事。
+  const objectKey = key.replace(/^\/+/, '')
+  const urlPath = objectKey.startsWith(`${AVATAR_OBJECT_PREFIX}/`)
+    ? objectKey
+    : `${AVATAR_OBJECT_PREFIX}/${objectKey}`
+  return `${base}/${urlPath}`
 }
 
 /** multipart 的一个部件（本单元只关心文件部件的这几项）。 */
@@ -235,6 +261,15 @@ export interface AvatarRouteOptions {
    */
   bearerGuard: preHandlerHookHandler
   storage: ObjectStorage
+  /**
+   * 分桶限流器（SEC‑1 的 `upload` 桶：**ip + account 双维**）。
+   *
+   * 必填：上传是「最贵的匿名可放大操作」（2MiB 体 + 一次对象写 + 一次 DB 写），
+   * 漏掉这道闸时接口看起来完全正常 —— 只有配额被打爆的现场才会暴露。
+   * 装配方（`registerProfileRoutes` ← `app.ts`）传的是 `app.auth.rateLimiter`
+   * （**同一个进程内实例**，与认证路由共享计数），不新建。
+   */
+  rateLimiter: RateLimiter
   /** 对外 base URL（拼 `avatarUrl`）。 */
   webBaseUrl: string
   /** 文件字节上限（缺省契约的 2MiB）。 */
@@ -264,76 +299,98 @@ export async function registerAvatarUploadRoutes(
     },
   )
 
-  app.post('/me/avatar', { bodyLimit, preHandler: options.bearerGuard }, async (request) => {
+  /**
+   * 上传的分桶闸门（`upload` 桶：ip + account 双维）。
+   *
+   * 顺序是判据：**先认人**（`bearerGuard` 已先跑，这里再取一次 actor）**再记桶** ——
+   * `upload` 桶声明了 `account` 维，而 account 就是 actor.userId；反过来的话要么拿不到
+   * 账户（`RateLimitKeysError`），要么只能按 IP 计（等于把「同一账户换 IP 刷」这把锁拆掉）。
+   */
+  const uploadRateLimitGuard = async (
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ): Promise<void> => {
     const actor = requireBearerActor(request)
-
-    const body = request.body
-    if (!Buffer.isBuffer(body)) {
-      throw apiErrors.badRequest('需要 multipart/form-data 请求体（字段名 avatar 或 file）')
-    }
-    const boundary = extractBoundary(request.headers['content-type'])
-    if (boundary === null) {
-      throw apiErrors.badRequest('multipart/form-data 缺少 boundary')
-    }
-
-    let parts: MultipartPart[]
-    try {
-      parts = parseMultipart(body, boundary)
-    } catch (error) {
-      if (error instanceof MultipartFormatError) throw apiErrors.badRequest(error.message)
-      throw error
-    }
-
-    const part = pickAvatarPart(parts)
-    if (part === null) {
-      throw apiErrors.badRequest('multipart 里没有文件部件（字段名 avatar 或 file）')
-    }
-    // 超限判据放在解析之后但**在落盘之前**：路由级 bodyLimit 已经挡掉大部分，
-    // 这里再按**文件字节**判一次（协议开销不算进配额）。
-    if (part.data.byteLength > maxBytes) {
-      throw apiErrors.payloadTooLarge(`头像不得超过 ${maxBytes} 字节`)
-    }
-    if (part.data.byteLength === 0) {
-      throw apiErrors.badRequest('文件部件为空')
-    }
-
-    const kind = sniffImageType(part.data)
-    if (kind === null) {
-      throw apiErrors.unsupportedMediaType(
-        '只接受 png / jpeg / webp 图片（按文件头判别，不看请求声明的 Content-Type）',
-      )
-    }
-
-    const key = avatarObjectKey(actor.userId, part.data, kind.ext)
-
-    const currentRows = await options.db
-      .select({ avatarKey: users.avatarKey })
-      .from(users)
-      .where(eq(users.id, actor.userId))
-      .limit(1)
-    const current = currentRows[0]
-    if (current === undefined) throw apiErrors.notFound('用户不存在')
-
-    await options.storage.put(key, part.data, { contentType: kind.mime })
-    try {
-      await options.db
-        .update(users)
-        .set({ avatarKey: key, updatedAt: clock.nowDate() })
-        .where(eq(users.id, actor.userId))
-    } catch (error) {
-      // DB 写失败 ⇒ 把刚放进去的对象收回去（不留孤儿对象；旧头像仍有效）
-      await options.storage.delete(key).catch(() => false)
-      throw error
-    }
-
-    // 替换旧头像（PROF-2③）：先更新 DB 再删对象 —— 顺序反了会出现「DB 指向一个已删对象」
-    const previousKey = current.avatarKey
-    if (previousKey !== null && previousKey !== key) {
-      await options.storage.delete(previousKey).catch(() => false)
-    }
-
-    return avatarUploadResponseSchema.parse({
-      avatarUrl: avatarUrlForKey(key, options.webBaseUrl),
+    enforceRateLimit(reply, options.rateLimiter, {
+      bucket: 'upload',
+      keys: { ip: clientIpOf(request), account: actor.userId },
     })
-  })
+  }
+
+  app.post(
+    '/me/avatar',
+    { bodyLimit, preHandler: [options.bearerGuard, uploadRateLimitGuard] },
+    async (request) => {
+      const actor = requireBearerActor(request)
+
+      const body = request.body
+      if (!Buffer.isBuffer(body)) {
+        throw apiErrors.badRequest('需要 multipart/form-data 请求体（字段名 avatar 或 file）')
+      }
+      const boundary = extractBoundary(request.headers['content-type'])
+      if (boundary === null) {
+        throw apiErrors.badRequest('multipart/form-data 缺少 boundary')
+      }
+
+      let parts: MultipartPart[]
+      try {
+        parts = parseMultipart(body, boundary)
+      } catch (error) {
+        if (error instanceof MultipartFormatError) throw apiErrors.badRequest(error.message)
+        throw error
+      }
+
+      const part = pickAvatarPart(parts)
+      if (part === null) {
+        throw apiErrors.badRequest('multipart 里没有文件部件（字段名 avatar 或 file）')
+      }
+      // 超限判据放在解析之后但**在落盘之前**：路由级 bodyLimit 已经挡掉大部分，
+      // 这里再按**文件字节**判一次（协议开销不算进配额）。
+      if (part.data.byteLength > maxBytes) {
+        throw apiErrors.payloadTooLarge(`头像不得超过 ${maxBytes} 字节`)
+      }
+      if (part.data.byteLength === 0) {
+        throw apiErrors.badRequest('文件部件为空')
+      }
+
+      const kind = sniffImageType(part.data)
+      if (kind === null) {
+        throw apiErrors.unsupportedMediaType(
+          '只接受 png / jpeg / webp 图片（按文件头判别，不看请求声明的 Content-Type）',
+        )
+      }
+
+      const key = avatarObjectKey(actor.userId, part.data, kind.ext)
+
+      const currentRows = await options.db
+        .select({ avatarKey: users.avatarKey })
+        .from(users)
+        .where(eq(users.id, actor.userId))
+        .limit(1)
+      const current = currentRows[0]
+      if (current === undefined) throw apiErrors.notFound('用户不存在')
+
+      await options.storage.put(key, part.data, { contentType: kind.mime })
+      try {
+        await options.db
+          .update(users)
+          .set({ avatarKey: key, updatedAt: clock.nowDate() })
+          .where(eq(users.id, actor.userId))
+      } catch (error) {
+        // DB 写失败 ⇒ 把刚放进去的对象收回去（不留孤儿对象；旧头像仍有效）
+        await options.storage.delete(key).catch(() => false)
+        throw error
+      }
+
+      // 替换旧头像（PROF-2③）：先更新 DB 再删对象 —— 顺序反了会出现「DB 指向一个已删对象」
+      const previousKey = current.avatarKey
+      if (previousKey !== null && previousKey !== key) {
+        await options.storage.delete(previousKey).catch(() => false)
+      }
+
+      return avatarUploadResponseSchema.parse({
+        avatarUrl: avatarUrlForKey(key, options.webBaseUrl),
+      })
+    },
+  )
 }

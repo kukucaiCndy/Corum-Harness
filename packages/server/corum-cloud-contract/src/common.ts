@@ -63,6 +63,18 @@ export const pageOffsetSchema = z.coerce.number().int().min(0)
  */
 export const DISPLAY_NAME_MAX_LENGTH = 100
 export const BIO_MAX_LENGTH = 2000
+/**
+ * 发布者名（B‑b `publisherName`）。与显示名同档 100：它会被 `citext` 唯一化并进 URL/页面。
+ *
+ * 必须**有限**：`publisher_name` 是 `citext` 唯一列，没有上限时一个 1MB 名字会同时撑爆
+ * 唯一索引、`GET /users/:publisherName` 的路由段与网页面渲染（三处放大，见上）。
+ */
+export const PUBLISHER_NAME_MAX_LENGTH = 100
+/**
+ * 语言/地区标签（B‑b `locale`，形如 `zh-CN`）。50 足够 BCP‑47 的常见形态（含变体/扩展），
+ * 又不至于让一个任意长串落进 `users.locale`。
+ */
+export const LOCALE_MAX_LENGTH = 50
 export const DEVICE_NAME_MAX_LENGTH = 120
 export const REVIEW_BODY_MAX_LENGTH = 5000
 export const REASON_MAX_LENGTH = 500
@@ -73,6 +85,10 @@ export const CLIENT_ID_MAX_LENGTH = 200
 
 /** 显示名（A‑a 注册 / B‑b 改资料共用同一上限）。 */
 export const displayNameSchema = z.string().min(1).max(DISPLAY_NAME_MAX_LENGTH)
+/** 发布者名（B‑b 入参）。唯一性/保留名属服务端判据，长度上限在契约层钉住。 */
+export const publisherNameSchema = z.string().min(1).max(PUBLISHER_NAME_MAX_LENGTH)
+/** 语言/地区标签（B‑b 入参）。 */
+export const localeSchema = z.string().min(1).max(LOCALE_MAX_LENGTH)
 /** 个人简介（可清空为空串，故只设上限）。 */
 export const bioSchema = z.string().max(BIO_MAX_LENGTH)
 /** 设备名（A‑d 登录 / A‑m device‑code 共用）。 */

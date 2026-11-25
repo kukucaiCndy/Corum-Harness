@@ -14,10 +14,12 @@ import { pluginVersions, plugins, users } from '../../db/schema.js'
 import { createBearerGuard } from '../auth/bearer.js'
 import { createClock, type Clock } from '../auth/clock.js'
 import type { TokenService } from '../auth/jwt.js'
+import { isUniqueViolation } from '../auth/register.js'
 import { defaultWebBaseUrl } from '../auth/services.js'
 import { checkPublisherName } from '../shared/reserved-names.js'
 import type { ObjectStorage } from '../../storage/index.js'
 import { createApiError, apiErrors } from '../../http/errors.js'
+import type { RateLimiter } from '../../http/rate-limit.js'
 import { requireBearerActor } from '../../http/web-session.js'
 import { validateBody } from '../../http/validate.js'
 import {
@@ -142,14 +144,14 @@ export async function hasPublishedPlugin(db: CorumCloudDb, userId: string): Prom
   return rows.length > 0
 }
 
-/** Postgres 唯一约束冲突（`citext` 撞名会落到这里，见 `users_publisher_name_unique`）。 */
-function isUniqueViolation(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    (error as { code?: unknown }).code === '23505'
-  )
-}
+/**
+ * 唯一约束冲突的判据 —— **复用认证域那一份**（`isUniqueViolation`，文件头 import）。
+ *
+ * 为什么不再在本文件里写第二份：原实现只读 `error.code`，而 drizzle 会把驱动抛出的
+ * `PostgresError` 包在 `cause` 链里（`DrizzleQueryError`），于是「先查没撞、再写撞了」的
+ * 并发分支在真实链路上**永远命中不了** —— 409 `publisher_taken` 变成 500，而用例里手写的
+ * 裸错误对象是能通过的（假绿）。`register.ts` 的那份沿 `cause` 链看 8 层，是唯一实现。
+ */
 
 /**
  * 改本人资料（`PATCH /me`）。
@@ -242,6 +244,18 @@ export interface ProfileRouteOptions {
   tokens: TokenService
   /** 对象存储（PROF‑2 头像；缺它就不能装头像路由，故必填）。 */
   storage: ObjectStorage
+  /**
+   * 分桶限流器（SEC‑1；`upload` 桶给 `POST /me/avatar`、`search` 桶给头像静态读面）。
+   *
+   * **必填且由装配方给同一个实例**（`app.ts` 传 `auth.rateLimiter`）。缺省成
+   * `createRateLimiter()` 会让每个 `registerProfileRoutes` 调用各造一份计数，
+   * 而「同一批端点共享配额」正是 SEC‑1① 的判据面。
+   *
+   * 它只在**路由选项**上，不在 `ProfileDeps` 里：`getMe()` / `updateMe()` 一个桶都不消费，
+   * 让它们收一个用不上的依赖会把「这个函数需要什么」变成谎话（网页面 `/account` 就是
+   * 只读 `getMe()` 的调用点之一）。
+   */
+  rateLimiter: RateLimiter
   /** 对外的网页 base URL（头像 URL 用它拼）。缺省 `http://<host>:<port>`。 */
   webBaseUrl?: string | undefined
   /** 可注入时钟。 */
@@ -292,6 +306,7 @@ export async function registerProfileRoutes(
     maxBytes: AVATAR_MAX_BYTES,
     clock: deps.clock,
     bearerGuard,
+    rateLimiter: options.rateLimiter,
   }
   await registerAvatarUploadRoutes(app, avatarOptions)
 }
