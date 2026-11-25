@@ -29,10 +29,15 @@
   "corum": {
     "plugin": {
       "api": 1,
-      "host": ">=0.6.0 <0.7.0",
+      "host": ">=0.6.0 <0.9.0",
       "kind": "bundle"
     }
   },
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "README.md"
+  ],
   "scripts": {
     "build": "tsc -b && tsdown && corum-inline-css",
     "typecheck": "tsc -b --pretty false"
