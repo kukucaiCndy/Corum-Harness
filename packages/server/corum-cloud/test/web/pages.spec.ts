@@ -13,12 +13,20 @@ import {
   FORGOT_NOTICE,
   UNIFIED_LOGIN_FAILURE,
   WEB_FORM_CONTENT_TYPE,
+  WEB_LOGIN_DEVICE_NAME,
+  WEB_LOGIN_PLATFORM,
   parseUrlEncodedForm,
 } from '../../src/web/routes.js'
 import { escapeHtml } from '../../src/web/templates.js'
 import type { InjectOptions, InjectResponse, TestAppHandle } from '../helpers/app.js'
 import { TEST_PASSWORD, uniqueName } from '../helpers/factory.js'
 import {
+  API,
+  bearer,
+  deviceRow,
+  liveRefreshCount,
+  loginAccount,
+  refreshRows,
   registerAndVerify,
   resetRateLimits,
   tokenFromMail,
@@ -363,6 +371,147 @@ describe('登录 POST ⇒ WebSession + Set-Cookie + 303 /account', () => {
     const after = await getWithSession(WEB_PATHS.account, session)
     expect(after.statusCode).toBe(303)
     expect(after.headers.location).toBe(WEB_PATHS.login)
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 网页登录的桌面凭据副作用（Step 2 review 两项修复的回归网）
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * 网页登录复用 `login()`，而它是 API 面的登录 —— 顺手建一台设备 + 一对 Bearer token。
+ * 网页面只消费 `web_sessions`，那对 token **永远不会**发给浏览器（本 spec 亦取不到它的值），
+ * 所以「收尾有没有做到」只能在库里判：
+ *  · 设备行 `revoked_at` 非空 ⇒ `GET /auth/sessions`（`isNull(revokedAt)` 过滤）看不到它；
+ *  · 该设备的 refresh 全部 `revoked_reason='logout'` 且 `grace_until` 为空 ⇒ 换不出 access。
+ * 只看「登录成功 303」是看不出这三样东西留在库里的。
+ */
+describe('网页登录的桌面凭据副作用（只留 WebSession，Step 2 review）', () => {
+  /** 该用户的网页设备行 id（`platform='web'` 是网页登录的固定标记）。 */
+  async function webDeviceIds(userId: string): Promise<string[]> {
+    const rows = await harness.database.sql.unsafe<Array<{ id: string }>>(
+      'select id from public.devices where user_id = $1::uuid and platform = $2',
+      [userId, WEB_LOGIN_PLATFORM],
+    )
+    return rows.map((row) => row.id)
+  }
+
+  /** 该用户仍存在的 `web_sessions` 行数（登出后必须是 0）。 */
+  async function webSessionCountFor(userId: string): Promise<number> {
+    const rows = await harness.database.sql.unsafe<Array<{ n: number }>>(
+      'select count(*)::int as n from public.web_sessions where user_id = $1::uuid',
+      [userId],
+    )
+    return rows[0]?.n ?? 0
+  }
+
+  it('登录即收尾：设备已撤销、refresh 全为 logout、API 设备列表不含它，而 /account 仍 200', async () => {
+    resetRateLimits(harness)
+    const account = await registerAndVerify(harness)
+    const { res, session } = await loginViaWeb(account.email, account.password)
+    expect(res.statusCode).toBe(303)
+
+    const [deviceId] = await webDeviceIds(account.userId)
+    expect(deviceId).toBeDefined()
+
+    const device = await deviceRow(harness, deviceId as string)
+    expect(device.name).toBe(WEB_LOGIN_DEVICE_NAME)
+    expect(device.platform).toBe(WEB_LOGIN_PLATFORM)
+    expect(device.revoked_at).not.toBeNull()
+
+    const refreshes = await refreshRows(harness, deviceId as string)
+    expect(refreshes).toHaveLength(1)
+    for (const row of refreshes) {
+      expect(row.revoked_at).not.toBeNull()
+      expect(row.revoked_reason).toBe('logout')
+      // grace 期必须清掉：留着它等于「登出后还能再换一次 access」
+      expect(row.grace_until).toBeNull()
+    }
+    expect(await liveRefreshCount(harness, { deviceId: deviceId as string })).toBe(0)
+
+    // 桌面 API 面的设备列表：**只有**这台桌面上登录的设备，网页那台不在（AUTH‑8 的可见性）
+    const desktop = await loginAccount(harness, {
+      email: account.email,
+      password: account.password,
+      deviceName: '测试桌面机',
+      platform: 'darwin',
+    })
+    const sessionsRes = await app().get(`${API}/auth/sessions`, {
+      headers: bearer(desktop.accessToken),
+    })
+    expect(sessionsRes.statusCode).toBe(200)
+    const sessions = sessionsRes.json<Array<{ deviceId: string; name: string }>>()
+    expect(sessions.map((row) => row.deviceId)).toEqual([desktop.deviceId])
+    expect(sessions.map((row) => row.name)).not.toContain(WEB_LOGIN_DEVICE_NAME)
+
+    // 收尾只针对「登录顺带建的凭据」：网页会话本身照常可用
+    const accountPage = await getWithSession(WEB_PATHS.account, session)
+    expect(accountPage.statusCode).toBe(200)
+    expect(accountPage.body).toContain(account.email)
+  })
+
+  it('登出后：库里没有任何仍有效的网页 refresh 或 web_sessions 行', async () => {
+    resetRateLimits(harness)
+    const account = await registerAndVerify(harness)
+    const { session } = await loginViaWeb(account.email, account.password)
+    const [deviceId] = await webDeviceIds(account.userId)
+    expect(deviceId).toBeDefined()
+    expect(await webSessionCountFor(account.userId)).toBe(1)
+
+    const logout = await postFormWithCsrf(
+      WEB_PATHS.logout,
+      WEB_PATHS.account,
+      {},
+      { cookies: { [WEB_SESSION_COOKIE_NAME]: session } },
+    )
+    expect(logout.statusCode).toBe(303)
+
+    expect(await webSessionCountFor(account.userId)).toBe(0)
+    expect(await liveRefreshCount(harness, { userId: account.userId })).toBe(0)
+    const device = await deviceRow(harness, deviceId as string)
+    expect(device.revoked_at).not.toBeNull()
+  })
+
+  it('登出同时清 CSRF cookie：旧令牌不再能被提交，下一次 GET 现发一枚新令牌', async () => {
+    resetRateLimits(harness)
+    const account = await registerAndVerify(harness)
+    const { session } = await loginViaWeb(account.email, account.password)
+
+    const csrf = await fetchCsrf(WEB_PATHS.account, { [WEB_SESSION_COOKIE_NAME]: session })
+    const logout = await postForm(
+      WEB_PATHS.logout,
+      { [CSRF_FIELD_NAME]: csrf.token },
+      {
+        cookies: {
+          [WEB_SESSION_COOKIE_NAME]: session,
+          [CSRF_COOKIE_NAME]: csrf.cookie,
+        },
+      },
+    )
+    expect(logout.statusCode).toBe(303)
+
+    // 两枚 cookie 都清（追加语义：`corum_session` 的清理行不能被 CSRF 那行覆盖掉）
+    const cookies = setCookies(logout)
+    const clearedCsrf = cookies.find((cookie) => cookie.startsWith(`${CSRF_COOKIE_NAME}=`))
+    expect(clearedCsrf).toBeDefined()
+    const csrfParts = (clearedCsrf as string).split('; ')
+    expect(csrfParts).toContain('Max-Age=0')
+    expect(csrfParts).toContain('Path=/')
+    expect(csrfParts).toContain('Secure')
+    const clearedSession = cookies.find((cookie) =>
+      cookie.startsWith(`${WEB_SESSION_COOKIE_NAME}=`),
+    )
+    expect((clearedSession as string).split('; ')).toContain('Max-Age=0')
+
+    // 浏览器守规矩地按 `Max-Age=0` 丢掉 cookie 之后：手上那枚旧令牌**单独存在毫无用处**
+    // （双提交的第二腿没了）—— 这是「旧 cookie 不能再用」在请求面上的可观测形态。
+    const stale = await postForm(WEB_PATHS.login, { [CSRF_FIELD_NAME]: csrf.token })
+    expect(stale.statusCode).toBe(403)
+
+    // 下一次 GET 由 `csrfPlugin` 现发一枚（登出不该把表单面弄坏）
+    const fresh = await fetchCsrf(WEB_PATHS.login)
+    expect(fresh.cookie).not.toBe(csrf.cookie)
+    expect(fresh.cookie).not.toBe(csrf.token)
   })
 })
 

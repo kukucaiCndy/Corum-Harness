@@ -252,3 +252,49 @@ node scripts/audit-server-deps.mjs <(pnpm audit --audit-level=high --json --regi
 
 > ⚠️ 上面最后一行里的 `|| true` **只在本地交互式复跑**用来避免 `process substitution` 中途失败时
 > 报错；CI 的写法是 `set +e` 取退出码再交给脚本判定 —— **不是**吞掉失败（见 §7 表最后两行）。
+
+## 8. 部署说明（TLS / `Secure` / 限流后端 / 网页会话边界）
+
+### 8.1 非 localhost 部署**必须** TLS —— `Secure` 没有开关
+
+- 两枚 cookie 的属性**写死在代码里**：`corum_session`（`src/http/web-session.ts` 的
+  `buildSessionCookie`）与 `corum_csrf`（`src/http/csrf.ts` 的 `buildCsrfCookie`）都是
+  `Secure; SameSite=Lax; Path=/`，**不存在** `COOKIE_SECURE=false` 这类开关。裁决理由：
+  为一个「测试方便」开的关子，失效方式是**静默**的（cookie 明文过网），且必然在某次上线时
+  被留在关掉的位置。
+- 后果：用 `http://<主机名或 IP>`（**非** localhost）访问网页面时，浏览器**不保存** cookie，
+  症状是「`POST /login` 303 到 `/account`，下一次 GET 又被打回登录页」，而服务端日志
+  一切正常（没有 4xx/5xx）。这正是本条必须写进部署清单的原因。
+- dev 之所以能在 `http` 下联调：`127.0.0.1` / `localhost` 是浏览器的「可信来源」例外
+  （对 `Secure` cookie 放行），**不是**我们把 `Secure` 关掉了。换成局域网 IP 立刻就红。
+- 上线形态：外层 nginx（或等价）终止 TLS，对外只开 **443**（80 仅 301）；应用进程仍可只监听
+  `127.0.0.1:8787`。
+
+### 8.2 挂了反代就要同时改 `trustProxy`
+
+`src/app.ts` 现在是 `trustProxy: false`（dev 直连：否则任何客户端都能伪造 `X-Forwarded-For`
+绕过按 IP 的限流桶）。一旦前面有反代，必须同时改成 `true` 并配受信代理范围 —— 否则
+`request.ip` 恒为反代地址，「同一 IP」这一维退化成「全网共用一个桶」（锁还在，但锁错了人）。
+没有反代时**不要**打开它。
+
+### 8.3 限流后端 = **进程内内存**（P0 单实例；多实例换 Redis 属 **P1-13**）
+
+F-12f 要求「权衡必须写进文档，不许只藏在代码注释里」，所以在这里明写：
+
+- 计数活在**本进程的 `Map`** 里（`src/http/rate-limit.ts`）：单实例部署下语义正确；
+- **多实例 / 滚动发布时每个实例各算一份** ⇒ 实际配额变成 `N × 阈值`，且实例重启即清零；
+- P0 的拓扑是单机 compose + 单个 server 进程，因此这是**明确接受**的权衡，不是遗漏；
+- 多实例化时**必须**换成 Redis（或任意共享计数后端），已登记为 **P1-13**。替换边界只有
+  `RateLimiter` 这一层：桶名 / 阈值 / 双维（IP + 账户）语义与端点声明都不用动。
+
+### 8.4 网页会话与桌面凭据不混用（部署时别把两者接在一起）
+
+- 网页登录（`POST /login`）复用 API 面的 `login()`，但**只**下发 `corum_session`
+  （WebSession cookie）。`login()` 顺带创建的设备行与 refresh 在网页会话建立后**立刻**
+  被吊销（`revoked_reason='logout'` + `devices.revoked_at`，见 `src/web/routes.ts` 的
+  `discardWebLoginDeviceCredentials()`）⇒ 桌面端 `GET /auth/sessions` 看不到网页登录，
+  库里也不留一条「没人持有却仍有效」的 refresh。
+- 网页登出（`POST /logout`）清**两枚** cookie（`corum_session` + `corum_csrf`）：会话没了
+  却把上一段会话的 CSRF 令牌留在浏览器里，等于给旧页面留一个还能提交的窗口。
+- 三层凭证不互替（`docs/user-management/reference/architecture.md` §4.2）：网页面只认
+  WebSession，`/api/v1/**` 只认 Bearer。部署时不要把同一份凭据同时喂给两个面。

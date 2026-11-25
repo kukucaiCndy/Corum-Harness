@@ -17,11 +17,12 @@ import { login } from '../domains/auth/login.js'
 import { requestPasswordReset, resetPassword } from '../domains/auth/password-reset.js'
 import { registerUser } from '../domains/auth/register.js'
 import type { AuthServices } from '../domains/auth/services.js'
+import { markDeviceRevoked, revokeAllRefreshForDevice } from '../domains/auth/sessions.js'
 import { AUTH_TOKEN_QUERY_PARAM } from '../domains/auth/templates.js'
-import type { WebSessionLog } from '../domains/auth/web-session.js'
+import { revokeWebSessionBySecret, type WebSessionLog } from '../domains/auth/web-session.js'
 import { getMe } from '../domains/profile/me.js'
 import { getActor } from '../http/context.js'
-import { csrfGuard, getCsrfToken } from '../http/csrf.js'
+import { buildCsrfClearCookie, csrfGuard, getCsrfToken } from '../http/csrf.js'
 import { isApiError, toErrorEnvelope } from '../http/errors.js'
 import {
   clientIpOf,
@@ -29,7 +30,12 @@ import {
   type RateLimitBucket,
   type RateLimitKeys,
 } from '../http/rate-limit.js'
-import { issueWebSessionCookie, revokeWebSessionCookie } from '../http/web-session.js'
+import { appendSetCookie } from '../http/set-cookie.js'
+import {
+  buildSessionClearCookie,
+  issueWebSessionCookie,
+  revokeWebSessionCookie,
+} from '../http/web-session.js'
 
 import {
   AFTER_LOGIN_PATH,
@@ -222,6 +228,49 @@ function limitFormOrThrow(
   enforceRateLimit(reply, services.rateLimiter, { bucket, keys })
 }
 
+/**
+ * 吊销**网页登录**顺带创建的那台设备的全部 refresh，并把设备行标记为已撤销。
+ *
+ * ## 为什么需要这一步（Step 2 review 的裁决）
+ *
+ * 网页登录调的是**同一个** `login()`（这条复用是刻意的，见文件头：两条路径分叉的缺陷
+ * 因此结构上不可能出现）。但 `login()` 是 **API 面**的登录 —— 它必然建一台 `devices`
+ * 行、签发一对 access/refresh，并把 refresh 落库。而网页面只消费 `web_sessions`：
+ * 它既不读 `accessToken`，也不会把 `refreshToken` 发给浏览器（拼进页面 = 把长期凭据
+ * 暴露给 XSS）。于是**不吊销**的话会留下三样东西：
+ *
+ *  1. 一条**有效但没人持有**的 refresh（谁拿到它谁就能长期冒充这台设备）；
+ *  2. 一台在 `GET /auth/sessions`（桌面端设备列表）里**永不下线**的「网页浏览器」设备；
+ *  3. 一个和网页会话寿命无关的凭据面 —— 网页登出只删 `web_sessions` 行，动不了它。
+ *
+ * 第一次真的出问题时不会有人看得出这三样是同一个原因，所以在这里**当场收尾**：
+ * 建完 WebSession 立刻吊销（`revoked_reason='logout'`，与 `logout()`/`revokeDevice()`
+ * 同一语义），设备行 `revoked_at` 非空 ⇒ 不进设备列表、refresh 也再也换不出 access。
+ *
+ * ## 为什么放在**这里**而不是改 `login()`
+ *
+ * `login()` 的产出是 API 面的契约（`LoginResult.accessToken/refreshToken`），改它等于
+ * 让桌面登录少一对 token。一个只服务网页面、却会削弱 API 面的「登录取参开关」，日后
+ * 必然被某处传错。所以 API 保持原样，网页面在自己的边界内收尾。
+ *
+ * ## 两个更新放在**一个事务**里
+ *
+ * 顺序固定为「先 refresh 再设备行」：中途被打断时，**已经废掉的 refresh** 是安全相关的
+ * 那一半（设备行是否标记只影响列表显示）；反过来则会出现「设备显示已撤销、refresh 仍能用」
+ * 的最坏形态。事务把「一半一半」整体排除，调用方只需要处理「全成 / 全不成」。
+ */
+async function discardWebLoginDeviceCredentials(
+  db: CorumCloudDb,
+  clock: Clock,
+  deviceId: string,
+): Promise<void> {
+  const nowDate = clock.nowDate()
+  await db.transaction(async (tx) => {
+    await revokeAllRefreshForDevice(tx, deviceId, 'logout', nowDate)
+    await markDeviceRevoked(tx, deviceId, nowDate)
+  })
+}
+
 export interface RegisterWebRoutesOptions {
   /** 认证域服务（与 API 路由**同一个对象**）。 */
   readonly services: AuthServices
@@ -337,6 +386,7 @@ export async function registerWebRoutes(
     limitFormOrThrow(request, reply, services, 'login', parsed.data.email.trim().toLowerCase())
 
     let userId: string | null = null
+    let deviceId: string | null = null
     try {
       // **同一个**域函数（与 `POST /api/v1/auth/login` 完全一致的口令/状态/验证判定）
       const result = await login(services, {
@@ -347,6 +397,9 @@ export async function registerWebRoutes(
         ip: request.ip,
       })
       userId = result.user.id
+      // 只记 `deviceId`：`accessToken` / `refreshToken` 在本文件里**一个字节都不落地**
+      // （不进页面、不进 cookie、不进日志），它们存在的唯一理由是被下面的收尾吊销。
+      deviceId = result.deviceId
     } catch (error) {
       if (!isApiError(error)) throw error
       // 统一 401 + 统一文案（不把 403/401 的差异从状态码漏出去）
@@ -362,7 +415,25 @@ export async function registerWebRoutes(
       )
     }
 
-    await issueWebSessionCookie(reply, sessionDeps, userId)
+    // 网页只该拿到 WebSession：`login()` 顺带建的设备 + refresh 在这里立刻吊销
+    // （理由与顺序见 `discardWebLoginDeviceCredentials()` 的注释）。
+    const issued = await issueWebSessionCookie(reply, sessionDeps, userId)
+    try {
+      await discardWebLoginDeviceCredentials(db, clock, deviceId)
+    } catch (error) {
+      // 收尾失败 ⇒ 网页会话**也不留**。宁可让用户重登一次，也不要留一条
+      // 「cookie 有效、而那台设备的 refresh 仍然活着」的半态 —— 那正是本单元要消掉的东西。
+      // 顺序：先把**已下发**的会话 cookie 清掉（它在 `reply` 里，浏览器已收到），
+      // 再删刚建的 `web_sessions` 行（`revokeWebSessionCookie()` 读的是**请求**里的 cookie，
+      // 登录请求上并没有，所以这里必须按 `issued.secret` 删）。
+      appendSetCookie(reply, buildSessionClearCookie())
+      try {
+        await revokeWebSessionBySecret(sessionDeps, issued.secret)
+      } catch {
+        /* 保底清理失败不能盖住原始错误：它才是真因（会由本上下文的错误出口记 500） */
+      }
+      throw error
+    }
     return redirectTo(reply, AFTER_LOGIN_PATH)
   })
 
@@ -677,8 +748,13 @@ export async function registerWebRoutes(
   })
 
   app.post(WEB_PATHS.logout, { preHandler: csrfGuard }, async (request, reply) => {
-    // 删库里的行 + 清 cookie（`src/http/web-session.ts` 的 `revokeWebSessionCookie`）
+    // 删库里的行 + 清会话 cookie（`src/http/web-session.ts` 的 `revokeWebSessionCookie`）
     await revokeWebSessionCookie(request, reply, sessionDeps)
+    // CSRF cookie 一并清掉（AUTH‑10③ 的收尾）：会话没了却把上一段会话的令牌留在浏览器里，
+    // 等于给「登出后旧页面上的表单还能提交一个窗口」留门 —— 双提交在服务端不记账，
+    // 唯一能作废那枚令牌的地方就是它自己的 cookie。下一次 GET 会由 `csrfPlugin` 现发一枚
+    // （`appendSetCookie` 是追加语义，`corum_session` 的清理行不会被覆盖）。
+    appendSetCookie(reply, buildCsrfClearCookie())
     return redirectTo(reply, AFTER_LOGOUT_PATH)
   })
 }
