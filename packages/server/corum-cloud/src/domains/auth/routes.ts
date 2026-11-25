@@ -1,4 +1,4 @@
-import type { FastifyPluginAsync, FastifyRequest } from 'fastify'
+import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify'
 
 import {
   CLOUD_API_PREFIX,
@@ -22,8 +22,10 @@ import {
 } from '@corum/corum-cloud-contract'
 
 import { apiErrors, createApiError } from '../../http/errors.js'
-import { getActor, normalizeActor, setActor } from '../../http/context.js'
+import { getActor } from '../../http/context.js'
+import { clientIpOf, enforceRateLimit, type RateLimitBucket, type RateLimitKeys } from '../../http/rate-limit.js'
 import { validateBody, validateParams, validateQuery } from '../../http/validate.js'
+import { PLATFORM_HEADER, REFRESH_TOKEN_HEADER, createBearerGuard, readHeaderString } from './bearer.js'
 import { changePassword } from './change-password.js'
 import { AUTH_ERROR_CODES } from './codes.js'
 import { resendEmailVerification, verifyEmailToken } from './email-verify.js'
@@ -46,6 +48,26 @@ import type { AuthServices } from './services.js'
  *  3. **鉴权是真货**：`requireBearer` 验签后把**真实 actor** 写进 `src/http/context.ts`。
  *     它注册在**路由插件内**，因此对根实例上的测试 fakeAuth 钩子是**后写者** ⇒
  *     「真鉴权赢」（test/helpers/app.ts 的夹具只兜底，见该文件头注释）。
+ *  4. **每个端点都要过自己的桶**（SEC‑1）：`enforceRateLimit()` 在**业务写库之前**调用
+ *     （放在入参 zod 之后：拿得到归一化后的 email 作账户维，又不让脏请求避开计数）。
+ *     超限一律 `429 rate_limited` + `Retry-After`（由 `enforceRateLimit` 统一发）。
+ *
+ * ## 桶的分配（SEC‑1；桶名是**线上判据**，出现在 `error.details.bucket` 上）
+ *
+ * | 端点 | 桶 | 账户维取值 |
+ * | --- | --- | --- |
+ * | `POST /auth/login` | `login` | `body.email` |
+ * | `POST /auth/register` | `register` | `body.email`（该桶只按 IP 计，账户维仅留痕） |
+ * | `POST /auth/password/forgot` | `recover` | `body.email` |
+ * | `POST /auth/password/reset` | `auth` | `body.token`（无邮箱可用；令牌是这次动作的主体） |
+ * | `POST /auth/email/{verify,resend}` | `auth` | `body.token` / `body.email` |
+ * | `POST /auth/refresh` | `refresh` | —（只按 IP） |
+ * | `POST /auth/logout`、`GET/DELETE /auth/sessions*`、`POST /me/password` | `auth` | `actor.userId` |
+ *
+ * 未接的桶（`upload` / `device-code` / `device-poll` / `device-approve` / `search` /
+ * `download` / `review`）留给 Step 3/4/5 的端点各自声明 —— 限流器的 API 已备齐
+ * （`consume` / `peek` / `checkApproveGuard` / `recordApproveFailure/Success`），
+ * 加上这里就是 12 个桶全部可用。
  *
  * 域层（`register/login/rotate/...`）不碰 Fastify：它们返回判别联合，本文件负责
  * 「结果 → 状态码 + 错误码」的映射。
@@ -56,21 +78,11 @@ export interface RegisterAuthRoutesOptions {
   services: AuthServices
 }
 
-/** `x-refresh-token` 头（api.md A‑e：refresh 也可从 body 之外的 header 给）。 */
-export const REFRESH_TOKEN_HEADER = 'x-refresh-token'
-
-/** `x-corum-platform` 头（客户端自报平台；A‑d 的 `platform` 缺省兜底）。 */
-export const PLATFORM_HEADER = 'x-corum-platform'
+// `x-refresh-token` / `x-corum-platform` 两个头名与 `readHeaderString` 的定义搬到了
+// `./bearer.ts`（与 Bearer 守卫同一处，避免「头名两份」）；这里转出保持既有 import 面。
+export { PLATFORM_HEADER, REFRESH_TOKEN_HEADER }
 
 const DEVICE_NAME_MAX_LENGTH = 120
-
-function readHeaderString(request: FastifyRequest, name: string): string | null {
-  const raw = request.headers[name]
-  const value = Array.isArray(raw) ? raw[0] : raw
-  if (typeof value !== 'string') return null
-  const trimmed = value.trim()
-  return trimmed === '' ? null : trimmed
-}
 
 /** 缺省设备名：取 `User-Agent` 前 120 字符（A‑d 的 `deviceName` 兜底，不编造型号）。 */
 function deriveDeviceName(request: FastifyRequest): string {
@@ -96,39 +108,39 @@ export const registerAuthRoutes: FastifyPluginAsync<RegisterAuthRoutesOptions> =
   })
 
   /**
-   * Bearer 鉴权。失败分两档（AUTH‑3⑤）：
-   *  · 过期 ⇒ `401 token_expired`（桌面静默刷新）
-   *  · 非法 ⇒ `401 token_invalid`（桌面登出并提示重新登录）
+   * Bearer 鉴权（**实现在 `./bearer.ts` 的唯一一份**；失败分两档 AUTH‑3⑤：
+   * 过期 ⇒ `401 token_expired`、非法 ⇒ `401 token_invalid`）。
+   *
+   * 其它域（资料 / 市场 / 审核 / admin）用的是**同一个** `createBearerGuard()` ——
+   * 这些路由插件与 `auth/**` 不是同一个作用域，`preHandler` 不会互相继承，
+   * 所以每条 Bearer 路由各自挂一次，但校验逻辑与错误码口径只有一份。
    */
-  const requireBearer = async (request: FastifyRequest): Promise<void> => {
-    const header = request.headers.authorization
-    if (typeof header !== 'string' || !header.toLowerCase().startsWith('bearer ')) {
-      throw apiErrors.unauthorized('缺少访问令牌')
-    }
-    const token = header.slice('Bearer '.length).trim()
-    if (token === '') throw apiErrors.unauthorized('缺少访问令牌')
-    const verified = await services.tokens.verify(token)
-    if (!verified.ok) {
-      throw verified.reason === 'expired'
-        ? createApiError(401, AUTH_ERROR_CODES.tokenExpired, '访问令牌已过期')
-        : createApiError(401, AUTH_ERROR_CODES.tokenInvalid, '访问令牌无效')
-    }
-    const claims = verified.claims
-    // **真实 actor 写入 http/context**：后续域只需 `requireActor()`
-    setActor(
-      request,
-      normalizeActor({
-        userId: claims.sub,
-        role: claims.role,
-        via: 'bearer',
-        deviceId: claims.deviceId,
-      }),
-    )
+  const requireBearer = createBearerGuard(services.tokens)
+
+  /**
+   * 计数一次本请求所属的桶；超限 ⇒ `429 rate_limited` + `Retry-After`（统一出口）。
+   *
+   * `account` 传**已归一化**的账户标识（邮箱小写、令牌原样、或 `actor.userId`）。
+   * 省略它只对**只按 IP 计**的桶（`register` / `refresh`）成立；对声明了账户维的桶
+   * 省略会让 `RateLimitKeysError` 当场抛出 —— 这是刻意的：静默跳过一维等于把锁拆掉。
+   */
+  function limitOrThrow(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    bucket: RateLimitBucket,
+    account?: string | null,
+  ): void {
+    const keys: RateLimitKeys =
+      account === undefined || account === null || account.trim() === ''
+        ? { ip: clientIpOf(request) }
+        : { ip: clientIpOf(request), account: account.trim() }
+    enforceRateLimit(reply, services.rateLimiter, { bucket, keys })
   }
 
   // ── A‑a 注册 ────────────────────────────────────────────────────────────────
   app.post('/auth/register', async (request, reply) => {
     const body = validateBody(request, registerRequestSchema)
+    limitOrThrow(request, reply, 'register', body.email.trim().toLowerCase())
     const result = await registerUser(services, {
       email: body.email,
       password: body.password,
@@ -139,8 +151,9 @@ export const registerAuthRoutes: FastifyPluginAsync<RegisterAuthRoutesOptions> =
   })
 
   // ── A‑b 邮箱验证（公开；单次消费）───────────────────────────────────────────
-  app.post('/auth/email/verify', async (request) => {
+  app.post('/auth/email/verify', async (request, reply) => {
     const body = validateBody(request, emailVerifyRequestSchema)
+    limitOrThrow(request, reply, 'auth', body.token)
     await verifyEmailToken(services, body.token)
     return emailVerifyResponseSchema.parse({ ok: true })
   })
@@ -148,14 +161,18 @@ export const registerAuthRoutes: FastifyPluginAsync<RegisterAuthRoutesOptions> =
   // ── A‑c 重发验证信（公开；**202 且响应体逐字相同**，请求路径只入队）────────────
   app.post('/auth/email/resend', async (request, reply) => {
     const body = validateBody(request, emailResendRequestSchema)
+    limitOrThrow(request, reply, 'auth', body.email.trim().toLowerCase())
     await resendEmailVerification(services, body.email.trim().toLowerCase(), request.ip)
     // 空体：存在/不存在邮箱两条分支的响应在字节层面完全一致（防枚举判据）
     return reply.code(202).send()
   })
 
   // ── A‑d 登录 ────────────────────────────────────────────────────────────────
-  app.post('/auth/login', async (request) => {
+  app.post('/auth/login', async (request, reply) => {
     const body = validateBody(request, loginRequestSchema)
+    // **在验密之前计数**：爆破的成本必须落在 attacker 那一侧（放到 login() 之后等于
+    // 每次尝试都先跑一次 argon2id 校验，反而把 DoS 面留给了自己）。
+    limitOrThrow(request, reply, 'login', body.email.trim().toLowerCase())
     const result = await login(services, {
       email: body.email,
       password: body.password,
@@ -173,7 +190,10 @@ export const registerAuthRoutes: FastifyPluginAsync<RegisterAuthRoutesOptions> =
   })
 
   // ── A‑e 刷新（无需 Bearer；body 或 `x-refresh-token` 头）────────────────────
-  app.post('/auth/refresh', async (request) => {
+  app.post('/auth/refresh', async (request, reply) => {
+    // `refresh` 桶只按 IP 计（dimensions: ['ip']）：账户维在这里没有稳定取值
+    // （令牌本身就是待判定的东西），且轮换风暴的形态一律是「同一个出口 IP」。
+    limitOrThrow(request, reply, 'refresh')
     const headerToken = readHeaderString(request, REFRESH_TOKEN_HEADER)
     const refreshToken = headerToken ?? validateBody(request, refreshRequestSchema).refreshToken
     const result = await rotateRefreshToken(services, refreshToken, request.ip)
@@ -209,6 +229,7 @@ export const registerAuthRoutes: FastifyPluginAsync<RegisterAuthRoutesOptions> =
   app.post('/auth/logout', { preHandler: requireBearer }, async (request, reply) => {
     const actor = getActor(request)
     if (actor === null) throw apiErrors.unauthorized('缺少访问令牌')
+    limitOrThrow(request, reply, 'auth', actor.userId)
     const rawBody = request.body
     const body =
       rawBody === undefined || rawBody === null || typeof rawBody !== 'object'
@@ -219,9 +240,10 @@ export const registerAuthRoutes: FastifyPluginAsync<RegisterAuthRoutesOptions> =
   })
 
   // ── A‑g 会话列表（Bearer）──────────────────────────────────────────────────
-  app.get('/auth/sessions', { preHandler: requireBearer }, async (request) => {
+  app.get('/auth/sessions', { preHandler: requireBearer }, async (request, reply) => {
     const actor = getActor(request)
     if (actor === null) throw apiErrors.unauthorized('缺少访问令牌')
+    limitOrThrow(request, reply, 'auth', actor.userId)
     const sessions = await listSessions(services, actor.userId, actor.deviceId)
     return sessionsResponseSchema.parse(sessions)
   })
@@ -230,6 +252,7 @@ export const registerAuthRoutes: FastifyPluginAsync<RegisterAuthRoutesOptions> =
   app.delete('/auth/sessions/:deviceId', { preHandler: requireBearer }, async (request, reply) => {
     const actor = getActor(request)
     if (actor === null) throw apiErrors.unauthorized('缺少访问令牌')
+    limitOrThrow(request, reply, 'auth', actor.userId)
     const params = validateParams(request, sessionDeviceParamSchema)
     await revokeDevice(services, { userId: actor.userId, deviceId: params.deviceId })
     return reply.code(204).send()
@@ -238,6 +261,7 @@ export const registerAuthRoutes: FastifyPluginAsync<RegisterAuthRoutesOptions> =
   // ── A‑i 找回密码（公开；**202 且响应体逐字相同**）──────────────────────────
   app.post('/auth/password/forgot', async (request, reply) => {
     const body = validateBody(request, passwordForgotRequestSchema)
+    limitOrThrow(request, reply, 'recover', body.email.trim().toLowerCase())
     await requestPasswordReset(services, body.email, request.ip)
     return reply.code(202).send()
   })
@@ -245,6 +269,7 @@ export const registerAuthRoutes: FastifyPluginAsync<RegisterAuthRoutesOptions> =
   // ── A‑j 重置密码（公开；204，吊销该用户全部 refresh）────────────────────────
   app.post('/auth/password/reset', async (request, reply) => {
     const body = validateBody(request, passwordResetRequestSchema)
+    limitOrThrow(request, reply, 'auth', body.token)
     await resetPassword(services, {
       token: body.token,
       newPassword: body.newPassword,
@@ -257,6 +282,7 @@ export const registerAuthRoutes: FastifyPluginAsync<RegisterAuthRoutesOptions> =
   app.post('/me/password', { preHandler: requireBearer }, async (request, reply) => {
     const actor = getActor(request)
     if (actor === null) throw apiErrors.unauthorized('缺少访问令牌')
+    limitOrThrow(request, reply, 'auth', actor.userId)
     // `?reauth=1` 的入参形状先校验（P0 不实现 provider 挑战，见 change-password.ts）
     validateQuery(request, changePasswordQuerySchema)
     const body = validateBody(request, changePasswordRequestSchema)

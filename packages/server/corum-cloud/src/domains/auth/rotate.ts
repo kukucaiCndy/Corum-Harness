@@ -5,7 +5,7 @@ import { writeAudit } from './audit.js'
 import { AUTH_AUDIT_ACTIONS } from './codes.js'
 import { ipHashOf } from './email-verify.js'
 import { handleRefreshReuse } from './reuse-guard.js'
-import { issueSession } from './sessions.js'
+import { insertRefreshToken } from './sessions.js'
 import type { AuthDeps } from './services.js'
 import { hashOpaqueToken } from './tokens.js'
 
@@ -65,6 +65,19 @@ interface RotationPlan {
    */
   rotatedFromId: string
   graceUsed: boolean
+  /**
+   * 事务内已经落库的那枚新 refresh（明文 + 行 id）。
+   *
+   * 为什么**插入必须在事务内**（2026‑12 review 修正）：原先「事务提交后再 insert 新行」留下
+   * 一个双活窗口 —— 两个并发刷新都被行锁串行化后各自走完事务，然后**都在事务外**插入子行，
+   * 于是同一个父行名下出现**两条活链**（`revoked_at IS NULL` 两行），「同一父行最多一条活
+   * refresh」这条不变式只在串行重试下成立、在并发下失守。把插入挪进事务后，后到的那次
+   * 事务在宽限期分支里能看到先到者已插入的子行并把它撤掉 ⇒ 活链恒为一条。
+   *
+   * JWT 的签名仍留在事务外（纯 CPU、不碰库，不该占用行锁）。
+   */
+  refreshToken: string
+  refreshTokenId: string
 }
 
 /**
@@ -130,6 +143,15 @@ export async function rotateRefreshToken(
         })
         .where(eq(refreshTokens.id, row.id))
       await tx.update(devices).set({ lastSeenAt: nowDate }).where(eq(devices.id, device.id))
+      // **插入在事务内**（双活窗口的修法，见 `RotationPlan#refreshToken`）
+      const inserted = await insertRefreshToken(tx, deps, {
+        userId: row.userId,
+        deviceId: device.id,
+        rotatedFromId: row.id,
+        // 新行是**活的** ⇒ `grace_until` 必须为 NULL（DB CHECK：宽限只属于 'rotated' 行）
+        graceUntil: null,
+        issuedAt: nowDate,
+      })
       return {
         kind: 'rotate',
         userId: row.userId,
@@ -137,6 +159,8 @@ export async function rotateRefreshToken(
         deviceId: device.id,
         rotatedFromId: row.id,
         graceUsed: false,
+        refreshToken: inserted.refreshToken,
+        refreshTokenId: inserted.refreshTokenId,
       }
     }
 
@@ -149,9 +173,20 @@ export async function rotateRefreshToken(
       // ── ② 宽限期内的重试（F‑2）────────────────────────────────────────────
       // 先撤掉同一父行下仍然存活的子行：保证「一个父行最多一条活链」，
       // 这样并发/连击重试不会把 token 数量放大成无界（AUTH-4⑤「不能双发无界链」）。
+      //
+      // **宽限窗口不重新武装**（2026-12 review 修正）：被撤的子行继承**父行原本的**
+      // `graceUntil`，而不是 `now + 45s`。原写法让每个被撤的子行都拿到一枚「从现在
+      // 起算 45s」的新窗口，于是「重放父 → 拿到子 → 子被撤后再重放子」可以把会话
+      // 无限续期（每跳一次 +45s，窗口永不到期）。继承之后，整条链的容错窗口**收敛到
+      // 首次轮换给出的那一刻**，过了就一律按重用处置。
+      if (row.graceUntil === null) {
+        // 理论上不可达（`withinGrace` 已判非 null）；写死在这里是为了让 CHECK 的
+        // 前提在类型层面也成立，而不是靠 `as`。
+        return { kind: 'invalid' }
+      }
       await tx
         .update(refreshTokens)
-        .set({ revokedAt: nowDate, revokedReason: 'rotated', graceUntil: new Date(nowMs + graceMs) })
+        .set({ revokedAt: nowDate, revokedReason: 'rotated', graceUntil: row.graceUntil })
         .where(and(eq(refreshTokens.rotatedFromId, row.id), isNull(refreshTokens.revokedAt)))
       await tx.update(devices).set({ lastSeenAt: nowDate }).where(eq(devices.id, device.id))
       await writeAudit(tx, {
@@ -164,7 +199,16 @@ export async function rotateRefreshToken(
           deviceId: device.id,
           refreshTokenId: row.id,
           graceWindowSeconds: deps.limits.graceWindowSeconds,
+          // 审计里带上「这次容错窗口的绝对截止时刻」，便于事后核对「有没有被续期」
+          graceUntil: row.graceUntil.toISOString(),
         },
+      })
+      const inserted = await insertRefreshToken(tx, deps, {
+        userId: row.userId,
+        deviceId: device.id,
+        rotatedFromId: row.id,
+        graceUntil: null,
+        issuedAt: nowDate,
       })
       return {
         kind: 'rotate',
@@ -173,6 +217,8 @@ export async function rotateRefreshToken(
         deviceId: device.id,
         rotatedFromId: row.id,
         graceUsed: true,
+        refreshToken: inserted.refreshToken,
+        refreshTokenId: inserted.refreshTokenId,
       }
     }
 
@@ -201,23 +247,21 @@ export async function rotateRefreshToken(
 
   if (plan.kind !== 'rotate') return plan
 
-  // ④ 事务外签发（access 无状态；refresh 行已在事务内落库并返回明文）
-  // `rotatedFromId` 必须回填成父行：正常轮换与宽限期重试**两条路径都走这里**，
-  // 它是新链唯一的父子记录（宽限期「撤子行」的 where 也依赖它）。
-  const session = await issueSession(deps, {
+  // ④ 事务外**只做签名**（纯 CPU、不碰库）：refresh 行已在事务内落库并带回明文。
+  // 把签名放到事务外是有意的 —— JWT 的 EdDSA 签名虽然快，但没有理由占着父行的行锁。
+  const access = await deps.tokens.sign({
     userId: plan.userId,
     role: plan.role,
     deviceId: plan.deviceId,
-    rotatedFromId: plan.rotatedFromId,
   })
   return {
     kind: 'ok',
     userId: plan.userId,
     deviceId: plan.deviceId,
-    accessToken: session.accessToken,
-    refreshToken: session.refreshToken,
-    accessExpiresIn: session.accessExpiresIn,
-    refreshTokenId: session.refreshTokenId,
+    accessToken: access.token,
+    refreshToken: plan.refreshToken,
+    accessExpiresIn: access.expiresInSeconds,
+    refreshTokenId: plan.refreshTokenId,
     graceUsed: plan.graceUsed,
   }
 }

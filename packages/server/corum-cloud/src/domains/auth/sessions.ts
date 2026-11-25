@@ -66,19 +66,42 @@ export interface IssueSessionInput {
   rotatedFromId?: string | null
 }
 
+export interface InsertRefreshTokenInput {
+  userId: string
+  deviceId: string
+  /** 轮换链的父行；首次登录为 `null`/省略。 */
+  rotatedFromId?: string | null
+  /**
+   * 宽限期截止时刻。**只有「正在被轮换掉的父行」才允许有值**（DB CHECK：
+   * `grace_until IS NULL OR revoked_reason = 'rotated'`）；新签发的活行必须传 `null`。
+   */
+  graceUntil?: Date | null
+  /** 签发时刻（缺省取注入时钟的「现在」）。 */
+  issuedAt?: Date | undefined
+}
+
+export interface InsertedRefreshToken {
+  refreshTokenId: string
+  /** 明文 refresh —— **这是它唯一一次存在**，之后库里只有 `token_hash`。 */
+  refreshToken: string
+}
+
 /**
- * 签发一对 token（access JWT + 不透明 refresh），并把 refresh 落库。
+ * 只做「造一枚 refresh 并落库」，不签 access。
  *
- * **不在这里做轮换判定**：谁该被吊销、宽限期是否命中，属于 `rotate.ts` 的事务；
- * 本函数只负责「造一对新的」。
+ * 单独抽出来的理由（2026‑12 review 修正的双活窗口）：`rotate.ts` 必须在**轮换事务内**
+ * 插入新行，否则「事务提交后才插入」会让两个并发刷新各自插入一条子行 ⇒ 同一父行下
+ * 两条活链。把插入与事务解耦后，`issueSession()`（登录路径，无并发约束）继续复用同一份
+ * 实现，不会出现「两处各写一份插入逻辑」。
+ *
+ * `writer` 既可以是连接池也可以是事务（`DbWriter` 同款口径）。
  */
-export async function issueSession(
+export async function insertRefreshToken(
+  writer: DbWriter,
   deps: AuthDeps,
-  input: IssueSessionInput,
-  writer: DbWriter = deps.db,
-): Promise<IssuedSession> {
-  const nowDate = deps.clock.nowDate()
-  const nowMs = nowDate.getTime()
+  input: InsertRefreshTokenInput,
+): Promise<InsertedRefreshToken> {
+  const issuedAt = input.issuedAt ?? deps.clock.nowDate()
   const refreshToken = generateOpaqueToken()
   const rows = await writer
     .insert(refreshTokens)
@@ -86,13 +109,35 @@ export async function issueSession(
       userId: input.userId,
       deviceId: input.deviceId,
       tokenHash: hashOpaqueToken(refreshToken),
-      issuedAt: nowDate,
-      expiresAt: new Date(nowMs + deps.limits.refreshTtlSeconds * 1000),
+      issuedAt,
+      expiresAt: new Date(issuedAt.getTime() + deps.limits.refreshTtlSeconds * 1000),
       rotatedFromId: input.rotatedFromId ?? null,
+      graceUntil: input.graceUntil ?? null,
     })
     .returning({ id: refreshTokens.id })
   const row = rows[0]
-  if (row === undefined) throw new Error('issueSession: refresh token 未返回行')
+  if (row === undefined) throw new Error('insertRefreshToken: refresh token 未返回行')
+  return { refreshTokenId: row.id, refreshToken }
+}
+
+/**
+ * 签发一对 token（access JWT + 不透明 refresh），并把 refresh 落库。
+ *
+ * **不在这里做轮换判定**：谁该被吊销、宽限期是否命中，属于 `rotate.ts` 的事务；
+ * 本函数只负责「造一对新的」。登录 / device-code 兑换走这条；轮换走
+ * `insertRefreshToken()` + 事务外签名（见 `rotate.ts`）。
+ */
+export async function issueSession(
+  deps: AuthDeps,
+  input: IssueSessionInput,
+  writer: DbWriter = deps.db,
+): Promise<IssuedSession> {
+  const inserted = await insertRefreshToken(writer, deps, {
+    userId: input.userId,
+    deviceId: input.deviceId,
+    rotatedFromId: input.rotatedFromId ?? null,
+    graceUntil: null,
+  })
 
   const access = await deps.tokens.sign({
     userId: input.userId,
@@ -102,9 +147,9 @@ export async function issueSession(
   return {
     deviceId: input.deviceId,
     accessToken: access.token,
-    refreshToken,
+    refreshToken: inserted.refreshToken,
     accessExpiresIn: access.expiresInSeconds,
-    refreshTokenId: row.id,
+    refreshTokenId: inserted.refreshTokenId,
   }
 }
 

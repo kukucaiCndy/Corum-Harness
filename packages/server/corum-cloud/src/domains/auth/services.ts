@@ -1,5 +1,6 @@
 import type { AppConfig } from '../../config.js'
 import type { CorumCloudDb } from '../../db/client.js'
+import { createRateLimiter, type RateLimiter } from '../../http/rate-limit.js'
 import { createClock, type Clock } from './clock.js'
 import { createMailQueue, type MailQueue } from './mail-queue.js'
 import { createMailer, type Mailer, type MailLogger } from './mailer.js'
@@ -29,6 +30,15 @@ export interface AuthDeps {
   readonly mailer: Mailer
   readonly mailQueue: MailQueue
   readonly tokens: TokenService
+  /**
+   * 分桶限流器（SEC‑1）。**进程内单实例**语义，后端替换边界就是 `RateLimiter` 接口
+   * （多实例化换 Redis 时只改 `src/http/rate-limit.ts` 的工厂，路由侧一行不动）。
+   *
+   * 放在认证服务里而不是 `app` 上：`registerAuthRoutes` 已经拿 `services`，
+   * 于是「路由要限流器」不需要再多一条注入通道；测试也顺手能
+   * `app.auth.rateLimiter.reset()`（同一文件内用例之间不复用计数）。
+   */
+  readonly rateLimiter: RateLimiter
   /** 网页面的 base URL（邮件里的链接指向它）。 */
   readonly webBaseUrl: string
   /** `ip_hash` 的 HMAC 盐（F‑12c）。 */
@@ -72,7 +82,52 @@ export function createAuthServices(options: CreateAuthServicesOptions): AuthServ
     retryBaseDelayMs: limits.mailRetryBaseDelayMs,
     logger: options.logger,
   })
-  const tokens = createTokenService({ config, clock })
+  /**
+   * 时钟是**可替换**的（`overrideClock()`），所以令牌服务拿的是**转发时钟**，而不是把
+   * 入参里的那个 `clock` 对象捕获进闭包。
+   *
+   * 为什么必须转一手（实测的红，不是假想）：`createTokenService({ config, clock })` 会把
+   * **替换前**的时钟固化进闭包 ⇒ `overrideClock()` 只换掉了 `deps.clock`，令牌那一层还是
+   * 真实时间，于是
+   *  ① `tokens.sign()` 的 `iat` 取真实时间（用例固定的「现在」对不上）；
+   *  ② `tokens.verify()` 的 `currentDate` 是真实时间 ⇒ 用可控时钟签出的合法 token 一验就
+   *     过期（`GET /auth/sessions` 该 200 的对照用例 401）；
+   *  ③ 改密后 `clock.advance(900s)` 推不动 access 的过期判据（该 401 的仍 200）。
+   * 三条都是「接缝只替换了一半」——转发之后 `clock.ts` 头部那条「同一时间源」口径在令牌
+   * 这一层也成立。
+   */
+  let activeClock: Clock = clock
+  const tokens = createTokenService({
+    config,
+    clock: {
+      nowMs: () => activeClock.nowMs(),
+      nowSeconds: () => activeClock.nowSeconds(),
+      nowDate: () => activeClock.nowDate(),
+    },
+  })
+  // 阈值来自 `config.rateLimits`（唯一解析点是 `resolveRateLimits(env)`，见 src/config.ts）
+  const rateLimiter = createRateLimiter({ limits: config.rateLimits })
+
+  /**
+   * 关闭过程只跑一次（`close()` 幂等）。
+   *
+   * 为什么这一层要**显式**兜一次 `mailer.close()`：`MailQueue.close()` 的顺序是
+   * 「停止收信 → 排空 → 关驱动」，排空阶段若抛错（drain 的等待者被中断 / 注入的
+   * 驱动抛错），它就**不会**走到 `mailer.close()`；而 SMTP 驱动的 `close()` 背后是
+   * nodemailer 的 transport（`pool: true` 持有连接池）⇒ 不关就是连接泄漏，且连接池
+   * 会撑住事件循环让进程退不干净。`Mailer.close()` 的契约写明「可重复调用」
+   * （`mailer.ts` 的 `Mailer#close`），所以这里再关一次是安全的。
+   */
+  let closing: Promise<void> | null = null
+
+  // 日志面的局部绑定：`close()` 的兜底分支也要用它（对象字面量里的 `logger` 属性在
+  // 闭包里不可见），且缺省实现必须是「什么都不做」而不是 console —— 测试注入的
+  // logger 决定可观测性，认证域不自己往 stdout 打东西。
+  const logger: MailLogger = options.logger ?? {
+    info: () => {},
+    warn: () => {},
+    error: () => {},
+  }
 
   return {
     db,
@@ -82,20 +137,37 @@ export function createAuthServices(options: CreateAuthServicesOptions): AuthServ
     mailer,
     mailQueue,
     tokens,
+    rateLimiter,
     webBaseUrl: options.webBaseUrl ?? defaultWebBaseUrl(config),
     ipHashSalt: config.ipHashSalt,
-    logger: options.logger ?? {
-      info: () => {},
-      warn: () => {},
-      error: () => {},
-    },
+    logger,
     overrideClock(next: Clock): Clock {
       const previous = this.clock
       this.clock = next
+      // 令牌服务读的是这个引用（见 `createTokenService` 上方的转发时钟）——
+      // 漏掉这一行就是「换了时钟但签发/验签还用旧的」。
+      activeClock = next
       return previous
     },
     async close(): Promise<void> {
-      await mailQueue.close()
+      closing ??= (async () => {
+        try {
+          await mailQueue.close()
+        } finally {
+          try {
+            await mailer.close()
+          } catch (error) {
+            // 关驱动失败不把「关闭」整体判失败（连接池最终随进程退出回收），但必须留痕：
+            // 静默的 SMTP 泄漏在现场完全不可见。
+            // 只记驱动名与错误类型 —— 错误对象可能带出 transport 配置（含认证信息）。
+            logger.error(
+              { driver: mailer.driver, reason: error instanceof Error ? error.name : 'unknown' },
+              '邮件驱动关闭失败（SMTP transport 可能未释放）',
+            )
+          }
+        }
+      })()
+      await closing
     },
   }
 }

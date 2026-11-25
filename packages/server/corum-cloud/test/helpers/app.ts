@@ -12,6 +12,7 @@ import {
   type ActorRole,
   type AuthVia,
 } from '../../src/http/context.js'
+import type { ObjectStorage } from '../../src/storage/index.js'
 import type { TestDatabase, TestDatabaseHandle } from './db.js'
 
 /**
@@ -106,8 +107,18 @@ export interface TestApp {
 
 export interface BuildTestAppOptions {
   config: AppConfig
-  /** 业务 DB 句柄；给了就 `app.decorate('db', …)`（后续域路由的注入点）。 */
+  /**
+   * 业务 DB 句柄。**直接传给 `buildApp`**（`BuildAppOptions.db`）—— 这是唯一的注入通道：
+   * 夹具**不再**在实例建好之后 `app.decorate('db', …)`。
+   *
+   * 为什么（2026‑11‑28 根治）：以前 `buildApp` 只在自己建池时才装饰 `db`，测试又在外面
+   * 装饰一次 ⇒ 同一个实例上活着**两个连接池**（`buildApp` 那个没人用也没人关）。两个池
+   * 还各自持着 `corum_app` 的连接：并行用例一多就把 PostgreSQL 的连接数吃满，而报错现场
+   * （`too many clients`）离真因很远。现在「谁建谁关」只有一条路径。
+   */
   db?: CorumCloudDb | undefined
+  /** 对象存储（头像用例注入临时目录的 `LocalStorage`，避免写进包的 `var/storage`）。 */
+  storage?: ObjectStorage | undefined
   /** 注册**真实**的域路由（`await app.register(registerXxxRoutes, {...})`）。与 fakeAuth 无关。 */
   routes?: ((app: FastifyInstance, config: AppConfig) => void | Promise<void>) | undefined
   /**
@@ -149,8 +160,13 @@ export async function createTestApp(options: BuildTestAppOptions): Promise<TestA
   const authState: { actor: ActorContext | null } = { actor: null }
   const fakeAuth = options.fakeAuth === true
 
-  const app = buildApp({ config: options.config })
-  if (options.db !== undefined) app.decorate('db', options.db)
+  const app = buildApp({
+    config: options.config,
+    // 条件展开而不是 `db: options.db`：`exactOptionalPropertyTypes` 下「显式传 undefined」
+    // 与「不传」是两种情况，而这里的语义就是「没给就自己建」。
+    ...(options.db === undefined ? {} : { db: options.db }),
+    ...(options.storage === undefined ? {} : { storage: options.storage }),
+  })
 
   // 顺序是有意的：**先**挂真实路由（真鉴权的 onRequest 钩子随之注册），**再**挂伪造兜底。
   // 两者都落在根实例上 ⇒ Fastify 按注册顺序执行，于是「真鉴权先写 actor、夹具后到并让位」。
@@ -312,6 +328,7 @@ export function useTestApp(options: UseTestAppOptions): TestAppHandle {
     ready = await createTestApp({
       config,
       db: options.db ?? database?.db,
+      storage: options.storage,
       routes: options.routes,
       fakeAuth: options.fakeAuth,
     })

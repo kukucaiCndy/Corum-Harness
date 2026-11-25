@@ -9,6 +9,7 @@ import { pageLimitSchema } from '@corum/corum-cloud-contract'
 import { buildApp, REQUEST_ID_LOG_LABEL } from '../src/app.js'
 import { loadConfig, type AppConfig } from '../src/config.js'
 import { apiErrors, createApiError, installErrorHandling } from '../src/http/errors.js'
+import { DEFAULT_RATE_LIMITS } from '../src/http/rate-limit.js'
 import { buildHttpLoggerOptions, serializeError } from '../src/http/logger.js'
 import { getRequestContext, requireActor } from '../src/http/context.js'
 import { validateBody, validateQuery } from '../src/http/validate.js'
@@ -28,6 +29,18 @@ import { validateBody, validateQuery } from '../src/http/validate.js'
  *   ③ 未捕获异常 ⇒ 500 且响应体不含堆栈/内部文本，而 logger 侧拿到**整条 cause 链**。
  */
 
+/**
+ * 本文件的 Ed25519 密钥对（模组级生成一次：`makeConfig()` 被调用多次，每次现生成
+ * 一对纯属浪费，且 3 个 `beforeAll` 各建一个 app 会各自 import 一遍密钥）。
+ */
+const keyPair = (() => {
+  const pair = generateKeyPairSync('ed25519')
+  return {
+    privateKey: pair.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+    publicKey: pair.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+  }
+})()
+
 /** 测试用完整 `AppConfig`（只填被 HTTP 层读到的字段，其余给安全默认值）。 */
 function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
@@ -45,8 +58,13 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
       issuer: 'test-iss',
       audience: 'test-aud',
       accessTtlSeconds: 900,
-      privateKey: 'unused-in-http-tests',
-      publicKey: 'unused-in-http-tests',
+      // **必须是真 Ed25519 密钥对**：`buildApp` 会挂认证路由，而它的 `onReady` 钩子
+      // 真去 importPKCS8/SPKI（启动期就把坏 PEM 炸出来，见 domains/auth/routes.ts）。
+      // 以前这里是 `'unused-in-http-tests'` 这种占位串 —— 认证路由落地后它让
+      // `app.ready()` 抛 `"pkcs8" must be PKCS#8 formatted string`，整份 BE-4 用例红掉。
+      // 现场生成而不是固定密钥进仓（与文件末尾 `baseEnv()` 同一口径）。
+      privateKey: keyPair.privateKey,
+      publicKey: keyPair.publicKey,
     },
     ipHashSalt: 'x'.repeat(32),
     storage: { driver: 'local', localRoot: 'var/storage', s3: null },
@@ -58,6 +76,8 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
       uiUrl: 'http://127.0.0.1:8025',
     },
     jobs: { tickIntervalMs: 30_000 },
+    // SEC-1 的阈值：HTTP/jobs 用例不测限流，给默认表即可（深度用例在 test/rate-limit.spec.ts）
+    rateLimits: DEFAULT_RATE_LIMITS,
     retention: {
       deletionGraceDays: 14,
       auditRetentionDays: 365,

@@ -11,6 +11,7 @@ import { revokeAllRefreshForUser } from './sessions.js'
 import type { AuthDeps } from './services.js'
 import { buildPasswordResetLink, passwordResetMessage } from './templates.js'
 import { generateOpaqueToken, hashOpaqueToken } from './tokens.js'
+import { revokeAllWebSessionsForUser } from './web-session.js'
 
 /**
  * 找回密码（A‑i / A‑j，AUTH‑6）。
@@ -60,13 +61,21 @@ export async function requestPasswordReset(
   })
 
   const link = buildPasswordResetLink(deps.webBaseUrl, token)
-  deps.mailQueue.enqueue(
+  const accepted = deps.mailQueue.enqueue(
     passwordResetMessage({
       to: user.email,
       link,
       ttlMinutes: Math.round(deps.limits.passwordResetTtlSeconds / 60),
     }),
   )
+  if (!accepted) {
+    // 有界队列拒收（队满 / 已关闭）：投递没了但请求照旧 202（防枚举），所以必须留痕，
+    // 否则「用户说没收到找回信」会变成无法定位的沉默失败。只记收件域，不记邮箱。
+    deps.logger.warn(
+      { userId: user.id, mailDomain: user.email.split('@')[1] ?? null },
+      '找回密码信入队被拒（发信队列已满或已关闭），本次未投递',
+    )
+  }
   deps.logger.info(
     { userId: user.id, mailDomain: user.email.split('@')[1] ?? null },
     '找回密码信已入队',
@@ -118,13 +127,25 @@ export async function resetPassword(deps: AuthDeps, input: ResetPasswordInput): 
       .where(eq(users.id, row.userId))
     // ② 全部 refresh 吊销（含当前设备）：改密后所有设备都必须重新登录
     const revoked = await revokeAllRefreshForUser(tx, row.userId, 'password_reset', nowDate)
+    // ③ **同一事务内删掉该用户全部 `web_sessions`**（AUTH‑10④ 的第二腿）：
+    //    找回密码与已登录改密在会话层面的后果必须一致 —— 否则「浏览器里的旧 cookie 还能
+    //    用 12h」就是一条绕过「所有设备重新登录」的旁路。放在同一事务里是为了不出现
+    //    「密码已换、网页会话还在」的中间态。
+    const revokedWebSessions = await revokeAllWebSessionsForUser(
+      { db: tx, clock: deps.clock, log: deps.logger },
+      row.userId,
+    )
     await writeAudit(tx, {
       action: AUTH_AUDIT_ACTIONS.passwordReset,
       actorUserId: row.userId,
       targetType: 'user',
       targetId: row.userId,
       ipHash,
-      metadata: { revokedRefreshCount: revoked, flow: 'password_reset' },
+      metadata: {
+        revokedRefreshCount: revoked,
+        revokedWebSessionCount: revokedWebSessions,
+        flow: 'password_reset',
+      },
     })
     return { kind: 'ok' as const, userId: row.userId }
   })

@@ -23,9 +23,14 @@ import {
  *     ⇒ 真钩子、真错误信封、真路由。用例**不**自建 Fastify、**不**用 fakeAuth 代替认证链路
  *     （`fakeAuth` 在本基座里保持缺省关闭；需要身份的用例自己登录拿真 JWT）；
  *  2. **memory mailer 是显式选择**：`beforeAll` 里断言 `app.auth.mailer.driver === 'memory'`，
- *     不是「以为是内存其实连了 SMTP」。真实 SMTP → Mailhog 的闭环在独立 e2e 脚本里；
+ *     不是「以为是内存其实连了 SMTP」。真实 SMTP → Mailhog 的闭环在 `test/auth/mailhog.spec.ts`
+ *     （它自建 `buildApp` + SMTP 驱动，条件轮询 `:8025/api/v2/messages`）；
  *  3. **时钟可注入**：`clock.advance()` 移动 `app.auth` 的时钟（F‑2 的 45s 宽限期**绝不**
  *     靠 `sleep(45_000)` 测）；一切时间断言都以 `clock.now()` 为基准。
+ *
+ * 第四条（SEC‑1 落地后新增）：**限流桶跨用例会累计**（`register` 5/h/IP 等），所以
+ * `resetRateLimits()` 在每个用例前清一次；真去验限流的用例自己别清（它们归 SEC‑1 的
+ * 用例面，不在认证链路用例里互相干扰）。
  */
 
 /** 云端 API 前缀（api.md 统一约定）。 */
@@ -114,6 +119,32 @@ export function bearer(token: string, extra: Record<string, string> = {}): Recor
   return { authorization: `Bearer ${token}`, ...extra }
 }
 
+/**
+ * 清空限流计数（SEC‑1 的桶是**进程内**、跨用例累计的）。
+ *
+ * 为什么这是基座职责：认证链路用例关心的是「注册/登录/刷新/找回」的语义，而不是
+ * 桶容量；同一个文件里连注册十几个账号会撞 `register`（5/h/IP）⇒ 一条 429 把真断言的
+ * 现场盖掉。限流本身的判据由 SEC‑1 的用例面负责（它们**不**调本函数）。
+ */
+export function resetRateLimits(harness: AuthHarness): void {
+  harness.services.rateLimiter.reset()
+}
+
+let ipSequence = 0
+
+/**
+ * 每次注册/登录换一个来源 IP（RFC 5737 的两段文档网段轮换）。
+ *
+ * 用途：`register` 桶按 IP 计（5/h）⇒ 同一 IP 连注册会把本域用例打成 429；
+ * 每个账号一个独立来源同时让「按 IP 的桶」与「按账户的桶」都不互相污染。
+ */
+export function uniqueIp(): string {
+  ipSequence += 1
+  const block = ipSequence % 2 === 0 ? '198.51.100' : '203.0.113'
+  const host = (Math.floor(ipSequence / 2) % 250) + 1
+  return `${block}.${host}`
+}
+
 export interface Account {
   userId: string
   email: string
@@ -127,15 +158,24 @@ export function uniqueEmail(prefix = 'auth'): string {
 /** 注册一个账号（真实路由）。 */
 export async function registerAccount(
   harness: AuthHarness,
-  options: { email?: string; password?: string; displayName?: string } = {},
+  options: {
+    email?: string
+    password?: string
+    displayName?: string
+    remoteAddress?: string
+  } = {},
 ): Promise<Account> {
   const email = options.email ?? uniqueEmail()
   const password = options.password ?? TEST_PASSWORD
-  const res = await harness.api.post(`${API}/auth/register`, {
-    email,
-    password,
-    ...(options.displayName === undefined ? {} : { displayName: options.displayName }),
-  })
+  const res = await harness.api.post(
+    `${API}/auth/register`,
+    {
+      email,
+      password,
+      ...(options.displayName === undefined ? {} : { displayName: options.displayName }),
+    },
+    { remoteAddress: options.remoteAddress ?? uniqueIp() },
+  )
   if (res.statusCode !== 200) {
     throw new Error(`注册失败（${res.statusCode}）：${res.body}`)
   }
@@ -216,6 +256,7 @@ export async function loginAccount(
     password: string
     deviceName?: string
     platform?: string
+    remoteAddress?: string
   },
 ): Promise<LoginBody> {
   const res = await harness.api.post(
@@ -226,6 +267,7 @@ export async function loginAccount(
       ...(options.deviceName === undefined ? {} : { deviceName: options.deviceName }),
       ...(options.platform === undefined ? {} : { platform: options.platform }),
     },
+    { remoteAddress: options.remoteAddress ?? uniqueIp() },
   )
   if (res.statusCode !== 200) {
     throw new Error(`登录失败（${res.statusCode}）：${res.body}`)
@@ -258,6 +300,24 @@ export async function liveRefreshCount(
   return rows[0]?.n ?? 0
 }
 
+/**
+ * `postgres` 的 `unsafe()` 查询把 `timestamptz` 交回来是**字符串**（只有 drizzle 的
+ * 列类型声明才会解析成 `Date`）。用例要比较时间就一定先归一 —— 否则断言里会拿到
+ * `'2026-03-01 00:00:00+00'` 这种字符串，且 `.getTime()` 直接炸。
+ */
+export function asDate(value: unknown): Date | null {
+  if (value === null || value === undefined) return null
+  if (value instanceof Date) return value
+  const parsed = new Date(String(value))
+  return Number.isNaN(parsed.getTime()) ? null : parsed
+}
+
+function requireDate(value: unknown, label: string): Date {
+  const parsed = asDate(value)
+  if (parsed === null) throw new Error(`${label} 不是合法时间：${String(value)}`)
+  return parsed
+}
+
 /** `refresh_tokens` 里某设备的行（按签发时间升序）。 */
 export async function refreshRows(
   harness: AuthHarness,
@@ -272,22 +332,110 @@ export async function refreshRows(
     hash_bytes: number
   }>
 > {
-  return harness.database.sql.unsafe(
+  const rows = await harness.database.sql.unsafe<
+    Array<{
+      id: string
+      revoked_reason: string | null
+      revoked_at: unknown
+      grace_until: unknown
+      rotated_from_id: string | null
+      hash_bytes: number
+    }>
+  >(
     `select id, revoked_reason, revoked_at, grace_until, rotated_from_id,
             octet_length(token_hash) as hash_bytes
        from public.refresh_tokens where device_id = $1::uuid order by issued_at asc`,
     [deviceId],
   )
+  return rows.map((row) => ({
+    id: row.id,
+    revoked_reason: row.revoked_reason,
+    revoked_at: asDate(row.revoked_at),
+    grace_until: asDate(row.grace_until),
+    rotated_from_id: row.rotated_from_id,
+    hash_bytes: row.hash_bytes,
+  }))
 }
 
-/** 审计行（按动作）。 */
+/**
+ * 审计行（按动作，可选按主体/目标收窄）。
+ *
+ * **为什么必须能收窄**（实测的红）：一个 spec 文件里的所有用例共用**同一个隔离库**，
+ * 而「按动作取行」是**全库**口径 ⇒ 前面用例写下的同动作审计行会累计到后面用例的
+ * `toHaveLength(n)` 上（`refresh.grace_used` 期望 5 实得 6、`password.changed` 期望 0
+ * 实得 3）。判据本身没错（「恰好一条审计」是安全语义），错的是取样面：给 `userId` /
+ * `deviceId` 就把它收回到**本用例的**主体上，别让用例顺序变成隐式输入。
+ */
+export interface AuditRowFilter {
+  /** `audit_logs.actor_user_id`（谁做的）。 */
+  userId?: string | undefined
+  /** `audit_logs.target_id`（设备/用户/插件 id，`text` 列）。 */
+  targetId?: string | undefined
+}
+
 export async function auditRows(
   harness: AuthHarness,
   action: string,
+  filter: AuditRowFilter = {},
 ): Promise<Array<{ action: string; actor_user_id: string | null; target_id: string | null; metadata: Record<string, unknown> | null }>> {
   return harness.database.sql.unsafe(
     `select action, actor_user_id, target_id, metadata from public.audit_logs
-      where action = $1 order by id asc`,
-    [action],
+      where action = $1
+        and ($2::uuid is null or actor_user_id = $2::uuid)
+        and ($3::text is null or target_id = $3::text)
+      order by id asc`,
+    [action, filter.userId ?? null, filter.targetId ?? null],
   )
+}
+
+/** `users` 行里的安全相关列（口令哈希、验证时间、状态）。 */
+export async function userSecretRow(
+  harness: AuthHarness,
+  userId: string,
+): Promise<{ password_hash: string | null; email_verified_at: Date | null; status: string }> {
+  const rows = await harness.database.sql.unsafe<
+    Array<{ password_hash: string | null; email_verified_at: unknown; status: string }>
+  >('select password_hash, email_verified_at, status from public.users where id = $1', [userId])
+  const row = rows[0]
+  if (row === undefined) throw new Error(`users 里没有 ${userId}`)
+  return {
+    password_hash: row.password_hash,
+    email_verified_at: asDate(row.email_verified_at),
+    status: row.status,
+  }
+}
+
+/** 设备行（撤销标记 / 名字 / 平台 / 最近使用时间）。 */
+export async function deviceRow(
+  harness: AuthHarness,
+  deviceId: string,
+): Promise<{
+  name: string
+  platform: string
+  revoked_at: Date | null
+  last_seen_at: Date
+}> {
+  const rows = await harness.database.sql.unsafe<
+    Array<{ name: string; platform: string; revoked_at: unknown; last_seen_at: unknown }>
+  >('select name, platform, revoked_at, last_seen_at from public.devices where id = $1', [deviceId])
+  const row = rows[0]
+  if (row === undefined) throw new Error(`devices 里没有 ${deviceId}`)
+  return {
+    name: row.name,
+    platform: row.platform,
+    revoked_at: asDate(row.revoked_at),
+    last_seen_at: requireDate(row.last_seen_at, 'devices.last_seen_at'),
+  }
+}
+
+/** 该用户全部 refresh 行的吊销理由（含未吊销的 `null`）。 */
+export async function refreshRevokedReasons(
+  harness: AuthHarness,
+  userId: string,
+): Promise<Array<string | null>> {
+  const rows = await harness.database.sql.unsafe<Array<{ revoked_reason: string | null }>>(
+    'select revoked_reason from public.refresh_tokens where user_id = $1 order by issued_at asc',
+    [userId],
+  )
+  return rows.map((row) => row.revoked_reason)
 }

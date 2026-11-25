@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 import nodemailer from 'nodemailer'
 
 import type { AppConfig } from '../../config.js'
@@ -96,16 +98,43 @@ export function createMemoryMailer(): MemoryMailer {
   }
 }
 
-/** 日志驱动：dev/CI 想「看见」信但不想起 SMTP 时用；不产生投递。 */
+/**
+ * 正文指纹（SHA‑256 前 16 位 hex）。
+ *
+ * 用途：日志里能串起「同一封信入队/重试/放弃」的多条记录，却**不含**正文 ——
+ * 正文里的 `…/verify-email?token=…` 是一次性凭据，写进日志等于把验证/找回链接
+ * 泄露给所有能读日志的人（F‑12c 的「PII 只进哈希」同族要求）。
+ */
+export function mailBodyFingerprint(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex').slice(0, 16)
+}
+
+/** 收件人**域**（日志只用域，不落完整邮箱；无法解析时给 `null`，不回落成明文）。 */
+export function mailDomainOf(to: string): string | null {
+  const at = to.lastIndexOf('@')
+  if (at <= 0 || at === to.length - 1) return null
+  return to.slice(at + 1)
+}
+
+/**
+ * 日志驱动：dev/CI 想「看见有信发出」但不想起 SMTP 时用；**不产生投递**。
+ *
+ * 只记 `收件域 + 主题 + 正文指纹`，**绝不记正文**（正文含一次性链接与 token 明文）。
+ * 因此它不能用来「从日志里取出验证链接」—— 读信请走 Mailhog（`MAIL_DRIVER=mailhog`，
+ * UI `:8025` / REST `:8025/api/v2/messages`，见 step-02 AUTH‑2⑥）。
+ */
 export function createLogMailer(logger?: MailLogger): Mailer {
   const log = resolveMailLogger(logger)
   return {
     driver: 'log',
     async send(message: MailMessage): Promise<void> {
-      // 正文可能含一次性链接 ⇒ 只在 LOG_LEVEL 明确放开时才有价值，这里按 info 记
       log.info(
-        { mailTo: message.to, mailSubject: message.subject, mailText: message.text },
-        'mailer(log): 邮件未投递（仅日志）',
+        {
+          mailDomain: mailDomainOf(message.to),
+          mailSubject: message.subject,
+          mailBodyFingerprint: mailBodyFingerprint(message.text),
+        },
+        'mailer(log): 邮件未投递（仅日志；正文含一次性链接，不落文本）',
       )
     },
     async close(): Promise<void> {

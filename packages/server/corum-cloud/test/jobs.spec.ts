@@ -14,6 +14,7 @@ import {
   type JobLogger,
 } from '../src/jobs/index.js'
 import { acquireJobLock, jobLockKey } from '../src/jobs/lock.js'
+import { DEFAULT_RATE_LIMITS } from '../src/http/rate-limit.js'
 
 /**
  * BE-7（进程内 job 调度）的正式回归用例。
@@ -72,6 +73,8 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
       uiUrl: '',
     },
     jobs: { tickIntervalMs: 30_000 },
+    // SEC-1 的阈值：HTTP/jobs 用例不测限流，给默认表即可（深度用例在 test/rate-limit.spec.ts）
+    rateLimits: DEFAULT_RATE_LIMITS,
     retention: {
       deletionGraceDays: 14,
       auditRetentionDays: 365,

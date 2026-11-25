@@ -1,5 +1,5 @@
 import type { MailLogger, MailMessage, Mailer } from './mailer.js'
-import { resolveMailLogger } from './mailer.js'
+import { mailDomainOf, resolveMailLogger } from './mailer.js'
 
 /**
  * 进程内后台发信队列（AUTH‑2⑤「请求路径只入队」）。
@@ -96,13 +96,13 @@ export class MailQueue {
   /** 入队（**同步**）。返回是否被接受（队满或已关闭 ⇒ `false`，并记日志）。 */
   enqueue(message: MailMessage): boolean {
     if (this.#closed) {
-      this.#log.error({ mailTo: message.to }, 'mail queue 已关闭，邮件被拒')
+      this.#log.error({ mailDomain: mailDomainOf(message.to) }, 'mail queue 已关闭，邮件被拒')
       return false
     }
     if (this.#entries.length >= this.#maxSize) {
       this.#dropped += 1
       this.#log.error(
-        { mailTo: message.to, pending: this.#entries.length, maxSize: this.#maxSize },
+        { mailDomain: mailDomainOf(message.to), pending: this.#entries.length, maxSize: this.#maxSize },
         'mail queue 已满，邮件被丢弃（有界队列：P0 单实例的内存约束，X-10）',
       )
       return false
@@ -169,13 +169,13 @@ export class MailQueue {
             this.#entries.shift()
             this.#failed += 1
             this.#log.error(
-              { mailTo: entry.message.to, attempts: entry.attempts, reason },
+              { mailDomain: mailDomainOf(entry.message.to), attempts: entry.attempts, reason },
               '邮件投递失败，已达最大尝试次数，放弃',
             )
           } else {
             const delay = this.#retryBaseDelayMs * 2 ** (entry.attempts - 1)
             this.#log.warn(
-              { mailTo: entry.message.to, attempts: entry.attempts, delayMs: delay, reason },
+              { mailDomain: mailDomainOf(entry.message.to), attempts: entry.attempts, delayMs: delay, reason },
               '邮件投递失败，将重试',
             )
             await sleep(delay)

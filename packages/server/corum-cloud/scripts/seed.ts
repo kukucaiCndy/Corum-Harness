@@ -95,6 +95,43 @@ function describePasswordSource(source: PasswordSource): string {
   }
 }
 
+/**
+ * 失败输出的**安全摘要**（SEC 线：stderr 也不许带出秘密）。
+ *
+ * 为什么不能直接 `error.message`：drizzle 的查询错误是
+ * `Failed query: insert into "users" (…) values (…)\nparams: <argon2id hash>,<email>,…`
+ * —— **params 里就有 `password_hash` 与邮箱明文**。CLI 的 stderr 会进 CI 日志、工单粘贴、
+ * 截图，等于把口令的派生串外发。于是这里只保留：
+ *   ① 错误类型名；② 首行摘要（砍掉 `params:` 之后的一切）；③ 底层 cause 的首行摘要
+ *      （PostgreSQL 的 SQLSTATE 文案；23505 / 54000 这类根因才不会丢）；④ 兜底把任何
+ *      argon2 串打码。整段还限长 200 字符，避免把 SQL 文本整条搬出来。
+ */
+export function safeErrorMessage(error: unknown): string {
+  const name = error instanceof Error ? error.name : 'Error'
+
+  const summarize = (raw: string): string => {
+    // ① `\nparams: …` 之后是参数值（哈希/邮箱/明文口令），一律截掉
+    const beforeParams = raw.split('\nparams:')[0] ?? ''
+    // ② 只取首行（SQL 原文不整段外发）
+    const firstLine = (beforeParams.split('\n')[0] ?? '').trim()
+    // ③ 兜底：任何 argon2 派生串打码（万一它出现在首行）
+    return firstLine.replace(/\$argon2[a-z0-9]*\$[^\s]*/giu, '[redacted-hash]').slice(0, 200)
+  }
+
+  const head = summarize(error instanceof Error ? error.message : String(error))
+  // 底层根因（drizzle 只把它塞在 cause 里）：逐层取**最后一层**的首行摘要
+  let causeHead = ''
+  let cursor: unknown = error instanceof Error ? error.cause : undefined
+  for (let depth = 0; depth < 4 && cursor !== undefined && cursor !== null; depth += 1) {
+    if (typeof cursor === 'object' && 'message' in cursor) {
+      causeHead = summarize(String((cursor as { message: unknown }).message))
+    }
+    cursor = typeof cursor === 'object' ? (cursor as { cause?: unknown }).cause : undefined
+  }
+  if (causeHead === '' || causeHead === head) return `${name}：${head}`
+  return `${name}：${head}（原因：${causeHead}）`
+}
+
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2))
   if (args.help) {
@@ -158,7 +195,8 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  const message = error instanceof Error ? (error.message ?? String(error)) : String(error)
-  process.stderr.write(`[seed] 失败：${message}\n`)
+  // **安全摘要**：不打印 `error.message` 原文（drizzle 的 message 里带 `params:`，
+  // 而 params 含 password_hash 与邮箱明文）。见 `safeErrorMessage()`。
+  process.stderr.write(`[seed] 失败：${safeErrorMessage(error)}\n`)
   process.exitCode = 1
 })

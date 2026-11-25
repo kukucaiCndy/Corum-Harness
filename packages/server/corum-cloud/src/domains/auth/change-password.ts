@@ -7,6 +7,7 @@ import { AUTH_AUDIT_ACTIONS, AUTH_ERROR_CODES } from './codes.js'
 import { ipHashOf } from './email-verify.js'
 import { hashPassword, verifyPassword } from './password.js'
 import { revokeAllRefreshForUser } from './sessions.js'
+import { revokeAllWebSessionsForUser } from './web-session.js'
 import type { AuthDeps } from './services.js'
 
 /**
@@ -70,13 +71,20 @@ export async function changePassword(
       .set({ passwordHash, updatedAt: nowDate })
       .where(eq(users.id, user.id))
     const revoked = await revokeAllRefreshForUser(tx, user.id, 'password_reset', nowDate)
+    // AUTH-10④ 的第二腿：改密时**连带删掉该用户全部 `web_sessions` 行**
+    // ⇒ 浏览器里的旧 `corum_session` cookie 立刻失效（不是等 12h TTL 到期）。
+    // 与 refresh 同一个事务：不允许出现「密码已换、网页会话还在」的中间态。
+    const revokedWebSessions = await revokeAllWebSessionsForUser(
+      { db: tx, clock: deps.clock },
+      user.id,
+    )
     await writeAudit(tx, {
       action: AUTH_AUDIT_ACTIONS.passwordChanged,
       actorUserId: user.id,
       targetType: 'user',
       targetId: user.id,
       ipHash,
-      metadata: { revokedRefreshCount: revoked, flow: 'authenticated_change' },
+      metadata: { revokedRefreshCount: revoked, revokedWebSessionCount: revokedWebSessions, flow: 'authenticated_change' },
     })
   })
 }
