@@ -9,12 +9,45 @@
  *
  * - `error` —— **发布必炸**或**装配必炸**的事实错误：`exports` 指源码、缺
  *   `./package.json`、`dsh.client` 与 `./client` 不配对、`private` 与 `publishConfig`
- *   自相矛盾、构建链路缺步（红线 6）、包名与目录不符、未登记的 `exports` 子路径。
- *   出现任意一条，`pnpm publish` / 第三方 install 会失败或静默不生效。
+ *   自相矛盾、构建链路缺步（红线 6）、包名与目录不符、未登记的 `exports` 子路径、
+ *   **包生命周期脚本**（SEC-9）。出现任意一条，`pnpm publish` / 第三方 install
+ *   会失败或静默不生效。
  * - `warn` —— **已登记的迁移债**：`@deepseek-ai/*` 仍在 `dependencies`（规范 §B.5 要求
  *   peer）、react 位置、缺 `files` 字段、产物未构建。这些是**已知规模**的技术债（见
  *   `docs/plan/PLAN-2026-10-19-plugin-framework.md` §0.3），不是「没发现的问题」，
  *   所以既不掩盖也不阻断——`--strict` 才把它们升成失败。
+ *
+ * ## 两档 profile（同一张规则表，不同的「谁在验」）
+ *
+ * 用户管理系统 Step 0 SP-2：同一个文件同时是**仓内发布门禁**和**第三方包验收器**，
+ * 但「仓内约定」不该拿来判第三方包（第三方包名不是 `@corum/*`、版本独立、由作者
+ * 自己决定发不发）。所以判据按来源分档，**规则表只有一份**：
+ *
+ * | 判据 | `repo`（默认，全仓） | `third-party`（外部包 / tarball） |
+ * |---|---|---|
+ * | `B.2-NAME` / `B.2-NAME-FORM`（包名=目录名、`@corum/*` 形态） | 判 | **不判**（外部包名不受本仓约束） |
+ * | `A.6-VERSION-LINE`（跟随根版本） | 判 | **不判**（版本独立演进） |
+ * | `A.2-*` / `A.3-PRIVATE-*` / `A.3-*-PUBLISH-*`（仓内发布白名单、private、publishConfig） | 判 | **不判**（含 registry —— 不绑 npmjs 官方白名单） |
+ * | `A.3-NO-FILES`（缺 `files`，会把 src 一起发出去） | 判（warn） | 判（warn，第三方同样适用） |
+ * | `D.5-VERSION-METADATA`（禁 prerelease / build metadata） | 判（error） | 判（error） |
+ * | `B.4-*` exports 形状 / `B.1-*` 双半配对 / `B.7-*` 构建链路 | 判 | **判**（包结构、exports、构建产物是安装成立的前提） |
+ * | `C.1-*` `corum.plugin` 兼容声明 | 判 | **判**（第三方插件必须声明 api/host/kind） |
+ * | `B.5-*` 依赖分层债（warn） | 判（warn） | 判（warn） |
+ * | `SEC-9-LIFECYCLE`（preinstall/install/postinstall/prepare） | 判（error） | **判（error）** |
+ *
+ * `SEC-9`：`dsh.bundle` 形态的插件由宿主**在安装期**交给包管理器，任何生命周期脚本
+ * 都等于「装一个插件 = 跑一段任意代码」。两档 profile 一律判 error（2026-11-25 全仓
+ * 实测 0 命中，所以这条规则不产生任何既存债）。
+ *
+ * ## 本模块是**可 import 的**（同文件同时是库和 CLI）
+ *
+ * `verifyPackage(dir, opts)` 只读被验目录里的 `package.json` 与产物的**存在性**，
+ * **从不执行被验包的代码**（不 require / 不 import / 不起子进程）。结果数组
+ * （`errors` / `warns`）是**每次调用的局部状态**，因此可以并发/连续调用任意多次。
+ * 顶层只有规则表与纯函数定义：没有扫描副作用、没有 `process.exit`、被 `import` 时
+ * 不打印任何东西。CLI 行为在文件末尾的「直接执行」守卫里（`import.meta.url` vs
+ * `process.argv[1]`），所以 `node scripts/run-script-tests.mjs` 里的
+ * `scripts/lib/verify-plugin-spec.spec.mjs` 能安全 import 它。
  *
  * ## 为什么 `exports` 子路径要「登记制」而不是自由写
  *
@@ -25,26 +58,37 @@
  *
  * ## 用法
  *
- *   node scripts/verify-plugin-spec.mjs            # 人读报告
- *   node scripts/verify-plugin-spec.mjs --strict   # warn 也判失败（发布门禁用）
- *   node scripts/verify-plugin-spec.mjs --json     # 机器可读（CI）
+ *   node scripts/verify-plugin-spec.mjs                        # 人读报告（全仓 repo 档）
+ *   node scripts/verify-plugin-spec.mjs --strict                # warn 也判失败（发布门禁用）
+ *   node scripts/verify-plugin-spec.mjs --json                  # 机器可读（CI）
+ *   node scripts/verify-plugin-spec.mjs --dir=<path>             # 只验一个包目录
+ *   node scripts/verify-plugin-spec.mjs --profile=third-party --dir=<path>
+ *                                                               # 按第三方档验一个包目录
  *
- * 退出码：0 = 无 error（`--strict` 时无 warn）；1 = 有失败项；2 = 脚本自身出错。
+ * 退出码：0 = 无 error（`--strict` 时无 warn）；1 = 有失败项；2 = 脚本自身出错
+ * （参数非法 / 目录里没有 package.json / JSON 解析失败）。
  *
  * @module scripts/verify-plugin-spec
  */
 
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { basename, join, resolve } from 'node:path'
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { basename, isAbsolute, join, relative, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(import.meta.dirname, '..')
 const PLUGIN_ROOT = join(ROOT, 'packages', 'plugins')
-const args = new Set(process.argv.slice(2))
-const strict = args.has('--strict')
-const asJson = args.has('--json')
+
+/** 两档 profile（`repo` = 仓内发布门禁；`third-party` = 外部包验收器）。 */
+export const PROFILES = ['repo', 'third-party']
+
+/** SEC-9：包生命周期脚本 —— 装一个插件等于跑一段任意代码，两档 profile 都判 error。 */
+export const LIFECYCLE_SCRIPTS = ['preinstall', 'install', 'postinstall', 'prepare']
+
+/** 纯 `MAJOR.MINOR.PATCH`（D-5：禁 prerelease / build metadata）。 */
+const PLAIN_VERSION = /^\d+\.\d+\.\d+$/
 
 /** 永久 `private`：开发/测试占位包，永不发布（规范 §A.2「不发布」）。 */
-const NOT_PUBLISHED = new Set([
+export const NOT_PUBLISHED = new Set([
   '@corum/corum-ide-test-conversation-ui',
   '@corum/corum-ide-test-sidebar-ui',
   '@corum/corum-ide-test-statusbar-ui',
@@ -55,7 +99,7 @@ const NOT_PUBLISHED = new Set([
  *
  * 每条登记都要写清「它承诺的是什么」——否则下次没人敢删，也没人知道能不能改。
  */
-const SUBPATH_DICTIONARY = {
+export const SUBPATH_DICTIONARY = {
   '.': '宿主入口 → ./lib/index.js（**不得**指向 ./src/**）',
   './client':
     '客户端入口。闭包产物 ./lib/client.js（`__ModuleLoader__` 工厂）；' +
@@ -102,23 +146,37 @@ const SUBPATH_DICTIONARY = {
  * K3 纯客户端库（只有 `./client`、无 `dsh.client`、不独立装载）。
  * 它们的 `./client` **必须**指编译产物（见词典里 `./client` 的例外条款）。
  */
-const K3_CLIENT_LIBS = new Set(['@corum/corum-ui-base', '@corum/corum-rpc-client'])
+export const K3_CLIENT_LIBS = new Set(['@corum/corum-ui-base', '@corum/corum-rpc-client'])
 
-const errors = []
-const warns = []
-const notes = []
-
-function record(level, pkg, rule, message) {
-  const entry = { pkg, rule, message }
-  if (level === 'error') errors.push(entry)
-  else warns.push(entry)
+/** 包名归一（非法 profile 值不静默兜底：拼错档位等于把门禁关掉）。 */
+function normalizeProfile(profile) {
+  const value = profile ?? 'repo'
+  if (!PROFILES.includes(value)) {
+    throw new Error(`未知 profile：${JSON.stringify(profile)}（可选：${PROFILES.join(' / ')}）`)
+  }
+  return value
 }
 
-/** 所有插件包目录（packages/plugins/<group>/<name>）。 */
-function packageDirs() {
+/** 根版本（唯一事实源 = 根 package.json，取值不手填）。 */
+let rootVersionCache
+function repoRootVersion() {
+  if (rootVersionCache === undefined) {
+    rootVersionCache = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version
+  }
+  return rootVersionCache
+}
+
+/** 报告里的位置：仓内给相对路径，仓外给绝对路径（不能出现一串 `../..`）。 */
+function relOf(dir) {
+  const rel = relative(ROOT, dir)
+  return rel === '' || rel.startsWith('..') || isAbsolute(rel) ? dir : rel
+}
+
+/** 所有插件包目录（packages/plugins/<group>/<name>）。**只在被调用时**才扫盘。 */
+export function packageDirs(pluginRoot = PLUGIN_ROOT) {
   const out = []
-  for (const group of readdirSync(PLUGIN_ROOT)) {
-    const groupDir = join(PLUGIN_ROOT, group)
+  for (const group of readdirSync(pluginRoot)) {
+    const groupDir = join(pluginRoot, group)
     if (!statSync(groupDir).isDirectory()) continue
     for (const name of readdirSync(groupDir)) {
       const dir = join(groupDir, name)
@@ -160,21 +218,49 @@ function exportTargets(exportsField) {
   return targets
 }
 
-for (const dir of packageDirs()) {
+/**
+ * 验**一个**包目录（仓内包目录 / 发布前的 dist 目录 / 解开后的 tarball 根）。
+ *
+ * 只读 `package.json` + 产物存在性，**不执行被验包的代码**；`errors` / `warns` 是
+ * 本次调用的局部数组，调用方拿到的是自己的快照。
+ *
+ * @param {string} dir 包目录（必须含 package.json）
+ * @param {object} [opts]
+ * @param {'repo'|'third-party'} [opts.profile='repo'] 判据档位（见文件头表格）
+ * @param {string} [opts.rootVersion] `repo` 档比对的根版本（默认读根 package.json）
+ * @param {string} [opts.rel] 报告里使用的路径（默认按是否在仓内自动取）
+ * @returns {{pkg: string, dir: string, rel: string, profile: string, kind: 'K1'|'K2'|'K3',
+ *            exportsCount: number, errors: Array<{pkg: string, rule: string, message: string}>,
+ *            warns: Array<{pkg: string, rule: string, message: string}>}}
+ */
+export function verifyPackage(dir, opts = {}) {
+  const profile = normalizeProfile(opts.profile)
+  const isRepoProfile = profile === 'repo'
+  const errors = []
+  const warns = []
+  const record = (level, pkg, rule, message) => {
+    const entry = { pkg, rule, message }
+    if (level === 'error') errors.push(entry)
+    else warns.push(entry)
+  }
+
   const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
   const name = pkg.name
-  const baseDir = basename(dir)
-  const rel = `packages/plugins/${dir.slice(PLUGIN_ROOT.length + 1)}`
+  const baseDir = basename(resolve(dir))
+  const rel = opts.rel ?? relOf(dir)
 
-  // ── 身份：包名 = @corum/<目录名>，全小写连字符（§B.2） ─────────────────
-  if (name !== `@corum/${baseDir}`) {
-    record('error', name, 'B.2-NAME', `包名 @corum/${baseDir} 与目录名不符（实际 ${name}）`)
-  }
-  if (!/^@corum\/[a-z0-9]+(-[a-z0-9]+)*$/.test(name ?? '')) {
-    record('error', name, 'B.2-NAME-FORM', `包名不是全小写连字符形态：${name}`)
+  // ── 身份：包名 = @corum/<目录名>，全小写连字符（§B.2）—— 仅仓内档 ──────
+  // 外部包的包名不受本仓命名约定约束（scope、目录名都可以不同），只在 repo 档判。
+  if (isRepoProfile) {
+    if (name !== `@corum/${baseDir}`) {
+      record('error', name, 'B.2-NAME', `包名 @corum/${baseDir} 与目录名不符（实际 ${name}）`)
+    }
+    if (!/^@corum\/[a-z0-9]+(-[a-z0-9]+)*$/.test(name ?? '')) {
+      record('error', name, 'B.2-NAME-FORM', `包名不是全小写连字符形态：${name}`)
+    }
   }
 
-  // ── exports：形状（§B.4） ──────────────────────────────────────────────
+  // ── exports：形状（§B.4）—— 两档都判（包结构 / exports 是安装成立的前提） ──
   const exportsField = pkg.exports
   if (exportsField === undefined) {
     record('error', name, 'B.4-EXPORTS-MISSING', '没有 exports 字段（发布后无法被 import）')
@@ -227,7 +313,7 @@ for (const dir of packageDirs()) {
     record('error', name, 'B.1-CLIENT-ORPHAN', '有 exports["./client"] 却没有 dsh.client，且不在 K3 纯客户端库登记表里')
   }
 
-  // ── 构建链路（§B.7 / 红线 6） ──────────────────────────────────────────
+  // ── 构建链路（§B.7 / 红线 6）—— 两档都判（构建产物是安装的前提） ────────
   const build = pkg.scripts?.build ?? ''
   if (build === '') {
     record('error', name, 'B.7-NO-BUILD', '没有 build 脚本（发布产物无从产生）')
@@ -248,30 +334,54 @@ for (const dir of packageDirs()) {
     }
   }
 
-  // ── 发布字段（§A.2 / §A.3） ───────────────────────────────────────────
+  // ── SEC-9：生命周期脚本 —— 两档都判 error（装插件不许跑任意代码） ────────
+  for (const scriptName of LIFECYCLE_SCRIPTS) {
+    const command = pkg.scripts?.[scriptName]
+    if (command === undefined) continue
+    record(
+      'error', name, 'SEC-9-LIFECYCLE',
+      `声明了 ${scriptName} 生命周期脚本「${command}」——装插件即执行任意代码，安装期只允许 build/typecheck 这类显式脚本`,
+    )
+  }
+
+  // ── 版本：D-5 禁 prerelease / build metadata（两档都判） ─────────────────
+  // 第三方版本**独立演进**（不跟随本仓根版本），但形态必须干净：带 `-rc.1` / `+sha`
+  // 的版本进不了「按 host 范围选插件」的判定，也会让 `api`/`host` 的语义漂移。
+  if (typeof pkg.version !== 'string' || !PLAIN_VERSION.test(pkg.version)) {
+    record(
+      'error', name, 'D.5-VERSION-METADATA',
+      `version 必须是纯 MAJOR.MINOR.PATCH（禁 prerelease / build metadata）：${JSON.stringify(pkg.version)}`,
+    )
+  }
+
+  // ── 发布字段（§A.2 / §A.3）—— 仅仓内档 ─────────────────────────────────
+  // 仓内发布清单（NOT_PUBLISHED 白名单）、private、publishConfig 都是**本仓自己**的
+  // 发布约定：第三方包发不发、发到哪个 registry（镜像 / 私有源）由作者决定，故不判。
   const isPrivate = pkg.private === true
   const publishable = !NOT_PUBLISHED.has(name)
-  if (publishable && isPrivate) {
-    record('error', name, 'A.3-PRIVATE-BLOCKS', '在发布清单里却带 private: true')
-  }
-  if (!publishable && !isPrivate) {
-    record('error', name, 'A.2-TEST-PLACEHOLDER', '测试占位包必须 private: true')
-  }
-  if (publishable) {
-    const pc = pkg.publishConfig
-    if (pc === undefined) record('error', name, 'A.3-NO-PUBLISH-CONFIG', '缺 publishConfig')
-    else {
-      if (pc.access !== 'public') record('error', name, 'A.3-PUBLISH-ACCESS', `publishConfig.access 应为 public，实际 ${pc.access}`)
-      if (typeof pc.registry !== 'string' || !pc.registry.startsWith('https://')) {
-        record('error', name, 'A.3-PUBLISH-REGISTRY', 'publishConfig.registry 缺失或不是 https')
-      }
+  if (isRepoProfile) {
+    if (publishable && isPrivate) {
+      record('error', name, 'A.3-PRIVATE-BLOCKS', '在发布清单里却带 private: true')
     }
-    if (pkg.version !== JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version) {
-      record('error', name, 'A.6-VERSION-LINE', `version ${pkg.version} 未跟随根版本`)
+    if (!publishable && !isPrivate) {
+      record('error', name, 'A.2-TEST-PLACEHOLDER', '测试占位包必须 private: true')
+    }
+    if (publishable) {
+      const pc = pkg.publishConfig
+      if (pc === undefined) record('error', name, 'A.3-NO-PUBLISH-CONFIG', '缺 publishConfig')
+      else {
+        if (pc.access !== 'public') record('error', name, 'A.3-PUBLISH-ACCESS', `publishConfig.access 应为 public，实际 ${pc.access}`)
+        if (typeof pc.registry !== 'string' || !pc.registry.startsWith('https://')) {
+          record('error', name, 'A.3-PUBLISH-REGISTRY', 'publishConfig.registry 缺失或不是 https')
+        }
+      }
+      if (pkg.version !== (opts.rootVersion ?? repoRootVersion())) {
+        record('error', name, 'A.6-VERSION-LINE', `version ${pkg.version} 未跟随根版本`)
+      }
     }
   }
 
-  // ── 兼容声明（§C.1）────────────────────────────────────────────────
+  // ── 兼容声明（§C.1）—— 两档都判 ───────────────────────────────────────
   const compat = pkg.corum?.plugin
   if (compat === undefined) {
     if (publishable) record('warn', name, 'C.1-NO-COMPAT-DECL', '缺 corum.plugin 兼容声明（api / host / kind）')
@@ -287,7 +397,7 @@ for (const dir of packageDirs()) {
     }
   }
 
-  // ── 依赖分层（§B.5）—— 已登记债，warn ────────────────────────────────
+  // ── 依赖分层（§B.5）—— 已登记债，warn（两档都判） ──────────────────────
   const dshInDeps = Object.keys(pkg.dependencies ?? {}).filter(d => d.startsWith('@deepseek-ai/'))
   if (dshInDeps.length > 0) {
     record('warn', name, 'B.5-DSH-IN-DEPS', `dependencies 里有 ${dshInDeps.length} 个 @deepseek-ai/*（应进 peer）：${dshInDeps.slice(0, 3).join(', ')}${dshInDeps.length > 3 ? ' …' : ''}`)
@@ -301,35 +411,141 @@ for (const dir of packageDirs()) {
     record('warn', name, 'A.3-NO-FILES', '没有 files 字段 —— 发布会把 src/ tests/ tsconfig* 一起发出去')
   }
 
-  notes.push({ pkg: name, rel, kind: hasDshClient ? 'K2' : (K3_CLIENT_LIBS.has(name) ? 'K3' : 'K1'), exportsCount: Object.keys(exportsField ?? {}).length })
+  return {
+    pkg: name,
+    dir,
+    rel,
+    profile,
+    kind: hasDshClient ? 'K2' : (K3_CLIENT_LIBS.has(name) ? 'K3' : 'K1'),
+    exportsCount: Object.keys(exportsField ?? {}).length,
+    errors,
+    warns,
+  }
 }
 
-// ── 报告 ────────────────────────────────────────────────────────────────
-const kindCount = { K1: 0, K2: 0, K3: 0 }
-for (const note of notes) kindCount[note.kind]++
-
-if (asJson) {
-  console.log(JSON.stringify({ errors, warns, summary: { packages: notes.length, ...kindCount }, strict }, null, 2))
-} else {
-  console.log(`插件规范守卫（${notes.length} 个包：K1 宿主 ${kindCount.K1} / K2 双半 ${kindCount.K2} / K3 纯客户端库 ${kindCount.K3}）\n`)
-  if (errors.length > 0) {
-    console.log('ERROR（发布/装配必炸）：')
-    for (const e of errors) console.log(`  ✗ [${e.rule}] ${e.pkg}: ${e.message}`)
-    console.log('')
+/** 验一个目录（`--dir` 用）。缺 `package.json` 属于**用法错误**，抛给 CLI 判 exit 2。 */
+export function verifyDir(dir, opts = {}) {
+  const abs = resolve(dir)
+  if (!existsSync(abs) || !statSync(abs).isDirectory()) {
+    throw new Error(`--dir 指向的目录不存在：${abs}`)
   }
-  if (warns.length > 0) {
-    const byRule = new Map()
-    for (const w of warns) byRule.set(w.rule, [...(byRule.get(w.rule) ?? []), w])
-    console.log(`WARN（已登记的迁移债，${warns.length} 条）：`)
-    for (const [rule, items] of byRule) {
-      console.log(`  ⚠ [${rule}] ${items.length} 个包`)
-      for (const item of items.slice(0, 3)) console.log(`      ${item.pkg}: ${item.message}`)
-      if (items.length > 3) console.log(`      …其余 ${items.length - 3} 个同类`)
+  if (!existsSync(join(abs, 'package.json'))) {
+    throw new Error(`--dir 目录里没有 package.json：${abs}`)
+  }
+  return verifyPackage(abs, opts)
+}
+
+/** 验全仓（默认 CLI 行为）。扫描只发生在这里 —— import 本模块不扫盘。 */
+export function verifyRepo(opts = {}) {
+  const profile = normalizeProfile(opts.profile)
+  const results = packageDirs(opts.pluginRoot).map(dir => verifyPackage(dir, { ...opts, profile }))
+  return results
+}
+
+/** 把结果聚成报告用的形状（`--json` 的键与升级前完全一致）。 */
+export function summarize(results, opts = {}) {
+  const errors = results.flatMap(r => r.errors)
+  const warns = results.flatMap(r => r.warns)
+  const kindCount = { K1: 0, K2: 0, K3: 0 }
+  for (const result of results) kindCount[result.kind]++
+  return {
+    errors,
+    warns,
+    summary: { packages: results.length, ...kindCount },
+    strict: opts.strict === true,
+  }
+}
+
+/** `--profile=third-party --dir=<path>`；`=` 与空格两种写法都收（CI 里两种都见过）。 */
+export function parseArgs(argv) {
+  const opts = { strict: false, json: false, profile: 'repo', dir: undefined }
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    if (arg === '--strict') opts.strict = true
+    else if (arg === '--json') opts.json = true
+    else if (arg.startsWith('--profile=')) opts.profile = arg.slice('--profile='.length)
+    else if (arg === '--profile') opts.profile = argv[++i]
+    else if (arg.startsWith('--dir=')) opts.dir = arg.slice('--dir='.length)
+    else if (arg === '--dir') opts.dir = argv[++i]
+    else throw new Error(`未知参数：${arg}`)
+  }
+  opts.profile = normalizeProfile(opts.profile)
+  if (opts.dir === '') throw new Error('--dir 需要一个路径')
+  return opts
+}
+
+/** 人读报告 / JSON 报告。返回汇总（不退出进程 —— 退出码由调用方决定）。 */
+export function report(results, opts = {}) {
+  const { errors, warns, summary, strict } = summarize(results, opts)
+  const kindCount = { K1: summary.K1, K2: summary.K2, K3: summary.K3 }
+  const profile = opts.profile ?? 'repo'
+
+  if (opts.json === true) {
+    console.log(JSON.stringify({ errors, warns, summary, strict }, null, 2))
+  } else {
+    // repo 档的表头与升级前**逐字一致**（CI/文档里有人 grep 它）；third-party 才加档位。
+    const scope = profile === 'repo'
+      ? `（${summary.packages} 个包：K1 宿主 ${kindCount.K1} / K2 双半 ${kindCount.K2} / K3 纯客户端库 ${kindCount.K3}）`
+      : `（profile=third-party，${summary.packages} 个包：K1 宿主 ${kindCount.K1} / K2 双半 ${kindCount.K2} / K3 纯客户端库 ${kindCount.K3}）`
+    console.log(`插件规范守卫${scope}\n`)
+    if (errors.length > 0) {
+      console.log('ERROR（发布/装配必炸）：')
+      for (const e of errors) console.log(`  ✗ [${e.rule}] ${e.pkg}: ${e.message}`)
+      console.log('')
     }
-    console.log('')
+    if (warns.length > 0) {
+      const byRule = new Map()
+      for (const w of warns) byRule.set(w.rule, [...(byRule.get(w.rule) ?? []), w])
+      console.log(`WARN（已登记的迁移债，${warns.length} 条）：`)
+      for (const [rule, items] of byRule) {
+        console.log(`  ⚠ [${rule}] ${items.length} 个包`)
+        for (const item of items.slice(0, 3)) console.log(`      ${item.pkg}: ${item.message}`)
+        if (items.length > 3) console.log(`      …其余 ${items.length - 3} 个同类`)
+      }
+      console.log('')
+    }
+    console.log(`结论：error ${errors.length} / warn ${warns.length}${errors.length === 0 && warns.length === 0 ? ' —— 全绿' : ''}`)
   }
-  console.log(`结论：error ${errors.length} / warn ${warns.length}${errors.length === 0 && warns.length === 0 ? ' —— 全绿' : ''}`)
+  return { errors, warns, failed: errors.length > 0 || (strict && warns.length > 0) }
 }
 
-const failed = errors.length > 0 || (strict && warns.length > 0)
-process.exit(failed ? 1 : 0)
+/**
+ * CLI 主体：解析参数 → 验包 → 打报告 → 返回退出码。
+ * 抛错即「脚本自身出错」（exit 2），与「有失败项」（exit 1）区分开。
+ */
+export function main(argv = process.argv.slice(2)) {
+  const opts = parseArgs(argv)
+  const results = opts.dir === undefined
+    ? verifyRepo({ profile: opts.profile })
+    : [verifyDir(opts.dir, { profile: opts.profile })]
+  const { failed } = report(results, opts)
+  return failed ? 1 : 0
+}
+
+// ── 直接执行守卫 ─────────────────────────────────────────────────────────
+// 被 import（测试 / 其它脚本）时**什么都不做**：不扫盘、不打印、不改退出码。
+//
+// 比较用**真路径**而不是 `pathToFileURL(argv[1]).href === import.meta.url`：Node 的 ESM
+// 加载器会把 `import.meta.url` 解析成真路径，而 argv[1] 可能是符号链接路径（npm link、
+// 符号链接的 worktree）⇒ 字面比较会**静默认为没人调用**，脚本什么都不打印、退出码 0
+// ——「门禁没跑却报绿」是最坏的一种失败，所以这里必须比较 realpath。
+function isSelfEntry(entry) {
+  if (entry === undefined) return false
+  const self = fileURLToPath(import.meta.url)
+  try {
+    return realpathSync(resolve(entry)) === realpathSync(self)
+  } catch {
+    return resolve(entry) === resolve(self)
+  }
+}
+
+const invokedDirectly = isSelfEntry(process.argv[1])
+
+if (invokedDirectly) {
+  try {
+    process.exitCode = main(process.argv.slice(2))
+  } catch (error) {
+    console.error(`✗ verify-plugin-spec 自身出错：${error instanceof Error ? error.message : String(error)}`)
+    process.exitCode = 2
+  }
+}
