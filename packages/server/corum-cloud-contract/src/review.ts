@@ -10,7 +10,14 @@
  */
 
 import { z } from 'zod'
-import { cloudIdSchema, cloudTimestampSchema, pageLimitSchema, pageOffsetSchema } from './common.ts'
+import {
+  cloudIdSchema,
+  cloudTimestampSchema,
+  pageLimitSchema,
+  pageOffsetSchema,
+  reasonSchema,
+  reviewBodySchema,
+} from './common.ts'
 
 /** 星级 1–5（data-model §6.1 `plugin_reviews.rating smallint CHECK 1..5`）。 */
 export const reviewRatingSchema = z.number().int().min(1).max(5)
@@ -52,9 +59,9 @@ export const ratingDistributionSchema = z.object({
 })
 export type RatingDistribution = z.infer<typeof ratingDistributionSchema>
 
-/** R‑a `GET /market/plugins/:name/reviews` 出参。`average`/`count` 只算 `status='visible'`。 */
+/** R‑a `GET /market/plugins/:name/reviews` 出参。`average`/`count` 只算 `status='visible'`；`average` 为 0–5 均值。 */
 export const reviewsResponseSchema = z.object({
-  average: z.number(),
+  average: z.number().min(0).max(5),
   count: z.number().int().nonnegative(),
   distribution: ratingDistributionSchema,
   reviews: z.array(reviewSchema),
@@ -69,7 +76,7 @@ export type ReviewsResponse = z.infer<typeof reviewsResponseSchema>
  */
 export const reviewCreateRequestSchema = z.object({
   rating: reviewRatingSchema,
-  body: z.string().min(1),
+  body: reviewBodySchema,
 })
 export type ReviewCreateRequest = z.infer<typeof reviewCreateRequestSchema>
 
@@ -80,7 +87,7 @@ export type ReviewCreateResponse = z.infer<typeof reviewCreateResponseSchema>
 /** R‑c `PATCH /market/reviews/:id` 入参（仅本人；两个字段都可单独改）。 */
 export const reviewUpdateRequestSchema = z.object({
   rating: reviewRatingSchema.optional(),
-  body: z.string().min(1).optional(),
+  body: reviewBodySchema.optional(),
 })
 export type ReviewUpdateRequest = z.infer<typeof reviewUpdateRequestSchema>
 
@@ -98,7 +105,7 @@ export const reviewIdParamSchema = z.object({ id: cloudIdSchema })
  * 「带 `{hide:false}` 可撤销」），缺省 = 隐藏。
  */
 export const reviewHideRequestSchema = z.object({
-  reason: z.string().min(1),
+  reason: reasonSchema,
   hide: z.boolean().optional(),
 })
 export type ReviewHideRequest = z.infer<typeof reviewHideRequestSchema>

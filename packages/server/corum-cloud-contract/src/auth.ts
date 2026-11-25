@@ -12,10 +12,14 @@
 
 import { z } from 'zod'
 import {
+  clientIdSchema,
   cloudEmailSchema,
   cloudIdSchema,
   cloudPlatformSchema,
   cloudTimestampSchema,
+  deviceNameSchema,
+  displayNameSchema,
+  reasonSchema,
   userRoleSchema,
 } from './common.ts'
 import { meSchema } from './profile.ts'
@@ -33,7 +37,7 @@ export const cloudPasswordSchema = z.string().min(8).max(200)
 export const registerRequestSchema = z.object({
   email: cloudEmailSchema,
   password: cloudPasswordSchema,
-  displayName: z.string().min(1).optional(),
+  displayName: displayNameSchema.optional(),
 })
 export type RegisterRequest = z.infer<typeof registerRequestSchema>
 
@@ -57,7 +61,7 @@ export type EmailResendRequest = z.infer<typeof emailResendRequestSchema>
 export const loginRequestSchema = z.object({
   email: cloudEmailSchema,
   password: cloudPasswordSchema,
-  deviceName: z.string().min(1).optional(),
+  deviceName: deviceNameSchema.optional(),
   platform: cloudPlatformSchema.optional(),
 })
 export type LoginRequest = z.infer<typeof loginRequestSchema>
@@ -137,8 +141,8 @@ export type PasswordResetRequest = z.infer<typeof passwordResetRequestSchema>
 
 /** A‑m `POST /auth/device/code` 入参。`clientId` = 客户端自报标识（corum-desktop）。 */
 export const deviceCodeRequestSchema = z.object({
-  clientId: z.string().min(1),
-  deviceName: z.string().min(1),
+  clientId: clientIdSchema,
+  deviceName: deviceNameSchema,
   platform: cloudPlatformSchema,
 })
 export type DeviceCodeRequest = z.infer<typeof deviceCodeRequestSchema>
@@ -201,7 +205,7 @@ export type DeviceApproveDecision = z.infer<typeof deviceApproveDecisionSchema>
  */
 export const deleteAccountRequestSchema = z.object({
   password: cloudPasswordSchema.optional(),
-  reason: z.string().optional(),
+  reason: reasonSchema.optional(),
 })
 export type DeleteAccountRequest = z.infer<typeof deleteAccountRequestSchema>
 

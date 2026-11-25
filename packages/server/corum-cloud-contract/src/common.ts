@@ -17,12 +17,13 @@ export const CLOUD_API_PREFIX = '/api/v1' as const
 export const cloudIdSchema = z.uuid()
 
 /**
- * ISO‑8601 时间戳字符串（服务端 `Date#toISOString()` 口径）。
+ * ISO‑8601 时间戳字符串。**wire 统一口径 = `Date#toISOString()`**：UTC、带毫秒、
+ * 以 `Z` 结尾（形如 `2026-01-01T00:00:00.000Z`）。
  *
- * 故意不锁死「Z 结尾 / 带 offset」的形态：BE‑2 的 timestamptz 序列化方式尚未落定，
- * 用格式校验器会在双端联调时把合法时间戳判成 400。
+ * 双端都不得自行拼时间字符串（不许本地时区、不许省毫秒）——`z.iso.datetime()` 按
+ * RFC 3339 校验，发射端只要走 `toISOString()` 就恒等通过。
  */
-export const cloudTimestampSchema = z.string().min(1)
+export const cloudTimestampSchema = z.iso.datetime()
 
 /** 仅日期 `YYYY-MM-DD`（S‑a `series[].date`）。 */
 export const cloudDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
@@ -50,6 +51,42 @@ export const cloudPlatformSchema = z.string().min(1)
  */
 export const pageLimitSchema = z.coerce.number().int().min(1).max(50)
 export const pageOffsetSchema = z.coerce.number().int().min(0)
+
+/**
+ * 入参自由文本的单点上限。
+ *
+ * 为什么集中在这里：超长文本会在**三处**同时被放大（DB 行宽 / 结构化日志 / 渲染层），
+ * 任何一处漏限另两处都无法补救 ⇒ 全部在契约层定死，双端自动同步。
+ *
+ * 这些上限**只作用于入参**：输出侧不复用同一上限——历史行与服务端生成的文案不保证落在
+ * 新上限内，用入参上限校验出参会让老数据把 `GET /me` 打成 500。
+ */
+export const DISPLAY_NAME_MAX_LENGTH = 100
+export const BIO_MAX_LENGTH = 2000
+export const DEVICE_NAME_MAX_LENGTH = 120
+export const REVIEW_BODY_MAX_LENGTH = 5000
+export const REASON_MAX_LENGTH = 500
+export const INSTALL_ID_MAX_LENGTH = 200
+export const OUTCOME_MAX_LENGTH = 100
+/** 客户端自报标识（A‑m `clientId`）——同类「客户端字符串」与 installId 同档。 */
+export const CLIENT_ID_MAX_LENGTH = 200
+
+/** 显示名（A‑a 注册 / B‑b 改资料共用同一上限）。 */
+export const displayNameSchema = z.string().min(1).max(DISPLAY_NAME_MAX_LENGTH)
+/** 个人简介（可清空为空串，故只设上限）。 */
+export const bioSchema = z.string().max(BIO_MAX_LENGTH)
+/** 设备名（A‑d 登录 / A‑m device‑code 共用）。 */
+export const deviceNameSchema = z.string().min(1).max(DEVICE_NAME_MAX_LENGTH)
+/** 评论正文（R‑b / R‑c 共用）。 */
+export const reviewBodySchema = z.string().min(1).max(REVIEW_BODY_MAX_LENGTH)
+/** 理由/拒因类文本（A‑p 注销原因、AD‑g 隐藏理由）。 */
+export const reasonSchema = z.string().min(1).max(REASON_MAX_LENGTH)
+/** 安装事件 id（M‑j，客户端生成、用于去重）。 */
+export const installIdSchema = z.string().min(1).max(INSTALL_ID_MAX_LENGTH)
+/** 安装结果（M‑j；取值 api.md 未枚举，故只限长度）。 */
+export const outcomeSchema = z.string().min(1).max(OUTCOME_MAX_LENGTH)
+/** 客户端自报标识（A‑m `clientId`）。 */
+export const clientIdSchema = z.string().min(1).max(CLIENT_ID_MAX_LENGTH)
 
 /** 错误信封的 `details`（BE‑4：字段级拒因；形状由各域自定，故按开放对象建模）。 */
 export const cloudErrorDetailsSchema = z.record(z.string(), z.unknown())

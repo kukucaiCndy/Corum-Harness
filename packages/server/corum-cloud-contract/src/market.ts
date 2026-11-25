@@ -17,6 +17,8 @@ import { z } from 'zod'
 import {
   cloudIdSchema,
   cloudTimestampSchema,
+  installIdSchema,
+  outcomeSchema,
   pageLimitSchema,
   pageOffsetSchema,
 } from './common.ts'
@@ -62,14 +64,14 @@ export const searchResultSchema = z.object({
   /** 最后更新日期（ISO 字符串）。 */
   date: z.string().optional(),
   weeklyDownloads: z.number().int().nonnegative().optional(),
-  /** 综合评分 0–1（沿用 npm search `score.final` 口径）。 */
-  score: z.number().optional(),
+  /** 综合评分 **0–1**（沿用桌面既有 npm search `score.final` 语义，出界即非法）。 */
+  score: z.number().min(0).max(1).optional(),
   /** 发布者（`users.publisher_name`）；注销用户已加后缀，仍是真值。 */
   publisher: z.string().optional(),
   license: z.string().optional(),
   changelog: z.array(changelogEntrySchema).optional(),
-  /** 评分均值（与 M‑g 的 `rating.average` 同口径；api.md 未写 scale，按 1–5 聚合值传）。 */
-  rating: z.number().optional(),
+  /** 星级均值 **0–5**（与 M‑g `rating.average`、R‑a `average` 同一语义；无评价时为 0）。 */
+  rating: z.number().min(0).max(5).optional(),
   reviewCount: z.number().int().nonnegative().optional(),
 })
 export type SearchResult = z.infer<typeof searchResultSchema>
@@ -95,9 +97,9 @@ export const marketSearchResponseSchema = z.object({
 })
 export type MarketSearchResponse = z.infer<typeof marketSearchResponseSchema>
 
-/** M‑f 一个分类（`count` = 该分类下公开可见的插件数）。 */
+/** M‑f 一个分类（`count` = 该分类下公开可见的插件数）；`id` 与 `categories.id` 同一枚举。 */
 export const marketCategorySchema = z.object({
-  id: z.string().min(1),
+  id: categoryIdSchema,
   label: z.string(),
   count: z.number().int().nonnegative(),
 })
@@ -116,9 +118,9 @@ export const pluginVersionSummarySchema = z.object({
 })
 export type PluginVersionSummary = z.infer<typeof pluginVersionSummarySchema>
 
-/** 评分聚合（`plugin_reviews` 中 `status='visible'` 的行）。 */
+/** 评分聚合（`plugin_reviews` 中 `status='visible'` 的行）；`average` 与 `SearchResult.rating` 同为 0–5。 */
 export const pluginRatingSchema = z.object({
-  average: z.number(),
+  average: z.number().min(0).max(5),
   count: z.number().int().nonnegative(),
 })
 export type PluginRating = z.infer<typeof pluginRatingSchema>
@@ -188,8 +190,8 @@ export const installEventRequestSchema = z.object({
   name: z.string().min(1),
   version: z.string().min(1),
   /** 客户端生成的安装事件 id（幂等去重用）。 */
-  installId: z.string().min(1),
-  outcome: z.string().min(1),
+  installId: installIdSchema,
+  outcome: outcomeSchema,
 })
 export type InstallEventRequest = z.infer<typeof installEventRequestSchema>
 

@@ -8,7 +8,14 @@
  */
 
 import { z } from 'zod'
-import { cloudEmailSchema, cloudIdSchema, cloudTimestampSchema, userRoleSchema } from './common.ts'
+import {
+  bioSchema,
+  cloudEmailSchema,
+  cloudIdSchema,
+  cloudTimestampSchema,
+  displayNameSchema,
+  userRoleSchema,
+} from './common.ts'
 
 /**
  * B‑a `GET /me` 的用户面（B‑b 返回「更新后的 `Me`」，同一形状）。
@@ -39,8 +46,8 @@ export type Me = z.infer<typeof meSchema>
  * 违规返回 `422 name_reserved`（data-model §6.4）或 `409`。
  */
 export const profileUpdateRequestSchema = z.object({
-  displayName: z.string().min(1).optional(),
-  bio: z.string().optional(),
+  displayName: displayNameSchema.optional(),
+  bio: bioSchema.optional(),
   locale: z.string().min(1).optional(),
   publisherName: z.string().min(1).optional(),
 })
@@ -54,7 +61,11 @@ export const AVATAR_MAX_BYTES = 2 * 1024 * 1024
  * multipart 的 `Content-Type`——这里的声明是给客户端做前置提示用的同一份名单。
  */
 export const AVATAR_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const
-export const avatarMimeTypeSchema = z.enum(AVATAR_MIME_TYPES)
+/**
+ * 注意：`z.enum()` 的形参约束是**可变** `string[]`（zod 4.4.3 `_enum<const T extends string[]>`）
+ * ⇒ 传 readonly 元组会 typecheck 失败，必须展开一次。
+ */
+export const avatarMimeTypeSchema = z.enum([...AVATAR_MIME_TYPES])
 
 /** B‑c `POST /me/avatar` 出参。 */
 export const avatarUploadResponseSchema = z.object({ avatarUrl: z.string().min(1) })
