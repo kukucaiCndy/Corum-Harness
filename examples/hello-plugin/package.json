@@ -26,6 +26,13 @@
       "patch": "cordis.patch.yml"
     }
   },
+  "corum": {
+    "plugin": {
+      "api": 1,
+      "host": ">=0.6.0 <0.7.0",
+      "kind": "bundle"
+    }
+  },
   "scripts": {
     "build": "tsc -b && tsdown && corum-inline-css",
     "typecheck": "tsc -b --pretty false"

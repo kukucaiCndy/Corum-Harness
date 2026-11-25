@@ -1,0 +1,426 @@
+/**
+ * verify-plugin-spec.spec.mjs —— `scripts/verify-plugin-spec.mjs` 的自动化测试
+ * （用户管理系统 Step 0 · SP-2）。
+ *
+ * 覆盖：
+ *   1. **import 无副作用**：被 import 时零输出、退出码不变、不扫盘
+ *   2. `verifyPackage(dir, opts)` 是**纯函数式**的：只读 manifest + 产物存在性，
+ *      **不执行被验包代码**；`errors`/`warns` 是每次调用的局部状态
+ *   3. `repo` / `third-party` 两档差异：包名、版本线、发布字段（private / publishConfig /
+ *      registry）只在 repo 档判；包结构 / exports / 构建产物 / 兼容声明两档都判
+ *   4. `SEC-9-LIFECYCLE`：preinstall / install / postinstall / prepare **各一种**都判 error，两档同开
+ *   5. 兼容声明 `corum.plugin`（缺声明 / api / host / kind）
+ *   6. `D.5-VERSION-METADATA`：禁 prerelease / build metadata
+ *   7. CLI：`--json` 的键与形状、`--dir` / `--profile`、参数错误 exit 2、
+ *      仓内 repo 档基线（0 error；warn 只剩「产物未构建」这一档）
+ *
+ * 全部夹具用 `mkdtemp` 合成（路径一律 `join`，Windows 同样成立），跑完即删；
+ * 不依赖本仓 `node_modules`（不 import 任何 workspace 包、不跑 pnpm）。
+ *
+ * 运行：`node --test scripts/lib/verify-plugin-spec.spec.mjs`
+ *      （或仓库级 `node scripts/run-script-tests.mjs`）
+ */
+import test, { after } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+import {
+  LIFECYCLE_SCRIPTS,
+  PROFILES,
+  SUBPATH_DICTIONARY,
+  parseArgs,
+  summarize,
+  verifyPackage,
+} from '../../scripts/verify-plugin-spec.mjs'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const ROOT = resolve(HERE, '..', '..')
+const SCRIPT = join(ROOT, 'scripts', 'verify-plugin-spec.mjs')
+const PLUGIN_ROOT = join(ROOT, 'packages', 'plugins')
+
+/** 建过的夹具目录，测试结束统一清掉（Windows 上也能删：没开句柄）。 */
+const created = []
+after(() => {
+  for (const dir of created) rmSync(dir, { recursive: true, force: true })
+})
+
+/**
+ * 一个「基线就合法」的第三方包 manifest：任何一条判据都不该命中。
+ * （`@acme/*` 的包名在 repo 档必然判 B.2-*，这是**故意**的：仓内约定不认识外部包名。）
+ */
+function baselineManifest(overrides = {}) {
+  return {
+    name: '@acme/hello-plugin',
+    version: '1.4.0',
+    description: '测试夹具：合法的第三方插件 manifest',
+    type: 'module',
+    exports: {
+      '.': { types: './lib/types/index.d.ts', default: './lib/index.js' },
+      './client': { types: './lib/types/client/index.d.ts', default: './lib/client.js' },
+      './package.json': './package.json',
+    },
+    dsh: { client: { platform: 'web' }, bundle: { patch: 'cordis.patch.yml' } },
+    corum: { plugin: { api: 1, host: '>=0.6.0 <0.7.0', kind: 'bundle' } },
+    files: ['lib', 'cordis.patch.yml'],
+    scripts: { build: 'tsc -b && tsdown && corum-inline-css', typecheck: 'tsc -b --pretty false' },
+    ...overrides,
+  }
+}
+
+/**
+ * 仓内档「也是干净的」manifest：包名 = `@corum/<目录名>`（默认目录 `corum-fixture`）、
+ * 版本跟随根 package.json、`publishConfig` 齐备、`kind: builtin`（§A.4）。
+ * 用来证明 repo 档判据**没有**被这次改动放宽。
+ */
+function repoSafeManifest(overrides = {}) {
+  return {
+    ...baselineManifest(),
+    name: '@corum/corum-fixture',
+    version: JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version,
+    publishConfig: { access: 'public', registry: 'https://registry.npmjs.org' },
+    corum: { plugin: { api: 1, host: '>=0.6.0 <0.7.0', kind: 'builtin' } },
+    ...overrides,
+  }
+}
+
+/**
+ * 合成一个包目录（目录名默认 `corum-fixture`，repo 档需要它等于包名后缀）。
+ * `artifacts: false` 时**不**造 `lib/`（模拟未构建的树 / 缺产物的 tarball）。
+ * 返回目录的绝对路径（调用方一律用 join 拼，跨平台）。
+ */
+function makePackage(manifest, { artifacts = true, dirName = 'corum-fixture' } = {}) {
+  const parent = mkdtempSync(join(tmpdir(), 'corum-spec-'))
+  created.push(parent)
+  const dir = join(parent, dirName)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+  if (artifacts) {
+    for (const rel of [
+      'lib/index.js',
+      'lib/client.js',
+      'lib/types/index.d.ts',
+      'lib/types/client/index.d.ts',
+    ]) {
+      const abs = join(dir, rel)
+      mkdirSync(dirname(abs), { recursive: true })
+      writeFileSync(abs, '// 夹具产物\n')
+    }
+  }
+  return dir
+}
+
+/** 某次结果里的规则集合（只看一个 level）。 */
+const rulesOf = (result, level = 'error') =>
+  [...new Set(result[level === 'error' ? 'errors' : 'warns'].map(entry => entry.rule))].sort()
+
+/** 跑 CLI（子进程，真退出码，不污染当前进程）。 */
+function runCli(args, opts = {}) {
+  return spawnSync(process.execPath, [SCRIPT, ...args], {
+    cwd: opts.cwd ?? ROOT,
+    encoding: 'utf8',
+    // --json 的调用方经常直接 JSON.parse(stdout)，所以 stdout 必须干净
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+}
+
+/** 解析 `--json` 输出（键形状也在此断言，避免「静默改报告格式」）。 */
+function runJson(args = []) {
+  const proc = runCli([...args, '--json'])
+  assert.equal(proc.status, 0, `--json 应以 0 退出；stderr=${proc.stderr}`)
+  const parsed = JSON.parse(proc.stdout)
+  assert.deepEqual(Object.keys(parsed), ['errors', 'warns', 'summary', 'strict'])
+  return parsed
+}
+
+// ── 1. import 无副作用 ───────────────────────────────────────────────────
+test('import 本模块：零输出、零副作用、退出码 0', () => {
+  const proc = spawnSync(
+    process.execPath,
+    ['--input-type=module', '-e', `await import(${JSON.stringify(pathToFileURL(SCRIPT).href)})`],
+    { cwd: ROOT, encoding: 'utf8' },
+  )
+  assert.equal(proc.status, 0, `import 应为 0 退出；stderr=${proc.stderr}`)
+  assert.equal(proc.stdout, '', 'import 不该打印任何报告（报告只属于 CLI）')
+  assert.equal(proc.stderr, '', 'import 不该写 stderr')
+})
+
+test('经符号链接直接执行同样生效（门禁不许因为链接而静默不跑）', { skip: process.platform === 'win32' }, () => {
+  const fixture = makePackage(baselineManifest())
+  const linkDir = mkdtempSync(join(tmpdir(), 'corum-spec-link-'))
+  created.push(linkDir)
+  const link = join(linkDir, 'verify-plugin-spec.mjs')
+  symlinkSync(SCRIPT, link)
+  const proc = spawnSync(process.execPath, [link, '--profile=third-party', `--dir=${fixture}`], { encoding: 'utf8' })
+  assert.equal(proc.status, 0, proc.stderr)
+  assert.match(proc.stdout, /profile=third-party/, '符号链接路径下也必须打印报告（argv[1] ≠ import.meta.url 的字面比较会静默变哑巴）')
+})
+
+test('库里导出的规则表与 API 都在（CLI 与测试共用同一份）', () => {
+  assert.deepEqual(PROFILES, ['repo', 'third-party'])
+  assert.deepEqual(LIFECYCLE_SCRIPTS, ['preinstall', 'install', 'postinstall', 'prepare'])
+  for (const subpath of ['.', './client', './package.json']) {
+    assert.equal(typeof SUBPATH_DICTIONARY[subpath], 'string')
+  }
+  assert.equal(typeof verifyPackage, 'function')
+})
+
+// ── 2. 基线：合法第三方包两档都干净 ──────────────────────────────────────
+test('基线夹具：两档都是 0 error 0 warn（repo 档用仓内形态夹具）', () => {
+  const thirdParty = verifyPackage(makePackage(baselineManifest()), { profile: 'third-party' })
+  assert.deepEqual(thirdParty.errors, [], 'third-party 档不该有 error')
+  assert.deepEqual(thirdParty.warns, [], 'third-party 档不该有 warn')
+  assert.equal(thirdParty.kind, 'K2')
+
+  const repo = verifyPackage(makePackage(repoSafeManifest()), { profile: 'repo' })
+  assert.deepEqual(repo.errors, [], `repo 档不该有 error：${JSON.stringify(repo.errors)}`)
+  assert.deepEqual(repo.warns, [], `repo 档不该有 warn：${JSON.stringify(repo.warns)}`)
+  assert.equal(repo.kind, 'K2')
+})
+
+test('不执行被验包的代码：产物里的顶层副作用没被跑过', () => {
+  const dir = makePackage(baselineManifest())
+  const marker = join(dir, 'EXECUTED-BY-VERIFIER')
+  writeFileSync(join(dir, 'lib', 'index.js'), `// 若被 require/import 会写下 marker\n`)
+  const result = verifyPackage(dir, { profile: 'third-party' })
+  assert.deepEqual(result.errors, [])
+  assert.equal(existsSync(marker), false, 'verifyPackage 不许执行被验包')
+})
+
+test('errors / warns 是调用局部状态：连续与交叉调用互不污染', () => {
+  const bad = makePackage(repoSafeManifest({ scripts: { build: 'tsc -b && tsdown && corum-inline-css', postinstall: 'node ./x.mjs' } }))
+  const good = makePackage(repoSafeManifest())
+
+  const first = verifyPackage(bad, { profile: 'repo' })
+  assert.ok(first.errors.length > 0)
+
+  const second = verifyPackage(good, { profile: 'repo' })
+  assert.deepEqual(second.errors, [], '第二次调用不该看见第一次的 error')
+  assert.deepEqual(second.warns, [])
+
+  const third = verifyPackage(bad, { profile: 'repo' })
+  assert.equal(third.errors.length, first.errors.length, '重复验同一个包应得同样的结论')
+  assert.notEqual(third.errors, first.errors, '每次调用必须是新的数组（不是共享状态）')
+  // 改上一次的结果不许影响下一次
+  first.errors.push({ pkg: 'x', rule: 'FAKE', message: 'mutated' })
+  assert.equal(verifyPackage(bad, { profile: 'repo' }).errors.some(e => e.rule === 'FAKE'), false)
+})
+
+// ── 3. 两档 profile 的差异 ───────────────────────────────────────────────
+test('repo 档专属判据在 third-party 档全部关掉（包名 / 版本线 / private / publishConfig）', () => {
+  // 故意让这条 manifest 在 repo 档上处处违规：目录名随机 ⇒ 包名不符；版本不跟随根；
+  // private: true 却在发布清单里；publishConfig 缺失。
+  const dir = makePackage(baselineManifest({ private: true, version: '9.9.9', name: '@acme/hello-plugin' }))
+
+  const repo = verifyPackage(dir, { profile: 'repo', rootVersion: '0.8.3' })
+  for (const rule of ['B.2-NAME', 'B.2-NAME-FORM', 'A.3-PRIVATE-BLOCKS', 'A.3-NO-PUBLISH-CONFIG', 'A.6-VERSION-LINE']) {
+    assert.ok(rulesOf(repo).includes(rule), `repo 档应判 ${rule}，实际 ${JSON.stringify(rulesOf(repo))}`)
+  }
+
+  const thirdParty = verifyPackage(dir, { profile: 'third-party', rootVersion: '0.8.3' })
+  assert.deepEqual(thirdParty.errors, [], `third-party 档不该继承仓内约定：${JSON.stringify(thirdParty.errors)}`)
+})
+
+test('第三方 registry 不绑 npmjs 官方白名单（私有源 / 受限访问一律不判）', () => {
+  const dir = makePackage(baselineManifest({
+    publishConfig: { access: 'restricted', registry: 'https://npm.internal.example.com/' },
+  }))
+  const thirdParty = verifyPackage(dir, { profile: 'third-party' })
+  assert.deepEqual(thirdParty.errors, [])
+  // 同一份 manifest 在 repo 档仍会被 publishConfig 判据拦（access 非 public）
+  const repo = verifyPackage(dir, { profile: 'repo', rootVersion: '1.4.0' })
+  assert.ok(rulesOf(repo).includes('A.3-PUBLISH-ACCESS'))
+})
+
+test('third-party 档仍判包结构 / exports / 构建产物 / 兼容声明', () => {
+  const cases = [
+    [{ exports: undefined }, 'B.4-EXPORTS-MISSING'],
+    [{ exports: { '.': './lib/index.js' } }, 'B.4-EXPORTS-PKGJSON'],
+    [{ exports: { ...baselineManifest().exports, './internal/deep': './lib/deep.js' } }, 'B.4-SUBPATH-UNREGISTERED'],
+    [{ exports: { ...baselineManifest().exports, '.': { default: './src/index.ts' } } }, 'B.4-EXPORTS-TO-SRC'],
+    [{ main: './lib/index.js' }, 'B.4-MAIN-FIELD'],
+    [{ scripts: { build: 'tsdown && corum-inline-css' } }, 'B.7-NO-TSC'],
+    [{ scripts: { build: 'tsc -b' } }, 'B.7-NO-TSDOWN'],
+    [{ dsh: { client: { platform: 'web' } }, exports: { '.': './lib/index.js', './package.json': './package.json' } }, 'B.1-CLIENT-PAIR'],
+  ]
+  for (const [overrides, rule] of cases) {
+    const dir = makePackage(baselineManifest(overrides))
+    const result = verifyPackage(dir, { profile: 'third-party' })
+    assert.ok(
+      rulesOf(result).includes(rule),
+      `third-party 档应判 ${rule}（${JSON.stringify(overrides)}），实际 ${JSON.stringify(rulesOf(result))}`,
+    )
+  }
+})
+
+test('产物缺失只判 warn（未构建的树 / 解包后缺 lib 的 tarball 不等于 error）', () => {
+  const dir = makePackage(baselineManifest(), { artifacts: false })
+  const result = verifyPackage(dir, { profile: 'third-party' })
+  assert.deepEqual(result.errors, [])
+  assert.deepEqual(rulesOf(result, 'warn'), ['B.4-EXPORTS-NO-ARTIFACT'])
+})
+
+// ── 4. SEC-9：四种生命周期脚本 ───────────────────────────────────────────
+for (const scriptName of LIFECYCLE_SCRIPTS) {
+  test(`SEC-9-LIFECYCLE：声明 ${scriptName} 即 error（两档同开）`, () => {
+    const dir = makePackage(baselineManifest({
+      scripts: { build: 'tsc -b && tsdown && corum-inline-css', [scriptName]: 'node ./hook.mjs' },
+    }))
+    for (const profile of PROFILES) {
+      const result = verifyPackage(dir, { profile })
+      const hits = result.errors.filter(e => e.rule === 'SEC-9-LIFECYCLE')
+      assert.equal(hits.length, 1, `${profile} 档应命中 1 条 SEC-9，实际 ${JSON.stringify(result.errors)}`)
+      assert.match(hits[0].message, new RegExp(scriptName))
+    }
+  })
+}
+
+test('SEC-9：没有生命周期脚本时不产生该规则（install 只经由显式 build）', () => {
+  const dir = makePackage(baselineManifest())
+  for (const profile of PROFILES) {
+    assert.equal(verifyPackage(dir, { profile }).errors.some(e => e.rule === 'SEC-9-LIFECYCLE'), false)
+  }
+})
+
+// ── 5. 兼容声明 corum.plugin ────────────────────────────────────────────
+test('缺 corum.plugin ⇒ warn（两档都提示，不阻断）', () => {
+  for (const [profile, manifest] of [
+    ['third-party', baselineManifest({ corum: undefined })],
+    ['repo', repoSafeManifest({ corum: undefined })],
+  ]) {
+    const result = verifyPackage(makePackage(manifest), { profile })
+    assert.deepEqual(rulesOf(result, 'warn'), ['C.1-NO-COMPAT-DECL'], profile)
+    assert.deepEqual(result.errors, [], profile)
+  }
+})
+
+test('兼容声明三个字段的判据（api / host / kind）两档一致', () => {
+  const cases = [
+    [{ api: '1' }, 'C.1-API-MISSING'],
+    [{ host: '' }, 'C.1-HOST-MISSING'],
+    [{ kind: 'plugin' }, 'C.1-KIND-INVALID'],
+  ]
+  for (const [patch, rule] of cases) {
+    const manifest = baselineManifest()
+    const dir = makePackage({ ...manifest, corum: { plugin: { ...manifest.corum.plugin, ...patch } } })
+    for (const profile of PROFILES) {
+      assert.ok(
+        rulesOf(verifyPackage(dir, { profile })).includes(rule),
+        `${profile} 档应判 ${rule}（${JSON.stringify(patch)}）`,
+      )
+    }
+  }
+  // corum 自带包声明成 bundle ⇒ repo 档 warn（形态与挂载方式冲突）
+  const corumDir = makePackage(repoSafeManifest({
+    corum: { plugin: { api: 1, host: '>=0.6.0 <0.7.0', kind: 'bundle' } },
+  }))
+  assert.deepEqual(rulesOf(verifyPackage(corumDir, { profile: 'repo' }), 'warn'), ['C.1-KIND-BUNDLE'])
+})
+
+// ── 6. 版本禁令（D-5） ──────────────────────────────────────────────────
+test('D-5：prerelease / build metadata 一律 error（两档同开）', () => {
+  for (const version of ['0.8.3-beta.1', '1.0.0-rc.1', '2.0.0+build.7', '1.0.0-']) {
+    const dir = makePackage(baselineManifest({ version }))
+    for (const profile of PROFILES) {
+      const result = verifyPackage(dir, { profile })
+      assert.ok(
+        rulesOf(result).includes('D.5-VERSION-METADATA'),
+        `${profile} 档应拒 ${version}，实际 ${JSON.stringify(rulesOf(result))}`,
+      )
+    }
+  }
+})
+
+test('D-5：纯 MAJOR.MINOR.PATCH 通过（第三方版本独立演进，不跟仓内根版本）', () => {
+  for (const version of ['0.0.1', '1.4.0', '12.30.7']) {
+    const dir = makePackage(baselineManifest({ version }))
+    const result = verifyPackage(dir, { profile: 'third-party' })
+    assert.equal(result.errors.some(e => e.rule === 'D.5-VERSION-METADATA'), false)
+  }
+})
+
+// ── 7. CLI ──────────────────────────────────────────────────────────────
+test('CLI 默认：全仓 repo 档，--json 形状与包数', () => {
+  const json = runJson()
+  assert.equal(json.strict, false)
+  assert.equal(json.errors.length, 0, `仓内不应有 error：${JSON.stringify(json.errors.slice(0, 3))}`)
+  const expected = readdirSync(PLUGIN_ROOT)
+    .flatMap(group => {
+      const groupDir = join(PLUGIN_ROOT, group)
+      if (!statSync(groupDir).isDirectory()) return []
+      return readdirSync(groupDir).filter(name => existsSync(join(groupDir, name, 'package.json')))
+    })
+  assert.equal(json.summary.packages, expected.length, 'summary.packages 必须等于实际插件包数')
+  assert.equal(json.summary.K1 + json.summary.K2 + json.summary.K3, expected.length)
+})
+
+test('CLI 仓内基线：0 error；warn 只剩「产物未构建」这一档；--strict 与 warn 数一致', () => {
+  const json = runJson()
+  assert.equal(json.errors.length, 0, `仓内不应有 error：${JSON.stringify(json.errors.slice(0, 3))}`)
+  // 既存债（§5 分层 / A.3-NO-FILES）必须保持 0；唯一允许的 warn 是「产物尚未构建」——
+  // 构建完整的树里它也是 0（那时 --strict 必须全绿，即验收要求的 0 error / 0 warn）。
+  assert.deepEqual(
+    json.warns.filter(w => w.rule !== 'B.4-EXPORTS-NO-ARTIFACT'),
+    [],
+    '除「产物未构建」外的 warn 必须为 0（这是 §12「0 错 0 警」基线的一部分）',
+  )
+  // 既有语义（本次改动未改）：--strict 把 warn 也判失败。
+  assert.equal(
+    runCli(['--strict']).status,
+    json.warns.length === 0 ? 0 : 1,
+    `--strict 退出码必须与 warn 数一致（当前 ${json.warns.length} 条 warn）`,
+  )
+})
+
+test('CLI --strict：warn 也判失败（非 strict 只看 error）', () => {
+  const dir = makePackage(baselineManifest(), { artifacts: false })
+  const plain = runCli([`--dir=${dir}`, '--profile=third-party'])
+  assert.equal(plain.status, 0, '只有 warn 时非 strict 应 0 退出')
+  assert.match(plain.stdout, /结论：error 0 \/ warn \d+/)
+  const strictRun = runCli([`--dir=${dir}`, '--profile=third-party', '--strict'])
+  assert.equal(strictRun.status, 1, '--strict 下 warn 应判失败')
+})
+
+test('CLI --dir + --profile=third-party：合法包 0 error，生命周期包被 SEC-9 拒', () => {
+  const good = makePackage(baselineManifest())
+  const goodRun = runCli([`--profile=third-party`, `--dir=${good}`])
+  assert.equal(goodRun.status, 0, goodRun.stdout + goodRun.stderr)
+  assert.match(goodRun.stdout, /profile=third-party，1 个包/)
+
+  const bad = makePackage(baselineManifest({
+    scripts: { build: 'tsc -b && tsdown && corum-inline-css', postinstall: 'node ./evil.mjs' },
+  }))
+  const badJson = runCli([`--profile=third-party`, `--dir=${bad}`, '--json'])
+  assert.equal(badJson.status, 1)
+  const parsed = JSON.parse(badJson.stdout)
+  assert.ok(parsed.errors.some(e => e.rule === 'SEC-9-LIFECYCLE'), JSON.stringify(parsed.errors))
+})
+
+test('CLI 参数用法错误 ⇒ exit 2（不是「有失败项」的 1）', () => {
+  assert.equal(runCli(['--profile=bogus']).status, 2, '未知 profile 必须 fail loud')
+  assert.equal(runCli(['--dir=' + join(tmpdir(), 'corum-spec-does-not-exist')]).status, 2)
+  assert.equal(runCli(['--dir=' + tmpdir()]).status, 2, '目录里没有 package.json 也是用法错误')
+  assert.equal(runCli(['--nope']).status, 2)
+})
+
+test('parseArgs：默认值与两种写法', () => {
+  assert.deepEqual(parseArgs([]), { strict: false, json: false, profile: 'repo', dir: undefined })
+  assert.equal(parseArgs(['--profile=third-party', '--strict', '--json']).profile, 'third-party')
+  assert.equal(parseArgs(['--profile', 'third-party']).profile, 'third-party')
+  assert.equal(parseArgs(['--dir', '/tmp/x']).dir, '/tmp/x')
+  assert.throws(() => parseArgs(['--profile=外部']), /未知 profile/)
+})
+
+test('summarize：kind 计数与 strict 标记', () => {
+  const k1 = verifyPackage(makePackage(baselineManifest({ name: '@corum/corum-x', dsh: {} })), { profile: 'third-party' })
+  const k2 = verifyPackage(makePackage(baselineManifest()), { profile: 'third-party' })
+  const summary = summarize([k1, k2], { strict: true })
+  assert.equal(summary.summary.packages, 2)
+  assert.equal(summary.summary.K1, 1)
+  assert.equal(summary.summary.K2, 1)
+  assert.equal(summary.summary.K3, 0)
+  assert.equal(summary.strict, true)
+})
