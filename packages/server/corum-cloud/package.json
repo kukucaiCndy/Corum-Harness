@@ -23,8 +23,9 @@
     "db:reset": "tsx src/db/reset.ts",
     "seed": "tsx scripts/seed.ts",
     "job:run": "tsx src/jobs/cli.ts",
-    "test": "vitest run --passWithNoTests",
-    "coverage": "vitest run --coverage --passWithNoTests"
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "coverage": "vitest run --coverage"
   },
   "dependencies": {
     "@corum/corum-cloud-contract": "workspace:*",

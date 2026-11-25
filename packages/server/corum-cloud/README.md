@@ -137,18 +137,34 @@ MinIO **9000**（S3 API）/ **9001**（控制台）、Mailhog **1025**（SMTP）
 | `db:generate` | `drizzle-kit generate`（schema → SQL，**不连库**；CI 的漂移守卫用） |
 | `db:migrate` | `tsx src/db/migrate.ts`：迁移 + `roles.sql`（幂等，可反复跑） |
 | `db:reset` | `tsx src/db/reset.ts`：dev 空库重建 |
-| `seed` | `tsx scripts/seed.ts`：三角色种子（`--roles=admin` 只造 admin；`--email` / `--password` / `--help`） |
-| `job:run` | `tsx src/jobs/cli.ts` —— **本阶段是桩**（exit 2），BE-7 接管 |
-| `test` | `vitest run --passWithNoTests`（`--passWithNoTests` 只为让本阶段绿；VF-1 加用例后可去掉） |
-| `coverage` | `vitest run --coverage --passWithNoTests`（覆盖率阈值门在 Step 10 收） |
+| `seed` | `tsx scripts/seed.ts`：三角色种子（`--roles=admin` 只造 admin；`--email` / `--help`；**口令走 env：`SEED_PASSWORD` / `SEED_ADMIN_PASSWORD`**，见 §4.1） |
+| `job:run` | `tsx src/jobs/cli.ts`：`--list` / `<job> --dry-run` / `<job>`（BE-7 已交付） |
+| `test` | `vitest run`（`test/**/*.spec.ts`；**不带 `--passWithNoTests`** —— 命中 0 个用例说明 include 面被改坏，必须红） |
+| `coverage` | `vitest run --coverage`（只统计 `src/domains/**`；**不设阈值**，阈值门在 Step 10 收） |
 
 依赖一次配齐（含后续模块要用的）：`fastify@5` / `dotenv` / `zod`（根 override 钉 4.4.3）/ `drizzle-orm` /
 `postgres` / `argon2` / `@aws-sdk/client-s3`；dev：`drizzle-kit` / `tsx` / `typescript@6` / `@types/node` /
 `vitest` + `@vitest/coverage-v8`。**`jose` 留给 Step 2**（AUTH-3 才需要签发/验签）。
 
-> `argon2` 的 install 脚本被 pnpm 的 build 白名单拦下（`ERR_PNPM_IGNORED_BUILDS`），**不影响加载**：
-> 该包用 N-API prebuild（`prebuilds/<platform>/`，ABI 无关），本机 `argon2id` 已实测可用。
-> 若目标平台没有 prebuild（如 musl/小众架构），需在根 `pnpm-workspace.yaml` 的 `allowBuilds` 放行。
+> **`argon2` 的构建脚本已在根 `pnpm-workspace.yaml` 的 `allowBuilds` 显式批准**
+> （`argon2: true`，2026-11-26 起）。理由：它有 N-API prebuild，但**三个平台都有对应预编译产物
+> 没有保证**（linux 的 glibc/musl 档、win32 的新版本档都出现过缺档）；缺 prebuild 时它只能走
+> 包自带的 node-gyp 回退 —— 不批准就是「本机装得动、CI/另一平台装上但运行即崩」的静默分叉。
+> 批准范围**只有 argon2 一个包**，不是「允许插件脚本」的通用开关（同期删掉了 lockfile 里
+> 不存在的 `fs-ext` 条目）。
+
+### 4.1 种子口令注入（**用 env，不用命令行**）
+
+```bash
+SEED_PASSWORD='<强口令>' pnpm seed                    # 三个账号同一口令
+SEED_ADMIN_PASSWORD='<强口令>' pnpm seed --roles=admin # 只给 admin
+pnpm seed                                            # 未注入 ⇒ 新用户随机口令（只回显一次）
+```
+
+- 优先级：`SEED_PASSWORD` > `--password` > `SEED_ADMIN_PASSWORD`（仅 admin）> 现场随机。
+  **env 优先于命令行**：`--password=…` 会进 shell 历史，也会出现在 `ps` 的进程列表里。
+- **重跑不会轮换口令**：未注入密码而账号已存在 ⇒ 保留库里已有 `password_hash`
+  （输出记 `保留库中已有口令(未注入，不轮换)`），**只有显式注入才更新哈希**。
 
 ## 5. 接线点（并行 worker 请看这张表）
 
@@ -162,9 +178,11 @@ MinIO **9000**（S3 API）/ **9001**（控制台）、Mailhog **1025**（SMTP）
 | `src/db/migrate.ts` / `reset.ts` | 共享 | `runMigrations()` 可被测试与 CI 直接调用 |
 | `src/db/seed.ts` | 共享 | `seedUsers()` / `hashPassword()`（**AUTH-1 必须复用，别抄第二份 argon2 参数**） |
 | `scripts/seed.ts` | 共享 | CLI 外壳 |
-| `src/jobs/**` | **BE-7 独占** | 只有 `cli.ts` 桩 |
-| `src/http/**`、`src/domains/**`、`src/storage/**`、`src/gate/**`、`src/web/**`、`admin/**` | 各自 worker | 尚不存在 |
-| `vitest.config.ts`、`test/` | **VF-1 独占** | 尚不存在（`test` 脚本已可用） |
+| `src/jobs/**` | **BE-7 独占** | 已交付：注册表 / advisory lock / 循环器 / CLI |
+| `src/http/**` | **BE-4 独占** | 已交付：统一信封 + 校验 + 请求上下文 + 日志脱敏 |
+| `src/storage/**` | **BE-5 独占** | 已交付：local + S3 双驱动、键规则、Range 归一 |
+| `src/domains/**`、`src/gate/**`、`src/web/**`、`admin/**` | 各自 worker | Step 2+ |
+| `vitest.config.ts`、`test/` | **VF-1 独占**（`http.spec.ts` / `jobs.spec.ts` / `storage.spec.ts` 已就位） | 已有基座与域用例 |
 
 `GET /healthz` 响应：`{ ok: true, version, service, uptimeSeconds }`（`version` 读 `package.json`）。
 `/readyz`（带 DB ping）属 OPS-1，不要在 BE-4 里抢。
@@ -176,7 +194,31 @@ MinIO **9000**（S3 API）/ **9001**（控制台）、Mailhog **1025**（SMTP）
 2. **本机没有 `docker compose` 插件**，用 `docker-compose`（v5）可执行文件；命令与 compose v2 等价。
 3. **Step 0 的临时 dev 栈已停**（`docker-compose down`，**不带 `-v`**）：旧卷 `corum-um-step0-pgdata`
    / `corum-um-step0-minio` **仍保留**未删，未触碰其他容器。
-4. `job:run` 是**桩**（exit 2），`test` 带 `--passWithNoTests` —— 都随 BE-7 / VF-1 去掉。
-5. 邮件：P0 **不接真实服务商**（E-8a），`mailer` 实现与 Mailhog 驱动属 AUTH-2。
-6. `minio/minio:latest` 与 `mailhog/mailhog:v1.0.1` 在 arm64 上走 amd64 模拟（`latest` 未钉 tag）——
+4. ~~`job:run` 是桩、`test` 带 `--passWithNoTests`~~ —— **已收口**：BE-7 交付了真实 CLI，
+   `test` 去掉了 `--passWithNoTests`（命中 0 用例必须红，见 §4 脚本表）。
+5. **审计 FK 会阻止物理删除用户**（刻意的不变式，不是缺陷）：`audit_logs.actor_user_id` 是
+   `ON DELETE SET NULL`，而删用户会触发一条对 `audit_logs` 的 `UPDATE` ⇒ 被
+   `audit_logs_append_only` 触发器拦下。注销走 **data-model §6.3 的匿名化**（保留行、清 PII、
+   审计全留），**不删行**。dev 库里测试/探针留下的匿名化用户用
+   `scripts/dev-cleanup-anonymized-users.sql` 清理（只删「没有任何审计行引用」的那些）。
+6. **下载端的 Content-Type 按 key 扩展名推导**：`local` 驱动的 `head().contentType` 恒为
+   `null`（不落 sidecar，MK-2 的 `ls` 行数判据），所以 Step 4 的下载端点必须**按对象键的
+   扩展名**决定响应 `Content-Type`，不能依赖驱动回读。s3 驱动虽保留 `ContentType`，
+   但两驱动必须用同一套推导规则（否则换驱动那天响应头会变）。
+7. 邮件：P0 **不接真实服务商**（E-8a），`mailer` 实现与 Mailhog 驱动属 AUTH-2。
+8. `minio/minio:latest` 与 `mailhog/mailhog:v1.0.1` 在 arm64 上走 amd64 模拟（`latest` 未钉 tag）——
    生产 compose（Step 9 OPS-1）必须钉 tag。
+
+## 7. CI 需求（BE-6 落地时照这张表接，本轮**不改** `pr-gate.yml`）
+
+本包的用例会**在 CI 上真连 PostgreSQL 与 MinIO**（不是 mock、不是 skip），所以 CI job 必须满足：
+
+| 需求 | 具体口径 |
+|---|---|
+| PostgreSQL service | 镜像 `postgres:16`，健康检查 `pg_isready`；库名/口令通过 env 注入；**宿主端口不固定**（用 service 名 + 容器内 5432） |
+| MinIO service | 镜像钉 tag（arm64 上 `latest` 走 amd64 模拟且会漂）；启动后用 `mc` 或健康检查等到 `/minio/health/live` 通过，再跑用例 |
+| 迁移与角色 | 测试前跑一次 `pnpm db:migrate`（含 `roles.sql`：建 `corum_app` 与授权）—— `test/jobs.spec.ts` 用的是 `DATABASE_URL_APP`（corum_app），缺角色会直接红 |
+| 测试命令 | `pnpm --filter @corum/corum-cloud typecheck` + `pnpm --filter @corum/corum-cloud test`（**不要**加 `--passWithNoTests`） |
+| 栈没起时 | **红**，不是 skip：`test/jobs.spec.ts` 探不到库会 fail-loud（`skipped=0` 是本仓口径） |
+| 仓级守卫 | `node scripts/run-script-tests.mjs`（含 `scripts/lib/server-isolation.spec.mjs`：桌面依赖不得含 `@corum/corum-cloud`、`build-all.mjs` 的 server 例外恰好一处、contract 运行时依赖只有 zod） |
+| 环境密钥 | `JWT_PRIVATE_KEY` / `JWT_PUBLIC_KEY` / `IP_HASH_SALT` 等由 CI secret 注入；**测试用密钥现场生成**（`test/http.spec.ts` 用 `generateKeyPairSync('ed25519')`，不落任何固定 PEM） |

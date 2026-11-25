@@ -25,6 +25,9 @@
     "rootDir": ".",
     "noEmitOnError": true
   },
-  "include": ["src/**/*.ts", "scripts/**/*.ts", "drizzle.config.ts"],
+  // `test/**` 进 include：正式用例随包一起 typecheck（`pnpm typecheck` 覆盖 test/），
+  // 否则测试文件里的类型错误只有跑 `vitest` 时才现形，而 vitest 用 esbuild 转译**不做类型检查**。
+  // `vitest.config.ts` 同理（它是 Node 侧 ESM 配置，属本包源码面）。
+  "include": ["src/**/*.ts", "scripts/**/*.ts", "test/**/*.ts", "drizzle.config.ts", "vitest.config.ts"],
   "exclude": ["dist", "node_modules"]
 }
