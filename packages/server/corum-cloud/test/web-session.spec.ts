@@ -1,4 +1,5 @@
 import { eq } from 'drizzle-orm'
+import type { FastifyRequest } from 'fastify'
 import { describe, expect, it } from 'vitest'
 
 import { createClock } from '../src/domains/auth/clock.js'
@@ -23,14 +24,12 @@ import {
   buildCsrfCookie,
   csrfGuard,
   getCsrfToken,
-  installCsrf,
 } from '../src/http/csrf.js'
 import {
   SESSION_COOKIE_MAX_AGE_SECONDS,
   buildSessionClearCookie,
   buildSessionCookie,
   getWebSessionPrincipal,
-  installWebSession,
   issueWebSessionCookie,
   requireBearerActor,
   requireWebSessionActor,
@@ -74,19 +73,39 @@ const database = useTestDatabase()
 let loginEmail = ''
 
 /**
- * 测试用装配：**真的** cookie 插件 + 三条最小的网页面路由。
+ * 测试用装配：**只加路由**，cookie 插件由生产 `buildApp()` 自己装。
  *
- * 为什么这几条路由写在夹具里而不是复用生产路由：`/login`、`/logout`、`/device/approve`
- * 属 **WEB‑1** 的文件面（另一个 worker），本单元交付的是**插件 + 接缝**。这里给出的正是
- * 接线清单（`installWebSession` → `installCsrf` → 路由里 `csrfGuard` /
- * `issueWebSessionCookie` / `requireWebSessionActor`），生产侧照抄即可。
+ * 为什么这里一行 `installWebSession` / `installCsrf` 都不写（2026‑11‑29 修正）：
+ * `buildApp()` 已经在**根实例**上装好这两个插件（`src/app.ts` 的「网页面的两枚 cookie 插件」段），
+ * 夹具再装一次 = 同一请求上跑两遍 `onRequest`：
+ *  · CSRF：第二遍看到第一遍**已经写进响应**的 cookie，于是再发一枚新令牌 —— 页面渲染取到的是
+ *    第二枚（`getCsrfToken`），而 `Set-Cookie` 里浏览器拿到的是第一枚 ⇒ 表单永远 403；
+ *  · 会话：第二遍用夹具的时钟再解析一次，与真实装配的时钟分叉（见下）。
+ * 判据：夹具只负责「本单元交付的接缝怎么用」，**不重复生产装配**。
+ *
+ * ## 时钟为什么取 `app.auth.clock`
+ *
+ * `buildApp()` 用它自己的时钟（缺省真实时间）装 cookie 插件；夹具若拿自己的固定时钟
+ * （`2026-05-01`）去签会话，插件会按真实时间判成「早就过期」⇒ 每条 HTTP 用例都 401。
+ * 会话**签发**必须与**解析**同一个时钟，所以这里直接用 `app.auth.clock`
+ * （`buildApp` 把同一个对象既给了认证服务也给了 cookie 插件）。
+ * 域级用例（`createWebSession` / `resolveWebSession`）仍用夹具时钟 —— 两边都是它，自洽。
  */
+/**
+ * 走 HTTP 的会话操作要用**与 cookie 插件同一个时钟**（`app.auth.clock`）。
+ *
+ * `buildApp()` 用它自己的时钟装插件；夹具若用本文件的固定时钟（2026‑05‑01）签会话，
+ * 插件按真实时间会判成过期 ⇒ 每条 HTTP 用例都 401（这正是本文件先前 8 条红的一部分）。
+ */
+function httpWebSessionDeps(): WebSessionDeps {
+  return { db: database.db, clock: api.app.auth.clock }
+}
+
 const api = useTestApp({
   database,
   routes: async (app) => {
-    // 装在**根实例**上（不是 `app.register`）：钩子要对之后注册的所有路由生效
-    installWebSession(app, { db: database.db, clock })
-    installCsrf(app)
+    /** 网页面的会话依赖：库 + **与插件同一个**时钟。 */
+    const httpSessionDeps = (): WebSessionDeps => ({ db: database.db, clock: app.auth.clock })
 
     /** 网页登录成功（A‑d 的表单版）：发 `corum_session`，返回会话 id。 */
     app.post('/test/web/login', { preHandler: csrfGuard }, async (request, reply) => {
@@ -99,7 +118,7 @@ const api = useTestApp({
         .limit(1)
       const user = rows[0]
       if (user === undefined) throw new Error('夹具用户不存在')
-      const issued = await issueWebSessionCookie(reply, { db: database.db, clock }, user.id)
+      const issued = await issueWebSessionCookie(reply, httpSessionDeps(), user.id)
       return { sessionId: issued.sessionId }
     })
 
@@ -121,7 +140,7 @@ const api = useTestApp({
     /** 登出：删行 + 清 cookie。 */
     app.post('/test/web/logout', { preHandler: csrfGuard }, async (request, reply) => {
       // 同一条闸门；登出也是状态变更，同样必须带令牌
-      const revoked = await revokeWebSessionCookie(request, reply, { db: database.db, clock })
+      const revoked = await revokeWebSessionCookie(request, reply, httpSessionDeps())
       return { revoked }
     })
 
@@ -298,7 +317,10 @@ describe('AUTH‑10① 解析：cookie ⇒ actor（via: webSession）', () => {
 
   it('三层凭证不互替：cookie 进不了 Bearer-only 闸门', async () => {
     const user = await makeUser('beareronly')
-    const issued = await createWebSession(deps(), { userId: user.id })
+    // 会话必须按**插件那个时钟**签（见 `httpWebSessionDeps()`），否则插件先把它判成过期，
+    // 用例拿到的是「未认证」而不是「你有 cookie，但这个端点只收 Bearer」——
+    // 后者才是三层凭证不互替的判据。
+    const issued = await createWebSession(httpWebSessionDeps(), { userId: user.id })
     const res = await api.get('/test/web/bearer-only', {
       cookies: { [WEB_SESSION_COOKIE_NAME]: issued.secret },
     })
@@ -346,10 +368,70 @@ describe('AUTH‑10② 有效期与滚动续期（滑动过期，同一 secret�
     expect(shouldRenewWebSession(new Date(expiresAt.getTime() - 1), nowMs)).toBe(true)
   })
 
-  it('HTTP 侧：续期时浏览器会收到一枚新的 Set-Cookie（Max-Age 仍是 43200）', async () => {
+  it('last_seen_at 降频：距上次活跃 <60s 时解析**不写库**，≥60s 才写（续期时必写）', async () => {
+    const user = await makeUser('lastseen')
+    const issued = await createWebSession(deps(), { userId: user.id })
+    const issuedSeenAtMs = nowMs // 签发时 last_seen_at = 夹具时钟的「现在」
+
+    const readRow = async (): Promise<{ lastSeenAt: Date; expiresAt: Date }> => {
+      const rows = await database.db
+        .select()
+        .from(webSessions)
+        .where(eq(webSessions.id, issued.sessionId))
+      const row = rows[0]
+      if (row === undefined) throw new Error('会话行不见了')
+      return { lastSeenAt: row.lastSeenAt, expiresAt: row.expiresAt }
+    }
+
+    // ① 30s 后再解析：未到降频窗口 ⇒ 一个字节都不写（这是「读路径不该变成写热点」的判据）
+    nowMs += 30 * 1000
+    const early = await resolveWebSession(deps(), issued.secret)
+    expect(early).not.toBeNull()
+    expect(early?.renewedExpiresAt).toBeNull()
+    const untouched = await readRow()
+    expect(untouched.lastSeenAt.getTime()).toBe(issuedSeenAtMs)
+    expect(untouched.expiresAt.getTime()).toBe(issued.expiresAt.getTime())
+
+    // ② 再过 30s（距上次活跃 60s ⇒ 命中降频窗口边界）：这次才写
+    nowMs += 30 * 1000
+    const later = await resolveWebSession(deps(), issued.secret)
+    expect(later).not.toBeNull()
+    const touched = await readRow()
+    expect(touched.lastSeenAt.getTime()).toBe(nowMs)
+    // 仍不该动 expires_at（剩余还远高于 6h）
+    expect(touched.expiresAt.getTime()).toBe(issued.expiresAt.getTime())
+  })
+
+  it('降频不掩盖续期：剩余 <6h 且距上次活跃 <60s ⇒ 仍然写（expires_at 与 last_seen_at 一起前进）', async () => {
+    const user = await makeUser('lastseenrenew')
+    const issued = await createWebSession(deps(), { userId: user.id })
+
+    // 只推进到「剩 5h59m」，此时距签发才 1 分钟
+    nowMs += (WEB_SESSION_TTL_SECONDS - 5 * 3600) * 1000
+    const resolved = await resolveWebSession(deps(), issued.secret)
+    expect(resolved?.renewedExpiresAt?.getTime()).toBe(nowMs + WEB_SESSION_TTL_SECONDS * 1000)
+
+    const rows = await database.db
+      .select()
+      .from(webSessions)
+      .where(eq(webSessions.id, issued.sessionId))
+    expect(rows[0]?.expiresAt.getTime()).toBe(nowMs + WEB_SESSION_TTL_SECONDS * 1000)
+    expect(rows[0]?.lastSeenAt.getTime()).toBe(nowMs)
+  })
+
+  it('HTTP 侧：剩余 <6h ⇒ 浏览器会收到一枚新的 Set-Cookie（同一 secret，Max-Age 仍是 43200）', async () => {
     const user = await makeUser('renewhttp')
     const issued = await createWebSession(deps(), { userId: user.id })
-    nowMs += (WEB_SESSION_TTL_SECONDS - 5 * 3600) * 1000
+
+    // 本用例走 HTTP ⇒ 解析用的是 **app 的时钟**（`buildApp` 的真实时间，见夹具注释），
+    // 所以「只剩 5h59m」不能靠推夹具的 `nowMs` 造：那样库里是 2026‑05‑01、插件看的是现在，
+    // 会话会被判成早已过期。改为把库里那一行改到「现在还差 5h 到期」——判据完全相同
+    // （剩余 <6h ⇒ 续期 + 重发 cookie），只是把时间基准换成了插件用的那个。
+    const beforeMs = Date.now()
+    await database.db
+      .update(webSessions)
+      .set({ expiresAt: new Date(beforeMs + 5 * 3600 * 1000) })
+      .where(eq(webSessions.id, issued.sessionId))
 
     const res = await api.get('/test/web/whoami', {
       cookies: { [WEB_SESSION_COOKIE_NAME]: issued.secret },
@@ -361,6 +443,15 @@ describe('AUTH‑10② 有效期与滚动续期（滑动过期，同一 secret�
     expect(renewed).toBeDefined()
     expect(cookieValue(setCookies(res), WEB_SESSION_COOKIE_NAME)).toBe(issued.secret)
     expect(renewed).toContain(`Max-Age=${WEB_SESSION_TTL_SECONDS}`)
+
+    // 库里真的续了：expires_at ≈ app 时钟的 now+12h（不是夹具时钟）
+    const rows = await database.db
+      .select()
+      .from(webSessions)
+      .where(eq(webSessions.id, issued.sessionId))
+    const expiresAtMs = rows[0]?.expiresAt.getTime() ?? 0
+    expect(expiresAtMs).toBeGreaterThan(beforeMs + 11 * 3600 * 1000)
+    expect(expiresAtMs).toBeLessThan(beforeMs + 13 * 3600 * 1000)
   })
 
   it('过期 ⇒ 硬删行（不是软标记）+ 401', async () => {
@@ -454,6 +545,14 @@ describe('AUTH‑10③ CSRF 双提交（缺令牌 ⇒ 403 且不落库）', () =
     expect(res.json<{ error: { details?: { reason?: string } } }>().error.details?.reason).toBe(
       'missing_token',
     )
+  })
+
+  it('`getCsrfToken()` 在没装 csrfPlugin 的请求上 **fail-loud**（不再现造一枚假令牌）', () => {
+    // 判据：装配顺序错（插件没装 / 装晚了）时不能给出一个「不在 cookie 里」的令牌 ——
+    // 那种令牌浏览器永远不会带回来，症状是「表单提交永远 403」而页面全 200。
+    // 这里用最小替身对象：`getCsrfToken()` 只读自己那两张 WeakMap/WeakSet。
+    const bare = {} as FastifyRequest
+    expect(() => getCsrfToken(bare)).toThrow(/csrfPlugin|装配/)
   })
 })
 

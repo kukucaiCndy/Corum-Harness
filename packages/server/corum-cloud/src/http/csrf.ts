@@ -99,15 +99,38 @@ export function constantTimeEquals(left: string, right: string): boolean {
 /** 本请求的 CSRF 令牌（`WeakMap`：请求结束即回收）。 */
 const requestTokens = new WeakMap<FastifyRequest, string>()
 
-/** 当前请求的令牌（路由渲染表单时填进 hidden 字段）。 */
+/**
+ * 本请求是否已经过 `csrfPlugin`（装配顺序的可执行判据）。
+ *
+ * 不用「`requestTokens` 里有没有值」判断：那会把「装配错了」与「值恰好是空串」混在一起。
+ */
+const preparedRequests = new WeakSet<FastifyRequest>()
+
+/**
+ * 当前请求的令牌（路由渲染表单时填进 hidden 字段）。
+ *
+ * ## 没有令牌 ⇒ **抛**（装配错误，fail-loud）
+ *
+ * 上一版在缺失时**现造一枚**返回，注释写着「下一次 `assertCsrf()` 会因为 cookie 里没有它
+ * 而失败」。那是一个**假可用值**：令牌没有进 `Set-Cookie`，浏览器不会带着它回来，于是
+ * 用户看到的是一条「表单提交总是 403」的幽灵故障 —— 而日志里一切正常（页面 200）。
+ *
+ * 现在的判据：模板渲染要求 `csrfPlugin` 已经在本请求上跑过。没跑过就说明**装配顺序错了**
+ * （插件没有装在根实例、或装在了路由之后），那是启动期就该炸的错，不是请求期的正常分支。
+ * 抛普通 `Error`（不是 `ApiError`）：这是服务端 bug，不是客户端能修的 4xx，
+ * 统一错误层会把它记成 500 并把原因写进日志。
+ */
 export function getCsrfToken(request: FastifyRequest): string {
   const token = requestTokens.get(request)
-  if (token === undefined) {
-    // 不该发生：`csrfPlugin` 的 onRequest 一定先跑。宁可现造一枚（并让下一次
-    // `assertCsrf()` 因为 cookie 里没有它而失败），也不要抛 500 让登录页整页挂掉。
-    const fresh = createCsrfToken()
-    requestTokens.set(request, fresh)
-    return fresh
+  if (token === undefined || !preparedRequests.has(request)) {
+    throw new Error(
+      [
+        'getCsrfToken(): 本请求上没有 CSRF 令牌 —— 装配顺序错了。',
+        '`csrfPlugin`（`installCsrf(app)`）必须装在**根实例**上、且在业务路由注册**之前**：',
+        '根实例的 onRequest 钩子只继承给它之后注册的上下文。',
+        '现造一枚令牌回填是错的：它不在 cookie 里，浏览器永远不会带回来（症状是表单永远 403）。',
+      ].join(' '),
+    )
   }
   return token
 }
@@ -190,6 +213,7 @@ export function csrfPlugin(
 ): void {
   void _options
   app.addHook('onRequest', async (request, reply) => {
+    preparedRequests.add(request)
     const existing = readCsrfCookie(request)
     if (existing !== undefined) {
       requestTokens.set(request, existing)

@@ -54,6 +54,20 @@ export const WEB_SESSION_TTL_SECONDS = 12 * 60 * 60
  */
 export const WEB_SESSION_RENEW_THRESHOLD_SECONDS = 6 * 60 * 60
 
+/**
+ * `last_seen_at` 的写入降频窗口（秒）。
+ *
+ * 为什么要有它（Step 2 review 的实际问题）：`last_seen_at` 只有「最近活跃」一种用途
+ * （`/admin` 的会话列表、排障），却原来是**每个请求一次 UPDATE**。网页面每屏要渲染若干
+ * 资源、每次都要走 cookie 解析 ⇒ 一个开着的标签页就能把 `web_sessions` 变成写热点，
+ * 而写入的精度（毫秒级）没有任何消费者。60s 的粒度足够表达「最近活跃」，
+ * 与 `devices.last_seen_at` 的更新节奏同档。
+ *
+ * 例外：**真的续期时必定写**（同一个 UPDATE 里带 `last_seen_at` 与 `expires_at`）。
+ * 那一次写不是「活跃度采样」而是「会话延期」，跳过它会让「库续了、活跃时间没动」自相矛盾。
+ */
+export const WEB_SESSION_LAST_SEEN_TOUCH_SECONDS = 60
+
 /** 会话主体（解析成功的产物；`role` 是 `users.role` 的投影）。 */
 export type WebSessionRole = 'user' | 'admin'
 
@@ -151,6 +165,9 @@ export async function createWebSession(
  * 网页面的匿名 GET 必须照常渲染）。
  *
  * 顺带做三件事：过期删行、封禁清空、剩余 <6h 续期（返回值里告知是否要重发 cookie）。
+ *
+ * `last_seen_at` 走降频（`WEB_SESSION_LAST_SEEN_TOUCH_SECONDS`）：未续期且距上次活跃不足
+ * 60s 时**一个字节都不写**（读路径不再把 `web_sessions` 变成写热点）。
  */
 export async function resolveWebSession(
   deps: WebSessionDeps,
@@ -167,6 +184,7 @@ export async function resolveWebSession(
       id: webSessions.id,
       userId: webSessions.userId,
       expiresAt: webSessions.expiresAt,
+      lastSeenAt: webSessions.lastSeenAt,
       revokedAt: webSessions.revokedAt,
       role: users.role,
       status: users.status,
@@ -209,12 +227,21 @@ export async function resolveWebSession(
   // 交给 drizzle 会直接编译失败（TS2345）。这里用 `=== null` 收窄而不是沿用 `renew`
   // 布尔，是为了让「要不要写 expires_at」与「要不要重发 Set-Cookie」由**同一个值**决定
   // （两处各判一次 `renew` 的话，将来改了一处就会出现「库续了、cookie 没续」的静默错位）。
-  const update =
-    renewedExpiresAt === null
-      ? { lastSeenAt: nowDate }
-      : { lastSeenAt: nowDate, expiresAt: renewedExpiresAt }
+  //
+  // `last_seen_at` 降频（`WEB_SESSION_LAST_SEEN_TOUCH_SECONDS`）：不续期时最多每 60s 写一次，
+  // 续期时必定写（那是一次「延期」而不是「活跃采样」）。
+  const touchLastSeen =
+    renewedExpiresAt !== null ||
+    nowMs - row.lastSeenAt.getTime() >= WEB_SESSION_LAST_SEEN_TOUCH_SECONDS * 1000
 
-  await deps.db.update(webSessions).set(update).where(eq(webSessions.id, row.id))
+  if (touchLastSeen) {
+    const update =
+      renewedExpiresAt === null
+        ? { lastSeenAt: nowDate }
+        : { lastSeenAt: nowDate, expiresAt: renewedExpiresAt }
+
+    await deps.db.update(webSessions).set(update).where(eq(webSessions.id, row.id))
+  }
 
   return {
     principal: {
