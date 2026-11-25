@@ -4,10 +4,14 @@ corum 官方云后端：**Fastify 5 + Drizzle ORM + PostgreSQL 16 + postgres.js*
 承载用户管理（注册/登录/会话/注销）、插件市场（上传/门禁/检索/下载）、审核后台、统计与 job 调度。
 规划与判据的唯一事实源在 `docs/user-management/`（`steps/step-01-backend-foundation.md` 起）。
 
-> 当前阶段：**Step 1 进行中**。本包已交付 BE-1（包骨架 + 配置 + 健康检查）与
-> BE-2（Drizzle schema 15 表 + 迁移 + corum_app 角色 + dev compose + 三角色种子）。
-> **尚未实现**：HTTP 公共层（BE-4）、路由与各业务域（Step 2+）、对象存储实现（BE-5）、
-> job 调度（BE-7）、测试基座（VF-1）、CI job（BE-6）。
+> 当前阶段：**Step 1 进行中**（BE-1..BE-7 + VF-1 已实现，**待独立终验**）。
+> 已交付：包骨架/配置/健康检查（BE-1）、Drizzle schema 15 表 + 迁移 + `corum_app` 角色 + dev compose
+> + 三角色种子（BE-2）、contract 包（BE-3）、HTTP 公共层（BE-4）、对象存储双驱动（BE-5）、
+> **CI 隔离测试门禁（BE-6，`.github/workflows/pr-gate.yml` 的 `server-tests` job）**、
+> job 调度（BE-7）、测试基座与零 skip 判据（VF-1）。
+> **尚未实现**：路由与各业务域（Step 2+）。
+> **未验**：`server-tests` job **从未在 GitHub 远端跑过**（本轮只做本地实测 + YAML 结构校验），
+> 首跑观察点见 `docs/user-management/server/EVIDENCE/step1-test-ci.md` §4。
 
 ## 0. 硬边界（改任何东西前先读）
 
@@ -140,6 +144,8 @@ MinIO **9000**（S3 API）/ **9001**（控制台）、Mailhog **1025**（SMTP）
 | `seed` | `tsx scripts/seed.ts`：三角色种子（`--roles=admin` 只造 admin；`--email` / `--help`；**口令走 env：`SEED_PASSWORD` / `SEED_ADMIN_PASSWORD`**，见 §4.1） |
 | `job:run` | `tsx src/jobs/cli.ts`：`--list` / `<job> --dry-run` / `<job>`（BE-7 已交付） |
 | `test` | `vitest run`（`test/**/*.spec.ts`；**不带 `--passWithNoTests`** —— 命中 0 个用例说明 include 面被改坏，必须红） |
+| `posttest` | `tsx scripts/test-sweep.ts --posttest`（`test` 之后自动跑：收敛孤儿测试库，best-effort、失败只 warn） |
+| `test:sweep` | `tsx scripts/test-sweep.ts`：**手动/CI 显式**收敛孤儿测试库（strict，拿不到 `DATABASE_URL` 等前置条件即 exit 1；`--dry-run` 只列不删；`KEEP_TEST_DATABASES=1` 整步跳过） |
 | `coverage` | `vitest run --coverage`（只统计 `src/domains/**`；**不设阈值**，阈值门在 Step 10 收） |
 
 依赖一次配齐（含后续模块要用的）：`fastify@5` / `dotenv` / `zod`（根 override 钉 4.4.3）/ `drizzle-orm` /
@@ -209,16 +215,40 @@ pnpm seed                                            # 未注入 ⇒ 新用户�
 8. `minio/minio:latest` 与 `mailhog/mailhog:v1.0.1` 在 arm64 上走 amd64 模拟（`latest` 未钉 tag）——
    生产 compose（Step 9 OPS-1）必须钉 tag。
 
-## 7. CI 需求（BE-6 落地时照这张表接，本轮**不改** `pr-gate.yml`）
+## 7. CI（BE-6 **已落地**：`pr-gate.yml` 的 `server-tests` job）
 
-本包的用例会**在 CI 上真连 PostgreSQL 与 MinIO**（不是 mock、不是 skip），所以 CI job 必须满足：
+本包的用例会**在 CI 上真连 PostgreSQL 与 MinIO**（不是 mock、不是 skip），所以它们不能待在
+没有 service 的 job 里。落地形状：
 
-| 需求 | 具体口径 |
+| 位置 | 口径（**实况**，2026-11-27） |
 |---|---|
-| PostgreSQL service | 镜像 `postgres:16`，健康检查 `pg_isready`；库名/口令通过 env 注入；**宿主端口不固定**（用 service 名 + 容器内 5432） |
-| MinIO service | 镜像钉 tag（arm64 上 `latest` 走 amd64 模拟且会漂）；启动后用 `mc` 或健康检查等到 `/minio/health/live` 通过，再跑用例 |
-| 迁移与角色 | 测试前跑一次 `pnpm db:migrate`（含 `roles.sql`：建 `corum_app` 与授权）—— `test/jobs.spec.ts` 用的是 `DATABASE_URL_APP`（corum_app），缺角色会直接红 |
-| 测试命令 | `pnpm --filter @corum/corum-cloud typecheck` + `pnpm --filter @corum/corum-cloud test`（**不要**加 `--passWithNoTests`） |
-| 栈没起时 | **红**，不是 skip：`test/jobs.spec.ts` 探不到库会 fail-loud（`skipped=0` 是本仓口径） |
-| 仓级守卫 | `node scripts/run-script-tests.mjs`（含 `scripts/lib/server-isolation.spec.mjs`：桌面依赖不得含 `@corum/corum-cloud`、`build-all.mjs` 的 server 例外恰好一处、contract 运行时依赖只有 zod） |
-| 环境密钥 | `JWT_PRIVATE_KEY` / `JWT_PUBLIC_KEY` / `IP_HASH_SALT` 等由 CI secret 注入；**测试用密钥现场生成**（`test/http.spec.ts` 用 `generateKeyPairSync('ed25519')`，不落任何固定 PEM） |
+| `gate` / `platform-tests` 的 Unit tests | `pnpm -r --filter './packages/**' --filter '!./packages/server/**' --if-present run test` —— 排除 server 是**执行环境归属**（那两个 job 没有 PG/MinIO），判据一点没少，规则搬到下面的 job。**Typecheck 仍全仓（含 server）**：类型检查不需要服务。 |
+| `server-tests`（ubuntu-latest，30min） | services：`postgres:16-alpine`（`5433:5432`，`pg_isready` 健康检查）+ `minio/minio:latest`（`9000`，`/minio/health/live`）；**镜像与健康检查命令都与本包 `docker-compose.yml` 一致**，否则会「CI 绿/本地红」。 |
+| 环境变量 | `DATABASE_URL` / `DATABASE_APP_PASSWORD` / `S3_ENDPOINT` / `S3_REGION` / `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` / `S3_BUCKET` / `JWT_KEY_ID` / `JWT_ISSUER` / `JWT_AUDIENCE` 用 **CI 短命固定占位**（不是生产秘密、不落产物、job 结束即消失）；`JWT_PRIVATE_KEY` / `JWT_PUBLIC_KEY`（Ed25519，PKCS#8+SPKI）与 `IP_HASH_SALT` 由 `node:crypto` **现场生成**写进 `GITHUB_ENV`（heredoc 多行形态——把 PEM 压成 `\n` 字面量会让 `assertEd25519KeyPair` 报「不是合法 PEM 私钥」）。 |
+| 步骤顺序 | install `--frozen-lockfile` → 生成密钥 → 等 MinIO 健康 → `pnpm --filter @corum/corum-cloud-contract run build` → `corum-cloud typecheck`（**含 `test/**`**）→ `db:migrate`（`corum_ci` + `corum_app` 角色）→ `db:generate` 漂移守卫 → `test` → JSON reporter + 零 skip 断言 → server 面依赖审计 |
+| 为什么先建 contract | corum-cloud 的 `@corum/corum-cloud-contract` 解析到该包 exports 的 `lib/`（`tsc -b` 产物），源码里没有；全新 runner 不先建它会报一整片 `Cannot find module`。它**不在** `build-all.mjs` 的构建图里（server 刻意不参与插件构建）。 |
+| 迁移漂移守卫 | `pnpm db:generate` 之后 `git status --porcelain -- packages/server/corum-cloud/drizzle` **非空即红**（只看「有没有改动」，不看文件名：drizzle-kit 的编号/随机名不可预测） |
+| **零 skip 判据** | 先 `pnpm --filter @corum/corum-cloud test`（人看输出 + posttest 收敛孤儿库），再 `pnpm --filter @corum/corum-cloud exec vitest run --reporter=json --outputFile=<tmp>` + `node packages/server/corum-cloud/scripts/check-vitest-report.mjs <tmp>` **硬断言** `numTotalTests>0 ∧ numFailedTests=0 ∧ numPendingTests=0 ∧ numTodoTests=0`。理由：`vitest run` 的退出码只看用例成败，**「一个用例都没跑」也是 0**；第二遍用 `exec`（不触发 posttest，避免善后动作插进并发）。 |
+| posttest 与并发 | `test` 之后的 `tsx scripts/test-sweep.ts --posttest` 是**善后**步骤：vitest 已退出、没有并发 worker，且 `sweepOrphanTestDatabases()` **只删主人 pid 已死的库** ⇒ 不会误删别的 worker 的库。它失败只 warn（不改已经绿的测试）。 |
+| 孤儿库清理 | CI 里显式用 `pnpm --filter @corum/corum-cloud test:sweep`（strict：前置条件缺失即 exit 1）；本地排查现场用 `--dry-run` 先看会删什么，`KEEP_TEST_DATABASES=1` 保留现场。 |
+| 依赖审计（server 面） | `scripts/audit-server-deps.mjs`：吃 `pnpm audit --audit-level=high --json` 的 JSON（文件或 stdin），按 `packages__server` 前缀筛依赖链，**有 high/critical 即 exit 1**；没有则打印全仓基线并 exit 0。⚠️ **不能**用 `\|\| true` 吞非零：网络不通 / registry 无 audit endpoint 时 pnpm 同样非零但不代表没漏洞 ⇒ 脚本对空输入 / 非 JSON / `{"error":…}` / 缺 `advisories` **exit 2（判据失效，必红）**。本机默认 registry 是 npmmirror，它**没有** audit endpoint（实测 `ERR_PNPM_AUDIT_ENDPOINT_NOT_EXISTS`）⇒ 命令显式带 `--registry=https://registry.npmjs.org`。 |
+| 仓级守卫（不在本 job） | `node scripts/run-script-tests.mjs` 由 gate/platform-tests 三个平台各跑一遍（含 `scripts/lib/server-isolation.spec.mjs` 的硬隔离判据与 `scripts/lib/audit-server-deps.spec.mjs` 的审计判据回归网）。 |
+| 未验声明 | 本 job **没有在 GitHub 远端跑过**（2026-11-27 本轮只做本地逐命令实测 + YAML 结构校验）。首跑真正的未知项是 service 容器就绪时序与 `minio/minio:latest` 的 tag 漂移，观察点与处置写在 `docs/user-management/server/EVIDENCE/step1-test-ci.md` §4。 |
+
+本地等价复跑（与 CI 同一串命令，除 service 用本机 dev 栈）：
+
+```bash
+pnpm install --frozen-lockfile
+pnpm --filter @corum/corum-cloud-contract run build
+pnpm --filter @corum/corum-cloud run typecheck
+pnpm --filter @corum/corum-cloud run db:migrate
+pnpm --filter @corum/corum-cloud run db:generate && git status --porcelain -- packages/server/corum-cloud/drizzle
+pnpm --filter @corum/corum-cloud test
+pnpm --filter @corum/corum-cloud exec vitest run --reporter=json --outputFile=/tmp/r.json
+node packages/server/corum-cloud/scripts/check-vitest-report.mjs /tmp/r.json
+node scripts/run-script-tests.mjs
+node scripts/audit-server-deps.mjs <(pnpm audit --audit-level=high --json --registry=https://registry.npmjs.org || true)
+```
+
+> ⚠️ 上面最后一行里的 `|| true` **只在本地交互式复跑**用来避免 `process substitution` 中途失败时
+> 报错；CI 的写法是 `set +e` 取退出码再交给脚本判定 —— **不是**吞掉失败（见 §7 表最后两行）。
