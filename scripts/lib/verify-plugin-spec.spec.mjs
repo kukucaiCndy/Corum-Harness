@@ -9,10 +9,14 @@
  *   3. `repo` / `third-party` 两档差异：包名、版本线、发布字段（private / publishConfig /
  *      registry）只在 repo 档判；包结构 / exports / 构建产物 / 兼容声明两档都判
  *   4. `SEC-9-LIFECYCLE`：preinstall / install / postinstall / prepare **各一种**都判 error，两档同开
- *   5. 兼容声明 `corum.plugin`（缺声明 / api / host / kind）
+ *   5. 兼容声明 `corum.plugin`（缺声明 / api 必须整数 / host 必须合法 semver range /
+ *      面向未来的宽 range 不误拒 / kind）
  *   6. `D.5-VERSION-METADATA`：禁 prerelease / build metadata
  *   7. CLI：`--json` 的键与形状、`--dir` / `--profile`、参数错误 exit 2、
  *      仓内 repo 档基线（0 error；warn 只剩「产物未构建」这一档）
+ *   8. review 点名的 7 条判据逐条实证（`B.7-NO-BUILD` / `B.7-NO-INLINE-CSS` /
+ *      `B.4-EXPORTS-DOT` / `B.4-EXPORTS-DOT-TARGET` / `B.1-CLIENT-ORPHAN` /
+ *      `A.3-NO-FILES` / `A.3-PUBLISH-REGISTRY`），每条都带正对照（合法形态不命中）
  *
  * 全部夹具用 `mkdtemp` 合成（路径一律 `join`，Windows 同样成立），跑完即删；
  * 不依赖本仓 `node_modules`（不 import 任何 workspace 包、不跑 pnpm）。
@@ -90,14 +94,20 @@ function repoSafeManifest(overrides = {}) {
 /**
  * 合成一个包目录（目录名默认 `corum-fixture`，repo 档需要它等于包名后缀）。
  * `artifacts: false` 时**不**造 `lib/`（模拟未构建的树 / 缺产物的 tarball）。
+ * `files` = 额外要造的相对路径（如 `src/style.css`，用来触发 CSS 内联判据）。
  * 返回目录的绝对路径（调用方一律用 join 拼，跨平台）。
  */
-function makePackage(manifest, { artifacts = true, dirName = 'corum-fixture' } = {}) {
+function makePackage(manifest, { artifacts = true, dirName = 'corum-fixture', files = [] } = {}) {
   const parent = mkdtempSync(join(tmpdir(), 'corum-spec-'))
   created.push(parent)
   const dir = join(parent, dirName)
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+  for (const rel of files) {
+    const abs = join(dir, rel)
+    mkdirSync(dirname(abs), { recursive: true })
+    writeFileSync(abs, '/* 夹具附加文件 */\n')
+  }
   if (artifacts) {
     for (const rel of [
       'lib/index.js',
@@ -320,6 +330,65 @@ test('兼容声明三个字段的判据（api / host / kind）两档一致', () 
   assert.deepEqual(rulesOf(verifyPackage(corumDir, { profile: 'repo' }), 'warn'), ['C.1-KIND-BUNDLE'])
 })
 
+test('C.1：api 必须是**整数**（1.5 不是合法契约大版本，两档同判 error）', () => {
+  for (const api of [1.5, 0.5, 2.000001]) {
+    const manifest = baselineManifest()
+    const dir = makePackage({ ...manifest, corum: { plugin: { ...manifest.corum.plugin, api } } })
+    for (const profile of PROFILES) {
+      const result = verifyPackage(dir, { profile })
+      const hits = result.errors.filter(e => e.rule.startsWith('C.1-API-'))
+      assert.equal(hits.length, 1, `${profile} 档应判 1 条 api 规则（api=${api}），实际 ${JSON.stringify(result.errors)}`)
+      assert.equal(hits[0].rule, 'C.1-API-NOT-INTEGER', `api=${api} 应判 NOT-INTEGER（不是 MISSING）`)
+      assert.match(hits[0].message, /整数/)
+    }
+  }
+  // 整数（含 0 —— 合法性由 api 语义决定，门禁只判「是整数」）
+  for (const api of [1, 2]) {
+    const manifest = baselineManifest()
+    const dir = makePackage({ ...manifest, corum: { plugin: { ...manifest.corum.plugin, api } } })
+    assert.equal(verifyPackage(dir, { profile: 'third-party' }).errors.some(e => e.rule.startsWith('C.1-API-')), false)
+  }
+})
+
+test("C.1：host 必须是**合法 semver range**（'banana' 判 error，用 semver.validRange）", () => {
+  for (const host of ['banana', 'not a range', '>=0.6.0 <', '1.x.2', 'latest']) {
+    const manifest = baselineManifest()
+    const dir = makePackage({ ...manifest, corum: { plugin: { ...manifest.corum.plugin, host } } })
+    for (const profile of PROFILES) {
+      const result = verifyPackage(dir, { profile })
+      const hits = result.errors.filter(e => e.rule === 'C.1-HOST-RANGE')
+      assert.equal(hits.length, 1, `${profile} 档应把 ${JSON.stringify(host)} 判成非法 range，实际 ${JSON.stringify(result.errors)}`)
+    }
+  }
+  // 缺失 / 空 / 非字符串仍走 C.1-HOST-MISSING（不与被判非法 range 混为一谈）
+  for (const host of ['', undefined, 42]) {
+    const manifest = baselineManifest()
+    const plugin = { ...manifest.corum.plugin, host }
+    if (host === undefined) delete plugin.host
+    const dir = makePackage({ ...manifest, corum: { plugin } })
+    const rules = rulesOf(verifyPackage(dir, { profile: 'third-party' }))
+    assert.ok(rules.includes('C.1-HOST-MISSING'), `host=${JSON.stringify(host)} 应判 C.1-HOST-MISSING，实际 ${JSON.stringify(rules)}`)
+    assert.equal(rules.includes('C.1-HOST-RANGE'), false)
+  }
+})
+
+test('C.1：合法但**面向未来**的 range 一律放行（门禁不判「当前宿主 satisfies」）', () => {
+  // `>=999` 这类 range 在语法上完全合法：它是「给未来宿主写的插件」，拒它等于误杀。
+  // 门禁只判 range 语法；**是否满足当前宿主**由插件中心按宿主版本选装时判，不在这里。
+  for (const host of ['>=999.0.0', '>=999', '>=0.9.0 <999.0.0', '*', '0.8.x || >=9.0.0']) {
+    const manifest = baselineManifest()
+    const dir = makePackage({ ...manifest, corum: { plugin: { ...manifest.corum.plugin, host } } })
+    for (const profile of PROFILES) {
+      const result = verifyPackage(dir, { profile })
+      assert.deepEqual(
+        result.errors.filter(e => e.rule.startsWith('C.1-')),
+        [],
+        `${profile} 档不该拒合法 range ${JSON.stringify(host)}：${JSON.stringify(result.errors)}`,
+      )
+    }
+  }
+})
+
 // ── 6. 版本禁令（D-5） ──────────────────────────────────────────────────
 test('D-5：prerelease / build metadata 一律 error（两档同开）', () => {
   for (const version of ['0.8.3-beta.1', '1.0.0-rc.1', '2.0.0+build.7', '1.0.0-']) {
@@ -423,4 +492,125 @@ test('summarize：kind 计数与 strict 标记', () => {
   assert.equal(summary.summary.K2, 1)
   assert.equal(summary.summary.K3, 0)
   assert.equal(summary.strict, true)
+})
+
+// ── 8. review 点名的判据逐条实证 ─────────────────────────────────────────
+// 上一轮（code review）指出：这 7 条规则虽然有实现，但**回归网里没有一条断言**——
+// 实现被删掉/写反了测试也不会红。这里逐条补真断言，并且每条都给一个**正对照**
+// （合法形态不命中），避免「规则恒真」式的假通过。
+
+test('B.7-NO-BUILD：没有 build 脚本 ⇒ error（且不再连带判 NO-TSC）', () => {
+  const dir = makePackage(baselineManifest({ scripts: { typecheck: 'tsc -b --pretty false' } }))
+  for (const profile of PROFILES) {
+    const rules = rulesOf(verifyPackage(dir, { profile }))
+    assert.ok(rules.includes('B.7-NO-BUILD'), `${profile} 档应判 B.7-NO-BUILD，实际 ${JSON.stringify(rules)}`)
+    assert.equal(rules.includes('B.7-NO-TSC'), false, '没有 build 脚本时不该再报「build 缺 tsc -b 步」')
+  }
+  // 正对照：有 build 就不命中
+  const ok = makePackage(baselineManifest())
+  assert.equal(rulesOf(verifyPackage(ok, { profile: 'third-party' })).includes('B.7-NO-BUILD'), false)
+})
+
+test('B.7-NO-INLINE-CSS：src 下有 CSS 但 build 没有 inline-css ⇒ error（红线 6）', () => {
+  const dir = makePackage(
+    baselineManifest({ scripts: { build: 'tsc -b && tsdown' } }),
+    { files: ['src/style.css', 'src/client/deep/nested.css'] },
+  )
+  for (const profile of PROFILES) {
+    const rules = rulesOf(verifyPackage(dir, { profile }))
+    assert.ok(rules.includes('B.7-NO-INLINE-CSS'), `${profile} 档应判 B.7-NO-INLINE-CSS，实际 ${JSON.stringify(rules)}`)
+  }
+  // 正对照 ①：build 里有 inline-css 就不命中
+  const inlined = makePackage(
+    baselineManifest({ scripts: { build: 'tsc -b && tsdown && corum-inline-css' } }),
+    { files: ['src/style.css'] },
+  )
+  assert.equal(rulesOf(verifyPackage(inlined, { profile: 'third-party' })).includes('B.7-NO-INLINE-CSS'), false)
+  // 正对照 ②：没有 CSS 的包不该被要求 inline-css
+  const cssFree = makePackage(baselineManifest({ scripts: { build: 'tsc -b && tsdown' } }))
+  assert.equal(rulesOf(verifyPackage(cssFree, { profile: 'third-party' })).includes('B.7-NO-INLINE-CSS'), false)
+})
+
+test('B.4-EXPORTS-DOT：缺 "." 入口 ⇒ error（K3 纯客户端库除外）', () => {
+  const manifest = baselineManifest()
+  const dir = makePackage({
+    ...manifest,
+    exports: { './client': manifest.exports['./client'], './package.json': './package.json' },
+  })
+  for (const profile of PROFILES) {
+    const rules = rulesOf(verifyPackage(dir, { profile }))
+    assert.ok(rules.includes('B.4-EXPORTS-DOT'), `${profile} 档应判 B.4-EXPORTS-DOT，实际 ${JSON.stringify(rules)}`)
+  }
+  // K3 登记表里的纯客户端库允许没有 "."（§B.1 例外）
+  const k3 = makePackage({
+    ...manifest,
+    name: '@corum/corum-ui-base',
+    exports: { './client': manifest.exports['./client'], './package.json': './package.json' },
+  }, { dirName: 'corum-ui-base' })
+  assert.equal(rulesOf(verifyPackage(k3, { profile: 'repo' })).includes('B.4-EXPORTS-DOT'), false)
+})
+
+test('B.4-EXPORTS-DOT-TARGET：exports["."] 不指向 ./lib/ 产物 ⇒ error', () => {
+  // 判据是**前缀**：不从 `./lib/` 起头即 error（扩展名不在本规则的判据里）
+  for (const target of ['./dist/index.js', './index.js', '../outside/index.js']) {
+    const manifest = baselineManifest()
+    const dir = makePackage({ ...manifest, exports: { ...manifest.exports, '.': { default: target } } })
+    for (const profile of PROFILES) {
+      const rules = rulesOf(verifyPackage(dir, { profile }))
+      assert.ok(
+        rules.includes('B.4-EXPORTS-DOT-TARGET'),
+        `${profile} 档应判 exports["."]→${target} 不合法，实际 ${JSON.stringify(rules)}`,
+      )
+    }
+  }
+  // 正对照：./lib/index.js 不命中
+  assert.equal(rulesOf(verifyPackage(makePackage(baselineManifest()), { profile: 'third-party' })).includes('B.4-EXPORTS-DOT-TARGET'), false)
+})
+
+test('B.1-CLIENT-ORPHAN：有 exports["./client"] 却没有 dsh.client ⇒ error（非 K3）', () => {
+  const dir = makePackage(baselineManifest({ dsh: { bundle: { patch: 'cordis.patch.yml' } } }))
+  for (const profile of PROFILES) {
+    const rules = rulesOf(verifyPackage(dir, { profile }))
+    assert.ok(rules.includes('B.1-CLIENT-ORPHAN'), `${profile} 档应判 B.1-CLIENT-ORPHAN，实际 ${JSON.stringify(rules)}`)
+  }
+  // 正对照：K3 纯客户端库豁免
+  const manifest = baselineManifest()
+  const k3 = makePackage({
+    ...manifest,
+    name: '@corum/corum-rpc-client',
+    dsh: {},
+    exports: { './client': manifest.exports['./client'], './package.json': './package.json' },
+  }, { dirName: 'corum-rpc-client' })
+  assert.equal(rulesOf(verifyPackage(k3, { profile: 'repo' })).includes('B.1-CLIENT-ORPHAN'), false)
+})
+
+test('A.3-NO-FILES：缺 files ⇒ warn（两档同判，不阻断）', () => {
+  const thirdPartyDir = makePackage(baselineManifest({ files: undefined }))
+  const thirdParty = verifyPackage(thirdPartyDir, { profile: 'third-party' })
+  assert.deepEqual(rulesOf(thirdParty, 'warn'), ['A.3-NO-FILES'])
+  assert.deepEqual(thirdParty.errors, [], '缺 files 只是 warn，不是 error')
+
+  const repoDir = makePackage(repoSafeManifest({ files: undefined }))
+  assert.ok(rulesOf(verifyPackage(repoDir, { profile: 'repo' }), 'warn').includes('A.3-NO-FILES'))
+  // 正对照：有 files 就不命中
+  assert.equal(rulesOf(verifyPackage(makePackage(baselineManifest()), { profile: 'third-party' }), 'warn').includes('A.3-NO-FILES'), false)
+})
+
+test('A.3-PUBLISH-REGISTRY：repo 档 publishConfig.registry 缺失/非 https ⇒ error（第三方档不判）', () => {
+  for (const publishConfig of [{ access: 'public' }, { access: 'public', registry: 'http://npm.internal/' }, { access: 'public', registry: '' }]) {
+    const dir = makePackage(repoSafeManifest({ publishConfig }))
+    const repo = verifyPackage(dir, { profile: 'repo' })
+    assert.ok(
+      rulesOf(repo).includes('A.3-PUBLISH-REGISTRY'),
+      `repo 档应判 A.3-PUBLISH-REGISTRY（${JSON.stringify(publishConfig)}），实际 ${JSON.stringify(rulesOf(repo))}`,
+    )
+    // 同一份 manifest 在第三方档不该被「发到哪个 registry」判死
+    const thirdParty = verifyPackage(dir, { profile: 'third-party' })
+    assert.equal(rulesOf(thirdParty).includes('A.3-PUBLISH-REGISTRY'), false)
+  }
+  // 正对照：https registry 不命中
+  assert.equal(
+    rulesOf(verifyPackage(makePackage(repoSafeManifest()), { profile: 'repo' })).includes('A.3-PUBLISH-REGISTRY'),
+    false,
+  )
 })
