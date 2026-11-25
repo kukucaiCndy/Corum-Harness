@@ -1,6 +1,9 @@
 import Fastify, { type FastifyInstance } from 'fastify'
 
 import type { AppConfig } from './config.js'
+import { installRequestContext, normalizeRequestId, REQUEST_ID_HEADER } from './http/context.js'
+import { installErrorHandling } from './http/errors.js'
+import { buildHttpLoggerOptions } from './http/logger.js'
 
 /**
  * Fastify 实例装配（**HTTP 层接线点**）。
@@ -9,9 +12,12 @@ import type { AppConfig } from './config.js'
  *      `src/index.ts` 由后续 **jobs worker**（BE-7）接线。
  *      两人改不同文件 —— 这是刻意的边界，避免并行 worker 抢同一个文件。
  *
- * 本阶段（BE-1）只提供最小可运行健康服务：
- *   `GET /healthz` → `{ ok: true, version, service, uptimeSeconds }`
- * 不含任何业务路由（登录/上传/审核一律不进本阶段）。
+ * 已接线（BE-1 + BE-4 HTTP 公共层）：
+ *   `GET /healthz` → `{ ok: true, version, service, uptimeSeconds }`（形状与状态码冻结）
+ *   请求上下文：`requestId`（响应头 `x-request-id`）+ `actor` + 请求级 logger（`src/http/context.ts`）
+ *   统一错误层：4xx/5xx **一律** `{ error: { code, message, details? } }`，404 也是信封
+ *     （`src/http/errors.ts`）；入参校验 `src/http/validate.ts`（zod）。
+ * 不含任何业务路由（登录/上传/审核属 Step 2..5）。
  */
 
 export interface HealthPayload {
@@ -27,37 +33,33 @@ export interface BuildAppOptions {
   now?: () => number
 }
 
-/** 日志脱敏名单：任何一条日志里出现这些字段都打码（不打印凭据/令牌/密码）。 */
-const REDACT_PATHS = [
-  'req.headers.authorization',
-  'req.headers.cookie',
-  'req.headers["x-csrf-token"]',
-  'res.headers["set-cookie"]',
-  'password',
-  'passwordHash',
-  'password_hash',
-  'token',
-  'refreshToken',
-  'accessToken',
-  'privateKey',
-  'secret',
-]
-
 export function buildApp(options: BuildAppOptions): FastifyInstance {
   const { config } = options
   const now = options.now ?? (() => Date.now())
   const startedAt = now()
 
   const app = Fastify({
-    logger: {
+    // 脱敏名单 + `err` 序列化（带 stack）+ 请求/响应精简序列化：见 src/http/logger.ts
+    logger: buildHttpLoggerOptions({
       level: config.logLevel,
-      redact: { paths: REDACT_PATHS, censor: '[redacted]' },
-    },
+      service: config.service,
+      version: config.version,
+    }),
+    // requestId 的唯一来源：合法的入站 `x-request-id` 沿用（跨服务串联），否则新 UUID。
+    // 于是 `request.id === requestId`，logger 的 reqId / 响应头 / 上下文三处恒等。
+    genReqId: (raw) => normalizeRequestId(raw.headers[REQUEST_ID_HEADER]),
     // 反代在最外层（OPS-1：nginx 终止 TLS）之后再打开；dev 直连时保持 false，
     // 否则任何客户端都能伪造 X-Forwarded-For 绕过限流（SEC-1）。
     trustProxy: false,
     bodyLimit: 1024 * 1024,
   })
+
+  // ── HTTP 公共层（BE-4）：必须早于业务路由注册 ──────────────────────────────
+  // onRequest 建上下文（响应头 x-request-id + 请求级 logger 绑定 requestId）；
+  // 错误钩子把 404 / 未捕获异常折成统一信封。钩子挂在根实例上 ⇒ 后续所有
+  // `app.register(routes, { prefix })` 的子上下文自动继承。
+  installRequestContext(app)
+  installErrorHandling(app)
 
   app.get('/healthz', async (): Promise<HealthPayload> => ({
     ok: true,
@@ -69,10 +71,12 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   // ───────────────────────────────────────────────────────────────────────────
   // 扩展点（后续 worker 在这里接线，**不要**在 src/index.ts 里注册路由）
   //
-  // BE-4（HTTP 公共层）：错误信封 / requestId / 结构化日志 / zod 校验中间件
-  //   await app.register(registerHttpLayer, { config })
-  //   · 失败响应体统一 `{ error: { code, message, details? } }`
-  //   · 每条日志带 requestId 并在响应头回显 `x-request-id`
+  // BE-4（HTTP 公共层）**已接线**（见上方两次 install 调用）。业务路由只需：
+  //   · 域内预期失败：`throw apiErrors.notFound(...)`（`src/http/errors.ts`）
+  //   · 入参校验：`const body = validateBody(request, xxxRequestSchema)`（zod，
+  //     `src/http/validate.ts`）；契约 schema 从 `@corum/corum-cloud-contract` 取
+  //   · 当前登录者：`const actor = requireActor(request)`；admin 闸门 `requireAdmin`
+  //   · 日志：`request.log.info(...)`（已绑定 requestId）
   //
   // 各域路由（domains → http，**domains 不得 import http/web/admin**）：
   //   await app.register(registerAuthRoutes,    { prefix: '/api/v1', config })
