@@ -14,9 +14,12 @@ import { defineConfig } from 'vitest/config'
  *
  * 环境：DB / MinIO 类用例**默认 fail-loud** —— 栈没起（`docker-compose up` 没跑 / CI 缺
  * `postgres` service）是一条**真实的红**，不是「自动 skip」。理由：`skipped=N` 常被当通过读，
- * 于是 CI 上一个用例都没跑却全绿。本仓现有唯一例外是 `test/storage.spec.ts` 里 BE-5 时期
- * 对 MinIO 的显式 skip 记账（探不到就打印原因），那套 helper 归 VF-1 统一后再收口 ——
- * 新写的用例（`test/jobs.spec.ts`、`test/http.spec.ts`）不做 skip。
+ * 于是 CI 上一个用例都没跑却全绿。
+ *
+ * 唯一例外（2026-11-27 定稿）：`test/storage.spec.ts` 的 s3 契约组仍按 `skipIf` 跳过
+ * （本机可以不装 MinIO），但**不再**放一条 `it.skip` 记账用例；CI 的 server job 必须提供
+ * MinIO，并用 JSON reporter 断言 `numPendingTests === 0` —— 于是「CI 上 S3 静默没跑」
+ * 是一条真实的红，而不是一个被当成通过的 skip。
  */
 export default defineConfig({
   test: {

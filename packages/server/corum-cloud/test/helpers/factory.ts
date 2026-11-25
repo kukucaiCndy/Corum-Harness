@@ -82,6 +82,13 @@ export function cachedPasswordHash(plain: string = TEST_PASSWORD): Promise<strin
   if (cached !== undefined) return cached
   const pending = hashPassword(plain)
   hashCache.set(plain, pending)
+  // 失败必须**摘掉**缓存条目（2026-11-27）：缓存的是 Promise，而 rejected Promise 是
+  // 粘滞的 —— 一旦保留，同一个明文后续每次调用都会拿到同一个已拒绝的 Promise，
+  // 于是「偶发一次失败（如 argon2 瞬时资源不足）」被放大成「该明文永久不可用」，
+  // 重跑也救不回来。失败后立刻删除，下一次调用重新算。
+  void pending.catch(() => {
+    if (hashCache.get(plain) === pending) hashCache.delete(plain)
+  })
   return pending
 }
 

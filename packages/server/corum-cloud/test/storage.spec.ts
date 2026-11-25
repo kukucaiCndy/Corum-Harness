@@ -46,7 +46,8 @@ import {
  *     直接断言「键仍是 `/`、文件系统路径是 `\`、且不逃出根目录」。
  *  ③ **两驱动同一组契约用例**：`local`（tmp 目录）与 `s3`（真 MinIO）跑**同一组**
  *     put/get/getStream/head/delete，用例体只写一次（`defineObjectStorageContract`）。
- *     MinIO 不可达时整组**显式 skip**（不是静默通过）。
+ *     MinIO 不可达时整组跳过并**在 stderr 说明原因**（本机可以不装 MinIO；CI 上
+     「跳过」本身就是红 —— server job 用 JSON reporter 断言 `numPendingTests === 0`）。
  */
 
 // ───────────────────────── 环境（MinIO）探测 ─────────────────────────
@@ -724,13 +725,17 @@ describe.skipIf(!s3Reachable)(`s3 驱动（MinIO：${s3ConfigSource?.storage.s3?
   })
 })
 
+// s3 组没跑时**不再**放一条 `it.skip` 记账用例（2026-11-27）。
+// 理由：那条记账用例把「没跑」伪装成「报告里有一条 skip 记录」，于是判据只能靠人眼看；
+// 而 CI 的口径现在是硬断言 —— server job 提供 MinIO，并用 JSON reporter 断言
+// `numPendingTests === 0`：S3 组要是跳过了，CI **当场红**。
+// 本机没起 MinIO 时 `describe.skipIf` 照旧跳过，但**原因要打出来**（否则「为什么这组没跑」
+// 只能靠猜；把原因写进 stderr 才不影响 `numPendingTests` 的判据）。
 if (!s3Reachable) {
-  // 显式记账：不是「静默通过」，而是这一组**没跑**
-  describe('s3 驱动契约（未执行）', () => {
-    it.skip(`skip 原因：${s3SkipReason}`, () => {
-      /* 无 MinIO 可达时不假装通过 */
-    })
-  })
+  process.stderr.write(
+    `[storage.spec] s3 契约组本机未执行：${s3SkipReason}。` +
+      '本机可不装 MinIO，但 CI 的 server job 必须提供（那里 skip = 红）。\n',
+  )
 }
 
 // ───────────────────────── 工厂与配置接线 ─────────────────────────

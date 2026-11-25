@@ -31,11 +31,19 @@ import type { TestDatabase, TestDatabaseHandle } from './db.js'
  * - **IP**：`inject({ remoteAddress })` 直接喂 light-my-request，`request.ip` 就是它
  *   （`buildApp` 里 `trustProxy: false`，所以不存在被 `X-Forwarded-For` 覆盖的假象）。
  *   缺省用 TEST-NET-3 的 `203.0.113.10`，稳定的文档网段。
- * - **会话 / actor**：AUTH-1（`src/domains/auth`）尚未落地，`request` 上没有真验签。
- *   这里的接缝是 `src/http/context.ts` 的**公开 API**：`onRequest` 钩子里调 `setActor()`，
- *   于是 `getActor/requireActor/requireAdmin` 与各域代码看到的是同一个 `ActorContext`。
- *   这不是"另一套鉴权"，而是**同一个注入点**——AUTH-1 落地后把 `injectAs()` 的实现换成
- *   「签一枚真 token 放进 Authorization」（用例侧签名不变）。
+ * - **会话 / actor（默认关闭）**：`fakeAuth` **默认 `false`** —— 伪造身份必须**显式选择**。
+ *   理由（2026-11-27 收紧）：Step 2 起会通过 `routes` 挂**真实**的 `registerAuthRoutes`，
+ *   而伪造 actor 的钩子是「`onRequest` 里 `setActor()`」——它与真鉴权写的是同一个
+ *   `src/http/context.ts` 状态机。默认开启会让「Step 2 的鉴权用例」在**没写任何 token** 的
+ *   情况下拿到一个身份，等于把待验的鉴权替换成了夹具（测试绿、线上 401）。
+ *   - `fakeAuth: true`：允许在 `inject({ actor })` 里伪造调用方（走 `normalizeActor` +
+ *     `setActor`，于是 `getActor/requireActor/requireAdmin` 看到的是同一个 `ActorContext`）；
+ *   - `fakeAuth` 不是 `true` 时：`inject({ actor })` **直接抛错**（不静默降级成未认证请求），
+ *     于是「以为注入了其实没有」不会变成一条难查的红；
+ *   - 传了 `routes`（真实路由）却**没有** `fakeAuth: true` ⇒ **构造期抛错**（见
+ *     `createTestApp`）。这条守卫是硬约束：真实鉴权用例必须自己选一种口径
+ *     —— 要么 `fakeAuth: true` 明说「我在测业务、鉴权用夹具」，要么不传 `fakeAuth`
+ *     并走真 token（此时也不许 `inject({ actor })`）。
  * - `via` 由入参推导：给了 `sessionId` ⇒ `webSession`，否则 `bearer`（与 api.md 的两档一致）。
  */
 
@@ -98,7 +106,7 @@ export interface BuildTestAppOptions {
   db?: CorumCloudDb | undefined
   /** 注册**真实**的域路由（`await app.register(registerXxxRoutes, {...})`）。 */
   routes?: ((app: FastifyInstance, config: AppConfig) => void | Promise<void>) | undefined
-  /** 伪造认证接缝（默认开；见文件头「伪造 IP / 会话 / actor」）。 */
+  /** 伪造认证接缝：**默认 `false`（关闭）**，必须显式 `true` 才允许 `inject({ actor })`。 */
   fakeAuth?: boolean | undefined
   /** 关闭 Fastify 日志（默认 true ⇒ `logger: false` 之外的噪声为零）。 */
 }
@@ -131,11 +139,27 @@ function buildCookieHeader(cookies: Record<string, string> | undefined): string 
 export async function createTestApp(options: BuildTestAppOptions): Promise<TestApp> {
   // 本请求的伪造 actor：注入 → 钩子读取 → 清空（同一文件内用例串行，故无竞态）
   const authState: { actor: ActorContext | null } = { actor: null }
+  const fakeAuth = options.fakeAuth === true
+
+  // 守卫①：挂真实路由 + 未显式开 fakeAuth ⇒ 直接抛。
+  // 反过来的形态（默认开、Step 2 的真鉴权用例被覆盖）在 CI 上表现为「鉴权用例全绿、线上全 401」，
+  // 所以这条必须在构造期炸，而不是留给读代码的人自觉。
+  if (options.routes !== undefined && !fakeAuth) {
+    throw new Error(
+      [
+        'createTestApp：传了 `routes`（真实路由）却没有显式 `fakeAuth: true`。',
+        '测试基座在这里**拒绝猜**：伪造 actor 与真鉴权写的是同一个 setActor 状态机，',
+        '默认开启会把待验的鉴权替换成夹具。请显式选一种口径：',
+        '  · 用夹具测业务：`fakeAuth: true`（然后 `inject({ actor })` 才是伪造调用方）；',
+        '  · 测真鉴权：不传 fakeAuth，并在 `headers` 里放真 token（此时不许 `inject({ actor })`）。',
+      ].join('\n'),
+    )
+  }
 
   const app = buildApp({ config: options.config })
   if (options.db !== undefined) app.decorate('db', options.db)
 
-  if (options.fakeAuth !== false) {
+  if (fakeAuth) {
     // 挂在根实例上：`installRequestContext` 先建的上下文，`setActor` 复用同一个
     app.addHook('onRequest', async (request) => {
       if (authState.actor !== null) setActor(request, authState.actor)
@@ -161,6 +185,14 @@ export async function createTestApp(options: BuildTestAppOptions): Promise<TestA
     const cookie = buildCookieHeader(injectOptions.cookies)
     if (cookie !== null) headers.cookie = cookie
     if (injectOptions.actor !== null && injectOptions.actor !== undefined) {
+      // 守卫②：没开 fakeAuth 时**不许**伪造身份（也不许静默忽略 —— 静默会让用例看起来
+      // 「带着身份请求」而实际未认证，失败现场离真因很远）。见文件头「会话 / actor」。
+      if (!fakeAuth) {
+        throw new Error(
+          `inject({ actor }) 被拒：本 App 未开 fakeAuth（默认 false），伪造身份必须显式选择。` +
+            `要么在 useTestApp/createTestApp 里传 fakeAuth: true，要么改用真 token 走 headers。`,
+        )
+      }
       authState.actor = toActor(injectOptions.actor)
     }
     try {

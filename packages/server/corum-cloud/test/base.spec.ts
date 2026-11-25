@@ -3,10 +3,19 @@ import { randomBytes } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 
 import { ConfigError, REQUIRED_ENV_KEYS, loadConfig, loadEnvFiles } from '../src/config.js'
+import {
+  APP_ROLE_PASSWORD_PLACEHOLDER,
+  ROLE_DEFINITION_END,
+  ROLE_LOCK_STATEMENT_TIMEOUT_MS,
+  applyAppRoleGrants,
+  probeAppRolePassword,
+  renderRolesSql,
+  stripRoleDefinition,
+} from '../src/db/migrate.js'
 import { TABLE_NAMES } from '../src/db/schema.js'
 import { verifyPassword } from '../src/db/seed.js'
 import { getActor } from '../src/http/context.js'
-import { FAKE_IP, useTestApp } from './helpers/app.js'
+import { FAKE_IP, createTestApp, useTestApp } from './helpers/app.js'
 import {
   TestDatabaseConfigError,
   createTestDatabase,
@@ -16,6 +25,7 @@ import {
   loadTestEnv,
   sweepOrphanTestDatabases,
   useTestDatabase,
+  withDatabaseName,
 } from './helpers/db.js'
 import { createFactory } from './helpers/factory.js'
 
@@ -29,7 +39,8 @@ import { createFactory } from './helpers/factory.js'
  *  ④ `factory` 四实体（user / device / plugin / review）真落库可读回；
  *  ⑤ 缺 `DATABASE_URL` **fail-loud**（抛 `TestDatabaseConfigError` / `ConfigError`，不 skip）；
  *  ⑥ 迁移链与 dev 同一份：15 张表、审计只增不改触发器、`audit_logs` 被 DB 拒改；
- *  ⑦ 新库不含 dev 三种子（不污染 dev）。
+ *  ⑦ 新库不含 dev 三种子（不污染 dev）；
+ *  ⑧ `corum_app` 授权只做 grants-only（口令探测证明一致时才不碰 cluster 口令）。
  *
  * 它刻意**不**断言任何业务路由是否存在 —— 那些路由随 Step 2..5 落地，
  * 把「现在没有」写成断言等于给自己埋一颗必然变红的雷。
@@ -151,6 +162,10 @@ describe('VF-1 ③ app helper：buildApp + inject', () => {
   const api = useTestApp({ database })
   const probe = useTestApp({
     database,
+    // **挂真实 routes ⇒ 必须显式 fakeAuth: true**（`test/helpers/app.ts` 的构造期守卫）。
+    // 本组测的是「伪造 actor 这个接缝本身」，所以是它、而**不是**业务用例该有的默认口径：
+    // Step 2 起的真鉴权用例不传 fakeAuth，改用真 token 走 headers。
+    fakeAuth: true,
     // 接缝自检：用**正式的** routes 接缝挂一个探针路由，只为看清 actor/IP 是否真的注入到了
     // `src/http/context.ts` 的同一个入口（业务域用例用的是同一接缝，挂的是真实 register 函数）
     routes: async (app) => {
@@ -231,6 +246,39 @@ describe('VF-1 ③ app helper：buildApp + inject', () => {
 
     // 默认未认证：上一个用例的 actor 不会泄漏到这个请求（注入后立刻复位）
     expect((await probe.get('/__probe__/whoami')).json<{ actor: unknown }>().actor).toBeNull()
+  })
+
+  /**
+   * 两条守卫（2026-11-27 收紧 fakeAuth 默认值后新增）。
+   *
+   * 事故形态是**静默假绿**：Step 2 的真鉴权用例挂上 `registerAuthRoutes` 后，若默认允许伪造
+   * actor，这些用例会在完全没写 token 的情况下拿到身份 ⇒ 全部通过，而线上每个请求 401。
+   * 所以这里断言的是「基座拒绝替你做选择」，而不是某个业务行为。
+   */
+  it('守卫①：挂真实 routes 但没显式 fakeAuth: true ⇒ 构造期抛错', async () => {
+    await expect(
+      createTestApp({
+        config: database.config,
+        routes: async (app) => {
+          app.get('/__guard__/probe', async () => ({ ok: true }))
+        },
+      }),
+    ).rejects.toThrow(/fakeAuth/)
+  })
+
+  it('守卫②：fakeAuth 未开时 actor 注入被拒（不伪造身份、也不静默忽略）', async () => {
+    const plain = await createTestApp({ config: database.config })
+    try {
+      await expect(
+        plain.get('/healthz', {
+          actor: { userId: '33333333-3333-4333-8333-333333333333', role: 'admin' },
+        }),
+      ).rejects.toThrow(/fakeAuth/)
+      // 关掉的是「伪造面」，不是 App 本身：普通请求照常
+      expect((await plain.get('/healthz')).statusCode).toBe(200)
+    } finally {
+      await plain.close()
+    }
   })
 
   it('Cookie 便捷注入（WebSession 用例的传递形态）', async () => {
@@ -449,4 +497,83 @@ describe('VF-1 ⑥⑦ 迁移链同一份 + 不污染 dev', () => {
       await database2.dispose()
     }
   }, 60_000)
+})
+
+/**
+ * VF-1 ⑧ `corum_app` 授权：口令探测与 roles.sql 的两档（2026-11-27 review 修）
+ *
+ * 事故形态（review 指出，不是推测）：测试基座每建一个库就跑一遍 `roles.sql`，而它第 1 段是
+ * `ALTER ROLE corum_app … PASSWORD` —— **cluster 级**写 `pg_authid`。并行 worker 撞同一行
+ * 是 `XX000 tuple concurrently updated`；更糟的是「跑测试顺手把 dev 服务在用的口令轮换掉」。
+ *
+ * 修法不是「加锁就行」，而是**口令只在证明不一致时才动**：
+ * 探到声明口令已生效 ⇒ 只做 per-database 授权（grants-only）；探不到结论 ⇒ 同样不动；
+ * 只有明确 28P01/28000 或角色不存在（42704）才执行完整 roles.sql。
+ */
+describe('VF-1 ⑧ corum_app 授权：grants-only 与口令探测', () => {
+  // dotenv 幂等（只加载、不覆盖）：让下面的 skipIf 在**收集期**就能读到位；
+  // CI 直接注入 env，本机靠 .env.local —— 两条路径都走同一个键。
+  loadEnvFiles()
+  const appRolePassword = process.env.DATABASE_APP_PASSWORD
+  const database = useTestDatabase()
+  const maintenanceUrl = (): string => {
+    const env = loadTestEnv()
+    return withDatabaseName(env.databaseUrl, env.maintenanceDatabase)
+  }
+
+  it('renderRolesSql：grants-only 变体不含 cluster 级 CREATE/ALTER ROLE，也不含口令', () => {
+    const sentinel = 'sentinel-password-do-not-print'
+    const full = renderRolesSql(sentinel)
+    expect(full).toContain('ALTER ROLE corum_app')
+    expect(full).toContain(sentinel)
+
+    const grantsOnly = renderRolesSql(sentinel, { includeRoleDefinition: false })
+    expect(grantsOnly).not.toContain('ALTER ROLE')
+    expect(grantsOnly).not.toContain('CREATE ROLE')
+    // 口令一个字符都不许留在 grants-only 变体里（它只在 role-definition 段出现）
+    expect(grantsOnly).not.toContain(sentinel)
+    expect(grantsOnly).not.toContain(APP_ROLE_PASSWORD_PLACEHOLDER)
+    // 授权一条都不能少：grants-only 不是「什么都不做」
+    expect(grantsOnly).toContain('GRANT CONNECT ON DATABASE')
+    expect(grantsOnly).toContain('GRANT USAGE ON SCHEMA public TO corum_app')
+    expect(grantsOnly).toContain('REVOKE ALL PRIVILEGES ON TABLE public.audit_logs FROM corum_app')
+    expect(grantsOnly).toContain('GRANT SELECT, INSERT ON TABLE public.audit_logs TO corum_app')
+  })
+
+  it('stripRoleDefinition：标记段缺失 ⇒ 抛错（不静默降级成「那跑完整 roles.sql」）', () => {
+    const full = renderRolesSql('x')
+    expect(stripRoleDefinition(full)).not.toContain('ALTER ROLE')
+    // 标记被删（有人改 roles.sql 时最容易发生的事）⇒ 必须抛错，而不是「原样执行」
+    expect(() => stripRoleDefinition(full.replace(ROLE_DEFINITION_END, ''))).toThrow(
+      /role-definition/,
+    )
+    expect(() => stripRoleDefinition('-- 空脚本')).toThrow(/role-definition/)
+  })
+
+  it('口令探测：错口令 ⇒ invalid-password（而不是 ok / unknown）', async () => {
+    expect(await probeAppRolePassword([maintenanceUrl()], 'definitely-not-the-declared-pw')).toBe(
+      'invalid-password',
+    )
+  })
+
+  it.skipIf(appRolePassword === undefined)(
+    '口令探测：声明口令 ⇒ ok；收敛授权走 grants-only（不写 pg_authid）',
+    async () => {
+      expect(await probeAppRolePassword([maintenanceUrl()], appRolePassword as string)).toBe('ok')
+      if (!database.appRoleEnabled) return
+      await expect(
+        applyAppRoleGrants({
+          databaseUrl: database.ownerUrl,
+          appRolePassword: appRolePassword as string,
+          maintenanceDatabaseUrl: maintenanceUrl(),
+          probeDatabaseUrls: [maintenanceUrl(), database.ownerUrl],
+        }),
+      ).resolves.toBe('grants-only')
+    },
+  )
+
+  it('advisory lock 的等待上限是有界的（撞锁要报错，不许无限挂住）', () => {
+    expect(ROLE_LOCK_STATEMENT_TIMEOUT_MS).toBeGreaterThan(0)
+    expect(ROLE_LOCK_STATEMENT_TIMEOUT_MS).toBeLessThanOrEqual(120_000)
+  })
 })

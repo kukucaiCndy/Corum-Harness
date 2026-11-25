@@ -93,7 +93,9 @@ const f = createFactory(t.db)
 | `createTestDatabase(options?)` | 手动版（自己 `dispose()`）；基座自测与「两个并行库」用例用它 |
 | `reset()` | 清回「刚迁移完」的空壳（同一迁移链重跑） |
 | `sweepOrphanTestDatabases()` | 收敛**主人进程已死**的 `corum_test_p<pid>_*`（进程被 Ctrl-C / OOM 打断后的残留）；并行安全 —— 只动 pid 不存活的库 |
-| `KEEP_TEST_DATABASES=1` | 跳过 drop（排查失败现场用；之后记得 `sweepOrphanTestDatabases()`） |
+| `pnpm test:sweep` | 同一实现的命令行入口（`scripts/test-sweep.ts`）：strict —— 真删孤儿库，缺 `DATABASE_URL` 等前置条件 exit 1；`--dry-run` 只列出会删哪些 |
+| `pnpm test` 的 `posttest` | 自动执行 `tsx scripts/test-sweep.ts --posttest`（**best-effort**：清不掉只 warn，不把已经绿的用例改红） |
+| `KEEP_TEST_DATABASES=1` | 跳过 drop（排查失败现场用；`posttest` / `test:sweep` 也会**主动跳过**，因为它们不该偷偷清掉「故意保留」的现场） |
 
 库名形如 `corum_test_p<pid>_<seq>_<rand>`：嵌 pid 是 `sweep` 判定「主人还活着吗」的
 唯一依据，所以**不要**手工改这个命名规则。
@@ -115,12 +117,26 @@ const api = useTestApp({
 
 - **伪造 IP**：`api.get('/x', { remoteAddress: '198.51.100.7' })` ⇒ `request.ip` 就是它
   （`buildApp` 的 `trustProxy: false`，`X-Forwarded-For` 覆盖不了）。缺省 `203.0.113.10`。
-- **伪造 actor / 会话**：
-  `api.get('/x', { actor: { userId, role: 'admin', sessionId: 's1' } })`
-  —— 走 `src/http/context.ts` 的公开 API（`normalizeActor` + `setActor`），
-  于是 `getActor/requireActor/requireAdmin` 与域代码看到的是同一个 `ActorContext`。
-  给了 `sessionId` ⇒ `via: 'webSession'`，否则 `via: 'bearer'`。
-  AUTH-1 落地后把 `injectAs()` 换成「签真 token 放 Authorization」，用例侧签名不变。
+- **伪造 actor / 会话：默认关闭，必须显式 `fakeAuth: true`**（2026-11-27 收紧）：
+
+  ```ts
+  // 用夹具测业务（鉴权不是被测对象）
+  const api = useTestApp({ database: t, fakeAuth: true, routes: registerMarketRoutes })
+  await api.get('/x', { actor: { userId, role: 'admin', sessionId: 's1' } })
+
+  // 测真鉴权（Step 2 起）：不传 fakeAuth，自己签 token 放 headers
+  const api2 = useTestApp({ database: t, routes: registerAuthRoutes })
+  await api2.get('/me', { headers: { authorization: `Bearer ${token}` } })
+  ```
+
+  - 走 `src/http/context.ts` 的公开 API（`normalizeActor` + `setActor`），于是
+    `getActor/requireActor/requireAdmin` 与域代码看到的是同一个 `ActorContext`；
+    给了 `sessionId` ⇒ `via: 'webSession'`，否则 `via: 'bearer'`。
+  - **传了 `routes`（真实路由）却没有显式 `fakeAuth: true` ⇒ 构造期抛错**。理由：伪造 actor
+    与真鉴权写的是同一个状态机，默认开启会让真鉴权用例在没写 token 的情况下拿到身份
+    （测试全绿、线上全 401）。基座**拒绝替你做选择**。
+  - 没开 `fakeAuth` 时 `inject({ actor })` **直接抛错**（不静默降级成未认证请求 ——
+    静默会让失败现场离真因很远）。
 - **Cookie**：`api.get('/x', { cookies: { corum_session: 'abc' } })` ⇒ 自动拼 `Cookie` 头。
 - `api.get/post/put/patch/del` 是薄封装；`app.decorate('db', …)` 由 `database` 自动完成。
 
@@ -150,8 +166,16 @@ const review = await f.review({ pluginId: plugin.id, rating: 4 })
    因此涉及「删用户」的 FK 契约（cascade / restrict）当前用 `pg_constraint.confdeltype`
    断言（见 `domains/*.spec.ts`）。**Step 3 的注销流请按匿名化实现，不要依赖删行**；
    若哪天真要支持删行，得先解掉这条冲突（改 SET NULL → NO ACTION 或换行级触发器）。
-2. **`test/**` 目前不在 `tsconfig.json` 的 `include` 里**（该文件由并行 worker 负责）：
-   `pnpm typecheck` 不会检查本目录，`vitest` 也不做类型检查。建议把
-   `"test/**/*.ts"` 加进 `include`，否则测试里的类型错误只能靠运行时暴露。
-3. `vitest.config.ts` 同样由并行 worker 负责（覆盖率采集 `src/domains/**`、阈值门在 Step 10 收）。
-   本目录的用例**不依赖**任何特殊配置：默认环境 `node` + 默认 include 就能跑。
+2. **`test/**` 已在 `tsconfig.json` 的 `include` 里**（实况，2026-11-27 核对）：
+   `pnpm --filter @corum/corum-cloud typecheck` 会把本目录一起检查 —— 这是刻意的，
+   因为 `vitest` 用 esbuild 转译、**不做类型检查**，只跑测试永远发现不了类型错误。
+   所以测试里的类型错误会在 typecheck 阶段红（而不是「运行时才炸」）。
+3. **`vitest.config.ts` 归本包所有**，当前口径：`include: test/**/*.spec.ts`、
+   `environment: node`、`testTimeout/hookTimeout: 20s`、覆盖率只采 `src/domains/**` 且
+   **不设阈值**（阈值门在 Step 10 收）、**不设 `passWithNoTests`**（命中 0 用例必须红）。
+   本目录的用例不依赖任何额外配置。
+4. **MinIO / PostgreSQL 探不到时的姿态**（2026-11-27 统一）：
+   - `postgres` / `jobs` / 基座用例：**fail-loud**（探不到就红），不 skip；
+   - `storage.spec.ts` 的 s3 契约组：仍然 `describe.skipIf` 跳过（本机没起 MinIO 时不该整包红），
+     但**CI 的 server job 必须提供 MinIO**，并且用 JSON reporter 断言 `skipped=0` ——
+     于是「CI 上静默没跑 S3」是一条真实的红，而不是一个被当成通过的 skip。

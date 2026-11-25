@@ -24,7 +24,9 @@
     "seed": "tsx scripts/seed.ts",
     "job:run": "tsx src/jobs/cli.ts",
     "test": "vitest run",
+    "posttest": "tsx scripts/test-sweep.ts --posttest",
     "test:watch": "vitest",
+    "test:sweep": "tsx scripts/test-sweep.ts",
     "coverage": "vitest run --coverage"
   },
   "dependencies": {
