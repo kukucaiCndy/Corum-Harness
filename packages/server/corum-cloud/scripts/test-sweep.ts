@@ -14,9 +14,10 @@
  *
  * ## 三条纪律
  *
- *  1. **只删主人进程已死的库**：`corum_test_p<pid>_…` 里的 pid 还活着 ⇒ 一律保留
- *     （那是别的 worker 正在用的库）。判定实现与基座同一份（`sweepOrphanTestDatabases`），
- *     所以这里**不会**出现「脚本按另一套规则误删」。
+ *  1. **只删「主人进程已死 且 库里没有活连接」的库**：`corum_test_p<pid>_…` 里的 pid 还活着
+ *     ⇒ 一律保留（那是别的 worker 正在用的库）；pid 已死但 `pg_stat_activity` 里还有该库的
+ *     会话 ⇒ 也保留（pid 会被复用，那可能是别人正在用的库）。判定实现与基座同一份
+ *     （`sweepOrphanTestDatabases`），所以这里**不会**出现「脚本按另一套规则误删」。
  *  2. `KEEP_TEST_DATABASES=1` ⇒ 整步跳过（那个变量就是「故意保留现场」的意思，
  *     posttest 更不该偷偷把它清掉）。
  *  3. 两种模式：默认 **strict**（拿不到 `DATABASE_URL` 等基座前置条件就 exit 1，人工/CI 调用
@@ -82,7 +83,7 @@ try {
   const result = await sweepOrphanTestDatabases({ env, dryRun })
   process.stdout.write(
     `${prefix} 完成：${dryRun ? '将删' : '已删'} ${result.dropped.length} 个，保留 ${result.kept.length} 个` +
-      `（保留 = 主人进程还在 / 不是本基座造的库 / 本进程自己的库）\n`,
+      `（保留 = 主人进程还在 / 库上还有活连接 / 不是本基座造的库 / 本进程自己的库）\n`,
   )
   for (const name of result.dropped) process.stdout.write(`${prefix}   ${dryRun ? '-' : '✗'} ${name}\n`)
   for (const name of result.kept) process.stdout.write(`${prefix}   = ${name}\n`)

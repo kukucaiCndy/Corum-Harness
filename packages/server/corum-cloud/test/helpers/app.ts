@@ -5,6 +5,7 @@ import { buildApp } from '../../src/app.js'
 import type { AppConfig } from '../../src/config.js'
 import type { CorumCloudDb } from '../../src/db/client.js'
 import {
+  getActor,
   normalizeActor,
   setActor,
   type ActorContext,
@@ -40,10 +41,13 @@ import type { TestDatabase, TestDatabaseHandle } from './db.js'
  *     `setActor`，于是 `getActor/requireActor/requireAdmin` 看到的是同一个 `ActorContext`）；
  *   - `fakeAuth` 不是 `true` 时：`inject({ actor })` **直接抛错**（不静默降级成未认证请求），
  *     于是「以为注入了其实没有」不会变成一条难查的红；
- *   - 传了 `routes`（真实路由）却**没有** `fakeAuth: true` ⇒ **构造期抛错**（见
- *     `createTestApp`）。这条守卫是硬约束：真实鉴权用例必须自己选一种口径
- *     —— 要么 `fakeAuth: true` 明说「我在测业务、鉴权用夹具」，要么不传 `fakeAuth`
- *     并走真 token（此时也不许 `inject({ actor })`）。
+ *   - 传了 `routes`（真实路由）**不要求** `fakeAuth`：**构造期绝不抛错**。真鉴权用例的正确
+ *     形态就是「挂真路由 + 不传 fakeAuth + 自己签 token」，Step 2 一落地即用同一条接缝；
+ *     只有真正 `inject({ actor })` 时才拒绝（见上一条）。
+ *   - **伪造身份不覆盖真身份**：`fakeAuth: true` 的钩子在 `routes` **之后**注册，且只在
+ *     `getActor(request) === null`（真鉴权/别处还没写 actor）时才 `setActor`。于是「真鉴权
+ *     已经认出是谁」的请求不会被夹具改写成假用户；反过来（真鉴权写在更晚的封装层里）
+ *     真身份**覆盖**夹具，也一样是「真的赢」。两条路径的方向一致：夹具永远是**兜底**。
  * - `via` 由入参推导：给了 `sessionId` ⇒ `webSession`，否则 `bearer`（与 api.md 的两档一致）。
  */
 
@@ -104,9 +108,13 @@ export interface BuildTestAppOptions {
   config: AppConfig
   /** 业务 DB 句柄；给了就 `app.decorate('db', …)`（后续域路由的注入点）。 */
   db?: CorumCloudDb | undefined
-  /** 注册**真实**的域路由（`await app.register(registerXxxRoutes, {...})`）。 */
+  /** 注册**真实**的域路由（`await app.register(registerXxxRoutes, {...})`）。与 fakeAuth 无关。 */
   routes?: ((app: FastifyInstance, config: AppConfig) => void | Promise<void>) | undefined
-  /** 伪造认证接缝：**默认 `false`（关闭）**，必须显式 `true` 才允许 `inject({ actor })`。 */
+  /**
+   * 伪造认证接缝：**默认 `false`（关闭）**，必须显式 `true` 才允许 `inject({ actor })`。
+   *
+   * 传不传 `routes` 都不影响构造：真鉴权用例（Step 2 起）就是「挂真路由 + 不传 fakeAuth」。
+   */
   fakeAuth?: boolean | undefined
   /** 关闭 Fastify 日志（默认 true ⇒ `logger: false` 之外的噪声为零）。 */
 }
@@ -141,33 +149,26 @@ export async function createTestApp(options: BuildTestAppOptions): Promise<TestA
   const authState: { actor: ActorContext | null } = { actor: null }
   const fakeAuth = options.fakeAuth === true
 
-  // 守卫①：挂真实路由 + 未显式开 fakeAuth ⇒ 直接抛。
-  // 反过来的形态（默认开、Step 2 的真鉴权用例被覆盖）在 CI 上表现为「鉴权用例全绿、线上全 401」，
-  // 所以这条必须在构造期炸，而不是留给读代码的人自觉。
-  if (options.routes !== undefined && !fakeAuth) {
-    throw new Error(
-      [
-        'createTestApp：传了 `routes`（真实路由）却没有显式 `fakeAuth: true`。',
-        '测试基座在这里**拒绝猜**：伪造 actor 与真鉴权写的是同一个 setActor 状态机，',
-        '默认开启会把待验的鉴权替换成夹具。请显式选一种口径：',
-        '  · 用夹具测业务：`fakeAuth: true`（然后 `inject({ actor })` 才是伪造调用方）；',
-        '  · 测真鉴权：不传 fakeAuth，并在 `headers` 里放真 token（此时不许 `inject({ actor })`）。',
-      ].join('\n'),
-    )
-  }
-
   const app = buildApp({ config: options.config })
   if (options.db !== undefined) app.decorate('db', options.db)
 
-  if (fakeAuth) {
-    // 挂在根实例上：`installRequestContext` 先建的上下文，`setActor` 复用同一个
-    app.addHook('onRequest', async (request) => {
-      if (authState.actor !== null) setActor(request, authState.actor)
-    })
-  }
-
+  // 顺序是有意的：**先**挂真实路由（真鉴权的 onRequest 钩子随之注册），**再**挂伪造兜底。
+  // 两者都落在根实例上 ⇒ Fastify 按注册顺序执行，于是「真鉴权先写 actor、夹具后到并让位」。
+  // 传了 routes 也不要求 fakeAuth：真鉴权用例的形态就是「挂真路由 + 自己签 token」，
+  // 构造期一律不抛（只有真去 `inject({ actor })` 时才按 fakeAuth 拒绝，见下）。
   if (options.routes !== undefined) {
     await options.routes(app, options.config)
+  }
+
+  if (fakeAuth) {
+    // 夹具只**兜底**：真鉴权（或路由自己）已经写了 actor 时不覆盖。
+    // 顺序相反的形态（真鉴权写在更晚的封装层里，如 `app.register` 的子作用域）由真鉴权
+    // 覆盖夹具，结果同样是「真的赢」—— 两条路径都不存在「假身份顶掉真身份」。
+    app.addHook('onRequest', async (request) => {
+      if (authState.actor === null) return
+      if (getActor(request) !== null) return
+      setActor(request, authState.actor)
+    })
   }
   // inject 会自动等就绪；显式 ready 让「注册失败」在构造期就炸，而不是在第一个用例里
   await app.ready()

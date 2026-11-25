@@ -77,6 +77,17 @@ const f = createFactory(t.db)
   `XX000 tuple concurrently updated`（实测踩过）。advisory lock 是 per-database 的，
   所以锁必须挂在所有 worker 共用的维护库上，挂在测试库上等于没锁；
 - **只有** `DATABASE_APP_PASSWORD` 存在时才跑 roles.sql（口令即声明值 ⇒ 收敛是幂等 no-op）；
+- **口令只在证明不一致时才动，且判定只认 `28P01`**（`probeAppRolePassword`）：
+  先以 `corum_app` 身份真连一次（维护库优先、目标库兜底）。`28P01 invalid_password`
+  ⇒ 口令真的不一致，才执行完整 roles.sql；**`28000` / `42501` / 网络错误一律 `unknown`**
+  ⇒ 只做 grants、绝不 ALTER。理由：新测试库上 `corum_app` 还没拿到 `GRANT CONNECT`
+  （roles.sql 后半段才发），PG 回的是 `28000`/`42501` —— 把它读成「口令不对」就会在**测试里
+  改掉生产正在用的 cluster 口令**；
+- **无锁不许跑完整 roles.sql**：`withRoleGrantsLock` 的回调收到 `locked: boolean`。
+  `grants-only` 丢锁可以继续（per-database、幂等，留一条 warn）；但只要这一档需要**完整
+  role definition**（探测 `28P01`，或 grants 撞 `42704` 角色不存在），`locked=false` 时
+  必须 **fail-loud** 抛 `RoleDefinitionLockError` —— 无锁 `ALTER ROLE` 会撞
+  `XX000 tuple concurrently updated`、也可能轮换掉正在运行的服务口令；
 - **绝不**给测试库随机生成 `corum_app` 口令 —— 那会把 cluster 角色口令改掉，
   等于当场打断正在跑的 dev 服务（`DATABASE_URL_APP` 立刻失效）；
 - 没给 `DATABASE_APP_PASSWORD` 时不跑 roles.sql，`appUrl` 回落 owner
@@ -92,13 +103,46 @@ const f = createFactory(t.db)
 | `useTestDatabase(options?)` | `beforeAll` 建库+迁移，`afterAll` 关连接 + `DROP DATABASE … WITH (FORCE)` |
 | `createTestDatabase(options?)` | 手动版（自己 `dispose()`）；基座自测与「两个并行库」用例用它 |
 | `reset()` | 清回「刚迁移完」的空壳（同一迁移链重跑） |
-| `sweepOrphanTestDatabases()` | 收敛**主人进程已死**的 `corum_test_p<pid>_*`（进程被 Ctrl-C / OOM 打断后的残留）；并行安全 —— 只动 pid 不存活的库 |
+| `hasActiveConnections(name)` | 查维护库的 `pg_stat_activity`（`datname = $1` 参数化）：该库上还有活会话吗 |
+| `sweepOrphanTestDatabases()` | 收敛孤儿库，判据**两条**：① 名字里的 pid 不存活 **且** ② 维护库的 `pg_stat_activity` 里没有该库的活连接。只有两条都成立才 drop |
 | `pnpm test:sweep` | 同一实现的命令行入口（`scripts/test-sweep.ts`）：strict —— 真删孤儿库，缺 `DATABASE_URL` 等前置条件 exit 1；`--dry-run` 只列出会删哪些 |
 | `pnpm test` 的 `posttest` | 自动执行 `tsx scripts/test-sweep.ts --posttest`（**best-effort**：清不掉只 warn，不把已经绿的用例改红） |
 | `KEEP_TEST_DATABASES=1` | 跳过 drop（排查失败现场用；`posttest` / `test:sweep` 也会**主动跳过**，因为它们不该偷偷清掉「故意保留」的现场） |
 
-库名形如 `corum_test_p<pid>_<seq>_<rand>`：嵌 pid 是 `sweep` 判定「主人还活着吗」的
-唯一依据，所以**不要**手工改这个命名规则。
+库名形如 `corum_test_p<pid>_<seq>_<rand>`：嵌 pid 是 sweep 判定「主人还活着吗」的
+第一道依据，所以**不要**手工改这个命名规则；但 pid **只是第一道** —— 操作系统会复用 pid，
+所以 drop 之前必须再确认「该库上没有活连接」（见下）。
+
+### 4.1 为什么 sweep 不能只看 pid（2026-11-27 review 收紧）
+
+pid 会被系统复用：一个名字里嵌着「已死 pid」的库，很可能正是一个**正在被使用**的库。
+只按 pid 死活判定就会 `DROP DATABASE … WITH (FORCE)` 掉它（连带掐断连接）。
+所以 `sweepOrphanTestDatabases()` 在 drop **之前**先查维护库：
+
+```sql
+select 1 from pg_stat_activity where datname = $1 limit 1   -- $1 = 目标库名（参数化）
+```
+
+- **有活连接 ⇒ 一律保留**（无论 pid 死活）；最坏结果是「少删一个残留库」，下次 sweep 还会收敛；
+- 无活连接 **且** pid 已死 ⇒ 才是真孤儿，执行 drop。
+
+两个方向都有用例钉住（`test/base.spec.ts` 的 ② 组）：造一个嵌「已死 pid」的库，
+**持着连接**时 sweep 必须进 `kept`、库还在；把连接关掉之后同一判定才翻成「可删」。
+
+### 4.2 `pnpm` 11 的 `posttest`：**实测会执行**（当前验证事实）
+
+`posttest` 是 `package.json` 里声明的常规脚本钩子。**本仓实测（pnpm 11.7.0，CI Agent 真跑）：
+`pnpm --filter @corum/corum-cloud test` 结束时会执行 `posttest`**（`tsx scripts/test-sweep.ts --posttest`），
+输出形如 `[test-sweep] 完成：已删 0 个，保留 N 个`。
+
+因此**不要**：
+
+- 加 `enable-pre-post-scripts`（那是 pnpm ≥ 6 之前的历史开关，本仓不需要）；
+- 再把 sweep 写成 `test` 脚本链的一部分或在 CI 里重复调一次（会出现两次并联的
+  `DROP DATABASE`，只会把日志弄脏，判据一点不多）。
+
+`posttest` 的定位保持不变：**善后步骤，不是判据** —— 它失败只 warn（`--posttest`），
+真删孤儿库的人工/CI 入口仍是 `pnpm test:sweep`（strict，失败 exit 1）。
 
 ## 5. `app` helper：只能有一个 `buildApp`
 
@@ -120,23 +164,28 @@ const api = useTestApp({
 - **伪造 actor / 会话：默认关闭，必须显式 `fakeAuth: true`**（2026-11-27 收紧）：
 
   ```ts
-  // 用夹具测业务（鉴权不是被测对象）
-  const api = useTestApp({ database: t, fakeAuth: true, routes: registerMarketRoutes })
-  await api.get('/x', { actor: { userId, role: 'admin', sessionId: 's1' } })
+  // ① 测真鉴权（Step 2 起，本仓正式口径）：挂真路由，**不传 fakeAuth**，自己签 token 放 headers
+  const api = useTestApp({ database: t, routes: registerAuthRoutes })
+  await api.get('/api/v1/me', { headers: { authorization: `Bearer ${token}` } })
+  // 没写 token ⇒ actor 为 null ⇒ requireActor 401（真鉴权的被测对象就是这条）
 
-  // 测真鉴权（Step 2 起）：不传 fakeAuth，自己签 token 放 headers
-  const api2 = useTestApp({ database: t, routes: registerAuthRoutes })
-  await api2.get('/me', { headers: { authorization: `Bearer ${token}` } })
+  // ② 用夹具测业务（鉴权不是被测对象）：显式说「我要伪造身份」
+  const business = useTestApp({ database: t, fakeAuth: true, routes: registerMarketRoutes })
+  await business.get('/api/v1/plugins', { actor: { userId, role: 'admin', sessionId: 's1' } })
   ```
 
   - 走 `src/http/context.ts` 的公开 API（`normalizeActor` + `setActor`），于是
     `getActor/requireActor/requireAdmin` 与域代码看到的是同一个 `ActorContext`；
     给了 `sessionId` ⇒ `via: 'webSession'`，否则 `via: 'bearer'`。
-  - **传了 `routes`（真实路由）却没有显式 `fakeAuth: true` ⇒ 构造期抛错**。理由：伪造 actor
-    与真鉴权写的是同一个状态机，默认开启会让真鉴权用例在没写 token 的情况下拿到身份
-    （测试全绿、线上全 401）。基座**拒绝替你做选择**。
+  - **传不传 `routes` 都不影响构造**：`createTestApp({ routes })`（不传 `fakeAuth`）是合法的，
+    真鉴权用例就该这么写 —— 构造期**绝不抛错**。拒绝只发生在真的去伪造身份那一刻。
   - 没开 `fakeAuth` 时 `inject({ actor })` **直接抛错**（不静默降级成未认证请求 ——
-    静默会让失败现场离真因很远）。
+    静默会让失败现场离真因很远）。这是唯一一道守卫，它守的是「伪造」而不是「挂路由」。
+  - **夹具不覆盖真身份**：`fakeAuth: true` 的钩子在 `routes` **之后**注册，且只在
+    `getActor(request) === null`（真鉴权还没表态）时才 `setActor`。所以真鉴权已经认出是谁的
+    请求，不会被夹具改写成假用户（连 `role` 都不会被抬成 `admin`）；反方向（真鉴权写在更晚的
+    封装层里）由真鉴权覆盖夹具，结果同样是「真的赢」。两条路径都测过
+    （`test/base.spec.ts` ③ 组「夹具不覆盖已存在的 actor」）。
 - **Cookie**：`api.get('/x', { cookies: { corum_session: 'abc' } })` ⇒ 自动拼 `Cookie` 头。
 - `api.get/post/put/patch/del` 是薄封装；`app.decorate('db', …)` 由 `database` 自动完成。
 

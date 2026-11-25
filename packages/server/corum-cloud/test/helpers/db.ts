@@ -259,11 +259,44 @@ export interface SweepResult {
 }
 
 /**
- * 收敛孤儿测试库：主人进程已经不在了的 `corum_test_p<pid>_*` 一律 drop。
+ * 目标库上还有活连接吗（查维护库的 `pg_stat_activity`，`datname` 走**参数**）。
  *
- * 并行安全：**只**动「pid 不存活」的库，所以不会误删别的 worker 正在用的库；
- * 本进程的库永远保留（`kept`）。进程被 Ctrl-C / OOM 打断后的残留用它清，
- * 不必手工 `dropdb`（也不需要记得库名）。
+ * 为什么这一步必须在 drop **之前**：库名里的 pid 只说明「当初是谁建的」，
+ * pid 会被系统复用 —— 一个名字里嵌着「已死 pid」的库，很可能正是**别人正在用**的库。
+ * 判据因此是两条而不是一条：**有活连接 ⇒ 一律保留**（无论 pid 死活）；
+ * 无活连接 **且** 主人进程已死 ⇒ 才是真孤儿。
+ *
+ * 参数化是硬要求：库名由本文件生成，但仍然必须走 `$1`，绝不拼进 SQL 文本。
+ */
+export async function hasActiveConnections(
+  databaseName: string,
+  env: TestEnv = loadTestEnv(),
+): Promise<boolean> {
+  const admin = adminSql(withDatabaseName(env.databaseUrl, env.maintenanceDatabase))
+  try {
+    const rows = await admin.unsafe<Array<{ one: number }>>(
+      'select 1 as one from pg_stat_activity where datname = $1 limit 1',
+      [databaseName],
+    )
+    return rows.length > 0
+  } finally {
+    await admin.end({ timeout: 5 })
+  }
+}
+
+/**
+ * 收敛孤儿测试库：主人进程已经不在、**且库里没有活连接**的 `corum_test_p<pid>_*` 一律 drop。
+ *
+ * 两条判据（2026-11-27 review 收紧：原先只看 pid）：
+ *  1. 名字里的 pid **不存活**；
+ *  2. 维护库的 `pg_stat_activity` 里**没有** `datname = 目标库` 的会话。
+ *
+ * 第 2 条是「PID 复用」的护栏：操作系统会复用 pid，光看 pid 死活可能把**正在被使用的库**
+ * 判成孤儿并 `DROP … WITH (FORCE)` 掉（连带掐断用户连接）。有了活连接检查，最坏情况是
+ * 「少删一个残留库」（下次 sweep 还会收敛），而不是「误删活库」。
+ *
+ * 并行安全：别的 worker 的库既 pid 存活、也有活连接 ⇒ 一定进 `kept`；本进程的库永远保留。
+ * 进程被 Ctrl-C / OOM 打断后的残留用它清，不必手工 `dropdb`（也不需要记得库名）。
  */
 export async function sweepOrphanTestDatabases(
   options: { env?: TestEnv; dryRun?: boolean } = {},
@@ -275,6 +308,11 @@ export async function sweepOrphanTestDatabases(
   for (const name of names) {
     const pid = parseTestDatabaseOwnerPid(name)
     if (pid === null || pid === process.pid || isProcessAlive(pid)) {
+      kept.push(name)
+      continue
+    }
+    // pid 已死也不够：pid 会被复用，库上有活连接就绝不删（最坏只是少删一个残留）
+    if (await hasActiveConnections(name, env)) {
       kept.push(name)
       continue
     }

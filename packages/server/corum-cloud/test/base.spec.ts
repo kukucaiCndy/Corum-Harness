@@ -5,21 +5,27 @@ import { describe, expect, it } from 'vitest'
 import { ConfigError, REQUIRED_ENV_KEYS, loadConfig, loadEnvFiles } from '../src/config.js'
 import {
   APP_ROLE_PASSWORD_PLACEHOLDER,
+  INVALID_PASSWORD_SQLSTATE,
   ROLE_DEFINITION_END,
   ROLE_LOCK_STATEMENT_TIMEOUT_MS,
+  RoleDefinitionLockError,
   applyAppRoleGrants,
   probeAppRolePassword,
+  probeVerdictForSqlState,
+  probeVerdictOfError,
   renderRolesSql,
   stripRoleDefinition,
+  withRoleGrantsLock,
 } from '../src/db/migrate.js'
 import { TABLE_NAMES } from '../src/db/schema.js'
 import { verifyPassword } from '../src/db/seed.js'
-import { getActor } from '../src/http/context.js'
+import { getActor, normalizeActor, setActor } from '../src/http/context.js'
 import { FAKE_IP, createTestApp, useTestApp } from './helpers/app.js'
 import {
   TestDatabaseConfigError,
   createTestDatabase,
   expectDbError,
+  hasActiveConnections,
   isProcessAlive,
   listTestDatabases,
   loadTestEnv,
@@ -34,17 +40,29 @@ import { createFactory } from './helpers/factory.js'
  *
  * 判据逐条对应 step-01 VF-1 与「基座自测」要求：
  *  ① 两个并行独立库**不互见**（同名邮箱两边都合法 ⇒ 不是同一个库）；
- *  ② 清库后**无残留**（`pg_database` 里查不到）；
+ *  ② 清库后**无残留**（`pg_database` 里查不到）；sweep 只删「主人已死 **且** 无活连接」的库；
  *  ③ `app` helper：`buildApp` + `inject` 的 `/healthz`、`x-request-id`、统一错误信封；
  *  ④ `factory` 四实体（user / device / plugin / review）真落库可读回；
  *  ⑤ 缺 `DATABASE_URL` **fail-loud**（抛 `TestDatabaseConfigError` / `ConfigError`，不 skip）；
  *  ⑥ 迁移链与 dev 同一份：15 张表、审计只增不改触发器、`audit_logs` 被 DB 拒改；
  *  ⑦ 新库不含 dev 三种子（不污染 dev）；
- *  ⑧ `corum_app` 授权只做 grants-only（口令探测证明一致时才不碰 cluster 口令）。
+ *  ⑧ `corum_app` 授权只做 grants-only（口令探测证明一致时才不碰 cluster 口令）；
+ *     探测只认 `28P01`，且「需要完整 role definition」的路径在无锁时必须 fail-loud。
  *
  * 它刻意**不**断言任何业务路由是否存在 —— 那些路由随 Step 2..5 落地，
  * 把「现在没有」写成断言等于给自己埋一颗必然变红的雷。
  */
+
+/** 找一个**肯定不存在**的 pid（用于造「主人已死」的孤儿库名）。 */
+function findDeadPid(): number {
+  for (let candidate = 2_000_000; candidate < 2_000_100; candidate += 1) {
+    if (!isProcessAlive(candidate)) return candidate
+  }
+  throw new Error('找不到一个已死的 pid：无法构造孤儿库名（进程表异常）')
+}
+
+/** 连不上的 PG 地址：用来强制「取不到 advisory lock」与「网络层错误」两种现场。 */
+const UNREACHABLE_DATABASE_URL = 'postgresql://corum_app:unused@127.0.0.1:1/postgres'
 
 describe('VF-1 ① 两个并行独立库不互见', () => {
   it('并发建两个库：各自只有自己的行，`current_database()` 各不相同', async () => {
@@ -132,20 +150,14 @@ describe('VF-1 ② 清库后无残留', () => {
     expect(await listTestDatabases()).not.toContain(database.name)
   }, 60_000)
 
-  it('sweep 真删孤儿库（主人 pid 已不存在）：进程被 kill 后的残留能自动收敛', async () => {
+  it('sweep 真删孤儿库（主人 pid 已不存在 + 库里没有活连接）：进程被 kill 后的残留能自动收敛', async () => {
     // 造一个「名字里嵌着已死 pid」的库：等同于上一个 worker 被 Ctrl-C / OOM 打断后的残留
-    let deadPid = 0
-    for (let candidate = 2_000_000; candidate < 2_000_100; candidate += 1) {
-      if (!isProcessAlive(candidate)) {
-        deadPid = candidate
-        break
-      }
-    }
-    expect(deadPid).toBeGreaterThan(0)
-
-    const orphanName = `corum_test_p${deadPid}_1_${randomBytes(4).toString('hex')}`
+    const orphanName = `corum_test_p${findDeadPid()}_1_${randomBytes(4).toString('hex')}`
     const orphan = await createTestDatabase({ databaseName: orphanName })
     expect(await listTestDatabases()).toContain(orphanName)
+    // 残留形态的关键一环：**连接也随进程消失了**。本进程的池还开着，先关掉 ——
+    // 否则这条用例测的是「有活连接」那条分支（下一条用例专测它，且要求 kept）。
+    await orphan.sql.end({ timeout: 5 })
 
     const result = await sweepOrphanTestDatabases()
     expect(result.dropped).toContain(orphanName)
@@ -155,6 +167,40 @@ describe('VF-1 ② 清库后无残留', () => {
     await expect(orphan.dispose()).resolves.toBeUndefined()
     expect(await listTestDatabases()).not.toContain(orphanName)
   }, 60_000)
+
+  /**
+   * PID 复用的护栏（2026-11-27 review 收紧）。
+   *
+   * 库名里的 pid 只说明「当初是谁建的」：pid 会被系统复用，于是「名字里嵌着已死 pid」
+   * 完全可能是一个**正在被使用**的库。原先只按 pid 死活判定 ⇒ 会 `DROP … WITH (FORCE)`
+   * 掉活库（连带掐断用户连接）。现在的判据是两条：**有活连接 ⇒ 一律保留**，
+   * 只有「无活连接 **且** pid 已死」才是真孤儿。
+   */
+  it('库里还有活连接 ⇒ 绝不删（哪怕名字里的 pid 已经死了）：PID 复用不会误删正在用的库', async () => {
+    const orphanName = `corum_test_p${findDeadPid()}_2_${randomBytes(4).toString('hex')}`
+    const orphan = await createTestDatabase({ databaseName: orphanName })
+    try {
+      const [row] = await orphan.sql.unsafe<Array<{ db: string }>>('select current_database() as db')
+      expect(row?.db).toBe(orphanName)
+      // 维护库视角：这个库上确实有一条活会话（池里的那条）
+      expect(await hasActiveConnections(orphanName)).toBe(true)
+
+      const result = await sweepOrphanTestDatabases()
+      expect(result.kept).toContain(orphanName)
+      expect(result.dropped).not.toContain(orphanName)
+      expect(await listTestDatabases()).toContain(orphanName)
+
+      // dry-run 也不许把它列进「将删」：判定必须在 drop **之前**做
+      const preview = await sweepOrphanTestDatabases({ dryRun: true })
+      expect(preview.kept).toContain(orphanName)
+      expect(preview.dropped).not.toContain(orphanName)
+    } finally {
+      await orphan.dispose()
+    }
+    expect(await listTestDatabases()).not.toContain(orphanName)
+    // 连接断开后同一判定翻成 false：判据是「活连接」，不是「库存在」
+    expect(await hasActiveConnections(orphanName)).toBe(false)
+  }, 60_000)
 })
 
 describe('VF-1 ③ app helper：buildApp + inject', () => {
@@ -162,9 +208,8 @@ describe('VF-1 ③ app helper：buildApp + inject', () => {
   const api = useTestApp({ database })
   const probe = useTestApp({
     database,
-    // **挂真实 routes ⇒ 必须显式 fakeAuth: true**（`test/helpers/app.ts` 的构造期守卫）。
-    // 本组测的是「伪造 actor 这个接缝本身」，所以是它、而**不是**业务用例该有的默认口径：
-    // Step 2 起的真鉴权用例不传 fakeAuth，改用真 token 走 headers。
+    // 本组测的是「伪造 actor 这个接缝本身」，所以显式开 fakeAuth —— 而**不是**业务用例该有的
+    // 默认口径：Step 2 起的真鉴权用例不传 fakeAuth，改用真 token 走 headers（见本组后面两条用例）。
     fakeAuth: true,
     // 接缝自检：用**正式的** routes 接缝挂一个探针路由，只为看清 actor/IP 是否真的注入到了
     // `src/http/context.ts` 的同一个入口（业务域用例用的是同一接缝，挂的是真实 register 函数）
@@ -249,24 +294,83 @@ describe('VF-1 ③ app helper：buildApp + inject', () => {
   })
 
   /**
-   * 两条守卫（2026-11-27 收紧 fakeAuth 默认值后新增）。
+   * fakeAuth 的两半（2026-11-27 review 收紧后重写）。
    *
    * 事故形态是**静默假绿**：Step 2 的真鉴权用例挂上 `registerAuthRoutes` 后，若默认允许伪造
    * actor，这些用例会在完全没写 token 的情况下拿到身份 ⇒ 全部通过，而线上每个请求 401。
-   * 所以这里断言的是「基座拒绝替你做选择」，而不是某个业务行为。
+   *
+   * 修正后的接缝口径（旧用例「routes 无 fakeAuth ⇒ 构造期抛」是**错的**，已删除）：
+   *  · 挂真路由**不需要** `fakeAuth`，构造期一律不抛 —— 真鉴权用例的正确形态就是这个；
+   *  · 拒绝发生在**真正伪造身份**的那一刻（`inject({ actor })`），而不是构造期；
+   *  · `fakeAuth: true` 的夹具只在真鉴权**没写** actor 时兜底，绝不覆盖已存在的身份。
    */
-  it('守卫①：挂真实 routes 但没显式 fakeAuth: true ⇒ 构造期抛错', async () => {
-    await expect(
-      createTestApp({
-        config: database.config,
-        routes: async (app) => {
-          app.get('/__guard__/probe', async () => ({ ok: true }))
-        },
-      }),
-    ).rejects.toThrow(/fakeAuth/)
+  it('传了 routes 但没开 fakeAuth：构造期不抛、普通请求照常通、actor 注入仍被拒', async () => {
+    // Step 2 的真鉴权用例就是这个形状：挂真路由 + 不传 fakeAuth + 自己签 token。
+    // 这里用一条探针路由代替 registerAuthRoutes（Step 2 落地后换成真路由，接缝不变）。
+    const realAuthApp = await createTestApp({
+      config: database.config,
+      routes: async (app) => {
+        app.get('/__real__/whoami', async (request) => ({ actor: getActor(request) }))
+      },
+    })
+    try {
+      expect((await realAuthApp.get('/healthz')).statusCode).toBe(200)
+      // 没写 token ⇒ 未认证。这正是真鉴权用例要断言的那一档，夹具不许替它填
+      const anonymous = await realAuthApp.get('/__real__/whoami')
+      expect(anonymous.statusCode).toBe(200)
+      expect(anonymous.json<{ actor: unknown }>().actor).toBeNull()
+      // 不许用夹具绕过鉴权：走到「伪造身份」这一步才拒绝（构造期已经放行）
+      await expect(
+        realAuthApp.get('/__real__/whoami', {
+          actor: { userId: '44444444-4444-4444-8444-444444444444', role: 'admin' },
+        }),
+      ).rejects.toThrow(/fakeAuth/)
+    } finally {
+      await realAuthApp.close()
+    }
   })
 
-  it('守卫②：fakeAuth 未开时 actor 注入被拒（不伪造身份、也不静默忽略）', async () => {
+  it('fakeAuth: true 的夹具不覆盖已存在的 actor（真鉴权先写了就赢）', async () => {
+    const REAL_USER_ID = '55555555-5555-4555-8555-555555555555'
+    const FAKE_USER_ID = '66666666-6666-4666-8666-666666666666'
+    const app = await createTestApp({
+      config: database.config,
+      fakeAuth: true,
+      // 扮演「更早注册的真鉴权钩子」：只在 `/__pretend-auth__/**` 上写 actor。
+      // `createTestApp` 先跑 routes、后挂夹具钩子，两者都在根实例上 ⇒ 顺序确定，
+      // 于是这条用例真的能观察「夹具让位」，而不是只读代码相信它。
+      routes: async (instance) => {
+        instance.addHook('onRequest', async (request) => {
+          if (!request.url.startsWith('/__pretend-auth__')) return
+          setActor(request, normalizeActor({ userId: REAL_USER_ID, role: 'user', via: 'bearer' }))
+        })
+        instance.get('/__pretend-auth__/whoami', async (request) => ({ actor: getActor(request) }))
+        instance.get('/__no-auth__/whoami', async (request) => ({ actor: getActor(request) }))
+      },
+    })
+    try {
+      // 真鉴权已经认出是谁 ⇒ 夹具不许把它改写成假用户（**连角色都不许被抬高成 admin**）
+      const authed = await app.get('/__pretend-auth__/whoami', {
+        actor: { userId: FAKE_USER_ID, role: 'admin' },
+      })
+      const authedActor = authed.json<{ actor: { userId: string; role: string } }>().actor
+      expect(authedActor.userId).toBe(REAL_USER_ID)
+      expect(authedActor.role).toBe('user')
+
+      // 真鉴权没表态的请求上夹具照旧生效（否则夹具就退化成「什么都不做」）
+      const fallback = await app.get('/__no-auth__/whoami', {
+        actor: { userId: FAKE_USER_ID, role: 'admin' },
+      })
+      expect(fallback.json<{ actor: { userId: string; role: string } }>().actor).toMatchObject({
+        userId: FAKE_USER_ID,
+        role: 'admin',
+      })
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('守卫：fakeAuth 未开时 actor 注入被拒（不伪造身份、也不静默忽略）', async () => {
     const plain = await createTestApp({ config: database.config })
     try {
       await expect(
@@ -508,7 +612,14 @@ describe('VF-1 ⑥⑦ 迁移链同一份 + 不污染 dev', () => {
  *
  * 修法不是「加锁就行」，而是**口令只在证明不一致时才动**：
  * 探到声明口令已生效 ⇒ 只做 per-database 授权（grants-only）；探不到结论 ⇒ 同样不动；
- * 只有明确 28P01/28000 或角色不存在（42704）才执行完整 roles.sql。
+ * 只有明确 28P01 或角色不存在（42704）才执行完整 roles.sql。
+ *
+ * 2026-11-27 末轮 review 又收紧了两处（本组末尾四条用例逐条钉住）：
+ *   A. 探测判定**只认 28P01** —— 28000（pg_hba 无匹配行 / NOLOGIN / connlimit / 库级
+ *      CONNECT 被拒）、42501、网络错误都是「判不了」，当成口令不一致就会去 `ALTER ROLE`；
+ *   B. `withRoleGrantsLock` 把 `locked` 交给回调 —— 上面那两条「需要完整 role definition」
+ *      的路径在 `locked=false` 时必须 **fail-loud 抛错**（`RoleDefinitionLockError`），
+ *      绝不无锁 ALTER；grants-only 丢锁仍可继续（per-database、幂等）。
  */
 describe('VF-1 ⑧ corum_app 授权：grants-only 与口令探测', () => {
   // dotenv 幂等（只加载、不覆盖）：让下面的 skipIf 在**收集期**就能读到位；
@@ -556,6 +667,32 @@ describe('VF-1 ⑧ corum_app 授权：grants-only 与口令探测', () => {
     )
   })
 
+  /**
+   * 收紧密闭项 A：判定口径（纯函数，不连库）。
+   *
+   * 把 28000 读成「口令不一致」的具体代价是**去 ALTER ROLE**：新测试库上 `corum_app` 还没有
+   * `GRANT CONNECT`（roles.sql 后半段才发）⇒ PG 回 28000 ⇒ 旧实现判定 invalid-password ⇒
+   * 无锁改掉 cluster 口令。这就是 review 指出的越权面。
+   */
+  it('SQLSTATE 分类：只有 28P01 ⇒ invalid-password；28000 / 42501 / 网络一律 unknown', () => {
+    expect(INVALID_PASSWORD_SQLSTATE).toBe('28P01')
+    expect(probeVerdictForSqlState('28P01')).toBe('invalid-password')
+    for (const code of ['28000', '42501', '3D000', '57014', '28P02', undefined]) {
+      expect(probeVerdictForSqlState(code)).toBe('unknown')
+    }
+
+    // 合成错误形态：drizzle/驱动把 SQLSTATE 包在 cause 上，判据走同一条链
+    expect(probeVerdictOfError({ code: '28P01', message: 'password authentication failed' })).toBe(
+      'invalid-password',
+    )
+    expect(probeVerdictOfError({ message: 'Failed query', cause: { code: '28000' } })).toBe('unknown')
+    expect(probeVerdictOfError({ code: '42501' })).toBe('unknown')
+    // 非 SQLSTATE 的 Node 错误码（长度/字符集不符）绝不能被误认成 28P01
+    expect(probeVerdictOfError({ code: 'ECONNREFUSED' })).toBe('unknown')
+    expect(probeVerdictOfError(new Error('connect ECONNREFUSED 127.0.0.1:1'))).toBe('unknown')
+    expect(probeVerdictOfError(undefined)).toBe('unknown')
+  })
+
   it.skipIf(appRolePassword === undefined)(
     '口令探测：声明口令 ⇒ ok；收敛授权走 grants-only（不写 pg_authid）',
     async () => {
@@ -572,8 +709,100 @@ describe('VF-1 ⑧ corum_app 授权：grants-only 与口令探测', () => {
     },
   )
 
+  /**
+   * 同一个判据的**真实错误形态**（不是合成对象）：认证通过、但连的库不存在 ⇒ PG 回
+   * `3D000 invalid_catalog_name`。这类「连上了但连错/连不上」的错误绝不能被读成
+   * 「口令不一致」—— 否则一次笔误的库名就会触发 `ALTER ROLE`。
+   */
+  it.skipIf(appRolePassword === undefined)(
+    '真实非 28P01 错误（3D000 库不存在）⇒ unknown，不是 invalid-password',
+    async () => {
+      const bogusUrl = withDatabaseName(maintenanceUrl(), 'corum_cloud_no_such_database')
+      expect(await probeAppRolePassword([bogusUrl], appRolePassword as string)).toBe('unknown')
+    },
+  )
+
+  /**
+   * `locked=false` 的另一半：**grants-only 允许继续**。
+   *
+   * 与前面的 fail-loud 用例成对，否则「无锁 ⇒ 一律拒绝」会把测试建库整体卡死
+   * （grants 是 per-database、幂等的安全操作，不该因为丢锁就红）。
+   */
+  it.skipIf(appRolePassword === undefined)(
+    '无锁 + 口令一致 ⇒ grants-only 继续（丢锁不影响幂等授权）',
+    async () => {
+      await expect(
+        applyAppRoleGrants({
+          databaseUrl: database.ownerUrl,
+          appRolePassword: appRolePassword as string,
+          maintenanceDatabaseUrl: maintenanceUrl(),
+          probeDatabaseUrls: [maintenanceUrl()],
+          lockDatabaseUrls: [UNREACHABLE_DATABASE_URL],
+        }),
+      ).resolves.toBe('grants-only')
+    },
+  )
+
   it('advisory lock 的等待上限是有界的（撞锁要报错，不许无限挂住）', () => {
     expect(ROLE_LOCK_STATEMENT_TIMEOUT_MS).toBeGreaterThan(0)
     expect(ROLE_LOCK_STATEMENT_TIMEOUT_MS).toBeLessThanOrEqual(120_000)
+  })
+
+  /**
+   * 收紧密闭项 B（前半）：`locked` 是**回调收到的事实**，不是一条日志。
+   *
+   * 期望的语义只有两种，缺一不可：
+   *  · 拿到锁 ⇒ `locked=true`（后面可以放行完整 roles.sql）；
+   *  · 两处都取不到锁 ⇒ 回调**照常执行**但收到 `locked=false`，由回调自己决定继续/拒绝。
+   */
+  it('withRoleGrantsLock：把 locked 交给回调（取不到锁 ⇒ false，且回调照跑）', async () => {
+    const seen: boolean[] = []
+    const ran = await withRoleGrantsLock(
+      // 唯一的锁候选指向连不上的地址 ⇒ 这就是「两处都取不到锁」的现场
+      { databaseUrl: UNREACHABLE_DATABASE_URL, lockDatabaseUrls: [UNREACHABLE_DATABASE_URL] },
+      async (locked) => {
+        seen.push(locked)
+        return 'ran'
+      },
+    )
+    expect(ran).toBe('ran')
+    expect(seen).toEqual([false])
+
+    // 反向：维护库能连 ⇒ locked=true（同一个回调拿到真正的事实）
+    const lockedValue = await withRoleGrantsLock(
+      { databaseUrl: database.ownerUrl, maintenanceDatabaseUrl: maintenanceUrl() },
+      async (locked) => locked,
+    )
+    expect(lockedValue).toBe(true)
+  })
+
+  /**
+   * 收紧密闭项 B（后半）：**无锁 + 需要完整 role definition ⇒ fail-loud**。
+   *
+   * 这里用真 PG 造出 `invalid-password`（声明口令与 cluster 里的不一致），同时把锁候选指向
+   * 连不上的地址强制 `locked=false`。期望：抛 `RoleDefinitionLockError`，
+   * 并且**一句 `ALTER ROLE` 都没发出去** —— 所以下面再用同一个错口令探一次，
+   * 结论必须仍是 invalid-password（若真跑过完整 roles.sql，cluster 口令会被改成它 ⇒ 变 ok）。
+   */
+  it('无锁 + 28P01 ⇒ RoleDefinitionLockError（绝不无锁 ALTER ROLE）', async () => {
+    const logs: string[] = []
+    const wrongPassword = 'definitely-not-the-declared-pw'
+    await expect(
+      applyAppRoleGrants({
+        databaseUrl: database.ownerUrl,
+        appRolePassword: wrongPassword,
+        maintenanceDatabaseUrl: maintenanceUrl(),
+        probeDatabaseUrls: [maintenanceUrl()],
+        lockDatabaseUrls: [UNREACHABLE_DATABASE_URL],
+        log: (message) => logs.push(message),
+      }),
+    ).rejects.toThrow(RoleDefinitionLockError)
+
+    // 它拒绝了、并且是在执行前拒绝的（日志里没有「执行完整 roles.sql」那条）
+    expect(logs.join('\n')).not.toContain('执行完整 roles.sql 收敛口令')
+    expect(logs.join('\n')).toContain('locked=false')
+
+    // 反面证明：cluster 口令没被改（否则这个错口令就成了声明值 ⇒ 探测变 ok）
+    expect(await probeAppRolePassword([maintenanceUrl()], wrongPassword)).toBe('invalid-password')
   })
 })
