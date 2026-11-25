@@ -10,7 +10,14 @@ import {
   type AppConfig,
 } from '../../src/config.js'
 import { createDb, redactDatabaseUrl, type CorumCloudDb } from '../../src/db/client.js'
-import { renderRolesSql, runMigrations } from '../../src/db/migrate.js'
+import {
+  APP_ROLE_NAME,
+  DEFAULT_MAINTENANCE_DB,
+  applyAppRoleGrants,
+  runMigrations,
+  withCredentials,
+  withDatabaseName,
+} from '../../src/db/migrate.js'
 import { resetDatabase } from '../../src/db/reset.js'
 
 /**
@@ -40,14 +47,26 @@ import { resetDatabase } from '../../src/db/reset.js'
  *
  * `src/db/roles.sql` 里 `CREATE ROLE` / `ALTER ROLE` 是 **cluster 级**、`GRANT … ON SCHEMA public`
  * 与 `ALTER DEFAULT PRIVILEGES` 是 **per-database**，且它用 `current_database()` 发
- * `GRANT CONNECT`。所以在一个**新库**里执行 roles.sql 是安全的：只影响这个测试库，
- * 唯一跨库效果是把 cluster 角色口令「重新收敛到声明值」。
- *  - 因此**只有** `DATABASE_APP_PASSWORD` 存在时才跑 roles.sql（口令即声明值，收敛 = 幂等 no-op）；
- *  - **绝不**给测试库随机生成 `corum_app` 口令 —— 那会把 cluster 角色口令改掉，
- *    等于打断正在跑的 dev 服务（`DATABASE_URL_APP` 立刻失效）；
- *  - 没给 `DATABASE_APP_PASSWORD` 时不跑 roles.sql，`appUrl` 回落 owner
- *    （与 `src/config.ts:308` 的 `databaseUrlApp || databaseUrl` 口径一致），
- *    `appRoleEnabled === false` 可被用例断言。
+ * `GRANT CONNECT`。于是「在一个新库上跑 roles.sql」有两件事要分开看：
+ *  - **per-database 的授权**必须做（不做的话 `appUrl` 连上去什么都读不到）；
+ *  - **cluster 级的 `ALTER ROLE … PASSWORD`** 只有在**证明不一致**时才该做（2026-11-27 收紧）。
+ *
+ * 实现因此完全复用生产那一份 `src/db/migrate.ts` 的 `applyAppRoleGrants()`：
+ *  1. 先用 `DATABASE_APP_PASSWORD`（声明值）以 `corum_app` 身份真连一次 —— 维护库优先、
+ *     目标库兜底（新库上 `corum_app` 还没有 `GRANT CONNECT`，那个错不能当成口令不对）；
+ *  2. 认证通过（或探不出结论）⇒ **grants-only**（roles.sql 去掉 role-definition 段）：
+ *     只做本库授权，**绝不**写 `pg_authid`；
+ *  3. 认证明确失败（28P01/28000）或角色不存在（42704）⇒ 才跑完整 roles.sql，并打一条
+ *     **不含口令**的 warn。
+ *
+ * 于是并行 worker 建库时不再互相撞 `XX000 tuple concurrently updated`（实测），也不会
+ * 因为跑测试而改掉正在跑的 dev 服务的 `corum_app` 口令（`DATABASE_URL_APP` 立刻失效）。
+ * 两档都挂在**维护库的 session 级 advisory lock** 上（与 `pnpm db:migrate` 同一把），
+ * 锁内带 `statement_timeout`：撞锁是报错，不是挂住。
+ *
+ * 没给 `DATABASE_APP_PASSWORD` 时整步跳过，`appUrl` 回落 owner
+ * （与 `src/config.ts` 的 `databaseUrlApp || databaseUrl` 口径一致），
+ * `appRoleEnabled === false` 可被用例断言。
  *
  * ## 审计表（`audit_logs` 只增不改）
  * 触发器与 `REVOKE` 都在**每个测试库内**各自一份（`drizzle/0001_init.sql` 底部手写段），
@@ -62,8 +81,9 @@ import { resetDatabase } from '../../src/db/reset.js'
 /** 测试库名前缀（`sweepOrphanTestDatabases` / 自测断言都依赖它）。 */
 export const TEST_DB_PREFIX = 'corum_test'
 
-/** 建/删库时连的维护库（`DATABASE_URL` 指向的库之外的那个）。 */
-export const DEFAULT_MAINTENANCE_DB = 'postgres'
+// `DEFAULT_MAINTENANCE_DB` / `withDatabaseName` 的实现在 `src/db/migrate.ts`（生产与测试同一份）：
+// 维护库名同时是**锁空间**的名字，两处各写一份会让「测试与 db:migrate 共用同一把锁」失效。
+export { DEFAULT_MAINTENANCE_DB, withDatabaseName }
 
 /** 缺 `DATABASE_URL` 等基座前置条件时的错误（**不是**测试失败，是基座配置失败）。 */
 export class TestDatabaseConfigError extends Error {
@@ -119,13 +139,6 @@ export function loadTestEnv(env: NodeJS.ProcessEnv = process.env): TestEnv {
       ? DEFAULT_MAINTENANCE_DB
       : (maintenance as string).trim(),
   }
-}
-
-/** `postgresql://u:p@h:port/db` ⇒ 同凭据、换库名（保持查询串）。 */
-export function withDatabaseName(url: string, database: string): string {
-  const parsed = new URL(url)
-  parsed.pathname = `/${database}`
-  return parsed.toString()
 }
 
 /** 标识符转义（库名由本文件生成，仍然一律引号化 —— 不拼裸串）。 */
@@ -187,43 +200,33 @@ async function createDatabase(env: TestEnv, name: string): Promise<void> {
   }
 }
 
-/** advisory lock 的 key（维护库内的名字，跨进程共享；改名字 = 换锁）。 */
-const APP_ROLE_LOCK_KEY = 'corum_cloud_test_roles'
-
 /**
- * 在**一个测试库**里执行 `src/db/roles.sql`（corum_app 授权），并用维护库的
- * session 级 advisory lock 串行化 —— 因为 `ALTER ROLE corum_app … PASSWORD` 是
- * **cluster 级**写操作：两个 worker 并排跑会撞 `XX000 tuple concurrently updated`（实测）。
+ * 在一个测试库里收敛 `corum_app` 的授权 —— 实现**就是生产那一份**
+ * （`src/db/migrate.ts` 的 `applyAppRoleGrants`），基座只负责给出维护库与探测目标。
  *
- * 为什么 lock 挂在**维护库**上：PostgreSQL 的 advisory lock 是 per-database 的，
- * 挂在会频繁 drop 的测试库上等于没串行化；维护库（默认 `postgres`）稳定且被所有
- * worker 共用，才是真正共享的锁空间。
+ * 为什么必须共用：两处各写一份时，「测试建库」与 `pnpm db:migrate` 会用**不同的锁名/锁库**，
+ * 于是两边可以同时写同一行 `pg_authid` ⇒ `XX000 tuple concurrently updated`（实测踩过）。
+ * 共用之后还有第二层收益：口令**只在证明不一致时才改**（探测维护库 → 目标库），
+ * 所以并行建库不再每次轮换 cluster 口令，`DATABASE_URL_APP` 也不会在测试途中失效。
+ *
+ * 这里刻意把**维护库放在探测首位**：新测试库上 `corum_app` 还没有 `GRANT CONNECT`
+ * （roles.sql 的后半段才发），那个失败（42501/28000）不能当成「口令不对」。
  */
-async function applyAppRoleGrants(
+async function applyAppRoleGrantsForTest(
   env: TestEnv,
   databaseUrl: string,
   appRolePassword: string,
   log?: ((message: string) => void) | undefined,
 ): Promise<void> {
-  const admin = adminSql(withDatabaseName(env.databaseUrl, env.maintenanceDatabase))
-  try {
-    await admin.unsafe('select pg_advisory_lock(hashtext($1))', [APP_ROLE_LOCK_KEY])
-    const target = postgres(databaseUrl, { max: 1, connect_timeout: 10, onnotice: () => {} })
-    try {
-      // 多语句脚本 ⇒ unsafe（无参数、simple query 协议），与 `pnpm db:migrate` 完全一致
-      await target.unsafe(renderRolesSql(appRolePassword))
-      log?.('[migrate] corum_app 授权已收敛（audit_logs 仅 SELECT/INSERT；advisory lock 串行）')
-    } finally {
-      await target.end({ timeout: 5 })
-    }
-  } finally {
-    await admin
-      .unsafe('select pg_advisory_unlock(hashtext($1))', [APP_ROLE_LOCK_KEY])
-      .catch(() => {
-        /* 连接已断也会自动释放锁，这里只是尽快归还 */
-      })
-    await admin.end({ timeout: 5 })
-  }
+  const maintenanceUrl = withDatabaseName(env.databaseUrl, env.maintenanceDatabase)
+  const mode = await applyAppRoleGrants({
+    databaseUrl,
+    appRolePassword,
+    maintenanceDatabaseUrl: maintenanceUrl,
+    probeDatabaseUrls: [maintenanceUrl, databaseUrl],
+    log,
+  })
+  log?.(`[migrate] corum_app 授权已收敛（模式=${mode}；audit_logs 仅 SELECT/INSERT；advisory lock 串行）`)
 }
 
 async function dropDatabase(env: TestEnv, name: string): Promise<void> {
@@ -375,11 +378,8 @@ export async function createTestDatabase(
   const ownerUrl = withDatabaseName(env.databaseUrl, name)
   const appRoleEnabled = env.appRolePassword !== undefined
   const appUrl = appRoleEnabled
-    ? withDatabaseName(
-        // 只换用户名与口令，其余（host/port/ssl）沿用 owner 串
-        replaceCredentials(ownerUrl, 'corum_app', env.appRolePassword as string),
-        name,
-      )
+    ? // 只换用户名与口令，其余（host/port/ssl）沿用 owner 串
+      withCredentials(ownerUrl, APP_ROLE_NAME, env.appRolePassword as string)
     : ownerUrl
 
   await createDatabase(env, name)
@@ -395,13 +395,13 @@ export async function createTestDatabase(
         migrationsFolder: options.migrationsFolder ?? MIGRATIONS_DIR,
         log,
       })
-      // ② corum_app 授权：`GRANT` 是 per-database（安全），但 `ALTER ROLE corum_app`
-      //    是 **cluster 级**且会写 pg_authid 行 —— 两个 worker 同时跑会直接
-      //    `tuple concurrently updated`（XX000，实测）。所以这一步必须**串行**：
-      //    用维护库上的 session 级 advisory lock 做跨进程互斥（advisory lock 是
-      //    per-database 的，只有落在同一个共享库上才跨 worker 生效）。
+      // ② corum_app 授权：走**生产那份** `applyAppRoleGrants()`（维护库 advisory lock +
+      //    口令探测）。要点：`GRANT` 是 per-database（天然并行安全），而
+      //    `ALTER ROLE corum_app … PASSWORD` 是 **cluster 级**、会写 pg_authid 行 ——
+      //    两个 worker 同时写同一行就是 `XX000 tuple concurrently updated`（实测）。
+      //    所以口令只在**探测证明不一致**时才改，其余情况只做 grants（见 src/db/migrate.ts）。
       if (appRoleEnabled) {
-        await applyAppRoleGrants(env, ownerUrl, env.appRolePassword as string, log)
+        await applyAppRoleGrantsForTest(env, ownerUrl, env.appRolePassword as string, log)
       }
     }
   } catch (error) {
@@ -427,7 +427,7 @@ export async function createTestDatabase(
         log,
       })
       if (appRoleEnabled) {
-        await applyAppRoleGrants(env, ownerUrl, env.appRolePassword as string, log)
+        await applyAppRoleGrantsForTest(env, ownerUrl, env.appRolePassword as string, log)
       }
     },
     async dispose(): Promise<void> {
@@ -451,14 +451,6 @@ export async function createTestDatabase(
     throw error
   }
   return database
-}
-
-/** 把连接串里的 user/password 换掉（其余部分原样保留）。 */
-function replaceCredentials(url: string, user: string, password: string): string {
-  const parsed = new URL(url)
-  parsed.username = user
-  parsed.password = password
-  return parsed.toString()
 }
 
 /**

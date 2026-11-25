@@ -3,7 +3,8 @@
 -- 由 `src/db/migrate.ts` 在**每次迁移之后**执行（`pnpm db:migrate`），因此本文件必须**幂等**：
 -- 重跑只会把口令改成 .env.local 里当前的值、把授权重新收敛一遍。
 --
--- 占位符 `{{CORUM_APP_PASSWORD}}` 由 migrate.ts 用 `DATABASE_APP_PASSWORD` 环境变量替换
+-- 口令占位符（`src/db/migrate.ts` 的 `APP_ROLE_PASSWORD_PLACEHOLDER`）由 migrate.ts 用
+-- `DATABASE_APP_PASSWORD` 环境变量替换
 -- （单引号已转义）。**本文件不含任何口令**，可以入库。
 --
 -- 三条判据（BE-2④）：
@@ -12,7 +13,12 @@
 --   ③ 以 owner 连接执行同一句 ⇒ 被 `audit_logs_append_only` 触发器拒绝（第二腿，见 0001_init.sql）。
 
 -- ── 1. 建角色（已存在则只轮换口令）────────────────────────────────────────────
--- PG 16 允许在 DO 块内执行 CREATE ROLE（已实测），故一个语句即可幂等。
+-- ⚠️ 本段（含口令占位符）是**唯一**会写 cluster 级 `pg_authid` 的部分。
+--    `src/db/migrate.ts` 的 `renderRolesSql(password, { includeRoleDefinition: false })`
+--    靠下面两行标记把它**整段删掉**，于是「grants-only」变体只做 per-database 授权、
+--    绝不改 cluster 角色口令（测试基座建库时走的就是这一档，见 test/README §3）。
+--    两行标记是机器读的，删/改会让 grants-only 渲染直接抛错（fail-loud，不静默降级）。
+-- >>> BEGIN role-definition
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'corum_app') THEN
@@ -23,6 +29,7 @@ BEGIN
   END IF;
 END
 $$;
+-- <<< END role-definition
 
 -- ── 2. 库 / schema 级连接权 ──────────────────────────────────────────────────
 DO $$
