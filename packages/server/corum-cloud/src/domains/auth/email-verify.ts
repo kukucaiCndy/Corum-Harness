@@ -57,7 +57,20 @@ export async function issueEmailVerification(
     ttlHours: Math.round(deps.limits.emailVerificationTtlSeconds / 3600),
   })
   // **只入队**：`enqueue()` 是同步的（有界队列），投递发生在响应之后
-  deps.mailQueue.enqueue(message)
+  const accepted = deps.mailQueue.enqueue(message)
+  if (!accepted) {
+    // 队满 / 已关闭 ⇒ 这封信不会发出，但接口仍回 202（防枚举的形状一致）。
+    // 必须留痕（warn），否则「用户说没收到验证信」是一条查不出来的沉默失败。
+    // 只记收件域：完整邮箱是 PII（data-model §6.5 同口径）。
+    deps.logger.warn(
+      {
+        userId: input.userId,
+        mailDomain: input.email.split('@')[1] ?? null,
+        pending: deps.mailQueue.pending,
+      },
+      '邮箱验证信入队被拒（发信队列已满或已关闭），本次未投递',
+    )
+  }
 
   deps.logger.info(
     {
