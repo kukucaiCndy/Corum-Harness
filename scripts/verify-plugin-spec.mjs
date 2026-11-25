@@ -39,6 +39,23 @@
  * 都等于「装一个插件 = 跑一段任意代码」。两档 profile 一律判 error（2026-11-25 全仓
  * 实测 0 命中，所以这条规则不产生任何既存债）。
  *
+ * **SEC-9 的扫描面 = 当前包的 `package.json`（顶层 manifest）一个文件**，不递归依赖树、
+ * 不解 tarball 里的传递依赖：`verifyPackage()` 只 `readFileSync(<dir>/package.json)`，从不
+ * 打遍历依赖的动作。因此**这条门禁不单独封闭整个依赖树**——传递依赖的 lifecycle 是**运行期**
+ * 兜底的两层（缺一不可）：
+ *   ① `spawnPnpm()` 对 `add`/`remove`/`update` 统一前置注入 `--ignore-scripts`
+ *      （版本无关的硬闸；SP-1 实测在「已授权执行」状态下仍拦得住，且把退出码拉回 0）；
+ *   ② profile 的 `pnpm-workspace.yaml` 写 `ignoreScripts: true`
+ *      （覆盖「不经 `spawnPnpm` 也在这个目录装包」的路径；pnpm 11 **不读**项目 `.npmrc` 的
+ *      `ignore-scripts`，实测是空操作，见 `steps/EVIDENCE/step0-sp1.md` §3.1）。
+ * 门禁负责「别把带生命周期脚本的包放进市场」，运行期负责「即便有，也不许它跑」——两层是
+ * **分工**，不是任一层可以省。
+ *
+ * `C.1`（`corum.plugin` 兼容声明）：`api` 必须是**整数**（`Number.isInteger`），`host` 必须是
+ * **合法 semver range**（`semver.validRange` 返回 null 即 error）。门禁**只判语法**，不判
+ * 「当前宿主是否满足」——`>=999.0.0` 是合法 range（给未来宿主写的插件），拒它是误杀；
+ * 是否满足留给插件中心按宿主版本选装时判。
+ *
  * ## 本模块是**可 import 的**（同文件同时是库和 CLI）
  *
  * `verifyPackage(dir, opts)` 只读被验目录里的 `package.json` 与产物的**存在性**，
@@ -74,6 +91,10 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+// `corum.plugin.host` 是 semver range —— 用 semver 官方解析器判合法性，不自己写正则
+// （手写正则会把 `>=999` 这类**合法但很宽**的 range 误拒）。semver 是根 package.json 的
+// 直接 devDependency（不靠传递依赖解析，否则换个 lockfile 就 import 不到）。
+import { validRange } from 'semver'
 
 const ROOT = resolve(import.meta.dirname, '..')
 const PLUGIN_ROOT = join(ROOT, 'packages', 'plugins')
@@ -386,8 +407,23 @@ export function verifyPackage(dir, opts = {}) {
   if (compat === undefined) {
     if (publishable) record('warn', name, 'C.1-NO-COMPAT-DECL', '缺 corum.plugin 兼容声明（api / host / kind）')
   } else {
-    if (typeof compat.api !== 'number') record('error', name, 'C.1-API-MISSING', 'corum.plugin.api 必须是数字')
-    if (typeof compat.host !== 'string' || compat.host === '') record('error', name, 'C.1-HOST-MISSING', 'corum.plugin.host 必须是 semver range')
+    // `api` 是**契约大版本整数**：`1.5` / `'1'` / `true` 都不是合法声明（1.5 会让「精确匹配
+    // 宿主支持集」变成浮点比较，`'1'` 在 JSON 里根本不是数字）。故用 Number.isInteger 而不是 typeof。
+    if (!Number.isInteger(compat.api)) {
+      record(
+        'error', name,
+        typeof compat.api === 'number' ? 'C.1-API-NOT-INTEGER' : 'C.1-API-MISSING',
+        `corum.plugin.api 必须是整数（实际 ${JSON.stringify(compat.api)}）`,
+      )
+    }
+    // `host` 必须是**合法 semver range**：只用 semver 官方 `validRange` 判，返回 null 即不合法。
+    // 门禁**只判语法**，不判「当前宿主是否满足这个 range」——`>=999.0.0` 是合法 range（未来版本），
+    // 拒绝它会把「给未来宿主准备的插件」误杀；是否满足由插件中心按宿主版本选装时判。
+    if (typeof compat.host !== 'string' || compat.host === '') {
+      record('error', name, 'C.1-HOST-MISSING', `corum.plugin.host 必须是 semver range（实际 ${JSON.stringify(compat.host)}）`)
+    } else if (validRange(compat.host) === null) {
+      record('error', name, 'C.1-HOST-RANGE', `corum.plugin.host 不是合法 semver range：${JSON.stringify(compat.host)}`)
+    }
     if (!['bundle', 'builtin'].includes(compat.kind)) {
       record('error', name, 'C.1-KIND-INVALID', `corum.plugin.kind 只能是 bundle / builtin，实际 ${JSON.stringify(compat.kind)}`)
     }

@@ -384,6 +384,9 @@ importers:
       '@electron/asar':
         specifier: ^4.3.1
         version: 4.3.1
+      semver:
+        specifier: 7.8.5
+        version: 7.8.5
 
   examples/hello-plugin:
     dependencies:
