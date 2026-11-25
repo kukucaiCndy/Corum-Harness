@@ -1,5 +1,22 @@
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
 import { describe, expect, it } from 'vitest'
 
+import {
+  checkPluginName,
+  checkReservedName,
+  NEVER_PUBLISH,
+  OFFICIAL_SCOPE,
+} from '../../src/domains/shared/reserved-names.js'
+import {
+  API,
+  bearer,
+  loginAccount,
+  registerAndVerify,
+  useAuthHarness,
+} from '../auth/support.js'
 import { expectDbError, useTestDatabase } from '../helpers/db.js'
 import { createFactory, TEST_EMAIL_DOMAIN, uniqueName } from '../helpers/factory.js'
 
@@ -127,5 +144,209 @@ describe('profile 域 · DB 契约（B-a~B-f、F-4 匿名化的实现前提）',
   it('displayName 可空（未设置的档案不该被塞占位串）', async () => {
     const user = await factory().user({ displayName: null })
     expect(user.displayName).toBeNull()
+  })
+})
+/**
+ * PROF‑1 · `GET/PATCH /api/v1/me`（**真 token**，不伪造 actor）。
+ *
+ * 这一组用 `useAuthHarness()`（真注册 → 真验证邮箱 → 真登录拿 access token），
+ * 于是「Bearer 守卫 → actor → 领域调用」整条链都是真的；`fakeAuth` 一条都没用。
+ *
+ * 判据逐条对应 `steps/step-02-auth-profile-web.md` PROF‑1①–⑤：
+ *  ① `GET /me` 返回 B‑a 全字段且不含 `password_hash`；
+ *  ② `PATCH` 只接受白名单字段（多余字段被 strip，不报 400、也不落库）；
+ *  ③ `publisherName` 撞名 ⇒ `409 publisher_taken`；
+ *  ④ 命中保留规则 ⇒ `422 name_reserved` + `details.rule`；
+ *  ⑤ 已上架插件后改名必须显式带 `confirmPublisherRename: true`。
+ */
+describe('PROF‑1 · GET/PATCH /api/v1/me（真 token）', () => {
+  const harness = useAuthHarness()
+
+  /** 注册 + 验证 + 登录，返回 `{ userId, headers }`。 */
+  async function signUp(): Promise<{ userId: string; email: string; headers: Record<string, string> }> {
+    const account = await registerAndVerify(harness)
+    const session = await loginAccount(harness, {
+      email: account.email,
+      password: account.password,
+    })
+    return { userId: account.userId, email: account.email, headers: bearer(session.accessToken) }
+  }
+
+  it('① GET /me 返回 B-a 全字段且**不含** password_hash', async () => {
+    const user = await signUp()
+    const res = await harness.api.get(`${API}/me`, { headers: user.headers })
+    expect(res.statusCode).toBe(200)
+
+    const me = res.json<Record<string, unknown>>()
+    // B-a 的字段集合（api.md §5.3）—— 多一个字段（尤其 passwordHash）就是判据破了
+    expect(Object.keys(me).sort()).toEqual(
+      [
+        'avatarUrl',
+        'bio',
+        'createdAt',
+        'displayName',
+        'email',
+        'emailVerified',
+        'id',
+        'locale',
+        'publisherName',
+        'role',
+      ].sort(),
+    )
+    expect(me.id).toBe(user.userId)
+    expect(me.email).toBe(user.email)
+    expect(me.emailVerified).toBe(true)
+    expect(me.role).toBe('user')
+    expect(me.avatarUrl).toBeNull()
+    expect(me.publisherName).toBeNull()
+    expect(JSON.stringify(me)).not.toContain('argon2')
+    expect(res.body).not.toContain('passwordHash')
+    expect(res.body).not.toContain('password_hash')
+  })
+
+  it('② PATCH 只接受白名单字段：多余字段被 strip（不 400）且**不落库**', async () => {
+    const user = await signUp()
+    const res = await harness.api.patch(
+      `${API}/me`,
+      {
+        displayName: '新显示名',
+        bio: '新的简介',
+        // 下面三个都必须被忽略：
+        email: 'attacker@example.com',
+        role: 'admin',
+        passwordHash: 'injected',
+      },
+      { headers: user.headers },
+    )
+    expect(res.statusCode).toBe(200)
+    expect(res.json<{ displayName: string }>().displayName).toBe('新显示名')
+
+    const [row] = await harness.database.sql.unsafe<
+      Array<{ email: string; role: string; password_hash: string }>
+    >('select email, role, password_hash from public.users where id = $1', [user.userId])
+    expect(row?.email).toBe(user.email) // 邮箱没被改
+    expect(row?.role).toBe('user') // 角色没被提权
+    expect(row?.password_hash).toContain('$argon2id$') // 哈希没被覆盖
+  })
+
+  it('③ publisherName 撞名 ⇒ 409 publisher_taken（大小写不同也算撞）', async () => {
+    const owner = await signUp()
+    const taken = uniqueName('SavedPublisher')
+    // 另一个人先占住这个名字（citext ⇒ 大小写不敏感）
+    await harness.factory().publisher({ publisherName: taken })
+
+    const res = await harness.api.patch(
+      `${API}/me`,
+      { publisherName: taken.toUpperCase() },
+      { headers: owner.headers },
+    )
+    expect(res.statusCode).toBe(409)
+    const body = res.json<{ error: { code: string; details?: { field?: string } } }>()
+    expect(body.error.code).toBe('publisher_taken')
+    expect(body.error.details?.field).toBe('publisherName')
+  })
+
+  it('④ 保留名 ⇒ 422 name_reserved + details.rule（且原名保持不变）', async () => {
+    const user = await signUp()
+    const before = await harness.factory().user({ email: `keep-${uniqueName('x')}@${TEST_EMAIL_DOMAIN}` })
+    expect(before.publisherName).toBeNull()
+
+    const res = await harness.api.patch(
+      `${API}/me`,
+      { publisherName: `${OFFICIAL_SCOPE}/evil-publisher` },
+      { headers: user.headers },
+    )
+    expect(res.statusCode).toBe(422)
+    const body = res.json<{ error: { code: string; details?: { rule?: string } } }>()
+    expect(body.error.code).toBe('name_reserved')
+    expect(body.error.details?.rule).toBe('official-scope')
+
+    const [row] = await harness.database.sql.unsafe<Array<{ publisher_name: string | null }>>(
+      'select publisher_name from public.users where id = $1',
+      [user.userId],
+    )
+    expect(row?.publisher_name).toBeNull()
+  })
+
+  it('⑤ 已上架插件后改名：不带确认 ⇒ 409；带 confirmPublisherRename:true ⇒ 200', async () => {
+    const user = await signUp()
+    // 造成「已上架」：自己的 active 插件 + 一条 approved 版本
+    const plugin = await harness.factory().plugin({ ownerUserId: user.userId, status: 'active' })
+    await harness.factory().pluginVersion(plugin, {
+      auditStatus: 'approved',
+      reviewedAt: new Date(),
+    })
+
+    const target = uniqueName('RenamedPublisher')
+    const blocked = await harness.api.patch(
+      `${API}/me`,
+      { publisherName: target },
+      { headers: user.headers },
+    )
+    expect(blocked.statusCode).toBe(409)
+    expect(
+      blocked.json<{ error: { code: string } }>().error.code,
+    ).toBe('publisher_rename_confirmation_required')
+
+    const ok = await harness.api.patch(
+      `${API}/me`,
+      { publisherName: target, confirmPublisherRename: true },
+      { headers: user.headers },
+    )
+    expect(ok.statusCode).toBe(200)
+    expect(ok.json<{ publisherName: string }>().publisherName).toBe(target)
+  })
+
+  it('未带 token / token 非法 ⇒ 401（错误码分档是 token_expired / token_invalid）', async () => {
+    const anonymous = await harness.api.get(`${API}/me`)
+    expect(anonymous.statusCode).toBe(401)
+    expect(anonymous.json<{ error: { code: string } }>().error.code).toBe('unauthorized')
+
+    const invalid = await harness.api.get(`${API}/me`, { headers: bearer('not-a-jwt') })
+    expect(invalid.statusCode).toBe(401)
+    expect(invalid.json<{ error: { code: string } }>().error.code).toBe('token_invalid')
+
+    // PATCH 同样被守（守卫挂在路由上，不是只挂在 GET 上）
+    const patch = await harness.api.patch(`${API}/me`, { displayName: 'x' })
+    expect(patch.statusCode).toBe(401)
+  })
+})
+
+/**
+ * 保留名单的**唯一性**（§6.4 根因：名单两份必然漂移）。
+ *
+ * 判据不是「代码里有这个常量」，而是「与真正的发布脚本**逐字一致**」：
+ * 解析 `scripts/publish.mjs` 源码里的 `NEVER_PUBLISH` 集合，与本模块的常量逐项比对。
+ * **不能** `import` 那个脚本（它是顶层立即执行的发布流水线，import 等于跑一次发布）。
+ */
+describe('保守名单与 scripts/publish.mjs 不漂移（§6.4；只读源码，不 import）', () => {
+  /** 包根（`test/domains` → `../..`）。 */
+  const pkgRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
+  const repoRoot = join(pkgRoot, '..', '..', '..')
+
+  it('NEVER_PUBLISH 与 scripts/publish.mjs 的集合逐字相同', () => {
+    const source = readFileSync(join(repoRoot, 'scripts', 'publish.mjs'), 'utf8')
+    const block = /const NEVER_PUBLISH = new Set\(\[([\s\S]*?)\]\)/.exec(source)
+    expect(block).not.toBeNull()
+    const fromScript = [...(block as RegExpExecArray)[1]!.matchAll(/'([^']+)'/g)].map(
+      (match) => match[1] as string,
+    )
+    expect(fromScript.length).toBeGreaterThan(0)
+    expect([...NEVER_PUBLISH].sort()).toEqual([...fromScript].sort())
+  })
+
+  it('判定口径：官方 scope 整体保留；never-publish 名单命中也能被认出', () => {
+    expect(checkPluginName(OFFICIAL_SCOPE)).toMatchObject({ reserved: true, ruleId: 'official-scope' })
+    expect(checkPluginName(`${OFFICIAL_SCOPE}/anything`)).toMatchObject({
+      reserved: true,
+      ruleId: 'official-scope',
+    })
+    const first = [...NEVER_PUBLISH][0] as string
+    // 名单里的名字都带官方 scope ⇒ 命中规则 1（更强的口径：整个 scope 归官方）
+    expect(checkReservedName(first)).toMatchObject({ reserved: true })
+    expect(checkPluginName(uniqueName('my-plugin'))).toMatchObject({
+      reserved: false,
+      ruleId: null,
+    })
   })
 })

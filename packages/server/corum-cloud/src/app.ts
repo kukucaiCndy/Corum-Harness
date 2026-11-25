@@ -8,10 +8,13 @@ import { createClock, type Clock } from './domains/auth/clock.js'
 import type { AuthLimits } from './domains/auth/limits.js'
 import type { Mailer } from './domains/auth/mailer.js'
 import { registerAuthRoutes } from './domains/auth/routes.js'
-import { createAuthServices, type AuthServices } from './domains/auth/services.js'
+import { createAuthServices, defaultWebBaseUrl, type AuthServices } from './domains/auth/services.js'
+import { registerAvatarStaticRoutes } from './domains/profile/avatar-static.js'
+import { registerProfileRoutes } from './domains/profile/me.js'
 import { installRequestContext, normalizeRequestId, REQUEST_ID_HEADER } from './http/context.js'
 import { installErrorHandling } from './http/errors.js'
 import { buildHttpLoggerOptions } from './http/logger.js'
+import { createStorage, type ObjectStorage } from './storage/index.js'
 
 /**
  * Fastify 实例装配（**HTTP 层接线点**）。
@@ -27,6 +30,9 @@ import { buildHttpLoggerOptions } from './http/logger.js'
  *     （`src/http/errors.ts`）；入参校验 `src/http/validate.ts`（zod）。
  *   **认证域（Step 2）**：`/api/v1/auth/**` + `/api/v1/me/password`
  *     （`registerAuthRoutes`，挂 `CLOUD_API_PREFIX` 前缀）。
+ *   **资料域（Step 2）**：`/api/v1/me`（GET/PATCH）+ `/api/v1/me/avatar`（POST，
+ *     multipart）+ 头像静态读面 `/avatars/**`（`registerProfileRoutes` /
+ *     `registerAvatarStaticRoutes`）。
  *
  * ## DB 句柄的生命周期（Step 2 定稿）
  *
@@ -73,6 +79,11 @@ export interface BuildAppOptions {
   authLimits?: Partial<AuthLimits>
   /** 邮件里链接的 base URL（缺省 `http://HOST:PORT`，与 HTTP 服务同源）。 */
   webBaseUrl?: string
+  /**
+   * 对象存储（PROF‑2 头像）。缺省 ⇒ 按 `config.storage` 装（`local` / `s3`）；
+   * 注入 ⇒ 生命周期归调用方（测试用临时目录的 `LocalStorage`，不写进包的 `var/storage`）。
+   */
+  storage?: ObjectStorage
 }
 
 export function buildApp(options: BuildAppOptions): FastifyInstance {
@@ -119,16 +130,14 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   }))
 
   // ── 业务 DB 句柄（进程级，绝不 per-request）────────────────────────────────
+  // **decorate 只在这里做一次**（唯一的 `db` 装饰点）。此前测试 helper 在 `buildApp`
+  // 之后又 `app.decorate('db', …)` 一次，于是同一个实例上活着**两个连接池**：`buildApp`
+  // 自建的那个没人用、也没人关（请求走的是 helper 注入的那个）。现在调用方注入 ⇒ 本文件
+  // 不建池、只装饰 + 不关；调用方不注入 ⇒ 本文件建池并在 `onClose` 关（谁建谁关）。
   const ownDb = options.db === undefined ? createAppDb(config) : null
-  const db = options.db ?? (ownDb as NonNullable<typeof ownDb>).db
+  const db: CorumCloudDb = ownDb === null ? (options.db as CorumCloudDb) : ownDb.db
+  app.decorate('db', db)
   if (ownDb !== null) {
-    // 测试 helper（`test/helpers/app.ts`）在建好实例后自己还会 `decorate('db', …)`
-    // （它注入测试库，而这里并不认识那个库）。同一个键二次 decorate 会被 Fastify 判成
-    // `FST_ERR_DEC_ALREADY_PRESENT` 直接抛错，所以只在**本实例还没有**这个装饰时安装；
-    // 池的生命周期照旧由 `onClose` 负责（谁建谁关）。
-    if (!app.hasDecorator('db')) {
-      app.decorate('db', db)
-    }
     app.addHook('onClose', async () => {
       await ownDb.close()
     })
@@ -136,13 +145,17 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
 
   // ── 认证域（Step 2）────────────────────────────────────────────────────────
   const clock = options.clock ?? createClock(now)
+  // **webBaseUrl 只算一次**：邮件里的链接（认证域）与 `avatarUrl`（资料域）必须指向
+  // 同一个对外基址。两处各自 `?? defaultWebBaseUrl(config)` 会在一处传了 override、
+  // 另一处没传时静默分叉（邮件指向 A、头像 URL 指向 B），而两边都「看起来正常」。
+  const webBaseUrl = options.webBaseUrl ?? defaultWebBaseUrl(config)
   const auth: AuthServices = createAuthServices({
     config,
     db,
     clock,
     mailer: options.mailer,
     limits: options.authLimits,
-    webBaseUrl: options.webBaseUrl,
+    webBaseUrl,
     logger: app.log,
   })
   app.decorate('auth', auth)
@@ -150,8 +163,36 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     await auth.close()
   })
 
+  // ── 对象存储（PROF‑2 头像；BE‑5 的同一份驱动）──────────────────────────────
+  const storage = options.storage ?? createStorage(config)
+  // `onReady` 而不是同步调用：`ensureReady()` 是 async（local 建根目录 / s3 建桶），
+  // 而 `buildApp` 是同步的。挂在实例上 ⇒ 真实 `listen()` 与测试的 `app.ready()` 都会先跑到它。
+  app.addHook('onReady', async () => {
+    await storage.ensureReady()
+  })
+  if (options.storage === undefined) {
+    app.addHook('onClose', async () => {
+      await storage.close()
+    })
+  }
+
   // 路由挂在 `/api/v1` 前缀下；`register()` 是排队注册，`ready()` 时完成。
   void app.register(registerAuthRoutes, { prefix: CLOUD_API_PREFIX, services: auth })
+
+  // ── 资料域（Step 2 PROF‑1/2）──────────────────────────────────────────────
+  // `/api/v1/me` + `/api/v1/me/avatar`（Bearer 面）
+  void app.register(registerProfileRoutes, {
+    prefix: CLOUD_API_PREFIX,
+    db,
+    config,
+    tokens: auth.tokens,
+    storage,
+    webBaseUrl,
+    clock,
+  })
+  // 头像的静态读面（`<webBaseUrl>/avatars/...`；**不带** `/api/v1` 前缀 —— 它要能直接
+  // 进 `<img src>` 被页面缓存）。与 `avatarUrlForKey()` 共用同一个前缀常量。
+  void app.register(registerAvatarStaticRoutes, { storage })
 
   // ───────────────────────────────────────────────────────────────────────────
   // 后续 worker 的扩展点（**不要**在 src/index.ts 里注册路由）
@@ -162,12 +203,16 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   // DB：`app.auth.db`（或注入的 `options.db`）—— **不要**再建连接池
   //
   // 待接线（各域 worker 在此追加一行）：
-  //   await app.register(registerProfileRoutes, { prefix: '/api/v1', config })
   //   await app.register(registerMarketRoutes,  { prefix: '/api/v1', config })
   //   await app.register(registerReviewRoutes,  { prefix: '/api/v1', config })
   //   await app.register(registerStatsRoutes,   { prefix: '/api/v1', config })
   //   await app.register(registerRegistryRoutes,{ prefix: '/registry', config })
   //   await app.register(registerAdminRoutes,   { prefix: '/admin', config })
+  //
+  // **AUTH‑10 的两枚 cookie 插件还没挂**（`src/http/web-session.ts` 的 `webSessionPlugin`
+  // 与 `src/http/csrf.ts` 的 `csrfPlugin`）：它们要落在**网页面（WEB‑1）那个 worker** 的
+  // 接线上（`/login`、`/device/approve`、`/admin/**` 都属那个文件面）。认证核心与本域
+  // 只依赖「cookie 已被解析成 actor（`via: 'webSession'`）」这一条契约。
   //
   // readiness（带上 DB ping 的 /readyz）属 OPS-1，届时在 OPS 的 compose 健康检查里用。
   // ───────────────────────────────────────────────────────────────────────────

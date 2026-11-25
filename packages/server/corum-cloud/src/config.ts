@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url'
 
 import { config as loadDotenv } from 'dotenv'
 
+import { resolveRateLimits, type RateLimits } from './http/rate-limit.js'
+
 /**
  * 配置加载（fail-loud，只报键名不打印值）。
  *
@@ -156,6 +158,14 @@ export interface AppConfig {
     auditRetentionDays: number
     downloadEventsRetentionDays: number
   }
+  /**
+   * 分桶限流阈值（SEC‑1）。**唯一来源是 `resolveRateLimits(env)`**
+   * （`src/http/rate-limit.ts`）：这里只把它收进配置对象，于是
+   *  · 运行期没有任何模块再读 `RATE_LIMIT_*` 环境变量（本文件是唯一 env 读点）；
+   *  · 测试可以构造 env 字典验覆盖，不必污染进程环境；
+   *  · 「阈值谁生效」只有一处答案（默认值 + 逐桶 `RATE_LIMIT_<BUCKET>_{LIMIT,WINDOW_SECONDS}`）。
+   */
+  rateLimits: RateLimits
 }
 
 function isBlank(value: string | undefined): boolean {
@@ -366,6 +376,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       auditRetentionDays: readInt(env, 'AUDIT_RETENTION_DAYS', 365),
       downloadEventsRetentionDays: readInt(env, 'DOWNLOAD_EVENTS_RETENTION_DAYS', 90),
     },
+    // SEC-1：阈值不在本文件里逐个 readInt，而是交给 rate-limit 模块的单一解析点
+    // （12 个桶 × 2 个字段 = 24 个键，逐条抄进来只会多出一份可能与默认值漂移的真值）。
+    rateLimits: resolveRateLimits(env),
   }
 }
 
@@ -414,6 +427,13 @@ export function describeConfigSafely(config: AppConfig): Record<string, unknown>
     storageDriver: config.storage.driver,
     mailDriver: config.mail.driver,
     jobsTickIntervalMs: config.jobs.tickIntervalMs,
+    // SEC-1：只报「生效后的阈值表」（不是秘密，且排障时最有用的就是这几个数）
+    rateLimits: Object.fromEntries(
+      Object.entries(config.rateLimits.buckets).map(([bucket, policy]) => [
+        bucket,
+        `${policy.limit}/${policy.windowSeconds}s`,
+      ]),
+    ),
     // 只报「有没有」，不报值
     hasDatabaseUrlApp: config.databaseUrlApp !== config.databaseUrl,
     hasS3Credentials: config.storage.s3 !== null,

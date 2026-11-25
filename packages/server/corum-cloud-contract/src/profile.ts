@@ -50,6 +50,17 @@ export const profileUpdateRequestSchema = z.object({
   bio: bioSchema.optional(),
   locale: z.string().min(1).optional(),
   publisherName: z.string().min(1).optional(),
+  /**
+   * 已上架插件后改 `publisherName` 的**二次确认位**（PROF‑1⑤）。
+   *
+   * 它属于 **wire**（B‑b 的请求体字段），不是服务端私有开关：桌面侧的「改发布者名」
+   * 对话框必须在用户点确认后把它一起发上来，否则同一个请求在双端会有两种语义。
+   * 契约里缺这个字段时服务端只能 `.extend()` 出一个只在云端存在的入参 —— 于是
+   * 「客户端永远不传 ⇒ 永远 409」看起来像服务端 bug。
+   *
+   * 缺省 `false` 的语义：**不传就当没确认**（「忘了传」必须落到拒绝侧，不能默认同意）。
+   */
+  confirmPublisherRename: z.boolean().optional(),
 })
 export type ProfileUpdateRequest = z.infer<typeof profileUpdateRequestSchema>
 
