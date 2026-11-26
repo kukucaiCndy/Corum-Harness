@@ -10,6 +10,7 @@ import type { Mailer } from './domains/auth/mailer.js'
 import { registerAuthRoutes } from './domains/auth/routes.js'
 import { createAuthServices, defaultWebBaseUrl, type AuthServices } from './domains/auth/services.js'
 import { registerMarketRoutes } from './domains/market/routes.js'
+import { REGISTRY_BASE_PATH } from './domains/market/registry.js'
 import { registerMarketUploadRoutes } from './domains/market/upload.js'
 import { registerAvatarStaticRoutes } from './domains/profile/avatar-static.js'
 import { registerProfileRoutes } from './domains/profile/me.js'
@@ -18,6 +19,7 @@ import { installRequestContext, normalizeRequestId, REQUEST_ID_HEADER } from './
 import { installCsrf } from './http/csrf.js'
 import { installErrorHandling } from './http/errors.js'
 import { buildHttpLoggerOptions } from './http/logger.js'
+import { registerRegistryRoutes } from './http/registry.js'
 import { installWebSession } from './http/web-session.js'
 import { createStorage, type ObjectStorage } from './storage/index.js'
 import { registerWebRoutes } from './web/routes.js'
@@ -43,6 +45,8 @@ import { registerWebRoutes } from './web/routes.js'
  *     公开读面、`search` 桶）。
  *   **市场域上传（Step 4 MK‑2）**：`/api/v1/plugins`（M‑a）+ `/api/v1/plugins/:name/versions`
  *     （M‑b）（`registerMarketUploadRoutes`；门禁适配层在 `src/gate/verify-plugin.ts`）。
+ *   **npm 兼容 registry（Step 4 MK‑5）**：`/api/v1/registry/**`（M‑h packument + M‑i tarball，
+ *     `registerRegistryRoutes`，前缀 = `REGISTRY_BASE_PATH`）。见下方装配段。
  *
  * ## DB 句柄的生命周期（Step 2 定稿）
  *
@@ -308,6 +312,29 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     log: app.log,
   })
 
+  // ── npm 兼容 registry（Step 4 MK‑5：M‑h / M‑i）──────────────────────────────
+  // `/api/v1/registry/<name>`（packument）+ `/api/v1/registry/<name>/-/<file>.tgz`（tarball）。
+  //
+  // **前缀是 `REGISTRY_BASE_PATH` 这一个常量**（`domains/market/registry.ts`）：packument 里
+  // `dist.tarball` 的绝对 URL 也用它拼，所以「服务挂在哪」与「packument 指向哪」不可能分叉。
+  // 桌面侧的 `pnpm add --registry=<webBaseUrl>/api/v1/registry` 里的那一段就是它。
+  //
+  // 三条装配口径与其它域一致：
+  //  · `db` / `storage` ⇒ **同一个实例**（不新建池、不新建存储驱动）；
+  //  · `rateLimiter` ⇒ `auth.rateLimiter` 那**一个**（packument 记 `search`、tarball 记
+  //    `download`，SEC‑1①）；
+  //  · `webBaseUrl` ⇒ 与邮件链接 / `avatarUrl` **同一个**对外基址（不读请求头，理由见
+  //    `http/registry.ts` 文件头）。
+  // 错误形状**故意**不是 BE‑4 信封，而是 npm 的 `{"error":"not_found"}` —— 逐条理由写在
+  // `http/registry.ts` 的文件头②（第三方客户端协议优先，不构成其它端点的先例）。
+  void app.register(registerRegistryRoutes, {
+    prefix: REGISTRY_BASE_PATH,
+    db,
+    storage,
+    rateLimiter: auth.rateLimiter,
+    webBaseUrl,
+  })
+
   // ───────────────────────────────────────────────────────────────────────────
   // 后续 worker 的扩展点（**不要**在 src/index.ts 里注册路由）
   //
@@ -318,9 +345,9 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   //
   // 待接线（各域 worker 在此追加一行）：
   //   （市场域 `registerMarketRoutes`、上传 `registerMarketUploadRoutes`、评分评论
-  //      `registerReviewRoutes` 均已接线，见上面三段；这里只剩下面三段待接）
+  //      `registerReviewRoutes`、registry `registerRegistryRoutes` 均已接线，见上面四段；
+  //      这里只剩下面两段待接）
   //   await app.register(registerStatsRoutes,   { prefix: '/api/v1', config })
-  //   await app.register(registerRegistryRoutes,{ prefix: '/registry', config })
   //   await app.register(registerAdminRoutes,   { prefix: '/admin', config })
   //
   // **AUTH‑10 的两枚 cookie 插件已挂**（`installCsrf` / `installWebSession`，见上面的
