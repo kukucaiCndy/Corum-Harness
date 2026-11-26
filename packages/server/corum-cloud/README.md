@@ -350,3 +350,96 @@ F-12f 要求「权衡必须写进文档，不许只藏在代码注释里」，�
 `stats/purge-events` 按 `DOWNLOAD_EVENTS_RETENTION_DAYS`（缺省 90）删 `download_events` 里
 超期的明细行。**聚合口径不依赖 90 天以上的原始行**（7 日滚动 + S-a 最多 30 天），所以删了不会
 让任何看板数字变形；保留天数是正整数校验的（写 `0` 会当场抛错，不退化成「删全表」）。
+
+## 10. 审核后台（`/admin`）：首个 admin 的五步引导 + 端点表
+
+事实源：`docs/user-management/steps/step-05-review-admin.md` ADM-2 / ADM-3、`reference/api.md`
+§5.5（AD-a..AD-c）。代码：`src/web/admin/**`（页面与路由）、`src/http/admin-guard.ts`（鉴权闸门）、
+`src/domains/admin/review.ts`（队列/详情/决策的域实现）、`src/domains/market/review-notify.ts`
+（MK-14 审核结果通知）。**整条链路没有第二套密码体系**：admin 用的就是网页登录那一个
+`users.password_hash` + 网页会话（`corum_session`）—— `role='admin'` 是唯一的额外门槛。
+
+### 10.1 全新部署怎么走到「见到审核后台」（五步，照抄可执行）
+
+```bash
+cd packages/server/corum-cloud
+
+# ① 首启：起本地栈 + 建库（一次即可）
+docker-compose --env-file .env.local up -d
+pnpm db:reset          # 空库重建 → 迁移 → corum_app 授权
+pnpm dev               # 或者 pnpm build && node dist/src/index.js
+
+# ② 只造一个 admin（生产只用这一条：E-8b「生产只造 admin」）
+SEED_ADMIN_PASSWORD='<强口令>' pnpm seed --roles=admin
+#    输出：[seed] 已创建 admin  <邮箱>（口令来自 env:SEED_ADMIN_PASSWORD）
+#    若该邮箱已存在：脚本**不轮换口令**（passwordSource=kept:existing），不会把你现在的口令换掉
+
+# ③ 登录（浏览器，用同一个网页登录页 —— 没有第二个登录入口）
+open http://127.0.0.1:8787/login
+#    用 ② 打印的邮箱 + 你注入的 SEED_ADMIN_PASSWORD 登录
+
+# ④ 打开 /admin
+open http://127.0.0.1:8787/admin
+#    应看到「审核后台」+ 「当前操作者：<你的邮箱>」+ 待审条数
+
+# ⑤ 进队列、审一条
+open http://127.0.0.1:8787/admin/review/queue
+#    作者侧：PATCH /api/v1/plugins/<name>/versions/<version>/status {"action":"submit"}
+#    然后刷新队列：这条**立刻**出现在列表里（含提交时间与已等待时长）
+```
+
+**走查记录（本次实测，2026-11-27）**：
+
+| 步骤 | 命令/动作 | 预期 | 实际 |
+|---|---|---|---|
+| ① 首启 | `pnpm db:reset` + `pnpm dev` | `/healthz` 200 | ✅ 见 `docs/user-management/server/EVIDENCE/step5-admin.md` §2 |
+| ② seed | `SEED_ADMIN_PASSWORD=… pnpm seed --roles=admin` | 只建 1 个 admin | ✅（自动化：`test/web/admin.spec.ts` 的「⑤ 引导闭环」用同一个 `seedUsers()` 跑通） |
+| ③ 登录 | `POST /login`（网页表单） | 303 → `/account` + `corum_session` | ✅ |
+| ④ `/admin` | GET | 200 + 「当前操作者」 | ✅ |
+| ⑤ 队列 | 作者 `submit` 后刷新 | 条目立刻出现、带等待时长 | ✅（自动化：`test/web/admin-review.spec.ts` 的「① 队列」） |
+
+**卡点与须知（走查时真遇到的，按顺序）**：
+
+1. **`pnpm seed` 的口令必须走 env**（`SEED_PASSWORD` / `SEED_ADMIN_PASSWORD`），不接受命令行
+   明文 —— 见 §4.1。没注入就是现场随机口令、只回显一次。
+2. **登录页要求邮箱已验证**（注册后点验证链接）。`seed --roles=admin` 造的账号**自带**
+   `email_verified_at`（种子用户无需验证），所以 seed 完能直接登录；手工在网页注册的账号不行。
+3. **必须是 `role='admin'`**：普通账号打开 `/admin` 得到 **403「无权访问」页面**（判据 ADM-2①：
+   非 admin 403，不是 404 也不是白屏）。升权只有一条路：`update public.users set role='admin'`
+   或 `seed --roles=admin`（P0 没有「在 UI 里给管理员」的入口，这是刻意的）。
+4. **CSRF**：后台表单都带 hidden `_csrf`。用 `curl` 打决策端点时必须同时带
+   `corum_session` cookie **和** `X-CSRF-Token` 头（值取自任一后台页面里的 hidden 字段）；
+   只带会话会得到 `403 csrf_failed`。
+5. **通过后立刻可见**：`/market/search` 是**读时判定**（`domains/market/visibility.ts`：
+   `audit_status='approved'` 且 `plugins.status='active'`），不需要重启服务或重建索引。
+6. **驳回理由必填**：留空提交会回到详情页并给出页内提示（`400`）；理由原文落
+   `plugin_versions.reject_reason` + 审计 + 通知邮件正文（MK-14）。
+
+### 10.2 端点表（`/admin` 面，全部 `role='admin'`）
+
+| # | 方法 + 路径 | 请求形状 | 出参 | 鉴权 | 对应 |
+|---|---|---|---|---|---|
+| — | `GET /admin` | — | HTML：当前操作者 + 待审条数 + 入口 | admin（匿名 401 / 非 admin 403，都是**页面**） | ADM-2①④ |
+| AD-a | `GET /admin/review/queue` | `?status=submitted\|reviewing&cursor=…` | HTML 列表：状态 / 插件·版本 / 作者 / 提交时间 / 已等待 | admin | ADM-3① |
+| AD-b | `GET /admin/review/:pluginId/:version` | — | HTML 详情：manifest 关键字段 + 原文、`gate_report` 原文、**README 原文**（未渲染，见下） | admin | ADM-3② |
+| AD-c | `POST /admin/review/:pluginId/:version/decision` | 表单：`decision=approve\|reject` + `reason`（reject 必填）+ `_csrf`；JSON：`{decision, reason?}` + `X-CSRF-Token` | 表单 ⇒ `303` 回详情（`?notice=approved\|rejected`）；JSON ⇒ `200 {auditStatus, latestApprovedVersion}` | admin + **CSRF** | ADM-3③④ |
+| AD-g | `POST /admin/reviews/:id/hide`（MK-13，已有） | `{reason, hide?}` | `204` | admin（Bearer 不要 CSRF / WebSession 要 CSRF） | MK-13③ |
+
+几处**刻意**的取舍（判据要求它们如此，别「补全」）：
+
+- **队列按 `(submitted_at, id)` keyset 分页**，不是 `OFFSET`：审核员每处理一条，后面的行就前移
+  一位，`OFFSET` 会跳过正在等的版本。游标是 `base64url("<ISO>|<uuid>")`，脏游标 ⇒ `400
+  invalid_review_cursor`（不静默退回第一页）。
+- **队列没有「多选 / 一键通过」**（F-8）：一条一条看、一条一条判。`grep -rn "batch\|bulk"
+  src/web/admin/` 的输出是 0（证据见 step5-admin.md §5）。
+- **详情页没有「与上一个 approved 版本的差异摘要」**（F-8：无判据可测，移 P1）。
+- **README 是原文展示，不是渲染结果**：全仓没有 markdown 渲染器，P0 用 `<pre>` 转义原文 + 页内
+  明示「未做 HTML/markdown 渲染」；HTML 渲染归 P1。引入渲染器意味着新增一个依赖 + 一套 XSS
+  白名单，为一个内部审核页不值得（`src/web/admin/pages.ts` 文件头有完整权衡）。
+- **决策不消费限流桶**：12 个桶是固定清单，`review` 桶是 10 次/小时 —— 审核员一小时处理几十条
+  是正常量，复用它会把自己的后台打成 `429`。审核面的闸门是「admin + CSRF + 状态机 CAS」。
+- **`submitted` 直接点通过**：状态机矩阵里 `submitted → approved` 不是一条边，所以决策在**同一个
+  事务**里先领单（`submitted → reviewing`，审计 `review.claim`）再判定（审计 `review.approve`
+  / `review.reject`）。两条迁移各自过 CAS，双击/并发会撞 `409 status_conflict`。
+- **通知只入队**（MK-14）：请求路径不进 SMTP；作者邮箱未验证/不可用 ⇒ 不影响审核结果，只写一行
+  `audit_logs(review.notify_failed)`（`actor_user_id = NULL`）。dev/test 在 Mailhog（`:8025`）看信。
