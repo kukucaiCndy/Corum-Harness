@@ -255,4 +255,97 @@ describe('AUTH-4 · refresh 轮换 / 宽限期 / 重用检测', () => {
     expect(res.statusCode).toBe(403)
     expect(res.body.error?.code).toBe(AUTH_ERROR_CODES.accountBanned)
   })
+
+  /**
+   * **F1 回归（终验 `step2.md` §6.1，2026‑12 修复）· 按用户收敛**：`allDevices` 登出
+   *
+   * `logout { allDevices: true }` 走 `revokeAllRefreshForUser()`：除了吊销活行，同一事务内
+   * 还要把该用户**全部历史 rotated 行**的 `grace_until` 清空 —— 否则 F‑2 的 45s 容错窗口
+   * 会让「已经登出的那枚旧 refresh」在窗口内换出一对新 token，「全部会话失效」不成立。
+   *
+   * 判据是「两枚旧父 refresh 都 401」+「库里一条活 refresh 都不剩」，不是「响应看起来像 401」。
+   */
+  it('F1 · allDevices 登出后重放宽限期内的旧 rotated refresh ⇒ 401（宽限窗口不再能续命）', async () => {
+    const { account, login } = await freshSession()
+    const other = await loginAccount(harness, {
+      email: account.email,
+      password: account.password,
+      deviceName: '第二台',
+      platform: 'win32',
+    })
+
+    // 两台设备各自正常轮换一次 ⇒ 各留一条 rotated 父行 + 45s 宽限窗口
+    expect((await refreshTokens(harness, login.refreshToken)).statusCode).toBe(200)
+    expect((await refreshTokens(harness, other.refreshToken)).statusCode).toBe(200)
+    const parentA = (await refreshRows(harness, login.deviceId))[0]
+    const parentB = (await refreshRows(harness, other.deviceId))[0]
+    expect(parentA?.grace_until).toBeInstanceOf(Date)
+    expect(parentB?.grace_until).toBeInstanceOf(Date)
+
+    const logout = await harness.api.post(
+      `${API}/auth/logout`,
+      { allDevices: true },
+      { headers: { authorization: `Bearer ${login.accessToken}` } },
+    )
+    expect(logout.statusCode).toBe(204)
+
+    // 库内判据：**全部**历史 rotated 行的宽限窗口已关（reason/吊销时间原样，不删行）
+    for (const deviceId of [login.deviceId, other.deviceId]) {
+      const rows = await refreshRows(harness, deviceId)
+      expect(rows[0]?.revoked_reason).toBe('rotated')
+      for (const row of rows) expect(row.grace_until).toBeNull()
+    }
+    expect(await liveRefreshCount(harness, { userId: account.userId })).toBe(0)
+
+    // 判据：两枚旧父 refresh 都在宽限期内被重放 ⇒ 都不再换出新对
+    const replayA = await refreshTokens(harness, login.refreshToken)
+    const replayB = await refreshTokens(harness, other.refreshToken)
+    expect(replayA.statusCode).toBe(401)
+    expect(replayB.statusCode).toBe(401)
+    expect(replayA.body.refreshToken ?? replayB.body.refreshToken).toBeUndefined()
+    expect(await liveRefreshCount(harness, { userId: account.userId })).toBe(0)
+
+    // 设备行也都被标记撤销（`logout allDevices` 的另一条腿，未受影响）
+    expect((await deviceRow(harness, login.deviceId)).revoked_at).toBeInstanceOf(Date)
+    expect((await deviceRow(harness, other.deviceId)).revoked_at).toBeInstanceOf(Date)
+  })
+
+  /**
+   * **F1 回归 · 按设备收敛（`revokeAllRefreshForDevice`）**：撤销一台设备时，只清**该设备**
+   * 历史 rotated 行的宽限窗口；另一台设备的 45s 容错窗口必须原样有效（F‑2 不回归）。
+   */
+  it('F1 · 撤销设备后该设备宽限期内的旧 rotated refresh ⇒ 401，而另一台设备的 45s 重试仍是 200', async () => {
+    const { account, login } = await freshSession()
+    const survivor = await loginAccount(harness, {
+      email: account.email,
+      password: account.password,
+      deviceName: '幸存设备',
+      platform: 'linux',
+    })
+
+    expect((await refreshTokens(harness, login.refreshToken)).statusCode).toBe(200)
+    expect((await refreshTokens(harness, survivor.refreshToken)).statusCode).toBe(200)
+
+    const revoked = await harness.api.del(`${API}/auth/sessions/${login.deviceId}`, {
+      headers: { authorization: `Bearer ${survivor.accessToken}` },
+    })
+    expect(revoked.statusCode).toBe(204)
+
+    // 被撤设备：宽限窗口清空；另一台：窗口原样保留（作用域不会扩散到整用户）
+    for (const row of await refreshRows(harness, login.deviceId)) {
+      expect(row.grace_until).toBeNull()
+    }
+    const survivorParent = (await refreshRows(harness, survivor.deviceId))[0]
+    expect(survivorParent?.grace_until).toBeInstanceOf(Date)
+    expect(survivorParent?.grace_until?.getTime()).toBe(harness.clock.now() + 45_000)
+
+    // 被撤设备的旧父 refresh ⇒ 401（设备已撤 + 宽限已关，双保险）
+    expect((await refreshTokens(harness, login.refreshToken)).statusCode).toBe(401)
+    // **F‑2 不回归**：幸存设备在自己的 45s 窗口内重试 ⇒ 照旧 200
+    const grace = await refreshTokens(harness, survivor.refreshToken)
+    expect(grace.statusCode).toBe(200)
+    expect(grace.body.refreshToken).toBeDefined()
+    expect(await liveRefreshCount(harness, { deviceId: survivor.deviceId })).toBe(1)
+    expect(await liveRefreshCount(harness, { userId: account.userId })).toBe(1)
+  })
 })

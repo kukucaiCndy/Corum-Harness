@@ -10,6 +10,7 @@ import {
   liveRefreshCount,
   loginAccount,
   refreshRevokedReasons,
+  refreshRows,
   refreshTokens,
   registerAndVerify,
   resetRateLimits,
@@ -254,5 +255,63 @@ describe('AUTH-11 · 已登录改密', () => {
       newPassword: NEW_PASSWORD,
     })
     expect(res.statusCode).toBe(401)
+  })
+
+  /**
+   * **F1 回归（终验 `step2.md` §6.1，2026‑12 修复）**：改密的「所有会话立刻失效」不得被
+   * F‑2 的 45s 宽限窗口绕过。
+   *
+   * 缺陷形态：`login → refresh（父行 rotated + grace_until=now+45s）→ 改密 → 重放父 refresh`
+   * 原先拿到 **200** 并换出一对新 token（库内重新出现一条活 refresh），因为
+   * `revokeAllRefreshForUser()` 只吊销 `revoked_at IS NULL` 的活行，已 rotated 的父行仍带
+   * 未来的 `grace_until`，`rotate.ts` 的宽限分支先于「`password_reset` ⇒ invalid」命中。
+   *
+   * 修法（`sessions.ts#revokeAllRefreshForUser`）：同事务内把该用户全部历史 rotated 行的
+   * `grace_until` 清成 `NULL`。**不动** `revoked_reason`、不删行、不碰审计。
+   */
+  it('② F1 回归：改密后重放「宽限期内的旧 rotated refresh」⇒ 401（换不出新会话）', async () => {
+    const account = await registerAndVerify(harness)
+    const login = await loginAccount(harness, {
+      email: account.email,
+      password: account.password,
+      deviceName: 'Mac',
+    })
+
+    // 前置：先正常轮换一次 ⇒ 父行 rotated 且带 45s 宽限期（F‑2 的容错窗口就在这儿）
+    const rotated = await refreshTokens(harness, login.refreshToken)
+    expect(rotated.statusCode).toBe(200)
+    const [parent] = await refreshRows(harness, login.deviceId)
+    expect(parent?.revoked_reason).toBe('rotated')
+    expect(parent?.grace_until?.getTime()).toBe(harness.clock.now() + 45_000)
+
+    const changed = await harness.api.post(
+      `${API}/me/password`,
+      { oldPassword: account.password, newPassword: NEW_PASSWORD },
+      { headers: bearer(login.accessToken) },
+    )
+    expect(changed.statusCode).toBe(204)
+
+    // ① 真正的判据：重放那枚「45s 内本来会被当成网络重试」的父 refresh ⇒ 401，不发新对
+    const replay = await refreshTokens(harness, login.refreshToken)
+    expect(replay.statusCode).toBe(401)
+    expect(replay.body.accessToken).toBeUndefined()
+    expect(replay.body.refreshToken).toBeUndefined()
+    // 两种合法的 401 理由（本次落 `refresh_reuse_detected`：宽限不再命中 ⇒ 走重用检测）；
+    // 写成集合是因为判据是「绝不 200」，将来把这个分支改判 `token_invalid` 不该让用例变红
+    expect([AUTH_ERROR_CODES.refreshReuseDetected, AUTH_ERROR_CODES.tokenInvalid]).toContain(
+      replay.body.error?.code,
+    )
+
+    // ② 机制判据：历史 rotated 行的宽限窗口已关，但**轮换链的 reason 原样保留**（AUTH-4①）
+    const rows = await refreshRows(harness, login.deviceId)
+    expect(rows[0]?.revoked_reason).toBe('rotated')
+    expect(rows[0]?.revoked_at).toBeInstanceOf(Date)
+    for (const row of rows) expect(row.grace_until).toBeNull()
+    expect(await liveRefreshCount(harness, { userId: account.userId })).toBe(0)
+
+    // 审计不丢：`password.changed` 仍在（宽限清理只清 `grace_until`，一行审计都没动）
+    const audits = await auditRows(harness, 'password.changed', { userId: account.userId })
+    expect(audits).toHaveLength(1)
+    expect(audits[0]?.metadata?.flow).toBe('authenticated_change')
   })
 })

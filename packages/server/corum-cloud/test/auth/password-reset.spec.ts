@@ -7,6 +7,7 @@ import {
   liveRefreshCount,
   loginAccount,
   refreshRevokedReasons,
+  refreshRows,
   refreshTokens,
   registerAndVerify,
   resetRateLimits,
@@ -219,5 +220,56 @@ describe('AUTH-6 · 找回密码', () => {
     expect(message?.text).toContain('30')
     expect(message?.text).not.toContain(account.password)
     expect(message?.subject).toContain('corum')
+  })
+
+  /**
+   * **F1 回归（终验 `step2.md` §6.1）**：找回密码走的是同一个 `revokeAllRefreshForUser()`，
+   * 所以「重置后所有会话失效」同样不能被 F‑2 的 45s 宽限窗口绕过。
+   *
+   * 缺陷形态与改密侧一致：`login → refresh（父行 rotated + grace）→ reset → 重放父 refresh`
+   * 原先拿到 200（`revokeAllRefreshForUser` 只碰活行，历史 rotated 父行的 `grace_until` 还在）。
+   */
+  it('② F1 回归：重置后重放「宽限期内的旧 rotated refresh」⇒ 401（换不出新会话）', async () => {
+    const account = await registerAndVerify(harness)
+    const login = await loginAccount(harness, {
+      email: account.email,
+      password: account.password,
+      deviceName: 'Mac',
+      platform: 'darwin',
+    })
+
+    const rotated = await refreshTokens(harness, login.refreshToken)
+    expect(rotated.statusCode).toBe(200)
+    const [parent] = await refreshRows(harness, login.deviceId)
+    expect(parent?.revoked_reason).toBe('rotated')
+    expect(parent?.grace_until?.getTime()).toBe(harness.clock.now() + 45_000)
+
+    const token = await requestResetToken(account.email)
+    const reset = await harness.api.post(`${API}/auth/password/reset`, {
+      token,
+      newPassword: NEW_PASSWORD,
+    })
+    expect(reset.statusCode).toBe(204)
+
+    // 判据：重放宽限期内的父 refresh ⇒ 401，不发新对、不产生活行
+    const replay = await refreshTokens(harness, login.refreshToken)
+    expect(replay.statusCode).toBe(401)
+    expect(replay.body.accessToken).toBeUndefined()
+    expect(replay.body.refreshToken).toBeUndefined()
+    expect([AUTH_ERROR_CODES.refreshReuseDetected, AUTH_ERROR_CODES.tokenInvalid]).toContain(
+      replay.body.error?.code,
+    )
+
+    // 机制判据：历史 rotated 行的宽限窗口已关，reason 与吊销时间原样保留（不删行）
+    const rows = await refreshRows(harness, login.deviceId)
+    expect(rows[0]?.revoked_reason).toBe('rotated')
+    expect(rows[0]?.revoked_at).toBeInstanceOf(Date)
+    for (const row of rows) expect(row.grace_until).toBeNull()
+    expect(await liveRefreshCount(harness, { userId: account.userId })).toBe(0)
+
+    // 审计不丢：`password.reset` 仍在（宽限清理一行审计都没动）
+    const audits = await auditRows(harness, 'password.reset', { userId: account.userId })
+    expect(audits).toHaveLength(1)
+    expect(audits[0]?.metadata?.flow).toBe('password_reset')
   })
 })

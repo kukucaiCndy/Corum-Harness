@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull } from 'drizzle-orm'
+import { and, desc, eq, isNotNull, isNull } from 'drizzle-orm'
 
 import type { CloudSession } from '@corum/corum-cloud-contract'
 
@@ -153,7 +153,58 @@ export async function issueSession(
   }
 }
 
-/** 按用户吊销全部仍有效的 refresh（改密 / 重置 / `allDevices` 登出）。 */
+/**
+ * 关掉「历史 rotated 行」的宽限窗口（`grace_until = NULL`），按用户或按设备收窄。
+ *
+ * **为什么必须单独做一条 UPDATE**（终验 F1，2026‑12）：上面两个吊销函数的 UPDATE 只碰
+ * `revoked_at IS NULL` 的**活行**，而**已经被轮换掉的父行仍然是一枚可用的凭证** —— 只要
+ * 它的 `grace_until` 还在未来，`rotate.ts` 的宽限分支（②）就抢在「`password_reset` /
+ * `logout` ⇒ invalid」之前把这枚旧 refresh 当成网络重试，**换出一对全新的 token**。
+ * 于是改密 / 重置 / `allDevices` 登出承诺的「所有会话立刻失效」留下一个 45s 的绕过口
+ * （实测：改密 204 后重放父 refresh ⇒ 200 + 库里重新出现一条活 refresh）。
+ *
+ * **只清 `grace_until`**：不动 `revoked_at` / `revoked_reason`、不删行、不写审计 ——
+ * 轮换链的追溯（AUTH‑4①）与既有审计事实都必须原样保留。清空之后，同一枚父 refresh
+ * 在宽限分支上的前置条件（`grace_until` 非空且未过期）不再成立 ⇒ 一律落进重用检测（③）
+ * ⇒ `401`。**F‑2 的 45s 容错窗口本身不受影响**：没有吊销动作时父行照旧带着宽限期，
+ * 45s 内的正常网络重试仍然是 200。
+ *
+ * 必须在**同一个事务里**紧跟着主 UPDATE 跑（改密 / 重置的调用点传的是 `tx`）：否则
+ * 「活行已撤、旧父行的宽限窗口还开着」的中间态就是 F1 本身。
+ */
+async function closeRotatedGraceWindows(
+  writer: DbWriter,
+  scope: { userId: string } | { deviceId: string },
+): Promise<number> {
+  const owner =
+    'userId' in scope
+      ? eq(refreshTokens.userId, scope.userId)
+      : eq(refreshTokens.deviceId, scope.deviceId)
+  const rows = await writer
+    .update(refreshTokens)
+    .set({ graceUntil: null })
+    .where(
+      and(
+        owner,
+        eq(refreshTokens.revokedReason, 'rotated'),
+        // 只碰「还开着窗口」的行：已经是 NULL 的行不必写（也让返回条数可解释）
+        isNotNull(refreshTokens.graceUntil),
+      ),
+    )
+    .returning({ id: refreshTokens.id })
+  return rows.length
+}
+
+/**
+ * 按用户吊销全部仍有效的 refresh（改密 / 重置 / `allDevices` 登出）。
+ *
+ * 两件事在同一事务内完成（顺序不可颠倒）：
+ *  1. 活行 ⇒ `revoked_at` + `reason`；
+ *  2. 该用户**全部**历史 `rotated` 行的 `grace_until` 清空（不限 `revoked_at` 是否为空）
+ *     —— 否则 F‑2 的宽限窗口会绕过「所有会话失效」的承诺，见 `closeRotatedGraceWindows()`。
+ *
+ * 返回的是**活行**条数（审计 `metadata.revokedRefreshCount` 的口径不变）。
+ */
 export async function revokeAllRefreshForUser(
   writer: DbWriter,
   userId: string,
@@ -165,10 +216,18 @@ export async function revokeAllRefreshForUser(
     .set({ revokedAt: nowDate, revokedReason: reason, graceUntil: null })
     .where(and(eq(refreshTokens.userId, userId), isNull(refreshTokens.revokedAt)))
     .returning({ id: refreshTokens.id })
+  await closeRotatedGraceWindows(writer, { userId })
   return rows.length
 }
 
-/** 按设备吊销（登出单设备 / 撤销设备 / 重用检测）。 */
+/**
+ * 按设备吊销（登出单设备 / 撤销设备 / 重用检测）。
+ *
+ * 与按用户同形：活行吊销 + 该设备历史 `rotated` 行的 `grace_until` 一并清空。后者的必要性
+ * 在于「撤销」这个语义**不能被宽限窗口绕过** —— 设备行标记撤销之后 `rotate.ts` 会先撞
+ * `device_revoked`，但那两条语句之间仍有一个窗口；而且 `logout`（点名单条）只吊销一条
+ * refresh、随后才标记设备，中间的活行更不该靠 45s 窗口续命。
+ */
 export async function revokeAllRefreshForDevice(
   writer: DbWriter,
   deviceId: string,
@@ -180,6 +239,7 @@ export async function revokeAllRefreshForDevice(
     .set({ revokedAt: nowDate, revokedReason: reason, graceUntil: null })
     .where(and(eq(refreshTokens.deviceId, deviceId), isNull(refreshTokens.revokedAt)))
     .returning({ id: refreshTokens.id })
+  await closeRotatedGraceWindows(writer, { deviceId })
   return rows.length
 }
 
