@@ -24,6 +24,7 @@ import { buildHttpLoggerOptions } from './http/logger.js'
 import { registerRegistryRoutes } from './http/registry.js'
 import { installWebSession } from './http/web-session.js'
 import { createStorage, type ObjectStorage } from './storage/index.js'
+import { registerAdminWebRoutes } from './web/admin/routes.js'
 import { registerWebRoutes } from './web/routes.js'
 
 /**
@@ -59,6 +60,12 @@ import { registerWebRoutes } from './web/routes.js'
  *   **最小管理后台（Step 4 MK‑13③）**：`/admin/reviews/:id/hide`（AD‑g，`registerAdminRoutes`，
  *     前缀 `/admin`，`requireAdmin` + 两档凭证；Bearer 不要 CSRF，WebSession 必须过 CSRF）。
  *     评论域另外挂了一个 `POST /api/v1/market/reviews/:id/report`（MK‑13⑤ 举报，只落审计）。
+ *   **审核后台网页面（Step 5 ADM‑2 / ADM‑3）**：`GET /admin`（首页 + 当前操作者）、
+ *     `GET /admin/review/queue`（AD‑a）、`GET /admin/review/:pluginId/:version`（AD‑b）、
+ *     `POST /admin/review/:pluginId/:version/decision`（AD‑c；通过/驳回），
+ *     `registerAdminWebRoutes`（**独立封装上下文**：表单解析 + HTML 错误页），鉴权 =
+ *     `src/http/admin-guard.ts`（与 AD‑g 同一份 `requireAdmin` + WebSession 才 CSRF）。
+ *     端点总表见 `packages/server/corum-cloud/README.md` 的「审核后台」一节。
  *
  * ## DB 句柄的生命周期（Step 2 定稿）
  *
@@ -362,13 +369,36 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   //
   // device 批准页**注册在这个封装上下文内部**（由 `registerWebRoutes` 末尾调
   // `registerDeviceWebRoutes`）：表单体解析器与 HTML 错误出口都只在这个上下文里。
-  // 不挂 `/admin/**`（Step 5）：它自己的 worker 接。
+  // `/admin/**` 不在这里（Step 5 的审核后台是下面独立的一段 `registerAdminWebRoutes`）。
   void app.register(registerWebRoutes, {
     services: auth,
     db,
     clock,
     webBaseUrl,
     log: app.log,
+  })
+
+  // ── 审核后台网页（Step 5 ADM‑2 / ADM‑3）────────────────────────────────────
+  // `GET /admin`（首页 + 当前操作者）、`GET /admin/review/queue`（AD‑a）、
+  // `GET /admin/review/:pluginId/:version`（AD‑b）、`POST …/decision`（AD‑c）。
+  //
+  // **按绝对路径注册，不带 `prefix`**：api.md §5.5 的路径就是 `/admin/...`，而路由表里
+  // 同时存在 `/admin`（首页）本身 —— 用 `prefix: '/admin'` 时「首页」要写成 `'/'`，
+  // 依赖 Fastify 的前缀归一化（`/admin` vs `/admin/`）才能匹配，多一层不必要的坑。
+  //
+  // **独立封装上下文**（不复用上面两段），理由写在 `web/admin/routes.ts` 文件头：
+  // 它需要 `application/x-www-form-urlencoded` 解析器（表单面）与 HTML 错误出口
+  // （审核员不该看到 JSON 信封），同时保留 JSON 请求（AD‑c 的脚本形态）。
+  //
+  // 鉴权 = `src/http/admin-guard.ts`（与 AD‑g 同一份实现）：`requireAdmin`（非 admin ⇒
+  // 403 HTML 错误页）+ WebSession 才 CSRF。`mailQueue` 是**认证域那一个实例**
+  // （MK‑14 只入队，请求路径不进 SMTP）。
+  void app.register(registerAdminWebRoutes, {
+    db,
+    storage,
+    clock,
+    mailQueue: auth.mailQueue,
+    ipHashSalt: config.ipHashSalt,
   })
 
   // ── npm 兼容 registry（Step 4 MK‑5：M‑h / M‑i）──────────────────────────────
@@ -411,9 +441,10 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   //      `registerAdminRoutes`（MK‑13 的 AD‑g）均已接线，见上面五段；
   //      这里只剩统计读面一段待接）
   //   await app.register(registerStatsRoutes,   { prefix: '/api/v1', config })
-  //   （AD‑a..AD‑f 由各自 worker 在 `domains/admin/routes.ts` 里追加端点，**不新开**
-  //     `/admin` 前缀的第二个插件：同一前缀两个封装上下文会让「哪个插件管哪些 AD 端点」
-  //     变成注释里的说法，而 `installCsrf`/`installWebSession` 的继承关系也多一处要核对。）
+  //   （AD‑a/AD‑b/AD‑c 已由 Step 5 的 `registerAdminWebRoutes` 落地，见上面那一段；
+  //     AD‑d/AD‑e（封禁/下架）与 AD‑f（审计查询）由各自 worker 在
+  //     `domains/admin/routes.ts`（JSON 面）里追加端点 —— 审核**网页**面不复用它，
+  //     原因是那一段没有表单解析器与 HTML 错误出口，理由见 `web/admin/routes.ts` 文件头。）
   //
   // **AUTH‑10 的两枚 cookie 插件已挂**（`installCsrf` / `installWebSession`，见上面的
   // 认证域段）：装的是**根实例**钩子，因此后续 Step 3 的 `/device/**` 与 Step 5 的
