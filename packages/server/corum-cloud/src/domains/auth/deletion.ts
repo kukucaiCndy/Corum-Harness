@@ -6,7 +6,7 @@ import {
 } from '@corum/corum-cloud-contract'
 
 import { plugins, users } from '../../db/schema.js'
-import { createApiError } from '../../http/errors.js'
+import { createApiError, ERROR_CODES } from '../../http/errors.js'
 import { writeAudit } from './audit.js'
 import { ipHashOf } from './email-verify.js'
 import { verifyPassword } from './password.js'
@@ -178,6 +178,12 @@ export async function requestAccountDeletion(
     await markAllDevicesRevoked(tx, user.id, nowDate)
     const revokedWebSessions = await revokeAllWebSessionsForUser({ db: tx, clock: deps.clock }, user.id)
     // 插件级停机（只 yank 插件，不动版本审核态 —— 见文件头不变量 3）
+    //
+    // P0 全仓 **只有这里** 把 `plugins.status` 写成 `yanked`（另一处是 purge job 把
+    // `plugin_versions.audit_status` 置 `yanked`）。撤销注销「恢复全部 yanked 插件」之所以
+    // 今天不出事，**只因为 yank 的唯一来源就是注销**；Step 5 的 ADM‑4（admin 单独下架）
+    // 一落地，这条前提就失效（approved 版本会被一次撤销注销复活）。硬前置写在
+    // `cancelAccountDeletion` 的注释与 `steps/step-05-review-admin.md` 的执行记录里。
     const yankedPlugins = await tx
       .update(plugins)
       .set({ status: 'yanked' })
@@ -212,6 +218,49 @@ export async function requestAccountDeletion(
   return { deletionScheduledAt: effective, scheduled: didSchedule }
 }
 
+/** 条件 UPDATE 0 行时的尝试上限（首次 + 一次重试）。 */
+const CANCEL_MAX_ATTEMPTS = 2
+
+interface UserDeletionState {
+  status: string
+  deletionScheduledAt: Date | null
+}
+
+/** 回读**库里真实**的状态：条件 UPDATE 0 行之后，这是唯一可信的来源。 */
+async function readUserDeletionState(
+  deps: AuthDeps,
+  userId: string,
+): Promise<UserDeletionState | null> {
+  const rows = await deps.db
+    .select({ status: users.status, deletionScheduledAt: users.deletionScheduledAt })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1)
+  return rows[0] ?? null
+}
+
+/**
+ * 「现在不可撤销」的回话 —— **按真实状态分流**，绝不用一句通用的「没申请」糊过去。
+ *
+ * `anonymized` 是**终止态**（冷静期已过且 purge 跑过）：必须回 `409 account_anonymized`，
+ * 与 A‑p 对同一个状态的回话一致；把它说成 `no_pending_deletion` 会让客户端以为
+ * 「再点一次 DELETE 就能重新排队」，而那个请求必然 409。
+ */
+function throwNotCancellable(status: string): never {
+  if (status === 'anonymized') {
+    throw createApiError(
+      409,
+      DELETION_ERROR_CODES.accountAnonymized,
+      '该账户已完成注销（数据已匿名化），无法撤销',
+    )
+  }
+  throw createApiError(
+    409,
+    DELETION_ERROR_CODES.noPendingDeletion,
+    `当前没有待撤销的注销申请（status=${status}）`,
+  )
+}
+
 /**
  * `POST /account/cancel-deletion`（A‑q）。
  *
@@ -219,65 +268,98 @@ export async function requestAccountDeletion(
  * （它们已被真删/吊销 —— 撤销注销不等于收回一次会话销毁，用户需要重新登录），
  * **不**回退版本审核态（`yanked` 版本需要重审才能重新上架，AUTH-9②）。
  *
- * 插件恢复的口径与已知局限：`plugins.status` 只有 `active | yanked` 两个值、没有
- * 「因谁 yank」的列 ⇒ 本次会把该用户**全部**插件置回 `active`。若某插件此前被 admin
- * 单独 yank（AD‑e），撤销注销也会把它一起放开 —— 登记在
- * `docs/user-management/server/EVIDENCE/step3-deletion.md`（P1 加 `yank_reason` 列后收口）。
+ * ## 并发：条件 UPDATE 0 行 ⇒ **回读真实状态**，绝不用旧快照回话
+ *
+ * 循环外那次 SELECT 只是**快速路径**。真正的判定在事务里的条件更新
+ * （`WHERE id = ? AND status = 'deleted_pending'`）：它 0 行就说明「读」与「写」之间
+ * 状态被改掉了 —— purge 恰好把它匿名化、另一个请求刚撤销完（行锁 → 锁释放后
+ * PG 用 EvalPlanQual 重判 WHERE）。此时**必须回读**：
+ *
+ *  · 真实状态 `anonymized` ⇒ `409 account_anonymized`（此前这里直接 `return`，
+ *    路由于是回 `200 {status:'active'}` —— 一次彻头彻尾的谎：库里既不是 active、
+ *    排期也没清，用户还会以为账户已经救回来了）；
+ *  · 真实状态 `active` ⇒ `409 no_pending_deletion`（别人已经撤销成功）；
+ *  · 仍是 `deleted_pending` ⇒ 属于行锁竞争 ⇒ 重试一次；重试用尽仍如此则回
+ *    `409 conflict` 让客户端重试，**不回 200**。
+ *
+ * ## 已知边界（P0 口径；Step 5 落地前必须收口）
+ *
+ * `plugins.status` 只有 `active | yanked`、没有「因谁 yank」的列 ⇒ 这里会把该用户
+ * **全部**插件置回 `active`。今天它不危险，**只因为 P0 全仓把 `plugins.status` 写成
+ * `yanked` 的唯一来源就是注销**（`requestAccountDeletion` 下方那处），并不是因为
+ * 「版本审核态没回退所以内容仍然不可见」—— 那个 containment 说法是**错的**：
+ *
+ *  · Step 5 的 ADM‑4（AD‑d 封禁 / AD‑e 单个下架）会由 admin 单独 yank 插件。若那时
+ *    只把 `plugins.status` 置 `yanked`、而该插件的版本本来就是 `approved`，那么本函数
+ *    恢复 `active` 之后 `/market/search`、`/registry`、tarball 三处会**重新可见**
+ *    ⇒ admin 的下架被一次「撤销注销」悄悄复活（没有任何审计能看出它复活过）。
+ *  · 所以 ADM‑4 落地**之前**必须二选一：① 加 `plugins.yank_reason`/`yanked_by`
+ *    （本函数只恢复 `'account_deletion'` 来源的行）；② ADM‑4 自己保证 admin yank 时
+ *    该插件全部 `approved` 版本同步转 `yanked`（那样「不恢复审核态」才真的能兜住
+ *    不可见性）。**这条硬前置已写进 `steps/step-05-review-admin.md` 的执行记录入口**，
+ *    不只登记在证据文档里。详见 `.../EVIDENCE/step3-deletion.md` §3.4。
  */
 export async function cancelAccountDeletion(
   deps: AuthDeps,
   input: { userId: string; ip?: string | undefined },
 ): Promise<CancelDeletionResult> {
-  const rows = await deps.db
-    .select({ id: users.id, status: users.status, deletionScheduledAt: users.deletionScheduledAt })
-    .from(users)
-    .where(eq(users.id, input.userId))
-    .limit(1)
-  const user = rows[0]
-  if (user === undefined) throw createApiError(401, 'unauthorized', '未认证或凭证已失效')
+  // 快速路径：状态明显不可撤销时不必开事务（回话仍按真实状态分流）
+  const first = await readUserDeletionState(deps, input.userId)
+  if (first === null) throw createApiError(401, 'unauthorized', '未认证或凭证已失效')
+  if (first.status !== 'deleted_pending') throwNotCancellable(first.status)
 
-  if (user.status !== 'deleted_pending') {
-    throw createApiError(
-      409,
-      DELETION_ERROR_CODES.noPendingDeletion,
-      `当前没有待撤销的注销申请（status=${user.status}）`,
-    )
+  const ipHash = ipHashOf(deps, input.ip)
+
+  for (let attempt = 1; attempt <= CANCEL_MAX_ATTEMPTS; attempt += 1) {
+    const nowDate = deps.clock.nowDate()
+    let applied = false
+    let restoredPluginCount = 0
+
+    await deps.db.transaction(async (tx) => {
+      const updated = await tx
+        .update(users)
+        .set({ status: 'active', deletionScheduledAt: null, updatedAt: nowDate })
+        .where(and(eq(users.id, input.userId), eq(users.status, 'deleted_pending')))
+        .returning({ id: users.id })
+      if (updated.length === 0) return
+      applied = true
+
+      const restored = await tx
+        .update(plugins)
+        .set({ status: 'active' })
+        .where(and(eq(plugins.ownerUserId, input.userId), eq(plugins.status, 'yanked')))
+        .returning({ id: plugins.id })
+      restoredPluginCount = restored.length
+
+      await writeAudit(tx, {
+        action: DELETION_AUDIT_ACTIONS.cancelled,
+        actorUserId: input.userId,
+        targetType: 'user',
+        targetId: input.userId,
+        ipHash,
+        metadata: {
+          restoredPluginCount,
+          // 版本审核态**不回退**：写进审计让「为什么版本还是 yanked」可查
+          versionAuditStatusUntouched: true,
+        },
+      })
+    })
+
+    if (applied) return { restoredPluginCount }
+
+    // ── 条件 UPDATE 0 行：状态在「读」与「写」之间被别人改掉了 ────────────────
+    // 这里之所以要回读，是因为**旧快照不是答案**：循环外读到 deleted_pending、
+    // 库里此刻可能已经是 anonymized（purge 到期）或 active（另一个请求刚撤销）。
+    const after = await readUserDeletionState(deps, input.userId)
+    if (after === null) throw createApiError(401, 'unauthorized', '未认证或凭证已失效')
+    if (after.status !== 'deleted_pending') throwNotCancellable(after.status)
+    // 仍是 deleted_pending 却没命中 ⇒ 本次是行锁竞争（等锁期间别人改了别的列，
+    // 锁释放后重判 WHERE 没通过）⇒ 重试一次。
   }
 
-  const nowDate = deps.clock.nowDate()
-  const ipHash = ipHashOf(deps, input.ip)
-  let restoredPluginCount = 0
-
-  await deps.db.transaction(async (tx) => {
-    const updated = await tx
-      .update(users)
-      .set({ status: 'active', deletionScheduledAt: null, updatedAt: nowDate })
-      .where(and(eq(users.id, user.id), eq(users.status, 'deleted_pending')))
-      .returning({ id: users.id })
-    if (updated.length === 0) return
-
-    const restored = await tx
-      .update(plugins)
-      .set({ status: 'active' })
-      .where(and(eq(plugins.ownerUserId, user.id), eq(plugins.status, 'yanked')))
-      .returning({ id: plugins.id })
-    restoredPluginCount = restored.length
-
-    await writeAudit(tx, {
-      action: DELETION_AUDIT_ACTIONS.cancelled,
-      actorUserId: user.id,
-      targetType: 'user',
-      targetId: user.id,
-      ipHash,
-      metadata: {
-        restoredPluginCount,
-        // 版本审核态**不回退**：写进审计让「为什么版本还是 yanked」可查
-        versionAuditStatusUntouched: true,
-      },
-    })
-  })
-
-  return { restoredPluginCount }
+  // 重试用尽还是 deleted_pending：同一行在并发下反复变化。回 409 让客户端重试，
+  // 绝不回 200 —— 库里没有 active 的撤销，宣称撤销成功就是在撒谎。
+  throw createApiError(409, ERROR_CODES.conflict, '注销状态正在并发变化，请稍后重试')
 }
 
 /** A‑p 的出参投影（路由层直接用，避免两处各拼一次 ISO 字符串）。 */
