@@ -11,6 +11,7 @@ import { registerAuthRoutes } from './domains/auth/routes.js'
 import { createAuthServices, defaultWebBaseUrl, type AuthServices } from './domains/auth/services.js'
 import { registerAvatarStaticRoutes } from './domains/profile/avatar-static.js'
 import { registerProfileRoutes } from './domains/profile/me.js'
+import { registerReviewRoutes } from './domains/review/service.js'
 import { installRequestContext, normalizeRequestId, REQUEST_ID_HEADER } from './http/context.js'
 import { installCsrf } from './http/csrf.js'
 import { installErrorHandling } from './http/errors.js'
@@ -235,6 +236,24 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   // 匿名可达 ⇒ 按 IP 走 `search` 桶（理由见 `avatar-static.ts` 的选项注释）。
   void app.register(registerAvatarStaticRoutes, { storage, rateLimiter: auth.rateLimiter })
 
+  // ── 评分评论（Step 4 MK‑11）────────────────────────────────────────────────
+  // `/api/v1/market/plugins/:name/reviews`（GET 公开 / POST Bearer）
+  // `/api/v1/market/reviews/:id`（PATCH / DELETE，仅本人）
+  //
+  // 四件装配物都是**认证域那几个实例**，不新建：
+  //  · `tokens` ⇒ 本插件自己挂 `createBearerGuard()`（不继承 auth 那个封装上下文的 preHandler）；
+  //  · `rateLimiter` ⇒ `review` 桶与其它端点在同一个计数表里（SEC‑1①「端点之间共享」）；
+  //  · `clock` ⇒ `updated_at` 与审计时间来自同一个时间源（测试可注入，别处不要现取 Date.now）；
+  //  · `ipHashSalt` ⇒ 审计 `ip_hash` 走 HMAC（F‑12c，库里没有 IP 明文）。
+  void app.register(registerReviewRoutes, {
+    prefix: CLOUD_API_PREFIX,
+    db,
+    tokens: auth.tokens,
+    rateLimiter: auth.rateLimiter,
+    clock,
+    ipHashSalt: config.ipHashSalt,
+  })
+
   // ── 网页面（Step 2 WEB‑1 / Step 3 AUTH‑7，服务端模板）──────────────────────
   // `/login`、`/register`、`/verify-email`、`/forgot`、`/reset-password`（别名 `/reset`）、
   // `/error/:code`、`/terms`、`/privacy`、`/account`、`/logout`，
@@ -264,7 +283,6 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   //
   // 待接线（各域 worker 在此追加一行）：
   //   await app.register(registerMarketRoutes,  { prefix: '/api/v1', config })
-  //   await app.register(registerReviewRoutes,  { prefix: '/api/v1', config })
   //   await app.register(registerStatsRoutes,   { prefix: '/api/v1', config })
   //   await app.register(registerRegistryRoutes,{ prefix: '/registry', config })
   //   await app.register(registerAdminRoutes,   { prefix: '/admin', config })

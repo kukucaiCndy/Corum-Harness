@@ -59,9 +59,17 @@ export const ratingDistributionSchema = z.object({
 })
 export type RatingDistribution = z.infer<typeof ratingDistributionSchema>
 
-/** R‑a `GET /market/plugins/:name/reviews` 出参。`average`/`count` 只算 `status='visible'`；`average` 为 0–5 均值。 */
+/**
+ * R‑a `GET /market/plugins/:name/reviews` 出参。`average`/`count` 只算 `status='visible'`。
+ *
+ * `average` 是 0–5 的均值，且**可为 `null`**：`count === 0` 时必须给 `null` 而不是 `0`
+ * （MK‑12① 的判据原文）。两者在渲染层是两件事 —— `0` 会读成「大家都打了 0 星」，
+ * `null` 才是「还没有人评价」；写成 `0` 会让新插件在桌面端显示成「评分 0.0」。
+ * 与 `searchResultSchema.rating`（无评价时为 0）刻意不同：那是检索排序用的数值分量，
+ * 缺省必须可比较。
+ */
 export const reviewsResponseSchema = z.object({
-  average: z.number().min(0).max(5),
+  average: z.number().min(0).max(5).nullable(),
   count: z.number().int().nonnegative(),
   distribution: ratingDistributionSchema,
   reviews: z.array(reviewSchema),
