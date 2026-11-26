@@ -47,9 +47,10 @@ import {
  *    的版本 —— yank 之后三处（检索 / packument / tarball）同时消失靠的就是这句话。
  * ③ **`q` 走 pg_trgm**：name 与 description 各有一个 GIN trigram 索引
  *    （`plugins_name_trgm_idx` / `plugins_description_trgm_idx`，`0001_init.sql` 底部手写段）。
- *    命中条件是 `%`（trigram 相似度，可走索引）**或** `ILIKE '%q%'`（`%` 需要 ≥3 字符才有效，
- *    短查询必须靠 ILIKE 兜住，而 GIN(trgm) 同样能服务 `LIKE '%…%'`）。
- *    排序用 `similarity()` —— 只用 `%` 的话「命中集合」是布尔值，排序还得再算一次。
+ *    命中条件是 `(name)::text ILIKE '%q%' OR description ILIKE '%q%'` —— **不是** `%` 算子。
+ *    实测：`gin_trgm_ops` 服务的是 `LIKE/ILIKE/正则`这一组，`%` 不在其可索引算子集里，
+ *    带 `%` 分支时整条 OR 退化成 `Filter`（规划器连 trgm 索引都不看）。`similarity()`
+ *    只出现在**排序**里（对已命中集合打分，不需要索引）。详见证据文档 §2③。
  * ④ **分页与总数**：`limit ≤ 50`（契约 `pageLimitSchema` 已封顶，路由层再过一次
  *    `validateQuery`）、`offset` 从 0 起；`total` = **同一 WHERE** 的插件总数（不是本页行数）。
  * ⑤ **类型口径**：`date` 是 `toISOString()`（UTC 带毫秒，`cloudTimestampSchema` 口径）、
@@ -131,24 +132,35 @@ export function buildSearchFilter(
   if (query.category !== undefined) {
     filters.push(eq(plugins.categoryId, query.category))
   }
-  const q = (query.q ?? '').trim()
-  if (q !== '') {
-    // **ILIKE 而不是 `%`**（实测口径，见文件头③与证据文档）：
-    //  · `gin_trgm_ops` 索引支持的是 `LIKE`/`ILIKE`/正则这一组，`%`（相似度算子）**不在**
-    //    GIN 的可索引算子集里 —— 写 `%` 会让整条 OR 变成不可索引的 Filter（EXPLAIN 实测：
-    //    加了 `%` 分支之后规划器连 trgm 索引都不看，只在 status 索引上做 Filter）；
-    //  · 而 `col ILIKE '%q%'` 与 `col ~ 'q'` 才是 `plugins_name_trgm_idx` /
-    //    `plugins_description_trgm_idx` 的正面用例（两个索引 → BitmapOr）。
-    // 相似度（`similarity()`）只出现在**排序**里：那是对已命中集合的打分，不需要索引。
-    // 直接对 `description` 做 ILIKE 而不是 `coalesce(description,'')`：后者包了函数，
-    // 表达式索引就匹配不上了；NULL 在 OR 里等价于 false，语义不变。
-    const like = `%${escapeLikePattern(q)}%`
-    filters.push(sql`(
-      ${plugins.name}::text ilike ${like}
-      or ${plugins.description} ilike ${like}
-    )`)
-  }
+  const matchFilter = buildQueryMatchFilter(query.q ?? '')
+  if (matchFilter !== undefined) filters.push(matchFilter)
   return sql.join(filters, sql` and `)
+}
+
+/**
+ * **`q` 那一支**（name / description 的 pg_trgm 命中条件），单独导出两个用途：
+ *  · `buildSearchFilter()` 用它拼生产 WHERE（一份实现）；
+ *  · EXPLAIN 证据要证明「这一支真的走 trigram 索引」—— 与可见性 EXISTS 拼在一起时，
+ *    规划器在小表上会选 `plugins_status_idx` + Filter（全表 active 时它更便宜），
+ *    于是「索引可用」这件事必须单独打这一支才看得出来（证据文档里有完整计划）。
+ */
+export function buildQueryMatchFilter(rawQ: string): SQL | undefined {
+  const q = rawQ.trim()
+  if (q === '') return undefined
+  // **ILIKE 而不是 `%`**（实测口径，见文件头③与证据文档）：
+  //  · `gin_trgm_ops` 索引支持的是 `LIKE`/`ILIKE`/正则这一组，`%`（相似度算子）**不在**
+  //    GIN 的可索引算子集里 —— 写 `%` 会让整条 OR 变成不可索引的 Filter（EXPLAIN 实测：
+  //    带 `%` 分支时规划器连 trgm 索引都不看，只在 status 索引上做 Filter）；
+  //  · 而 `col ILIKE '%q%'` 正是 `plugins_name_trgm_idx` / `plugins_description_trgm_idx`
+  //    的正面用例（两个索引 → BitmapOr，见证据文档的计划摘录）。
+  // 相似度（`similarity()`）只出现在**排序**里：那是对已命中集合的打分，不需要索引。
+  // 直接对 `description` 做 ILIKE 而不是 `coalesce(description,'')`：后者包了函数，
+  // 表达式索引就匹配不上了；NULL 在 OR 里等价于 false，语义不变。
+  const like = `%${escapeLikePattern(q)}%`
+  return sql`(
+    ${plugins.name}::text ilike ${like}
+    or ${plugins.description} ilike ${like}
+  )`
 }
 
 /**

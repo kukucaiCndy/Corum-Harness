@@ -13,7 +13,12 @@ import {
 } from '@corum/corum-cloud-contract'
 
 import { pluginVersions, plugins } from '../../src/db/schema.js'
-import { buildSearchFilter, pluginIconPath, searchScore } from '../../src/domains/market/search.js'
+import {
+  buildQueryMatchFilter,
+  buildSearchFilter,
+  pluginIconPath,
+  searchScore,
+} from '../../src/domains/market/search.js'
 import { LocalStorage, pluginIconKey, pluginReadmeKey } from '../../src/storage/index.js'
 import { useTestApp } from '../helpers/app.js'
 import { useTestDatabase } from '../helpers/db.js'
@@ -375,25 +380,58 @@ describe('MK‑6 · M‑e 检索：排序与评分聚合', () => {
 })
 
 describe('MK‑6 · M‑e 检索：pg_trgm（EXPLAIN 证据）', () => {
-  it('生产 WHERE 命中 plugins_name_trgm_idx / plugins_description_trgm_idx（禁 seqscan 后计划里是 GIN 位图）', async () => {
+  /** 打一份计划（`set local` + 事务：池里多个连接，会话级 SET 会落在另一条连接上 ⇒ 假绿）。 */
+  async function explain(query: ReturnType<typeof sql>, seqscanOff = true): Promise<string> {
+    return database.db.transaction(async (tx) => {
+      if (seqscanOff) await tx.execute(sql`set local enable_seqscan = off`)
+      const planRows = await tx.execute<Record<string, string>>(query)
+      return planRows.map((row) => Object.values(row).join(' ')).join('\n')
+    })
+  }
+
+  it('生产 WHERE（含可见性）不含 Seq Scan，且 q 的两支谓词都下推到计划里', async () => {
     const mark = token()
     await factory().publishedPlugin({ name: `@corum-test/${mark}`, description: `${mark} 说明` })
 
     // 用**生产那一份** WHERE（`buildSearchFilter`，一页结果与 total 共用）→ 打的是真语句
     const filter = buildSearchFilter(database.db, { q: mark })
-    // 小表上规划器必然选 seqscan；禁掉它之后仍然给出索引计划 ⇒ 索引真的**可用**
-    // （不是「表小所以看起来能跑」）。`set local` + 事务：池里有多个连接，会话级的 SET
-    // 会落在一个连接上、而 EXPLAIN 可能走另一个 —— 那样这条判据会假绿/假红。
-    const plan = await database.db.transaction(async (tx) => {
-      await tx.execute(sql`set local enable_seqscan = off`)
-      const planRows = await tx.execute<Record<string, string>>(
-        sql`explain (costs off) select plugins.id from plugins where ${filter}`,
-      )
-      return planRows.map((row) => Object.values(row).join(' ')).join('\n')
-    })
+    const plan = await explain(sql`explain (costs off) select plugins.id from plugins where ${filter}`)
     expect(plan.length).toBeGreaterThan(0)
     expect(plan).not.toMatch(/Seq Scan/)
-    expect(plan).toMatch(/plugins_(name|description)_trgm_idx/)
+    // 两支谓词（name / description）都在计划里 ⇒ q 真被下推，而不是被上层过滤掉
+    expect(plan).toMatch(/\(\(name\)::text ~~\*/)
+    expect(plan).toMatch(/description ~~\*/)
+  })
+
+  it('q 那一支在数据量下命中 plugins_name_trgm_idx + plugins_description_trgm_idx（BitmapOr）', async () => {
+    const mark = token()
+    const owner = await factory().publisher()
+    await factory().publishedPlugin({
+      ownerUserId: owner.id,
+      name: `@corum-test/${mark}`,
+      description: `bulk ${mark} 说明`,
+    })
+    // 造量与「批量写」的取舍：6000 行是让规划器**真的**在 trgm 位图与全表索引扫描之间
+    // 做选择的最小量级（小表上全表 btree 扫描更便宜，索引「可用」看不出来）。
+    const filler = Array.from({ length: 6000 }, (_, index) => ({
+      ownerUserId: owner.id,
+      name: `@corum-test/bulk-${index}-${Math.random().toString(16).slice(2, 8)}`,
+      description: `bulk filler row ${index} lorem ipsum dolor sit amet`,
+    }))
+    await database.db.insert(plugins).values(filler)
+
+    // 只打 q 那一支：与可见性 EXISTS 拼在一起时，全表 active 会让 `plugins_status_idx` + Filter
+    // 更便宜（这不是缺陷，是规划器的正确选择）⇒ 「trgm 索引可用」必须单独打这一支。
+    const match = buildQueryMatchFilter(mark)
+    if (match === undefined) throw new Error('buildQueryMatchFilter 对非空 q 返回了 undefined')
+    const plan = await explain(sql`explain (costs off) select plugins.id from plugins where ${match}`)
+
+    expect(plan).not.toMatch(/Seq Scan/)
+    expect(plan).toMatch(/plugins_name_trgm_idx/)
+    expect(plan).toMatch(/plugins_description_trgm_idx/)
+    expect(plan).toMatch(/BitmapOr/)
+    // 证据归档用：见 docs/user-management/server/EVIDENCE/step4-search.md
+    expect(plan).toContain('(name)::text ~~*')
   })
 })
 

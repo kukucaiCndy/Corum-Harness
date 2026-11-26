@@ -45,7 +45,7 @@ import { registerWebRoutes } from './web/routes.js'
  *   **市场域（Step 4 MK‑7）**：`/api/v1/market/categories`（`registerMarketRoutes`，
  *     公开读面、`search` 桶）。
  *   **市场域检索面（Step 4 MK‑6）**：`/api/v1/market/search`（M‑e）+
- *     `/api/v1/market/plugins/:name`（M‑g 详情）+ `/api/v1/market/icons/:name`（M‑g 的
+ *     `/api/v1/market/plugins/*`（M‑g 详情；`/*` 装 scope 包名）+ `/api/v1/market/icons/:pluginId`（M‑g 的
  *     `iconUrl` 读面）—— 与 M‑f 同一个插件、同一个 `search` 桶
  *     （`domains/market/search.ts` 是判定与形状的唯一实现）。
  *   **市场域上传（Step 4 MK‑2）**：`/api/v1/plugins`（M‑a）+ `/api/v1/plugins/:name/versions`
@@ -255,7 +255,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   void app.register(registerAvatarStaticRoutes, { storage, rateLimiter: auth.rateLimiter })
 
   // ── 市场域（Step 4 MK‑6 / MK‑7：M‑e `GET /market/search`、M‑f `GET /market/categories`、
-  //    M‑g `GET /market/plugins/:name` + 图标读面 `GET /market/icons/:name`）─────────
+  //    M‑g `GET /market/plugins/*` + 图标读面 `GET /market/icons/:pluginId`）────────
   // 公开读面、无鉴权 ⇒ 按 IP 走 `search` 桶（与 `/avatars/*` 同一个桶，
   // 理由见 `domains/market/routes.ts` 的文件头）。限流器是 `auth.rateLimiter` 那**一个**
   // 实例（SEC‑1①：桶之间独立、端点之间共享），不新建。
