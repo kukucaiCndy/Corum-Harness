@@ -520,7 +520,10 @@ describe('审核状态机 · 唯一写入口 applyVersionTransition（ADM‑1a�
     expect((await readVersion(denied.id)).audit_status).toBe('yanked')
 
     // ② 管理面可走：状态变 submitted，`submitted_at` 重写为本次时刻（AD‑a 的等待时长从此刻算）
-    const admin = actorOf('admin')
+    //    admin 必须是**库里的真用户**：`audit_logs.actor_user_id` 有 `REFERENCES users(id)`，
+    //    用 `actorOf()` 的占位 uuid 会在写审计时撞 FK（23503），那测的就不是状态机了。
+    const adminUser = await factory().user({ role: 'admin' })
+    const admin: AuditActor = { kind: 'admin', userId: adminUser.id }
     const reviewedAt = new Date(NOW.getTime() + 60_000)
     const result = await applyVersionTransition(
       database.db,
@@ -528,7 +531,10 @@ describe('审核状态机 · 唯一写入口 applyVersionTransition（ADM‑1a�
       'submitted',
       admin,
       reviewedAt,
-      { auditAction: 'plugin.reapprove' },
+      // 与真实写点同一个名字（`domains/admin/review.ts` 的 `REVIEW_RESUBMIT_AUDIT_ACTION`
+      // = `audit/index.ts` 的 `AUDIT_ACTIONS.reviewResubmit`）：这里验的是「动作名可覆盖」，
+      // 覆盖值就用生产那一个，别再造第二个名字。
+      { auditAction: 'review.resubmit' },
     )
     expect(result).toMatchObject({ from: 'yanked', to: 'submitted' })
     const after = await readVersion(denied.id)
@@ -536,7 +542,7 @@ describe('审核状态机 · 唯一写入口 applyVersionTransition（ADM‑1a�
     expect(after.submitted_at?.toISOString()).toBe(reviewedAt.toISOString())
     // 审计：新的一条（重审是一条真实迁移），动作名走 `auditAction` 覆盖
     const audits = await auditRows(denied.id)
-    expect(audits.map((entry) => entry.action)).toEqual(['plugin.reapprove'])
+    expect(audits.map((entry) => entry.action)).toEqual(['review.resubmit'])
     expect(audits[0]?.metadata).toMatchObject({ from: 'yanked', to: 'submitted' })
   })
 

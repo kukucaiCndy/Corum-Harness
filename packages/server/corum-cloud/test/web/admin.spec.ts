@@ -16,7 +16,7 @@ import {
   useAdminHarness,
   webLogin,
   type AdminHarness,
-} from './admin-support'
+} from './admin-support.js'
 
 /**
  * **ADM‑2 · `/admin` 面骨架 + admin 鉴权 + 首个 admin 引导**（`steps/step-05-review-admin.md`）。

@@ -1,19 +1,27 @@
 import { describe, expect, it } from 'vitest'
 
-import { loginAccount, resetRateLimits } from '../auth/support.js'
+import { loginAccount, registerAndVerify, resetRateLimits } from '../auth/support.js'
 import { TEST_PASSWORD, uniqueName } from '../helpers/factory.js'
 import { CSRF_COOKIE_NAME, CSRF_FIELD_NAME } from '../../src/http/csrf.js'
 import { WEB_SESSION_COOKIE_NAME } from '../../src/domains/auth/web-session.js'
-import { ADMIN_WEB_PATHS, adminReviewDecisionPath, adminReviewQueuePath } from '../../src/web/admin/paths.js'
+import {
+  ADMIN_NOTICES,
+  ADMIN_WEB_PATHS,
+  adminReviewDecisionPath,
+  adminReviewQueuePath,
+  adminReviewResubmitPath,
+} from '../../src/web/admin/paths.js'
 import { formatAdminTime, formatWaiting } from '../../src/web/admin/pages.js'
 import {
   createAdminAccount,
   fetchCsrf,
   getWithSession,
   postAdminForm,
+  postForm,
   useAdminHarness,
+  webLogin,
   type AdminHarness,
-} from './admin-support'
+} from './admin-support.js'
 
 /**
  * **ADM‑3 · 审核队列 UI + AD‑a/AD‑b/AD‑c**（`steps/step-05-review-admin.md` ADM‑3①–⑥）。
@@ -124,8 +132,11 @@ async function draftVersion(options: DraftOptions = {}): Promise<DraftFixture> {
 
 /** 走**真路由**提交（M‑c `PATCH …/status` `action:'submit'`）—— 判据①的「作者 submit」。 */
 async function submit(draft: DraftFixture): Promise<void> {
+  // 包名必须 `encodeURIComponent`：`@scope/name` 里的 `/` 原样拼进 URL 会让
+  // `/plugins/:name/...` 少一段 ⇒ 路由 404（`test/domains/version-status.spec.ts`
+  // 的 `statusUrl()` 是同一条口径，别再写回裸拼）。
   const res = await harness.api.patch(
-    `${API}/plugins/${draft.pluginName}/versions/${draft.version}/status`,
+    `${API}/plugins/${encodeURIComponent(draft.pluginName)}/versions/${encodeURIComponent(draft.version)}/status`,
     { action: 'submit' },
     { headers: { authorization: `Bearer ${draft.authorToken}` } },
   )
@@ -233,11 +244,13 @@ describe('ADM‑3① 队列：submit 后立即出现、按提交时间升序、�
     const admin = await createAdminAccount(harness)
     const base = Date.parse('2026-03-01T00:00:00.000Z')
     const names: string[] = []
+    const pluginIds: string[] = []
     for (let index = 0; index < 21; index += 1) {
       // 每 3 条共用一个时间戳 ⇒ 并列次序由 id 决定（keyset 必须确定）
       const at = new Date(base + Math.floor(index / 3) * 60_000)
       const row = await queuedVersion(at, uniqueName('page'))
       names.push(row.pluginName)
+      pluginIds.push(row.pluginId)
     }
 
     const first = await getWithSession(harness, adminReviewQueuePath({ status: 'submitted' }), admin.session)
@@ -261,6 +274,15 @@ describe('ADM‑3① 队列：submit 后立即出现、按提交时间升序、�
     // 两页不重复：同一条目不会同时出现在两页
     const duplicated = names.filter((name) => pages.every((body) => body.includes(name)))
     expect(duplicated).toHaveLength(0)
+
+    // **清场**（与判据无关，但会让后面的用例变成假红）：本用例为了验证分页造了 21 条
+    // `submitted`，而队列是 `submitted_at ASC` 一页 20 条 ⇒ 之后任何「刚提交的那条要出现在
+    // 队列页」的断言都会被这 21 条挤出首屏（本文件共用一个测试库）。这里把它们挪出队列。
+    // 用裸 SQL 仅限**夹具清场**：被测路径一律走状态机（ADM‑1b③）。
+    await harness.database.sql.unsafe(
+      `update public.plugin_versions set audit_status = 'approved' where plugin_id = any($1::uuid[])`,
+      [pluginIds],
+    )
   })
 
   it('脏游标 ⇒ 400（不静默退回第一页：那会让「翻页」变成静默重放）', async () => {
@@ -389,6 +411,11 @@ describe('ADM‑3③ 驳回：理由必填（空 ⇒ 表单拒）、落库、落
     expect(res.statusCode, res.body.slice(0, 300)).toBe(303)
     expect(String(res.headers['location'] ?? '')).toContain('notice=rejected')
 
+    // MK‑14③：**响应回来时一封都没投出去**。这一句必须紧跟响应、放在任何 `await` 之前：
+    // 队列在 `enqueue()` 之后用 `setImmediate` 投递（`mail-queue.ts`），这里只要让出一次
+    // 事件循环，信就已经在 outbox 里了 —— 那时再判就是判「最终发了一封」，judgment 变了。
+    expect(harness.mailer.outbox.length).toBe(mailsBefore)
+
     const row = await versionRow(draft.pluginId, draft.version)
     expect(row?.audit_status).toBe('rejected')
     expect(row?.reject_reason).toBe(reason)
@@ -400,8 +427,7 @@ describe('ADM‑3③ 驳回：理由必填（空 ⇒ 表单拒）、落库、落
     expect(latest?.actor_user_id).toBe(admin.userId)
     expect(JSON.stringify(latest?.metadata)).toContain('rejectReason')
 
-    // MK‑14③：请求路径只入队（响应回来时一封都没投出去）
-    expect(harness.mailer.outbox.length).toBe(mailsBefore)
+    // MK‑14③：请求路径只入队（响应回来时一封都没投出去）—— 判在上面紧跟响应处
     await harness.mailQueue.drain()
     const mail = harness.mailer.outbox[mailsBefore]
     expect(mail, '驳回后必须给作者发一封通知').toBeDefined()
@@ -598,5 +624,247 @@ describe('ADM‑3① 等待时长：纯函数的精确口径（页面读的就�
   it('formatAdminTime：固定 UTC 格式、缺失值给 `—`', () => {
     expect(formatAdminTime(null)).toBe('—')
     expect(formatAdminTime(new Date('2026-03-01T04:05:59.999Z'))).toBe('2026-03-01 04:05 UTC')
+  })
+})
+
+describe('ADM‑4④ yanked → submitted：「重开审核」的可用面', () => {
+  /**
+   * 这一组是**决策面之外**的唯一一条版本状态写入口。
+   *
+   * 判据来源：`steps/step-05-review-admin.md` ADM‑4④（「解封/恢复可见性后版本仍是 `yanked`，
+   * 必须能重走一次审核」）+ 状态机矩阵 `yanked.submitted = ['admin','system']`。
+   * 没有这个入口，封禁→解封、下架→恢复、注销→撤销这三条流程都会停在
+   * 「插件可见但没有任何可上架的版本」——版本轴永久卡在 yanked。
+   */
+  interface ResubmitTarget {
+    readonly pluginId: string
+    readonly pluginName: string
+    readonly version: string
+  }
+
+  /** 造一条 `yanked` 版本（封禁/下架/注销级联之后落到的状态）。 */
+  async function yankedVersion(options: { rejectReason?: string | null } = {}): Promise<ResubmitTarget> {
+    const factory = harness.factory()
+    const plugin = await factory.plugin({ name: `@corum-test/${uniqueName('resubmit')}` })
+    const row = await factory.pluginVersion(plugin, {
+      version: '2.0.0',
+      auditStatus: 'yanked',
+      rejectReason: options.rejectReason ?? null,
+    })
+    return { pluginId: plugin.id, pluginName: plugin.name, version: row.version }
+  }
+
+  interface VersionStateRow {
+    id: string
+    audit_status: string
+    reject_reason: string | null
+    submitted_at: Date | null
+  }
+
+  async function versionState(
+    pluginId: string,
+    version: string,
+  ): Promise<VersionStateRow | undefined> {
+    const rows = await harness.database.sql.unsafe<VersionStateRow[]>(
+      'select id, audit_status, reject_reason, submitted_at from public.plugin_versions where plugin_id = $1 and version = $2',
+      [pluginId, version],
+    )
+    return rows[0]
+  }
+
+  /** 某条版本上的 `review.resubmit` 审计行（按 `target_id` 过滤：同文件里别的用例也会留行）。 */
+  async function resubmitAudits(versionId: string): Promise<AuditRow[]> {
+    return harness.database.sql.unsafe<AuditRow[]>(
+      'select actor_user_id, action, target_id, metadata from public.audit_logs where action = $1 and target_id = $2 order by id',
+      ['review.resubmit', versionId],
+    )
+  }
+
+  it('yanked 详情页显示「重开审核」表单（action = resubmit 地址），不出现决策控件', async () => {
+    const admin = await createAdminAccount(harness)
+    const target = await yankedVersion()
+
+    const res = await getWithSession(harness, detailPath(target.pluginId, target.version), admin.session)
+    expect(res.statusCode, res.body.slice(0, 300)).toBe(200)
+    expect(res.body).toContain('重开审核')
+    expect(res.body).toContain(
+      `action="${adminReviewResubmitPath(target.pluginId, target.version)}"`,
+    )
+    // 说明文字点名「只有管理员能做」与审计动作名（可追溯）
+    expect(res.body).toContain('yanked → submitted')
+    expect(res.body).toContain('review.resubmit')
+    // 决策控件**不**在这里（`yanked` 不在可判定状态里）
+    expect(res.body).not.toContain(`name="decision"`)
+    // 也不显示「这一页只读」的通用文案（它有动作了）
+    expect(res.body).not.toContain('这一页只读')
+  })
+
+  it('非 yanked（approved）不显示重开表单：仍是只读页，resubmit 地址不出现', async () => {
+    const admin = await createAdminAccount(harness)
+    const published = await harness.factory().publishedPlugin()
+
+    const res = await getWithSession(
+      harness,
+      detailPath(published.plugin.id, published.version.version),
+      admin.session,
+    )
+    expect(res.statusCode, res.body.slice(0, 300)).toBe(200)
+    expect(res.body).not.toContain(
+      adminReviewResubmitPath(published.plugin.id, published.version.version),
+    )
+    expect(res.body).toContain('这一页只读')
+  })
+
+  it('表单 POST（admin + CSRF）⇒ 303 notice=resubmitted，版本回 submitted、旧驳回理由清空、重新进队列', async () => {
+    const admin = await createAdminAccount(harness)
+    const target = await yankedVersion({ rejectReason: '下架前的旧理由' })
+    const before = await versionState(target.pluginId, target.version)
+    expect(before?.audit_status).toBe('yanked')
+
+    const res = await postAdminForm(
+      harness,
+      adminReviewResubmitPath(target.pluginId, target.version),
+      {},
+      admin,
+      detailPath(target.pluginId, target.version),
+    )
+    expect(res.statusCode, res.body).toBe(303)
+    expect(String(res.headers['location'] ?? '')).toContain(
+      `${detailPath(target.pluginId, target.version)}?notice=${ADMIN_NOTICES.resubmitted}`,
+    )
+
+    // ① 版本轴：回到 submitted（同一事务里写 submitted_at、清 reject_reason —— 状态机的口径）
+    const after = await versionState(target.pluginId, target.version)
+    expect(after?.audit_status).toBe('submitted')
+    expect(after?.reject_reason).toBeNull()
+    expect(after?.submitted_at).not.toBeNull()
+
+    // ② 插件轴不动（重开审核不是上架，`latest_approved_version` 不该被改）
+    expect(await pluginStatus(target.pluginId)).toBe('active')
+
+    // ③ 审计：一行 review.resubmit，actor 是这位管理员，metadata 记 from/to/actorKind
+    const audits = await resubmitAudits(after?.id ?? '')
+    expect(audits, '必须有一条 review.resubmit 审计').toHaveLength(1)
+    expect(audits[0]).toMatchObject({
+      actor_user_id: admin.userId,
+      action: 'review.resubmit',
+      target_id: after?.id,
+    })
+    expect(audits[0]?.metadata).toMatchObject({ from: 'yanked', to: 'submitted', actorKind: 'admin' })
+
+    // ④ 可用面闭环：详情页现在给的是**决策控件**（它已回到可判定状态），不再是重开表单。
+    //    不拿队列页首屏断：队列是 `(submitted_at, id)` keyset 升序、一页 20 条，
+    //    而本文件的库此时已有 >20 条更早提交的行 ⇒ 刚提交的这条不在首屏（不是缺陷）。
+    const detail = await getWithSession(
+      harness,
+      detailPath(target.pluginId, target.version),
+      admin.session,
+    )
+    expect(detail.statusCode).toBe(200)
+    expect(detail.body).toContain('name="decision"')
+    expect(detail.body).not.toContain(
+      `action="${adminReviewResubmitPath(target.pluginId, target.version)}"`,
+    )
+  })
+
+  it('缺 CSRF ⇒ 403 csrf_failed 且零写入（状态仍 yanked、无审计行）', async () => {
+    const admin = await createAdminAccount(harness)
+    const target = await yankedVersion()
+    const before = await versionState(target.pluginId, target.version)
+
+    const res = await postForm(
+      harness,
+      adminReviewResubmitPath(target.pluginId, target.version),
+      {},
+      { cookies: { [WEB_SESSION_COOKIE_NAME]: admin.session } },
+    )
+    expect(res.statusCode).toBe(403)
+    expect(res.body).toContain('csrf_failed')
+
+    const after = await versionState(target.pluginId, target.version)
+    expect(after?.audit_status).toBe('yanked')
+    expect(await resubmitAudits(before?.id ?? '')).toHaveLength(0)
+  })
+
+  it('非 admin（登录了的普通用户）⇒ 403，且不泄露状态、零写入', async () => {
+    const target = await yankedVersion()
+    const before = await versionState(target.pluginId, target.version)
+    resetRateLimits(harness)
+    const user = await registerAndVerify(harness, { password: TEST_PASSWORD })
+    const session = await webLogin(harness, user.email, user.password)
+
+    // 不带 CSRF 也照样 403 forbidden：`assertAdminMutation` 先判身份再判令牌
+    const res = await postForm(
+      harness,
+      adminReviewResubmitPath(target.pluginId, target.version),
+      {},
+      { cookies: { [WEB_SESSION_COOKIE_NAME]: session } },
+    )
+    expect(res.statusCode).toBe(403)
+    expect(res.body).toContain('forbidden')
+    expect(res.body).not.toContain('csrf_failed')
+
+    const after = await versionState(target.pluginId, target.version)
+    expect(after?.audit_status).toBe('yanked')
+    expect(await resubmitAudits(before?.id ?? '')).toHaveLength(0)
+  })
+
+  it('非 yanked（approved）POST ⇒ 409 + 页内提示，状态不变（矩阵没有这条边）', async () => {
+    const admin = await createAdminAccount(harness)
+    const published = await harness.factory().publishedPlugin()
+
+    const res = await postAdminForm(
+      harness,
+      adminReviewResubmitPath(published.plugin.id, published.version.version),
+      {},
+      admin,
+      detailPath(published.plugin.id, published.version.version),
+    )
+    expect(res.statusCode).toBe(409)
+    expect(res.body).toContain('只有 yanked 版本能重开审核')
+    expect((await versionState(published.plugin.id, published.version.version))?.audit_status).toBe(
+      'approved',
+    )
+  })
+
+  it('rejected 是终态：不能借重开审核绕过去 ⇒ 409 + 终态说明', async () => {
+    const admin = await createAdminAccount(harness)
+    const factory = harness.factory()
+    const plugin = await factory.plugin({ name: `@corum-test/${uniqueName('resubmit-rejected')}` })
+    const version = await factory.pluginVersion(plugin, {
+      version: '1.0.0',
+      auditStatus: 'rejected',
+      rejectReason: '门禁不通过',
+    })
+
+    const res = await postAdminForm(
+      harness,
+      adminReviewResubmitPath(plugin.id, version.version),
+      {},
+      admin,
+      detailPath(plugin.id, version.version),
+    )
+    expect(res.statusCode).toBe(409)
+    expect(res.body).toContain('被驳回的版本是终态')
+    expect((await versionState(plugin.id, version.version))?.audit_status).toBe('rejected')
+  })
+
+  it('JSON 面（运维脚本形态）⇒ 200 {auditStatus:"submitted"}', async () => {
+    const admin = await createAdminAccount(harness)
+    const target = await yankedVersion()
+    const csrf = await fetchCsrf(harness, detailPath(target.pluginId, target.version), admin.session)
+
+    const res = await harness.api.inject({
+      method: 'POST',
+      url: adminReviewResubmitPath(target.pluginId, target.version),
+      payload: {},
+      headers: { 'content-type': 'application/json', 'x-csrf-token': csrf.token },
+      cookies: {
+        [WEB_SESSION_COOKIE_NAME]: admin.session,
+        [CSRF_COOKIE_NAME]: csrf.cookie,
+      },
+    })
+    expect(res.statusCode, res.body).toBe(200)
+    expect(res.json<{ auditStatus: string }>().auditStatus).toBe('submitted')
   })
 })

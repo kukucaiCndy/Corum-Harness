@@ -598,6 +598,10 @@ describe('ADM‑4 / ADM‑5 · 封禁下架级联与审计（真路由 + 真库 
       kind: 'author',
       userId: author.user.id,
     }, new Date())
+    // `submitted → approved` **不是一条边**（矩阵里 `approved` 只从 `reviewing` 出）：
+    // AD‑c 的通过必然先「领单」（审核路由在同一个事务里先 `submitted → reviewing` 再判定）。
+    // 这里照同一形状走，否则会被状态机以 `409 invalid_status_transition` 拒掉。
+    await applyVersionTransition(database.db, approvedVersion.id, 'reviewing', reviewer, new Date())
     await applyVersionTransition(database.db, approvedVersion.id, 'approved', reviewer, new Date(), {
       auditAction: AUDIT_ACTIONS.pluginApprove,
     })
