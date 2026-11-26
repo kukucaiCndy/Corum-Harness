@@ -12,13 +12,11 @@ import {
 } from '@corum/corum-cloud-contract'
 
 import type { CorumCloudDb } from '../../db/client.js'
-import { createBearerGuard } from '../auth/bearer.js'
 import { createClock, type Clock } from '../auth/clock.js'
 import type { TokenService } from '../auth/jwt.js'
 import { hashIp } from '../auth/tokens.js'
 import { queryAuditLogs } from '../audit/index.js'
-import { requireAdmin } from '../../http/context.js'
-import { assertCsrf } from '../../http/csrf.js'
+import { createAdminGuard } from '../../http/admin-guard.js'
 import { clientIpOf, enforceRateLimit, type RateLimiter } from '../../http/rate-limit.js'
 import { validateBody, validateParams, validateQuery } from '../../http/validate.js'
 import {
@@ -47,6 +45,10 @@ import { restorePlugin, yankPlugin, type AdminYankDeps } from './yank.js'
  * —— 本文件是**多个 worker 共享**的接线点，追加端点时只在末尾加段，不要重排既有段。
  *
  * ## 鉴权：三条判定，缺一不可
+ *
+ * **实现已抽到 `src/http/admin-guard.ts`（ADM‑2 起复用）**：本文件只调
+ * `createAdminGuard({ tokens }).optionalBearer` 与 `.requireMutation()`，不再内联这三段。
+ * 判定本身与抽取前逐字相同，下面三行是它的口径说明（改判定请改那一个文件）。
  *
  * 1. **身份**：`requireAdmin(request)` —— 未认证 ⇒ `401 unauthorized`，非 admin ⇒ `403 forbidden`
  *    （`http/context.ts` 的唯一实现；RBAC 走 `users.role`，T‑8）。
@@ -140,33 +142,29 @@ export async function registerAdminRoutes(
   options: AdminRouteOptions,
 ): Promise<void> {
   const deps: ModerationDeps = defaultModerationDeps(options.db, options.clock ?? createClock())
-  const bearerGuard = createBearerGuard(options.tokens)
   const ipHashOf = (request: FastifyRequest): Buffer | null =>
     options.ipHashSalt === undefined ? null : hashIp(options.ipHashSalt, clientIpOf(request))
 
   /**
-   * **可选** Bearer：带 `Authorization: Bearer …` 就按 Bearer 验签（坏 token ⇒ 401，
-   * 不静默降级成匿名），不带就把身份留给 WebSession 那条路径。
+   * 鉴权闸门（ADM‑2 抽到 `src/http/admin-guard.ts`，本端点改为复用**同一份**实现）。
    *
-   * 为什么不直接 `preHandler: bearerGuard`：那个 guard 在**没有** Authorization 头时抛
-   * `401 缺少访问令牌` —— 于是浏览器面（cookie）永远进不来。这里把「有没有 Bearer」
-   * 这一位显式判掉，两种凭证才能共存于同一端点。
+   * · `guard.optionalBearer`：带 `Authorization: Bearer …` 就按 Bearer 验签（坏 token ⇒ 401，
+   *   不静默降级成匿名），不带就把身份留给 WebSession 那条路径；
+   * · `guard.requireMutation()`：`requireAdmin`（401 / 403）+ WebSession 才 `assertCsrf`。
+   *
+   * 行为与抽取前**逐字相同**（`test/domains/review-moderation.spec.ts` 的 401/403/CSRF
+   * 断言未改一行）；抽出的理由见 `admin-guard.ts` 文件头 —— 网页审核面需要同一套判定，
+   * 复制一份必然分叉。
    */
-  const optionalBearer = async (request: FastifyRequest): Promise<void> => {
-    const header = request.headers.authorization
-    if (typeof header === 'string' && header.toLowerCase().startsWith('bearer ')) {
-      await bearerGuard(request)
-    }
-  }
+  const guard = createAdminGuard({ tokens: options.tokens })
 
   app.post(
     '/reviews/:id/hide',
-    { preHandler: optionalBearer },
+    { preHandler: guard.optionalBearer },
     async (request, reply) => {
       // ① 身份：401 / 403 在这里定死（非 admin 一律 403，不泄露「这条评论存不存在」）
-      const actor = requireAdmin(request)
-      // ② cookie 面必须过 CSRF（Bearer 面不需要，理由见文件头）
-      if (actor.via === 'webSession') assertCsrf(request)
+      // ② cookie 面必须过 CSRF（Bearer 面不需要，理由见 admin-guard.ts 文件头）
+      const actor = guard.requireMutation(request)
       // ③ 限流：用 actor 作 account 维（匿名请求走不到这里）
       enforceRateLimit(reply, options.rateLimiter, {
         bucket: 'review',
@@ -193,10 +191,10 @@ export async function registerAdminRoutes(
   // ═══════════════════════════════════════════════════════════════════════════
   //
   // 四条写端点共用同一套前置（**顺序即判据**，与 AD‑g 逐字一致）：
-  //   ① `requireAdmin()`：未认证 401 / 非 admin 403（`http/context.ts` 的唯一实现）；
-  //   ② `assertCsrf()`：只有 cookie 面校验（Bearer 面加不了自定义头，见文件头）；
-  //   ③ `enforceRateLimit()`：`review` 桶（ip+account），**不新开** `admin` 桶；
-  //   ④ 入参（路径 + body）在鉴权与限流之后 —— CSRF 失败必须一个字节都不落库。
+  //   ① `guard.requireMutation()`：未认证 401 / 非 admin 403 + 只有 cookie 面校验 CSRF
+  //      （ADM‑2 抽到 `src/http/admin-guard.ts`，本文件不再内联这两段）；
+  //   ② `enforceRateLimit()`：`review` 桶（ip+account），**不新开** `admin` 桶；
+  //   ③ 入参（路径 + body）在鉴权与限流之后 —— CSRF 失败必须一个字节都不落库。
   //
   // 业务动作全部在 `./ban.ts` / `./yank.ts` 里（本文件只做 HTTP 接线）：两个模块各自
   // 用一个事务完成「版本轴 + 插件轴 + 审计」，HTTP 层不做部分成功。
@@ -210,8 +208,7 @@ export async function registerAdminRoutes(
     request: FastifyRequest,
     reply: FastifyReply,
   ): Promise<{ actorUserId: string }> => {
-    const actor = requireAdmin(request)
-    if (actor.via === 'webSession') assertCsrf(request)
+    const actor = guard.requireMutation(request)
     enforceRateLimit(reply, options.rateLimiter, {
       bucket: 'review',
       keys: { ip: clientIpOf(request), account: actor.userId },
@@ -220,7 +217,7 @@ export async function registerAdminRoutes(
   }
 
   /** AD‑d：封禁用户（级联下架 + 全会话吊销 + 审计）。 */
-  app.post('/users/:userId/ban', { preHandler: optionalBearer }, async (request, reply) => {
+  app.post('/users/:userId/ban', { preHandler: guard.optionalBearer }, async (request, reply) => {
     const { actorUserId } = await adminWriteGuard(request, reply)
     const { userId } = validateParams(request, adminUserParamSchema)
     const body = validateBody(request, adminReasonRequestSchema)
@@ -237,7 +234,7 @@ export async function registerAdminRoutes(
    * AD‑d 的反向：解封（`users.status` 与 `plugins.status` 回 `active`，
    * **版本 `audit_status` 保持 `yanked`** —— 恢复不等于重新上架，需重审，见 `ban.ts`）。
    */
-  app.post('/users/:userId/unban', { preHandler: optionalBearer }, async (request, reply) => {
+  app.post('/users/:userId/unban', { preHandler: guard.optionalBearer }, async (request, reply) => {
     const { actorUserId } = await adminWriteGuard(request, reply)
     const { userId } = validateParams(request, adminUserParamSchema)
     const body = validateBody(request, adminReasonRequestSchema)
@@ -246,7 +243,7 @@ export async function registerAdminRoutes(
   })
 
   /** AD‑e：下架单个插件（只影响本插件，同 owner 的其它插件不受影响）。 */
-  app.post('/plugins/:name/yank', { preHandler: optionalBearer }, async (request, reply) => {
+  app.post('/plugins/:name/yank', { preHandler: guard.optionalBearer }, async (request, reply) => {
     const { actorUserId } = await adminWriteGuard(request, reply)
     const { name } = validateParams(request, pluginNameParamSchema)
     const body = validateBody(request, adminReasonRequestSchema)
@@ -255,7 +252,7 @@ export async function registerAdminRoutes(
   })
 
   /** AD‑e 的反向：恢复插件可见性（版本仍需重审，ADM‑4④）。 */
-  app.post('/plugins/:name/restore', { preHandler: optionalBearer }, async (request, reply) => {
+  app.post('/plugins/:name/restore', { preHandler: guard.optionalBearer }, async (request, reply) => {
     const { actorUserId } = await adminWriteGuard(request, reply)
     const { name } = validateParams(request, pluginNameParamSchema)
     const body = validateBody(request, adminReasonRequestSchema)
@@ -273,10 +270,11 @@ export async function registerAdminRoutes(
   // ═══════════════════════════════════════════════════════════════════════════
   //
   // 只读端点：**不**过 CSRF（`GET` 不改状态，api.md 的 CSRF 要求针对写端点），
-  // 但**仍**要 `requireAdmin()` —— 审计流水里有 actor、目标与元数据，非 admin 一条都不该看到。
+  // 但**仍**要 `guard.require()`（= `requireAdmin`）—— 审计流水里有 actor、目标与元数据，
+  // 非 admin 一条都不该看到。
   // 限流沿用 `review` 桶（同一个实例、同一张计数表）：匿名与非 admin 都走不到计数这一行。
-  app.get('/audit', { preHandler: optionalBearer }, async (request, reply) => {
-    const actor = requireAdmin(request)
+  app.get('/audit', { preHandler: guard.optionalBearer }, async (request, reply) => {
+    const actor = guard.require(request)
     enforceRateLimit(reply, options.rateLimiter, {
       bucket: 'review',
       keys: { ip: clientIpOf(request), account: actor.userId },
