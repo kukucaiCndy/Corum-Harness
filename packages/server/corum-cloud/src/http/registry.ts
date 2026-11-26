@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 
 import type { CorumCloudDb } from '../db/client.js'
 import { buildPackument, findPublicTarball, type PublicTarball } from '../domains/market/registry.js'
+import { recordTarballDownload } from '../domains/stats/events.js'
 import { clientIpOf, enforceRateLimit, type RateLimiter } from './rate-limit.js'
 import {
   normalizeByteRange,
@@ -72,6 +73,14 @@ import {
  * 不是 `application/gzip`：npm 客户端不看这个头（它按 `dist.integrity` 校验字节），而
  * `octet-stream` 是最不会诱导中间层（CDN/反代）对 gzip 二次编码的选择。
  *
+ * ## ⑥ M‑i 成功路径落 `download_events(kind='tarball')`（MK‑8 ①）
+ *
+ * 判据在 `domains/stats/events.ts`（唯一的写入口，含 `ip_hash` 的 HMAC 口径）；本文件只决定
+ * **在哪一刻记一次**：三道判据（版本可见 / 对象存在 / `Range` 可满足）都过了、真正取流之前。
+ * 404 与 416 **不计数** —— 它们不是「下载」；而「取流时对象被删」的竞态会留下一条事件，
+ * 这是遥测级的近似（`downloads` 的语义是「被服务的请求次数」，客户端是否写盘我们观测不到）。
+ * 写失败只记一条 warn：遥测失败绝不能把一次合法下载变成 500。
+ *
  * @module src/http/registry
  */
 
@@ -84,6 +93,13 @@ export interface RegistryRouteOptions {
   readonly rateLimiter: RateLimiter
   /** 对外基址（`packument.dist.tarball` 的绝对 URL 由它拼出，不读请求头）。 */
   readonly webBaseUrl: string
+  /**
+   * IP 哈希盐（F‑12c；`config.ipHashSalt` 是唯一来源）。
+   *
+   * 只用于 MK‑8 ① 的 `download_events.ip_hash = HMAC-SHA256(key=salt, msg=ip)`。缺省空串
+   * ⇒ 仍然落**哈希**（不是明文），但与别的部署不可比；生产由 `config.ts` 强制 ≥32 字符。
+   */
+  readonly ipHashSalt?: string | undefined
 }
 
 /** registry 面的 npm 兼容错误体（见文件头②）。 */
@@ -203,6 +219,7 @@ export async function registerRegistryRoutes(
   options: RegistryRouteOptions,
 ): Promise<void> {
   const { db, storage, rateLimiter, webBaseUrl } = options
+  const ipHashSalt = options.ipHashSalt ?? ''
 
   app.get('/*', async (request, reply) => {
     const target = parseRegistryPath(wildcardOf(request))
@@ -270,6 +287,33 @@ export async function registerRegistryRoutes(
     if (plan.kind === 'empty') {
       reply.header('content-range', `bytes */${size}`)
       return npmError(reply, 416, 'range_not_satisfiable')
+    }
+
+    // MK‑8 ①：这次 tarball 真的要被发出去了 ⇒ 落一条 `kind='tarball'` 事件。
+    //
+    // 位置：在「版本可见 + 对象存在 + Range 可满足」三道判据都通过之后、真正取流之前。
+    //   · 放在这里而不是最前面：404 / 416 不该计数（那是「没下载到」）；
+    //   · 取流之后记不现实（流式回包已经 `send` 出去了），因此「取流时对象被删」这种竞态
+    //     会留下一条事件 —— 这是**遥测级**的近似（S‑a 的数字含义是「被服务的请求次数」，
+    //     不是「客户端成功写盘次数」，客户端写盘我们本来就观测不到）。
+    //   · `recordTarballDownload()` 内部**不抛**是本函数的前提，故这里只兜它自己的意外
+    //     （写失败绝不能把一次合法下载变成 500）。
+    try {
+      await recordTarballDownload(db, {
+        name: found.name,
+        version: found.version,
+        ip: clientIpOf(request),
+        ipHashSalt,
+      })
+    } catch (error) {
+      request.log.warn(
+        {
+          name: found.name,
+          version: found.version,
+          err: error instanceof Error ? error.message : String(error),
+        },
+        'registry: download_events 写入失败（本次下载继续，不因遥测失败变成 500）',
+      )
     }
 
     try {

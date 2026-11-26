@@ -298,3 +298,55 @@ F-12f 要求「权衡必须写进文档，不许只藏在代码注释里」，�
   却把上一段会话的 CSRF 令牌留在浏览器里，等于给旧页面留一个还能提交的窗口。
 - 三层凭证不互替（`docs/user-management/reference/architecture.md` §4.2）：网页面只认
   WebSession，`/api/v1/**` 只认 Bearer。部署时不要把同一份凭据同时喂给两个面。
+
+## 9. 统计（MK-8 / MK-10）：口径与两条**已接受**的权衡
+
+事实源：`docs/user-management/steps/step-04-market-core.md` MK-8 / MK-10、`reference/api.md`
+§5.4 M-j + §5.6 S-a/S-b、`reference/data-model.md` §6.1/§6.6。代码：`src/domains/stats/**`、
+`src/http/registry.ts`（tarball 落事件）、`src/jobs/stats-*.ts`、`src/domains/market/routes.ts`
+（M-j + S-a 的 wire 层）。
+
+### 9.1 数字的口径（先看这张表，再看代码）
+
+| 数字 | 数什么 | 落在哪 |
+|---|---|---|
+| `downloads`（S-a） | 窗口内 `download_events.kind='tarball'` 的行数 | `domains/stats/query.ts` |
+| `installs`（S-a） | 窗口内 `download_events.kind='install'` 的行数（**去重后**） | 同上 |
+| `byVersion[]`（S-a） | 窗口内 tarball 按版本分组，**只列有下载的版本** | 同上 |
+| `series[]`（S-a） | 窗口内 tarball 按 **UTC 自然日** 分桶，**连续无空洞**（缺的那天补 0） | 同上 |
+| `weeklyDownloads`（S-b / `plugins.weekly_downloads`） | `[now-7d, now)` 滚动窗口内 tarball 的行数 | `jobs/stats-refresh-weekly.ts` + `domains/stats/aggregate.ts` |
+
+- **S-a 的窗口 = 最近 N 个 UTC 自然日**（`7d` → 7 个点，`30d` → 30 个点；末点是今天，只统计到今天此刻）。
+  这是刻意**不同于** S-b 的滚动窗口：图表要按日切开，滚动窗口切开后图与数会是两份口径。
+  两者的区别在两个模块的文件头都写明了，改口径时两处一起看。
+- **`install` 绝不进 `downloads` / `weeklyDownloads`**：一次安装不是一次下载；混进去会把检索排序刷两遍。
+- **`plugins.weekly_downloads` 是聚合缓存，不是事实源**：事实源永远是 `download_events` 明细，
+  该列只由 `stats/refresh-weekly` job 全量重算（`is distinct from` 谓词 ⇒ 值没变不写行）。
+
+### 9.2 `installId` 自报可刷量 = **已接受的权衡**（F-10 / MK-8 ⑥，风险等级 low）
+
+`POST /market/install-events` 的 `installId` 是**客户端生成**的，服务端不校验它的可信度
+（也没有可信的来源可用：桌面端离线也能装包）。因此：
+
+- **已知**：有人可以用脚本反复上报不同的 `installId` 刷高 `installs`（**刷不了** `downloads` /
+  `weeklyDownloads` —— 那两档来自服务端自己观测到的 tarball 出流，不受客户端自报影响）；
+- **P0 的决定**：接受这个数字口径，**不做**假动作式的「防刷」（例如按 IP 去重 —— 同一 NAT /
+  公司网络下的正常用户会集体少计，而攻击者换个 IP 就绕过，代价与收益完全不对称）；
+- **P0 的边界**：限流仍然在（`download` 桶，120/min/IP），它防的是**打爆服务**，不是**刷量**；
+- **P1**：加服务端异常检测（同一 `(IP 段, 包名, 版本)` 的安装/下载比异常、`installId` 分布
+  异常、单位时间斜率突变），并考虑在管理后台暴露「可疑 install 计数」。登记在
+  `reference/roadmap-p1-p2.md` §9.1 P1-14。
+- 因此 **`installs` 只能当「量级参考」**，任何面向作者的排名/奖励都不应该用它当唯一判据。
+
+### 9.3 `ip_hash` 只存 HMAC（F-12c / MK-8 ④）
+
+`ip_hash = HMAC-SHA256(key=IP_HASH_SALT, msg=ip)`，实现唯一一份在
+`src/domains/auth/tokens.ts` 的 `hashIp()`。库里、日志里、证据里都**没有**明文 IP：
+带盐的理由是无盐的裸 SHA256 对 IPv4 空间可离线穷举（约 40 亿，GPU 分钟级）⇒ 等于没哈希。
+盐的轮换口径见 `reference/data-model.md` §6.6（轮换需保留旧盐一季用于历史一致性）。
+
+### 9.4 90 天明细清理（F-12e / MK-8 ⑦）
+
+`stats/purge-events` 按 `DOWNLOAD_EVENTS_RETENTION_DAYS`（缺省 90）删 `download_events` 里
+超期的明细行。**聚合口径不依赖 90 天以上的原始行**（7 日滚动 + S-a 最多 30 天），所以删了不会
+让任何看板数字变形；保留天数是正整数校验的（写 `0` 会当场抛错，不退化成「删全表」）。

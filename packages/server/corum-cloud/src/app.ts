@@ -260,6 +260,11 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     prefix: CLOUD_API_PREFIX,
     db,
     rateLimiter: auth.rateLimiter,
+    // MK‑8 M‑j / MK‑10 S‑a（同一插件里的后两条端点）：
+    //  · `tokens` ⇒ S‑a 自己挂 bearer（auth 的 preHandler 不继承到这个封装上下文）；
+    //  · `ipHashSalt` ⇒ M‑j 的 `download_events.ip_hash` 走 HMAC（F‑12c，库里无明文 IP）。
+    tokens: auth.tokens,
+    ipHashSalt: config.ipHashSalt,
   })
 
   // ── 市场域上传（Step 4 MK‑2 / MK‑3）────────────────────────────────────────
@@ -351,6 +356,9 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     storage,
     rateLimiter: auth.rateLimiter,
     webBaseUrl,
+    // MK‑8 ①：tarball 成功路径落 `download_events(kind='tarball')`，`ip_hash` 走
+    // HMAC-SHA256(key=IP_HASH_SALT, msg=ip)（F‑12c：库里绝不出现明文 IP）。
+    ipHashSalt: config.ipHashSalt,
   })
 
   // ───────────────────────────────────────────────────────────────────────────

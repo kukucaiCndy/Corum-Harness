@@ -344,6 +344,16 @@ export const plugins = pgTable(
     iconKey: text('icon_key'),
     /** 反范式冗余（检索排序用）：approved 版本里的最高 semver。 */
     latestApprovedVersion: text('latest_approved_version'),
+    /**
+     * **7 日滚动下载量**（MK‑8 ③，api.md S‑b 的回灌点）。
+     *
+     * 只由 `stats/refresh-weekly` job 写（`src/jobs/stats-refresh-weekly.ts`），别的写入面
+     * 一律不许碰它 —— 它是**聚合缓存**，不是事实源；事实源永远是 `download_events` 明细。
+     * 口径 = `[now-7d, now)` 内 `kind='tarball'` 的事件数（`install` 是另一档，不进本列）。
+     * 缺省 `0`：新建插件在第一次 job tick 之前也是「本周 0 次下载」，不是 NULL ——
+     * 检索排序与前端展示都不该出现第三种「未知」。
+     */
+    weeklyDownloads: integer('weekly_downloads').notNull().default(0),
     status: pluginStatus('status').notNull().default('active'),
     createdAt: createdAt(),
   },
@@ -444,6 +454,19 @@ export const downloadEvents = pgTable(
     index('download_events_plugin_id_kind_created_at_idx').on(t.pluginId, t.kind, t.createdAt),
     index('download_events_created_at_idx').on(t.createdAt),
     index('download_events_version_id_idx').on(t.versionId),
+    /**
+     * **M‑j 的去重键**（MK‑8 ②）：`installId + plugin + version` 同一事件只记一条。
+     *
+     * 必须是**部分**唯一索引（`kind='install'` 且 `install_id` 非空）：
+     *   · tarball 事件没有 `install_id`，让它参与唯一键毫无意义；
+     *   · `install_id IS NULL` 的行（历史 / 手工灌的数据）不该互相冲突 —— PostgreSQL 的
+     *     UNIQUE 本来就把 NULL 视为互不相等，写进谓词是为了让**索引本身**变窄（省空间）
+     *     并把「这条索引只管 install 事件」写在 schema 里，而不是靠读的人推断。
+     * 端点侧配 `onConflictDoNothing()`：重复上报 = 重复的 202，不新增行（幂等）。
+     */
+    uniqueIndex('download_events_install_dedupe_unique')
+      .on(t.pluginId, t.versionId, t.installId)
+      .where(sql`${t.kind} = 'install' and ${t.installId} is not null`),
   ],
 )
 
