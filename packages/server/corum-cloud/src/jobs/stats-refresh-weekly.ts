@@ -1,104 +1,90 @@
-import { weeklyDownloadsRollupSchema } from '@corum/corum-cloud-contract'
-import { getTableName } from 'drizzle-orm'
-
-import { downloadEvents, plugins } from '../db/schema.js'
+import {
+  WEEKLY_WINDOW_DAYS,
+  WEEKLY_ROLLUP_PENDING_SQL,
+  WEEKLY_ROLLUP_SQL,
+  WEEKLY_ROLLUP_WRITE_SQL,
+  summarizeRollup,
+  weeklyWindow,
+  type RollupRow,
+} from '../domains/stats/aggregate.js'
 import type { JobDefinition, JobResult } from './index.js'
 
 /**
- * `stats/refresh-weekly` —— 7 日滚动下载聚合刷新（architecture.md §4.5 job №3 / MK-8 供数）。
+ * `stats/refresh-weekly` —— 7 日滚动下载聚合刷新（MK‑8 ③ / api.md S‑b / BE‑7 job №3）。
  *
- * **本阶段是骨架**（step-01 BE-7「空实现可跑」）：聚合**真的跑**并把每一行按共享契约
- * `weeklyDownloadsRollupSchema`（`corum-cloud-contract/stats`，S-b 的唯一载体）**逐行校验**，
- * 但**不回写** —— schema 里还没有承载 `weeklyDownloads` 的列/表，落库点归 **MK-8 / M-e**
- * （检索侧回灌）与 step-04。骨架先把「形状对不对、口径能不能算出来」钉死，
- * 回灌接线时只剩一个 UPDATE/UPSERT，不必再改聚合逻辑。
+ * 事实源：`steps/step-04-market-core.md` MK‑8 ③⑤、`reference/api.md` §5.6 S‑b。
  *
- * 窗口：`[now - 7d, now)` 内的 `kind='tarball'` 事件（api.md §5.6：`downloads` = tarball；
- * `install` 是另一档，不进 `weeklyDownloads`）。
+ * ## 从「骨架只算不写」变成「真回灌」（本单元的唯一行为变化）
  *
- * 幂等：骨架不写数据 ⇒ rows 恒为 0；聚合本身是幂等的纯计算（同一窗口同一时刻算同一结果），
- * 回灌接线后由 `plugin_id` 作 upsert 键，连跑两次第二次同样收敛到同一批值。
+ * 骨架阶段（step-01 BE‑7）刻意不写库：那时 `plugins` 还没有承载 `weeklyDownloads` 的列。
+ * MK‑8 起 schema 有了 `plugins.weekly_downloads`（迁移 `0003_weekly_downloads.sql`），
+ * 于是本 job 的 `rows` 从「恒为 0」变成**真正被更新的插件行数**：
+ *
+ * | 阶段 | `rows` 的含义 |
+ * |---|---|
+ * | dry-run | **将**被更新的行数（`WEEKLY_ROLLUP_PENDING_SQL`，与执行路径同一谓词） |
+ * | execute | **实际**被更新的行数（`WEEKLY_ROLLUP_WRITE_SQL` 的 `updated` 计数） |
+ *
+ * ## 幂等判据（BE‑7① 的硬要求）
+ *
+ * 写回语句带 `is distinct from` 谓词 ⇒ **同一 `now` 连跑第二次 `rows === 0`**。这不是
+ * 「凑出来」的：窗口是纯函数（`weeklyWindow(now)`），desired 集合由 `download_events`
+ * 重算，值没变就不写行。时间前进一天后再跑，第 8 天的事件自然滚出窗口、计数下降 ——
+ * 判据在 `test/domains/stats-jobs.spec.ts`（造 8 天数据）。
+ *
+ * ## 为什么 job 自己不写 SQL 字面量
+ *
+ * 聚合口径（窗口 / kind / 全量 desired / 只更新变化行）全部在
+ * `src/domains/stats/aggregate.ts` —— 那里也是 S‑a 读面与用例的共同参照点。job 只负责
+ * 「取上下文里的 now / sql / dryRun，跑，记账」。
+ *
+ * ## dry-run 的纪律
+ *
+ * `--dry-run` **绝不**改数据（BE‑7①）：只跑只读的 `PENDING` 查询。它与执行路径共享同一段
+ * `DESIRED_CTE`，因此「dry-run 说会改 3 行、真跑改了 3 行」是同一谓词的两个入口，不是两份
+ * 各自演化、迟早分叉的判断。
  */
-
-const WINDOW_DAYS = 7
-const MS_PER_DAY = 24 * 60 * 60 * 1000
-
-const EVENTS = `"${getTableName(downloadEvents)}"`
-const EVENTS_PLUGIN_ID = `"${downloadEvents.pluginId.name}"`
-const EVENTS_KIND = `"${downloadEvents.kind.name}"`
-const EVENTS_CREATED_AT = `"${downloadEvents.createdAt.name}"`
-const PLUGINS = `"${getTableName(plugins)}"`
-const PLUGINS_ID = `"${plugins.id.name}"`
-const PLUGINS_NAME = `"${plugins.name.name}"`
-
-const ROLLUP_SQL = [
-  'select p.id::text as plugin_id, p.name::text as name, count(*)::int as weekly_downloads',
-  `from ${EVENTS} e join ${PLUGINS} p on p.${PLUGINS_ID} = e.${EVENTS_PLUGIN_ID}`,
-  `where e.${EVENTS_KIND} = 'tarball'`,
-  `and e.${EVENTS_CREATED_AT} >= $1::timestamptz`,
-  `and e.${EVENTS_CREATED_AT} < $2::timestamptz`,
-  `group by p.${PLUGINS_ID}, p.${PLUGINS_NAME}`,
-  'order by weekly_downloads desc, plugin_id',
-].join(' ')
-
-/** 聚合行（`sql<Row>` 要求 Row 可被当 Record 处理 ⇒ 用 type 交叉，别用 interface）。 */
-type RollupRow = Record<string, unknown> & {
-  plugin_id: string
-  name: string
-  weekly_downloads: number | string
-}
-
 export const statsRefreshWeeklyJob: JobDefinition = {
   name: 'stats/refresh-weekly',
   description:
-    '刷新 7 日窗口下载聚合（weeklyDownloads，S-b 形状按契约逐行校验）；本阶段骨架 = 只算不写（回灌点 MK-8/M-e）',
+    '刷新 7 日窗口下载聚合（weeklyDownloads）并回灌 plugins.weekly_downloads；每行按契约 schema 校验',
   idempotency:
-    '骨架不写数据 ⇒ rows 恒为 0；聚合是窗口内纯计算，回灌接线后按 plugin_id upsert 收敛到同一批值',
+    '回灌语句带 is distinct from 谓词 ⇒ 同一 now 连跑第二次 rows 为 0；窗口与 desired 都是纯计算',
   async run(context): Promise<JobResult> {
-    const now = context.now
-    const from = new Date(now.getTime() - WINDOW_DAYS * MS_PER_DAY)
-    const rows = await context.sql<RollupRow>(ROLLUP_SQL, [from.toISOString(), now.toISOString()])
+    const { from, to } = weeklyWindow(context.now)
+    const params = [from.toISOString(), to.toISOString()]
 
-    let totalWeeklyDownloads = 0
-    let valid = 0
-    const invalid: { pluginId: string; reason: string }[] = []
-    const top: { name: string; weeklyDownloads: number }[] = []
+    // ① 聚合读（每一步都要观测到：「窗口内有多少插件、校验通过多少、合计多少」）
+    const rows = await context.sql<RollupRow>(WEEKLY_ROLLUP_SQL, params)
+    const summary = summarizeRollup(rows)
 
-    for (const row of rows) {
-      const weeklyDownloads = Number(row.weekly_downloads ?? 0)
-      totalWeeklyDownloads += Number.isFinite(weeklyDownloads) ? weeklyDownloads : 0
-      const parsed = weeklyDownloadsRollupSchema.safeParse({
-        pluginId: row.plugin_id,
-        name: row.name,
-        weeklyDownloads,
-      })
-      if (!parsed.success) {
-        // 契约不符 ⇒ 记下来但仍继续（一行坏数据不该让整条 job 停摆）
-        invalid.push({
-          pluginId: String(row.plugin_id),
-          reason: parsed.error.issues.map((issue) => issue.path.join('.') || '(root)').join(','),
-        })
-        continue
-      }
-      valid += 1
-      if (top.length < 3) top.push({ name: parsed.data.name, weeklyDownloads: parsed.data.weeklyDownloads })
+    const details = {
+      windowDays: WEEKLY_WINDOW_DAYS,
+      windowFrom: from.toISOString(),
+      windowTo: to.toISOString(),
+      kind: 'tarball',
+      target: 'plugins.weekly_downloads',
+      plugins: summary.plugins,
+      validRows: summary.validRows,
+      invalidRows: summary.invalidRows.slice(0, 5),
+      totalWeeklyDownloads: summary.totalWeeklyDownloads,
+      top: summary.top,
+    } as const
+
+    // ② dry-run：只读探测「将更新 N 行」，一个字节都不写
+    if (context.dryRun) {
+      const pending = await context.sql<{ pending: number | string }>(
+        WEEKLY_ROLLUP_PENDING_SQL,
+        params,
+      )
+      return { rows: Number(pending[0]?.pending ?? 0), details }
     }
 
-    return {
-      // 骨架：没有落库目标 ⇒ 实际写入 0 行
-      rows: 0,
-      details: {
-        windowDays: WINDOW_DAYS,
-        windowFrom: from.toISOString(),
-        windowTo: now.toISOString(),
-        kind: 'tarball',
-        plugins: rows.length,
-        validRows: valid,
-        invalidRows: invalid.slice(0, 5),
-        totalWeeklyDownloads,
-        top,
-        deferredTo: 'MK-8 / M-e：weeklyDownloads 落库 + 检索侧回灌（schema 尚无承载列）',
-      },
-    }
+    // ③ 回灌：全量 desired（含窗口内 0 次的插件置 0），只更新真的变了的行
+    const written = await context.sql<{ updated: number | string }>(
+      WEEKLY_ROLLUP_WRITE_SQL,
+      params,
+    )
+    return { rows: Number(written[0]?.updated ?? 0), details }
   },
 }

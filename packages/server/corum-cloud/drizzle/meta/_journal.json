@@ -19,8 +19,8 @@
     {
       "idx": 3,
       "version": "7",
-      "when": 1795716000000,
-      "tag": "0003_plugins_weekly_downloads",
+"when": 1795662577107,
+      "tag": "0003_weekly_downloads",
       "breakpoints": true
     }
   ]

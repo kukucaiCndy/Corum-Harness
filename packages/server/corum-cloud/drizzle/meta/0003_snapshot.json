@@ -1,5 +1,5 @@
 {
-  "id": "e6c0723d-436a-405d-8e1b-b74b45a0e470",
+  "id": "d4ea2299-b519-4d76-87dc-c71294c7d38a",
   "prevId": "2080b14f-3113-4d82-a9a7-1402ade45fc4",
   "version": "7",
   "dialect": "postgresql",
@@ -568,6 +568,34 @@
           "isUnique": false,
           "with": {},
           "method": "btree",
+          "concurrently": false
+        },
+        "download_events_install_dedupe_unique": {
+          "name": "download_events_install_dedupe_unique",
+          "columns": [
+            {
+              "expression": "plugin_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "version_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "install_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "where": "(kind = 'install' AND install_id IS NOT NULL)",
           "concurrently": false
         }
       },
@@ -1319,6 +1347,13 @@
           "primaryKey": false,
           "notNull": false
         },
+        "weekly_downloads": {
+          "name": "weekly_downloads",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
         "status": {
           "name": "status",
           "type": "plugin_status",
@@ -1333,13 +1368,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
-        },
-        "weekly_downloads": {
-          "name": "weekly_downloads",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
         }
       },
       "indexes": {

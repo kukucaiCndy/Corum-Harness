@@ -345,12 +345,16 @@ export const plugins = pgTable(
     /** 反范式冗余（检索排序用）：approved 版本里的最高 semver。 */
     latestApprovedVersion: text('latest_approved_version'),
     /**
-     * 7 日滚动下载数（migration `0003_plugins_weekly_downloads`；MK‑6 读、MK‑8 回灌）。
+* **7 日滚动下载量**（migration `0003_weekly_downloads`；MK‑6 读 + MK‑8 ③ 回灌，api.md S‑b）。
      *
      * 反范式冗余**是刻意的**：M‑e 每次检索要对整页结果给 `weeklyDownloads` 与 `score` 的
      * 下载分量，直接对 `download_events` 做 7 日窗口聚合会把「一次检索」变成「一次全表范围聚合」；
      * 而统计的时效要求是「小时级」而不是「请求级」⇒ 由 BE‑7 的 `stats/refresh-weekly` job
-     * 定时回灌本列（api.md S‑b），读面只读这一列。
+     * 定时回灌本列，读面只读这一列。
+     *
+     * 只由 `stats/refresh-weekly` job 写（`src/jobs/stats-refresh-weekly.ts`），别的写入面
+     * 一律不许碰它 —— 它是**聚合缓存**，不是事实源；事实源永远是 `download_events` 明细。
+     * 口径 = `[now-7d, now)` 内 `kind='tarball'` 的事件数（`install` 是另一档，不进本列）。
      *
      * `NOT NULL DEFAULT 0`：**没有下载 ≠ 数据缺失**，0 是真实的聚合值（也被 search 的口径当整数用）。
      * MK‑8 回灌前恒为 0 —— 检索用例可以据此断言「整数形态 + 回灌前为 0」。
@@ -456,6 +460,19 @@ export const downloadEvents = pgTable(
     index('download_events_plugin_id_kind_created_at_idx').on(t.pluginId, t.kind, t.createdAt),
     index('download_events_created_at_idx').on(t.createdAt),
     index('download_events_version_id_idx').on(t.versionId),
+    /**
+     * **M‑j 的去重键**（MK‑8 ②）：`installId + plugin + version` 同一事件只记一条。
+     *
+     * 必须是**部分**唯一索引（`kind='install'` 且 `install_id` 非空）：
+     *   · tarball 事件没有 `install_id`，让它参与唯一键毫无意义；
+     *   · `install_id IS NULL` 的行（历史 / 手工灌的数据）不该互相冲突 —— PostgreSQL 的
+     *     UNIQUE 本来就把 NULL 视为互不相等，写进谓词是为了让**索引本身**变窄（省空间）
+     *     并把「这条索引只管 install 事件」写在 schema 里，而不是靠读的人推断。
+     * 端点侧配 `onConflictDoNothing()`：重复上报 = 重复的 202，不新增行（幂等）。
+     */
+    uniqueIndex('download_events_install_dedupe_unique')
+      .on(t.pluginId, t.versionId, t.installId)
+      .where(sql`${t.kind} = 'install' and ${t.installId} is not null`),
   ],
 )
 
