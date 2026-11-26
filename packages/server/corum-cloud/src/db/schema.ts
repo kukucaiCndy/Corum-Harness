@@ -344,6 +344,18 @@ export const plugins = pgTable(
     iconKey: text('icon_key'),
     /** 反范式冗余（检索排序用）：approved 版本里的最高 semver。 */
     latestApprovedVersion: text('latest_approved_version'),
+    /**
+     * 7 日滚动下载数（migration `0003_plugins_weekly_downloads`；MK‑6 读、MK‑8 回灌）。
+     *
+     * 反范式冗余**是刻意的**：M‑e 每次检索要对整页结果给 `weeklyDownloads` 与 `score` 的
+     * 下载分量，直接对 `download_events` 做 7 日窗口聚合会把「一次检索」变成「一次全表范围聚合」；
+     * 而统计的时效要求是「小时级」而不是「请求级」⇒ 由 BE‑7 的 `stats/refresh-weekly` job
+     * 定时回灌本列（api.md S‑b），读面只读这一列。
+     *
+     * `NOT NULL DEFAULT 0`：**没有下载 ≠ 数据缺失**，0 是真实的聚合值（也被 search 的口径当整数用）。
+     * MK‑8 回灌前恒为 0 —— 检索用例可以据此断言「整数形态 + 回灌前为 0」。
+     */
+    weeklyDownloads: integer('weekly_downloads').notNull().default(0),
     status: pluginStatus('status').notNull().default('active'),
     createdAt: createdAt(),
   },
