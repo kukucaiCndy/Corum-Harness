@@ -44,6 +44,10 @@ import { registerWebRoutes } from './web/routes.js'
  *     `registerAvatarStaticRoutes`）。
  *   **市场域（Step 4 MK‑7）**：`/api/v1/market/categories`（`registerMarketRoutes`，
  *     公开读面、`search` 桶）。
+ *   **市场域检索面（Step 4 MK‑6）**：`/api/v1/market/search`（M‑e）+
+ *     `/api/v1/market/plugins/*`（M‑g 详情；`/*` 装 scope 包名）+ `/api/v1/market/icons/:pluginId`（M‑g 的
+ *     `iconUrl` 读面）—— 与 M‑f 同一个插件、同一个 `search` 桶
+ *     （`domains/market/search.ts` 是判定与形状的唯一实现）。
  *   **市场域上传（Step 4 MK‑2）**：`/api/v1/plugins`（M‑a）+ `/api/v1/plugins/:name/versions`
  *     （M‑b）（`registerMarketUploadRoutes`；门禁适配层在 `src/gate/verify-plugin.ts`）。
  *   **市场域版本状态（Step 4 MK‑4）**：`PATCH /api/v1/plugins/:name/versions/:version/status`
@@ -250,15 +254,21 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   // 匿名可达 ⇒ 按 IP 走 `search` 桶（理由见 `avatar-static.ts` 的选项注释）。
   void app.register(registerAvatarStaticRoutes, { storage, rateLimiter: auth.rateLimiter })
 
-  // ── 市场域（Step 4 MK‑7：M‑f `GET /market/categories`）─────────────────────
-  // 公开读面、无鉴权 ⇒ 按 IP 走 `search` 桶（与 `/market/search`、`/avatars/*` 同一个桶，
+  // ── 市场域（Step 4 MK‑6 / MK‑7：M‑e `GET /market/search`、M‑f `GET /market/categories`、
+  //    M‑g `GET /market/plugins/*` + 图标读面 `GET /market/icons/:pluginId`）────────
+  // 公开读面、无鉴权 ⇒ 按 IP 走 `search` 桶（与 `/avatars/*` 同一个桶，
   // 理由见 `domains/market/routes.ts` 的文件头）。限流器是 `auth.rateLimiter` 那**一个**
   // 实例（SEC‑1①：桶之间独立、端点之间共享），不新建。
+  // `storage` / `webBaseUrl`：M‑g 的 `readme` 要从对象存储读、`iconUrl` 要拼绝对地址
+  // （与 `avatarUrl` / packument 的 `dist.tarball` 同一口径 —— 对外基址是装配期注入的值，
+  // 不按请求头现拼）。
   // M‑a/M‑b/M‑d 等写面由 MK‑2 落地（集成后为**独立插件** `domains/market/upload.ts`，
   // 见下段；两条线对「追加进同一个插件」的记忆不同，以「各自 register、互不覆盖」为准）。
   void app.register(registerMarketRoutes, {
     prefix: CLOUD_API_PREFIX,
     db,
+    storage,
+    webBaseUrl,
     rateLimiter: auth.rateLimiter,
   })
 
