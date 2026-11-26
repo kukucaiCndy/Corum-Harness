@@ -210,6 +210,41 @@ export const deleteAccountRequestSchema = z.object({
 export type DeleteAccountRequest = z.infer<typeof deleteAccountRequestSchema>
 
 /**
+ * A‑p `DELETE /account` 的出参（`202`）。
+ *
+ * api.md 的 A‑p 行只钉了状态码 `202` 与「`status='deleted_pending'` +
+ * `deletion_scheduled_at`」，没写响应体。这里补一个**最小**出参，因为两件事只能靠它成立：
+ *  1. **冷静期截止时刻**是产品要显示的信息（「账户将在 x 日被匿名化」）——客户端不能自己
+ *     按「现在 + 14 天」算：服务端配置（`DELETION_GRACE_DAYS`）才是唯一真值，客户端算出来
+ *     的日期一旦与真实排期不一致，用户看到的就是一条假承诺；
+ *  2. **状态幂等要可观测**：重复 `DELETE` 返回**同一个** `deletionScheduledAt`（不会把排期
+ *     往后推），客户端据此不重复展示「已提交」。
+ */
+export const deleteAccountResponseSchema = z.object({
+  status: z.literal('deleted_pending'),
+  /** 冷静期截止时刻（ISO‑8601 UTC 毫秒）；到期后由 `auth/purge-due` job 匿名化。 */
+  deletionScheduledAt: cloudTimestampSchema,
+})
+export type DeleteAccountResponse = z.infer<typeof deleteAccountResponseSchema>
+
+/**
+ * A‑q `POST /account/cancel-deletion` 的出参（`200`）。
+ *
+ * 两个字段都是**可观测的恢复结果**：`status` 恒为 `active`（撤销成功即回到可登录态）、
+ * `deletionScheduledAt` 恒为 `null`（排期已清空）。刻意**不**回 `Me`：撤销注销不签发新
+ * token，也不需要复用 B‑a 的全字段投影 —— 做成 `Me` 会让「撤销」看起来像一次登录。
+ *
+ * 插件侧只能恢复到 `plugins.status='active'`（插件级可逆），**版本审核态不回退**：取消注销
+ * 不会让 `yanked` 版本变回 `approved`（那需要重审，data-model §6.3 / AUTH‑9②）。因此本出参
+ * 不返回插件恢复数量 —— 那是服务端内部计数，进审计，不进 wire。
+ */
+export const cancelDeletionResponseSchema = z.object({
+  status: z.literal('active'),
+  deletionScheduledAt: z.null(),
+})
+export type CancelDeletionResponse = z.infer<typeof cancelDeletionResponseSchema>
+
+/**
  * A‑r `POST /me/password` 入参（`204`；吊销该用户全部 refresh + 写
  * `audit_logs(password.changed)`）。
  */

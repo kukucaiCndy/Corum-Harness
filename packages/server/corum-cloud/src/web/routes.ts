@@ -37,6 +37,9 @@ import {
   revokeWebSessionCookie,
 } from '../http/web-session.js'
 
+import { registerDeviceWebRoutes } from './device/routes.js'
+import { NEXT_QUERY_PARAM, safeNextPath } from './device/paths.js'
+
 import {
   AFTER_LOGIN_PATH,
   AFTER_LOGOUT_PATH,
@@ -352,6 +355,9 @@ export async function registerWebRoutes(
   // ── 1. 登录 ────────────────────────────────────────────────────────────────
   app.get(WEB_PATHS.login, async (request, reply) => {
     const notice = loginNotice(queryValue(request, LOGIN_NOTICE_PARAM))
+    // `?next=` 只回填**已校验的站内路径**（`safeNextPath`）：`//evil.com` / `https://…` /
+    // `javascript:` 一律变成「没有回跳目标」，回落到默认落地页（防 open redirect）
+    const next = safeNextPath(queryValue(request, NEXT_QUERY_PARAM))
     return sendPage(
       reply,
       200,
@@ -359,6 +365,7 @@ export async function registerWebRoutes(
         csrfToken: getCsrfToken(request),
         actor: await loadNavActor(db, request),
         ...(notice === undefined ? {} : { notice }),
+        ...(next === null ? {} : { next }),
       }),
     )
   })
@@ -434,7 +441,10 @@ export async function registerWebRoutes(
       }
       throw error
     }
-    return redirectTo(reply, AFTER_LOGIN_PATH)
+    // 有合法 `next`（例如 `/device` 的批准页）就回到那里；否则走默认落地页。
+    // 校验发生在**这里**（而不是信 hidden 字段）：hidden 字段是客户端可以改的，
+    // 唯一可信的判据是每次都重新过白名单。
+    return redirectTo(reply, safeNextPath(formValue(request.body, NEXT_QUERY_PARAM)) ?? AFTER_LOGIN_PATH)
   })
 
   // ── 2. 注册 ────────────────────────────────────────────────────────────────
@@ -756,6 +766,21 @@ export async function registerWebRoutes(
     // （`appendSetCookie` 是追加语义，`corum_session` 的清理行不会被覆盖）。
     appendSetCookie(reply, buildCsrfClearCookie())
     return redirectTo(reply, AFTER_LOGOUT_PATH)
+  })
+
+  // ── device 批准页（Step 3 AUTH‑7 / A‑o）─────────────────────────────────────
+  //
+  // 注册在**本封装上下文里**（不是兄弟上下文）：`GET /device`、`POST /device/approve`、
+  // `GET /device/done` 必须共用同一份 `application/x-www-form-urlencoded` 解析器与同一个
+  // `setErrorHandler`（429 要渲染成 HTML 错误页，而不是 JSON 信封）。理由与 `register()`
+  // 的封装边界见本文件头部与 `src/app.ts` 的网页面段。
+  //
+  // `loadNavActor` 以参数形式传进去（不复制实现、也不造成模块环依赖）：顶栏身份只有一份。
+  await registerDeviceWebRoutes(app, {
+    services,
+    clock,
+    loadNavActor: (request) => loadNavActor(db, request),
+    ...(options.log === undefined ? {} : { log: options.log }),
   })
 }
 

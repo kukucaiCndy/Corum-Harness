@@ -148,8 +148,12 @@ export interface LayoutInput {
  *
  * 样式内联在 `<style>` 里（D‑1：无前端构建链、无外部 CSS 请求）。**没有**任何 JS：
  * 表单都是原生 POST + 服务端 303 跳转，浏览器禁用 JS 也完全可用。
+ *
+ * **已导出**（Step 3 AUTH‑7 起）：device 批准页（`src/web/device/pages.ts`）必须与登录/注册页
+ * 共用同一份顶栏、同一份内联样式与同一份页脚 —— 复制一份骨架会让「改顶栏改到一半」
+ * 变成两个不同外观的站点。它仍是**唯一**的骨架实现。
  */
-function layout(input: LayoutInput): Page {
+export function layout(input: LayoutInput): Page {
   const { actor } = input
   const nav =
     actor === null
@@ -322,6 +326,15 @@ export interface LoginPageInput {
   readonly error?: string | undefined
   /** 成功事件的固定提示（重置成功 / 已登出）。 */
   readonly notice?: string | undefined
+  /**
+   * 登录成功后的回跳目标（**已由 `safeNextPath()` 校验过的站内绝对路径**，见
+   * `src/web/device/paths.ts`）。
+   *
+   * 为什么模板要参与：回跳目标必须**跨过这次 POST** 才能生效，而本服务不用服务端会话
+   * 之外的临时存储 ⇒ 它只能作为 hidden 字段随表单回来。传进来的值必须是校验后的结果，
+   * 模板只负责转义输出（`html` 自动转义，`//evil.com` 这类值即便漏过也不会变成 `href`）。
+   */
+  readonly next?: string | undefined
 }
 
 export function loginPage(input: LoginPageInput): Page {
@@ -331,6 +344,7 @@ export function loginPage(input: LoginPageInput): Page {
     ${banner('ok', input.notice)} ${banner('error', input.error)}
     <form method="post" action="${WEB_LOGIN}">
       ${csrfField(input.csrfToken)}
+      ${input.next === undefined ? html`` : html`<input type="hidden" name="next" value="${input.next}" />`}
       <label for="email">邮箱</label>
       <input id="email" type="email" name="email" autocomplete="username" required
         value="${input.email ?? ''}" />

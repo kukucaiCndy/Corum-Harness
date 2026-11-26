@@ -32,10 +32,21 @@ export interface DeviceSeed {
   platform: string
 }
 
-/** 新建一条设备行（登录 / device-code 兑换都会走它）。 */
-export async function createDevice(deps: AuthDeps, seed: DeviceSeed): Promise<{ id: string }> {
+/**
+ * 新建一条设备行（登录 / device-code 兑换都会走它）。
+ *
+ * `writer` 与 `insertRefreshToken()` / `issueSession()` 同一口径（连接池或事务）：
+ * device-code 的兑换必须在**一个事务**里「烧票 → 建设备 → 签 token」（AUTH‑7④ 的一次性
+ * 判定），所以这条插入也要能落在 `tx` 上 —— 否则要么在事务外留下一条幽灵设备行，
+ * 要么在 `device-code.ts` 里抄一份插入语句（两份列清单必然漂移）。
+ */
+export async function createDevice(
+  deps: AuthDeps,
+  seed: DeviceSeed,
+  writer: DbWriter = deps.db,
+): Promise<{ id: string }> {
   const now = deps.clock.nowDate()
-  const rows = await deps.db
+  const rows = await writer
     .insert(devices)
     .values({
       userId: seed.userId,

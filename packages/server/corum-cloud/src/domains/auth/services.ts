@@ -2,6 +2,7 @@ import type { AppConfig } from '../../config.js'
 import type { CorumCloudDb } from '../../db/client.js'
 import { createRateLimiter, type RateLimiter } from '../../http/rate-limit.js'
 import { createClock, type Clock } from './clock.js'
+import { resolveDeviceVerificationBaseUrl } from './device-code.js'
 import { createMailQueue, type MailQueue } from './mail-queue.js'
 import { createMailer, type Mailer, type MailLogger } from './mailer.js'
 import { createTokenService, type TokenService } from './jwt.js'
@@ -41,6 +42,15 @@ export interface AuthDeps {
   readonly rateLimiter: RateLimiter
   /** 网页面的 base URL（邮件里的链接指向它）。 */
   readonly webBaseUrl: string
+  /**
+   * device-code 的 `verificationUri` 基址（AUTH‑7⑦）。
+   *
+   * **单独一个字段，不直接复用 `webBaseUrl`**：生产部署对外是 https（nginx 终止 TLS，
+   * OPS‑1），而 `webBaseUrl` 由 `HOST:PORT` 推出来、协议恒为 `http`。两者混用会静默
+   * 把 `user_code` 放进明文 URL（F‑3 的门槛就没了）。解析与「生产必须 https」的判死
+   * 都在 `resolveDeviceVerificationBaseUrl()` 一处（`device-code.ts`）。
+   */
+  readonly deviceVerificationBaseUrl: string
   /** `ip_hash` 的 HMAC 盐（F‑12c）。 */
   readonly ipHashSalt: string
   readonly logger: MailLogger
@@ -59,6 +69,11 @@ export interface CreateAuthServicesOptions {
   mailer?: Mailer | undefined
   limits?: Partial<AuthLimits> | undefined
   webBaseUrl?: string | undefined
+  /**
+   * device-code 的 `verificationUri` 基址覆盖（缺省 = `webBaseUrl`；生产必须是 https，
+   * 否则装配期抛 `ConfigError`，见 `resolveDeviceVerificationBaseUrl()`）。
+   */
+  deviceVerificationBaseUrl?: string | undefined
   logger?: MailLogger | undefined
   /** 测试环境下强制选邮件驱动（缺省 memory）。 */
   testDriver?: 'memory' | 'log' | undefined
@@ -109,6 +124,20 @@ export function createAuthServices(options: CreateAuthServicesOptions): AuthServ
   const rateLimiter = createRateLimiter({ limits: config.rateLimits })
 
   /**
+   * `verificationUri` 基址在**装配期**解析一次（不在每个请求里现算）。
+   *
+   * 两个理由：① 生产用明文 http 是配置错误，应该在 boot 阶段炸，而不是等某个用户点了
+   * 链接才发现 `user_code` 走了一条明文链路（`resolveDeviceVerificationBaseUrl` 会抛
+   * `ConfigError`）；② 值只解析一次 ⇒ 「谁生效」只有一处答案。
+   */
+  const webBaseUrl = options.webBaseUrl ?? defaultWebBaseUrl(config)
+  const deviceVerificationBaseUrl = resolveDeviceVerificationBaseUrl({
+    configured: options.deviceVerificationBaseUrl,
+    fallback: webBaseUrl,
+    nodeEnv: config.nodeEnv,
+  })
+
+  /**
    * 关闭过程只跑一次（`close()` 幂等）。
    *
    * 为什么这一层要**显式**兜一次 `mailer.close()`：`MailQueue.close()` 的顺序是
@@ -138,7 +167,8 @@ export function createAuthServices(options: CreateAuthServicesOptions): AuthServ
     mailQueue,
     tokens,
     rateLimiter,
-    webBaseUrl: options.webBaseUrl ?? defaultWebBaseUrl(config),
+    webBaseUrl,
+    deviceVerificationBaseUrl,
     ipHashSalt: config.ipHashSalt,
     logger,
     overrideClock(next: Clock): Clock {

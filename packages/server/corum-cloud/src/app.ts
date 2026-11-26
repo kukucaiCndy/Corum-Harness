@@ -83,6 +83,18 @@ export interface BuildAppOptions {
   /** 邮件里链接的 base URL（缺省 `http://HOST:PORT`，与 HTTP 服务同源）。 */
   webBaseUrl?: string
   /**
+   * **对外**基址（device-code 的 `verificationUri` 用它，AUTH‑7⑦）。
+   *
+   * 缺省 = `webBaseUrl`。生产部署（nginx 终止 TLS）必须传 https 值：`webBaseUrl` 由
+   * `HOST:PORT` 推出、协议恒为 `http`，而 `verificationUriComplete` 上带着 `user_code`
+   * —— 明文链路等于把 F‑3 的唯一门槛交出去。取值不符合要求时 `createAuthServices()`
+   * 在**装配期**抛 `ConfigError`（不是等第一个用户点链接才发现）。
+   *
+   * 为什么是注入而不是这里读 env：`src/config.ts` 是运行期唯一的 env 读点，本文件只拿
+   * 已经解析好的值（`src/index.ts` 是接线点）。
+   */
+  publicBaseUrl?: string
+  /**
    * 对象存储（PROF‑2 头像）。缺省 ⇒ 按 `config.storage` 装（`local` / `s3`）；
    * 注入 ⇒ 生命周期归调用方（测试用临时目录的 `LocalStorage`，不写进包的 `var/storage`）。
    */
@@ -159,6 +171,12 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     mailer: options.mailer,
     limits: options.authLimits,
     webBaseUrl,
+    // `verificationUri` 的基址：**单独一路**，缺省回落到 `webBaseUrl`。
+    // 生产必须 https（`resolveDeviceVerificationBaseUrl()` 装配期判死），所以它不能被
+    // 静默等同于 `webBaseUrl`（后者协议恒为 http，见 `BuildAppOptions.publicBaseUrl`）。
+    ...(options.publicBaseUrl === undefined
+      ? {}
+      : { deviceVerificationBaseUrl: options.publicBaseUrl }),
     logger: app.log,
   })
   app.decorate('auth', auth)
@@ -217,12 +235,17 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   // 匿名可达 ⇒ 按 IP 走 `search` 桶（理由见 `avatar-static.ts` 的选项注释）。
   void app.register(registerAvatarStaticRoutes, { storage, rateLimiter: auth.rateLimiter })
 
-  // ── 网页面（Step 2 WEB‑1，服务端模板）──────────────────────────────────────
+  // ── 网页面（Step 2 WEB‑1 / Step 3 AUTH‑7，服务端模板）──────────────────────
   // `/login`、`/register`、`/verify-email`、`/forgot`、`/reset-password`（别名 `/reset`）、
-  // `/error/:code`、`/terms`、`/privacy`、`/account`、`/logout`。
+  // `/error/:code`、`/terms`、`/privacy`、`/account`、`/logout`，
+  // 以及 device 批准页 `/device`、`/device/approve`、`/device/done`。
   // 表单 POST 一律 `preHandler: csrfGuard`；业务动作调用的是**认证域同一批函数**
-  // （`login()` / `registerUser()` / `passwordReset()` / `verifyEmailToken()`）。
-  // 不挂 `/device/approve`（Step 3）与 `/admin/**`（Step 5）：它们各自的 worker 接。
+  // （`login()` / `registerUser()` / `passwordReset()` / `verifyEmailToken()` /
+  // `decideDeviceCode()`）。
+  //
+  // device 批准页**注册在这个封装上下文内部**（由 `registerWebRoutes` 末尾调
+  // `registerDeviceWebRoutes`）：表单体解析器与 HTML 错误出口都只在这个上下文里。
+  // 不挂 `/admin/**`（Step 5）：它自己的 worker 接。
   void app.register(registerWebRoutes, {
     services: auth,
     db,
