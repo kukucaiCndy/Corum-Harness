@@ -9,6 +9,7 @@ import type { AuthLimits } from './domains/auth/limits.js'
 import type { Mailer } from './domains/auth/mailer.js'
 import { registerAuthRoutes } from './domains/auth/routes.js'
 import { createAuthServices, defaultWebBaseUrl, type AuthServices } from './domains/auth/services.js'
+import { registerMarketRoutes } from './domains/market/routes.js'
 import { registerAvatarStaticRoutes } from './domains/profile/avatar-static.js'
 import { registerProfileRoutes } from './domains/profile/me.js'
 import { installRequestContext, normalizeRequestId, REQUEST_ID_HEADER } from './http/context.js'
@@ -36,6 +37,8 @@ import { registerWebRoutes } from './web/routes.js'
  *   **资料域（Step 2）**：`/api/v1/me`（GET/PATCH）+ `/api/v1/me/avatar`（POST，
  *     multipart）+ 头像静态读面 `/avatars/**`（`registerProfileRoutes` /
  *     `registerAvatarStaticRoutes`）。
+ *   **市场域（Step 4 MK‑7）**：`/api/v1/market/categories`（`registerMarketRoutes`，
+ *     公开读面、`search` 桶）。
  *
  * ## DB 句柄的生命周期（Step 2 定稿）
  *
@@ -235,6 +238,17 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   // 匿名可达 ⇒ 按 IP 走 `search` 桶（理由见 `avatar-static.ts` 的选项注释）。
   void app.register(registerAvatarStaticRoutes, { storage, rateLimiter: auth.rateLimiter })
 
+  // ── 市场域（Step 4 MK‑7：M‑f `GET /market/categories`）─────────────────────
+  // 公开读面、无鉴权 ⇒ 按 IP 走 `search` 桶（与 `/market/search`、`/avatars/*` 同一个桶，
+  // 理由见 `domains/market/routes.ts` 的文件头）。限流器是 `auth.rateLimiter` 那**一个**
+  // 实例（SEC‑1①：桶之间独立、端点之间共享），不新建。
+  // M‑a/M‑b/M‑d 等写面由 MK‑2 追加进同一个插件（`domains/market/routes.ts`）。
+  void app.register(registerMarketRoutes, {
+    prefix: CLOUD_API_PREFIX,
+    db,
+    rateLimiter: auth.rateLimiter,
+  })
+
   // ── 网页面（Step 2 WEB‑1 / Step 3 AUTH‑7，服务端模板）──────────────────────
   // `/login`、`/register`、`/verify-email`、`/forgot`、`/reset-password`（别名 `/reset`）、
   // `/error/:code`、`/terms`、`/privacy`、`/account`、`/logout`，
@@ -263,7 +277,8 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   // DB：`app.auth.db`（或注入的 `options.db`）—— **不要**再建连接池
   //
   // 待接线（各域 worker 在此追加一行）：
-  //   await app.register(registerMarketRoutes,  { prefix: '/api/v1', config })
+  //   （市场域**已接线**：`registerMarketRoutes` 见上面的市场域段；M‑a/M‑b/M‑d 追加进
+  //      `src/domains/market/routes.ts`，不要在本文件再挂第二个市场插件）
   //   await app.register(registerReviewRoutes,  { prefix: '/api/v1', config })
   //   await app.register(registerStatsRoutes,   { prefix: '/api/v1', config })
   //   await app.register(registerRegistryRoutes,{ prefix: '/registry', config })
