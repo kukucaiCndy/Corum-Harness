@@ -147,6 +147,31 @@ const DELETE_DEVICES_SQL = `delete from ${DEVICES} where ${DEVICES_USER} = $1::u
 const DELETE_WEB_SESSIONS_SQL = `delete from ${WEB_SESSIONS} where ${WEB_SESSIONS_USER} = $1::uuid`
 const DELETE_IDENTITIES_SQL = `delete from ${IDENTITIES} where ${IDENTITIES_USER} = $1::uuid`
 
+/**
+ * 归档期到期后的**整体下架**：该用户名下全部插件版本一律 `yanked`（data-model §6.3）。
+ *
+ * ## ⚠️ `audit_status` 的第四处写点（ADM‑1b 显式登记的豁免，**不是绕行**）
+ *
+ * `src/domains/market/state-machine.ts` 是 `audit_status` 的唯一写入口，但本 job **不**
+ * 走它，理由是语义与状态机管的那个东西不同：
+ *
+ *  · 状态机做的是**迁移**（`from → to` 的一次审核动作，连带 `submitted_at`/`reviewed_at`/
+ *    `reviewer_id`/`reject_reason` 与一条逐版本审计），actor 是某个人；
+ *  · 这里做的是**账户级整体归档**（匿名化的收尾动作，`actor_user_id` 是那个被匿名化的用户、
+ *    动作名固定 `account.anonymized`），需要对**任意当前状态**的行批量置 `yanked`
+ *    —— 包括 `draft`/`submitted`/`reviewing`/`rejected` 这些状态机里**没有到 `yanked` 的边**
+ *    的状态。走状态机会要求为 `draft → yanked` 之类先发明六条没人审过的边，
+ *    那比保留一条带显式豁免的裸 SQL 危险得多。
+ *
+ * 因此：**这里是豁免（exempt）**，并满足三个条件（`test/audit-status-write-surface.spec.ts`
+ * 的豁免名单逐条钉住，含「豁免必须仍然命中写模式」的自证，防止名单烂成一句注释）：
+ *  ① 写点集中在本常量（文件里只有这一处拼 `audit_status` 的 SET）；
+ *  ② 语义与状态机的迁移**不重叠**（账户级归档 ≠ 某个人发起的一次审核动作）；
+ *  ③ 逐行审计由同事务里的一条 `account.anonymized` 承载（`metadata.versionsYanked` 计数），
+ *     不为每个版本伪造一条「某人审核过」的假记录。
+ *
+ * 判据（ADM‑1b①）要求 grep 输出**逐行分类**，本常量就是其中被登记为「写入 · 豁免」的那一行。
+ */
 const YANK_VERSIONS_SQL = [
   `update ${VERSIONS} set ${VERSIONS_AUDIT} = 'yanked'`,
   `where ${VERSIONS_AUDIT} <> 'yanked'`,
