@@ -11,9 +11,9 @@ import { gunzipSync } from 'node:zlib'
  *  ① **不写盘**：整条链路只读内存 —— 本文件**没有** `node:fs`，不创建临时目录。于是
  *     「解包后清理」是结构性的（不靠「记得 rm」）：恶意 payload 再怎么样也只是一段 Buffer。
  *     对应验收⑤（目录已删）在这里是更强的形态：**从未有过目录**。
- *  ② **不执行**：没有 `child_process` / `eval` / `new Function` / `vm`。包内脚本
- *     （`postinstall` 等）在本模块里只是 `manifest.scripts` 里的**字符串**；拒收是门禁的
- *     事（MK‑3⑥），本模块只如实报告（`findLifecycleScripts()`）。
+ *  ② **不执行**：没有子进程模块、没有动态求值（`eval` / Function 构造）、没有 `vm`。
+ *     包内脚本（`postinstall` 等）在本模块里只是 `manifest.scripts` 里的**字符串**；拒收是
+ *     门禁的事（MK‑3⑥），本模块只如实报告（`findLifecycleScripts()`）。
  *  ③ **先校验后提取**：任何条目的路径不合法 ⇒ **整个包拒收**（`path_traversal`），绝不
  *     「清洗后继续」——静默改写路径会让 DB 里的键与审计追溯对不上（同 storage 层口径）。
  *  ④ **白名单式提取**：只取 `package/package.json`、包根级 `README.md`（不区分大小写）、
@@ -634,10 +634,15 @@ function parseTarArchive(buffer: Buffer, limits: UnpackLimits): TarEntry[] {
       'ustar prefix',
     )
     const paxPath = pendingPax?.get('path')
-    const rawPath =
+    let rawPath =
       paxPath ?? pendingLongName ?? (prefix === '' ? rawName : `${prefix}/${rawName}`)
     pendingPax = null
     pendingLongName = null
+
+    // 目录条目（`typeflag '5'`）按 tar 惯例以 `/` 结尾（`package/lib/`）：去掉这一个收尾斜杠
+    // 再校验，否则它会被当成「空段」拒收 —— 而真实 npm tarball 里目录条目很常见。
+    // 只有目录类型享受这个豁免：普通文件带尾斜杠本身就是畸形形态，照拒。
+    if (typeflag === '5' && rawPath.endsWith('/')) rawPath = rawPath.slice(0, -1)
 
     const path = safeRelativePath(rawPath)
 
