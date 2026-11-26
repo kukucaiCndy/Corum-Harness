@@ -31,6 +31,7 @@ import {
   parseMultipart,
   pickNamedFilePart,
   readTextField,
+  type MultipartPart,
 } from '../../http/multipart.js'
 import { clientIpOf, enforceRateLimit, type RateLimiter } from '../../http/rate-limit.js'
 import { parseInput } from '../../http/validate.js'
@@ -414,6 +415,12 @@ async function persistUpload(input: {
       })
       written.push(iconKey)
     }
+    // 插件级图标（M‑g 的 `iconUrl` 读 `plugins.icon_key`）：只有「M‑a 建档 + 包带 icon」时
+    // 才有值 —— 建档时 `pluginId` 还不存在（键里含它），所以只能在这一步回填。
+    // 放在 put 成功之后：**DB 不指向尚未写入的对象**。
+    if (mode === 'create' && iconKey !== null) {
+      await deps.db.update(plugins).set({ iconKey }).where(eq(plugins.id, pluginId))
+    }
   } catch (error) {
     // 回滚方向见文件头「补偿方向」：删已写对象 + 删刚建的版本行（M‑a 再删刚建的插件行）
     await deleteObjects(deps.storage, written)
@@ -448,7 +455,7 @@ async function readUploadBody(request: FastifyRequest, maxBytes: number): Promis
   const boundary = extractBoundary(request.headers['content-type'])
   if (boundary === null) throw apiErrors.badRequest('multipart/form-data 缺少 boundary')
 
-  let parts
+  let parts: MultipartPart[]
   try {
     parts = parseMultipart(body, boundary)
   } catch (error) {

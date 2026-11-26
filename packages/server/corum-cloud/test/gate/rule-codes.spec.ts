@@ -35,7 +35,11 @@ const RULE_CODE_ALLOWLIST: readonly string[] = ['gate/verify-plugin.ts']
 
 /**
  * 规则码形态（与脚本里 `record('error', name, '<RULE>', …)` 的第三参数同形）：
- * `A.3-PRIVATE-BLOCKS` / `B.4-EXPORTS-TO-SRC` / `C.1-API-NOT-INTEGER` / `SEC-9-LIFECYCLE`。
+ * `A|B|C|D.<数字>-<大写字/数字/连字符>` 或 `SEC-9-<同上>`。
+ *
+ * 这里刻意**不写任何具体规则码**（连注释里也不写）：本文件处在守卫的「取样面之外」，
+ * 但它自己也不该成为「规则码散落」的样板 —— 唯一的两个例外是真正做断言的用例文件
+ * （`market-upload.spec.ts` / `verify-plugin.spec.ts`），它们的判据就是「这条码出现在响应里」。
  */
 const RULE_CODE_PATTERN = /\b(?:[ABCD]\.\d+(?:-[A-Z0-9]+)+|SEC-9-[A-Z0-9]+(?:-[A-Z0-9]+)*)\b/g
 

@@ -114,7 +114,7 @@ describe('MK‑3 · 门禁适配层（仓内脚本透传）', () => {
   })
 
   it('④ 档位透传：同一个包 `repo` 档判不过、`third-party` 档通过', async () => {
-    // `repo` 档要求「包名 = @corum/<目录名>」，而临时目录名是随机的 ⇒ 必然命中 B.2-NAME
+    // `repo` 档要求「包名 = @corum/<目录名>」，而临时目录名是随机的 ⇒ 必然命中仓内档的命名规则
     const pkg = buildHelloPlugin({ name: 'hello-plugin', version: '1.0.0' })
     const files = unpackedFilesOf(pkg.tarball)
 

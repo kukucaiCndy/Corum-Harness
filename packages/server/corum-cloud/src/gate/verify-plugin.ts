@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { PKG_ROOT, type GateProfile } from '../config.js'
@@ -35,7 +35,7 @@ import type { UnpackedFile } from './unpack.js'
  * ③ **`verifyPackage` 按目录读**：解包结果是内存里的 `files` 表 ⇒ 落一个临时目录再喂它，
  *    `try/finally` 保证删掉，并在删除后**断言目录确实不存在**（泄漏要当场知道，不是攒到磁盘满）。
  * ④ **第三方档**：`profile='third-party'`（`src/config.ts` 的 `gate.profile`，默认即这一档）。
- *    lifecycle 脚本（`SEC-9-LIFECYCLE`）两档都判，适配层**不另加判据**，只透传。
+ *    lifecycle 脚本规则（脚本里的 `SEC-9` 那一条）两档都判，适配层**不另加判据**，只透传。
  *
  * ## 本文件的一条纪律：规则码只透传，不出现字面量
  *
@@ -220,8 +220,13 @@ async function materializePackage(files: readonly UnpackedFile[]): Promise<strin
         throw new Error(`非法的包内路径：${JSON.stringify(file.path)}`)
       }
       const target = join(root, ...file.path.split('/'))
+      // 包含判定用**相对路径 + 首段**（不用前缀比较：根目录本身与名为 `..foo` 的文件都会被骗）
       const containment = relative(root, target)
-      if (containment === '' || containment.startsWith('..') || isAbsolute(containment)) {
+      if (
+        containment === '' ||
+        isAbsolute(containment) ||
+        containment.split(sep)[0] === '..'
+      ) {
         throw new Error(`包内路径逃出临时目录：${JSON.stringify(file.path)}`)
       }
       await mkdir(dirname(target), { recursive: true })

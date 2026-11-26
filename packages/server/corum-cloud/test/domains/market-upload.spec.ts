@@ -270,6 +270,8 @@ describe('MK‑2/MK‑3 · 插件上传与门禁（M‑a / M‑b，真库 + 真�
     expect(objectKeys()).toEqual([iconKey, readmeKey, tarballKey].sort())
     expect(versionRow.readmeKey).toBe(readmeKey)
     expect(versionRow.iconKey).toBe(iconKey)
+    // 插件级图标也回填了（M‑g 的 `iconUrl` 读 `plugins.icon_key`）
+    expect(pluginRow?.iconKey).toBe(iconKey)
 
     const storedTarball = await storage.get(tarballKey)
     expect(storedTarball.body.equals(pkg.tarball)).toBe(true)
