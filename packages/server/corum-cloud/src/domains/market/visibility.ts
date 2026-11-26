@@ -76,9 +76,12 @@ import { pluginVersionAuditStatus, pluginStatus, pluginVersions, plugins } from 
  *
  * ### 尚未收编的消费点（**故意留白，不是忘了**）
  *
- * · `domains/review/repo.ts` 的 `findPublicPluginByName()` 今天自己拼了同义条件；
- *   MK‑6 落地时改成调本文件（review 域的注释里已写明这条移交）。MK‑4 不动 review 文件。
  * · `plugins.ts` 的 `listPlugins({status})` 是**后台**列表（M‑d「我的插件」），不该套可见性判据。
+ *
+ * 收编进度：`domains/review/repo.ts` 的 `findPublicPluginByName()` 原来自拼同义条件，
+ * 已在 **MK‑13** 改成调本文件，于是市场域的三个公开面（M‑e 检索 `search.ts` /
+ * M‑f 分类计数 `categories.ts` / 评论 R‑a 的 `review/repo.ts`）共用同一个判据，
+ * 本文件是它的**唯一实现** —— 之后新增公开读面也只许调它，不许再拼条件。
  *
  * @module src/domains/market/visibility
  */
