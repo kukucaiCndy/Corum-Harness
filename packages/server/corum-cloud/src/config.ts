@@ -96,6 +96,27 @@ export type RequiredEnvKey = (typeof REQUIRED_ENV_KEYS)[number]
 export type StorageDriver = 'local' | 's3'
 export type MailDriver = 'mailhog' | 'smtp' | 'log'
 
+/**
+ * 门禁档位（MK‑3；**取值词表以脚本为准**）。
+ *
+ * `scripts/verify-plugin-spec.mjs` 的 `PROFILES = ['repo', 'third-party']` 是唯一事实源：
+ * `repo` = 本仓发布门禁（额外判包名/目录名、发布清单、版本线等），`third-party` = 外部包
+ * 验收器（只判安装成立的前提：exports / 构建链路 / lifecycle / 兼容声明）。
+ *
+ * **词表对齐记录（2026‑12）**：`steps/step-04-market-core.md` 与 `README` 里曾写作
+ * `thirdparty`（无连字符），而脚本与 `PLUGIN-SPEC.md` 用 `third-party`。两处不一致会让
+ * 「按文档配 `GATE_PROFILE=thirdparty` 的服务启动失败」——代码侧已对齐为**脚本的词表**；
+ * 那几份文档在主树的未跟踪区（本单元改不到），待改点登记在
+ * `docs/user-management/server/EVIDENCE/step4-upload-gate.md` §5/§9。
+ */
+export type GateProfile = 'repo' | 'third-party'
+
+/** 合法档位（`readEnum` 的 allowed 列表；顺序即错误信息里的展示顺序）。 */
+export const GATE_PROFILES: readonly GateProfile[] = ['repo', 'third-party']
+
+/** 缺省档位：**第三方**（市场收的是外部作者的包，按仓内档判会把它们全拒掉）。 */
+export const DEFAULT_GATE_PROFILE: GateProfile = 'third-party'
+
 export interface S3Config {
   endpoint: string
   region: string
@@ -166,6 +187,13 @@ export interface AppConfig {
    *  · 「阈值谁生效」只有一处答案（默认值 + 逐桶 `RATE_LIMIT_<BUCKET>_{LIMIT,WINDOW_SECONDS}`）。
    */
   rateLimits: RateLimits
+  /**
+   * 上传门禁（MK‑3）。`profile` 决定 `scripts/verify-plugin-spec.mjs` 的判据档位；
+   * 默认 `third-party`（见 `DEFAULT_GATE_PROFILE`）。
+   */
+  gate: {
+    profile: GateProfile
+  }
 }
 
 function isBlank(value: string | undefined): boolean {
@@ -379,6 +407,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     // SEC-1：阈值不在本文件里逐个 readInt，而是交给 rate-limit 模块的单一解析点
     // （12 个桶 × 2 个字段 = 24 个键，逐条抄进来只会多出一份可能与默认值漂移的真值）。
     rateLimits: resolveRateLimits(env),
+    // MK-3：档位词表来自门禁脚本（`repo` | `third-party`）。拼错**不静默兜底**
+    // （`readEnum` 抛 ConfigError）—— 静默回落成默认档等于把门禁的判据集换掉而不留痕。
+    gate: {
+      profile: readEnum<GateProfile>(env, 'GATE_PROFILE', GATE_PROFILES, DEFAULT_GATE_PROFILE),
+    },
   }
 }
 
@@ -427,6 +460,8 @@ export function describeConfigSafely(config: AppConfig): Record<string, unknown>
     storageDriver: config.storage.driver,
     mailDriver: config.mail.driver,
     jobsTickIntervalMs: config.jobs.tickIntervalMs,
+    // MK-3：档位影响「同一个包判不判得过」，排障时必须一眼看到
+    gateProfile: config.gate.profile,
     // SEC-1：只报「生效后的阈值表」（不是秘密，且排障时最有用的就是这几个数）
     rateLimits: Object.fromEntries(
       Object.entries(config.rateLimits.buckets).map(([bucket, policy]) => [
