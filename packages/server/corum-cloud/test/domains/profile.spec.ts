@@ -4,15 +4,23 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { eq } from 'drizzle-orm'
+
 import { afterAll, describe, expect, it } from 'vitest'
 
 import {
+  CLOUD_ERROR_LAST_LOGIN_METHOD,
   LOCALE_MAX_LENGTH,
   PUBLISHER_NAME_MAX_LENGTH,
 } from '@corum/corum-cloud-contract'
 
 import type { CorumCloudDb } from '../../src/db/client.js'
+import { users, userIdentities } from '../../src/db/schema.js'
 import { updateMe } from '../../src/domains/profile/me.js'
+import {
+  IDENTITY_AUDIT_ACTIONS,
+  IDENTITY_ERROR_CODES,
+} from '../../src/domains/profile/identities.js'
 import {
   checkPluginName,
   checkReservedName,
@@ -23,6 +31,7 @@ import { ApiError } from '../../src/http/errors.js'
 import { LocalStorage } from '../../src/storage/index.js'
 import {
   API,
+  auditRows,
   bearer,
   loginAccount,
   registerAndVerify,
@@ -620,5 +629,144 @@ describe('保守名单与 scripts/publish.mjs 不漂移（§6.4；只读源码�
       reserved: false,
       ruleId: null,
     })
+  })
+})
+
+/**
+ * **PROF‑3 · 已绑身份与解绑约束（B‑d / B‑e）** 的回归用例。
+ *
+ * P0 的真实能力面：登录方式只有邮箱密码与 device-code，**没有 OAuth**（AUTH‑5 随 E‑2 移
+ * P1‑16）⇒ `user_identities` 恒为空。因此本组钉的是**端点存在性 + 空态 + 约束判定 + 审计**
+ * 这四件事（step-03 PROF‑3⑤ 的口径）：
+ *  · `GET /me/identities` ⇒ `200` + `[]`（裸数组，与 A‑g 同形态）；
+ *  · 未绑定的 provider ⇒ `404 identity_not_found`（**不写审计**）；
+ *  · 解绑后无任何可用登录方式 ⇒ `409 last_login_method`（**不删行、不写审计**）；
+ *  · 有密码时的真实解绑 ⇒ `204` + 行已删 + `audit_logs(identity.unlinked)` 恰好一条。
+ *
+ * 「解绑后该 provider 不能再登录」属 P1‑16（P0 没有 provider 登录面），不在本组伪造。
+ */
+describe('PROF‑3 · B‑d/B‑e 已绑身份与解绑约束', () => {
+  const harness = useAuthHarness()
+
+  /** 注册 + 验证 + 登录（真 token）；返回账户与 header。 */
+  async function signUp(): Promise<{
+    userId: string
+    email: string
+    headers: Record<string, string>
+  }> {
+    const account = await registerAndVerify(harness)
+    const session = await loginAccount(harness, {
+      email: account.email,
+      password: account.password,
+    })
+    return { userId: account.userId, email: account.email, headers: bearer(session.accessToken) }
+  }
+
+  /** 直接造一条身份行（P0 没有绑定端点；P1‑16 接上真实 provider 后这段变成历史）。 */
+  async function linkIdentity(userId: string, provider: 'github' | 'google'): Promise<string> {
+    const rows = await harness.database.db
+      .insert(userIdentities)
+      .values({
+        userId,
+        provider,
+        providerUserId: uniqueName(`provider-user`),
+        providerEmail: `${uniqueName('provider')}@${TEST_EMAIL_DOMAIN}`,
+      })
+      .returning({ id: userIdentities.id })
+    const id = rows[0]?.id
+    if (id === undefined) throw new Error('造 user_identities 失败')
+    return id
+  }
+
+  async function identityCount(userId: string): Promise<number> {
+    const rows = await harness.database.sql.unsafe<Array<{ n: number }>>(
+      'select count(*)::int as n from public.user_identities where user_id = $1::uuid',
+      [userId],
+    )
+    return rows[0]?.n ?? 0
+  }
+
+  it('① GET /me/identities 在 P0 空态下是 200 + []（端点存在，形状是裸数组）', async () => {
+    const user = await signUp()
+    const res = await harness.api.get(`${API}/me/identities`, { headers: user.headers })
+    expect(res.statusCode).toBe(200)
+    // 裸数组（不是 `{identities:[…]}`）—— 与 A‑g 同形态，客户端不需要两层解包
+    expect(res.json<unknown>()).toEqual([])
+  })
+
+  it('① 有身份时按 provider/邮箱/时间出参（B‑d 全字段）', async () => {
+    const user = await signUp()
+    await linkIdentity(user.userId, 'github')
+    const res = await harness.api.get(`${API}/me/identities`, { headers: user.headers })
+    expect(res.statusCode).toBe(200)
+    const list = res.json<Array<{ provider: string; providerEmail: string; linkedAt: string }>>()
+    expect(list).toHaveLength(1)
+    expect(list[0]?.provider).toBe('github')
+    expect(list[0]?.providerEmail).toMatch(new RegExp(`@${TEST_EMAIL_DOMAIN}$`))
+    // ISO‑8601 UTC 毫秒（wire 时间戳唯一写法）
+    expect(new Date(String(list[0]?.linkedAt)).toISOString()).toBe(list[0]?.linkedAt)
+  })
+
+  it('② 未绑定的 provider ⇒ 404 identity_not_found，且不写审计', async () => {
+    const user = await signUp()
+    const res = await harness.api.del(`${API}/me/identities/github`, { headers: user.headers })
+    expect(res.statusCode).toBe(404)
+    expect(res.json<{ error: { code: string } }>().error.code).toBe(
+      IDENTITY_ERROR_CODES.identityNotFound,
+    )
+    expect(await auditRows(harness, IDENTITY_AUDIT_ACTIONS.unlinked, { userId: user.userId })).toHaveLength(0)
+  })
+
+  it('② 无密码账户解绑唯一身份 ⇒ 409 last_login_method（不删行、不写审计）', async () => {
+    const user = await signUp()
+    await linkIdentity(user.userId, 'github')
+    // 模拟 OAuth-only 账户：把口令清空（access token 仍然有效 —— Bearer 守卫不看 password_hash）
+    await harness.database.db
+      .update(users)
+      .set({ passwordHash: null })
+      .where(eq(users.id, user.userId))
+
+    const res = await harness.api.del(`${API}/me/identities/github`, { headers: user.headers })
+    expect(res.statusCode).toBe(409)
+    expect(res.json<{ error: { code: string } }>().error.code).toBe(
+      CLOUD_ERROR_LAST_LOGIN_METHOD,
+    )
+    // 拒绝分支：一行都没删、一条审计都没写
+    expect(await identityCount(user.userId)).toBe(1)
+    expect(await auditRows(harness, IDENTITY_AUDIT_ACTIONS.unlinked, { userId: user.userId })).toHaveLength(0)
+  })
+
+  it('④ 有密码账户解绑 ⇒ 204 + 行已删 + 审计恰好一条（只记 provider，不记 provider 用户 id）', async () => {
+    const user = await signUp()
+    await linkIdentity(user.userId, 'github')
+    await linkIdentity(user.userId, 'google')
+
+    const res = await harness.api.del(`${API}/me/identities/github`, { headers: user.headers })
+    expect(res.statusCode).toBe(204)
+    expect(await identityCount(user.userId)).toBe(1)
+
+    const audit = await auditRows(harness, IDENTITY_AUDIT_ACTIONS.unlinked, { userId: user.userId })
+    expect(audit).toHaveLength(1)
+    expect(audit[0]?.metadata?.provider).toBe('github')
+    // provider 侧标识是 PII ⇒ 审计里不能出现
+    expect(JSON.stringify(audit[0]?.metadata)).not.toContain('providerUserId')
+
+    // 剩下的那个身份不受影响（解绑是单条的，不是「清空全部」）
+    const list = (
+      await harness.api.get(`${API}/me/identities`, { headers: user.headers })
+    ).json<Array<{ provider: string }>>()
+    expect(list.map((row) => row.provider)).toEqual(['google'])
+  })
+
+  it('鉴权与入参：无 token ⇒ 401；未知 provider ⇒ 400（契约枚举挡在前面）', async () => {
+    const user = await signUp()
+    expect((await harness.api.get(`${API}/me/identities`)).statusCode).toBe(401)
+    expect((await harness.api.del(`${API}/me/identities/github`)).statusCode).toBe(401)
+
+    const unknown = await harness.api.del(`${API}/me/identities/facebook`, {
+      headers: user.headers,
+    })
+    expect(unknown.statusCode).toBe(400)
+    expect(unknown.json<{ error: { code: string } }>().error.code).toBe('validation_failed')
   })
 })

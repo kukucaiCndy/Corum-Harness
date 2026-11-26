@@ -17,8 +17,9 @@ import { statsRefreshWeeklyJob } from './stats-refresh-weekly.js'
  *   3. **循环器**（`createJobScheduler`）：启动即 tick，之后每 N 毫秒 tick；
  *      上一 tick 未完成则跳过本次（不叠跑），`stop()` 清定时器并等在建的一 tick 收尾。
  *
- * 承载的三条 job 是**骨架**（step-01 BE-7「空实现可跑」）：真正的域清理归后续单元
- * （AUTH-9 账户匿名化 / MK-8 检索回灌）。骨架的 `rows` 口径见 `JobResult.rows`。
+ * 承载的三条 job：`auth/purge-due` 已是**真实现**（AUTH-9 匿名化，step-03）；
+ * `stats/purge-events` / `stats/refresh-weekly` 仍是骨架（等 MK-8 的数据面）。
+ * 骨架 job 的 `rows` 口径见 `JobResult.rows`。
  */
 
 /** job 名（同时是 advisory lock 的稳定 hash 输入，**改名 = 换锁**，别随手动）。 */

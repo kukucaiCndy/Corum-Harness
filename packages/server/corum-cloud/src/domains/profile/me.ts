@@ -28,6 +28,7 @@ import {
   registerAvatarUploadRoutes,
   type AvatarRouteOptions,
 } from './avatar.js'
+import { registerIdentityRoutes } from './identities.js'
 
 /**
  * B‑a `GET /me` / B‑b `PATCH /me`（PROF‑1）。
@@ -309,4 +310,15 @@ export async function registerProfileRoutes(
     rateLimiter: options.rateLimiter,
   }
   await registerAvatarUploadRoutes(app, avatarOptions)
+
+  // ── B‑d / B‑e（PROF‑3，Step 3）──────────────────────────────────────────────
+  // 与 `/me` 共用**同一个** Bearer 守卫与**同一个**限流器实例（`auth` 桶）。
+  // 不给它单独进 `src/app.ts`：同前缀同守卫的端点分两处接线，迟早出现「守卫不是同一实例」
+  // 的静默分叉（症状是 `/me/identities` 401 而 `/me` 正常）。
+  await registerIdentityRoutes(app, {
+    db: options.db,
+    clock: deps.clock,
+    bearerGuard,
+    rateLimiter: options.rateLimiter,
+  })
 }

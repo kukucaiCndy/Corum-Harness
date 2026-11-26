@@ -1,58 +1,412 @@
+import { randomBytes } from 'node:crypto'
+
 import { getTableName } from 'drizzle-orm'
 
-import { users } from '../db/schema.js'
+import {
+  auditLogs,
+  devices,
+  pluginVersions,
+  plugins,
+  refreshTokens,
+  userIdentities,
+  users,
+  webSessions,
+} from '../db/schema.js'
+import { isUniqueViolation } from '../domains/auth/register.js'
 import type { JobDefinition, JobResult } from './index.js'
+import type { JobSql } from './lock.js'
 
 /**
- * `auth/purge-due` —— 冷静期到期的注销账户（architecture.md §4.5 job №1 / AUTH-9）。
+ * `auth/purge-due` —— 冷静期到期注销账户的**匿名化**（architecture.md §4.5 job №1 / AUTH‑9）。
  *
- * **本阶段是骨架**（step-01 BE-7「空实现可跑」）：只做**到期候选的只读清点**，
- * 真正的匿名化（email 重写成 `deleted-…@invalid`、清 displayName/bio/avatar、
- * status → `anonymized`、撤销会话与 token、写审计）归 **AUTH-9（step-03）**。
+ * 事实源：`reference/data-model.md` §6.3（逐对象待遇）+ `steps/step-03-device-code-deletion.md`
+ * AUTH‑9④⑥ + `src/domains/auth/deletion.ts`（排期的那一半）。
  *
- * 为什么骨架不擅自写：匿名化是**不可逆**的跨表操作（schema 的
- * `users_anonymized_email_reset` CHECK 会当场拒绝半吊子写法），半实现比不实现更危险。
+ * ## 口径（§6.3 每一行都是这里的断言目标）
  *
- * 口径：候选 = `status='deleted_pending'` 且 `deletion_scheduled_at <= now`
- * （冷静期在申请注销时按 `DELETION_GRACE_DAYS` 写进 `deletion_scheduled_at`，
- * job 只比对时间，不自己算天数 —— 这样改配置不会让已排期的账户跑偏）。
+ * | 对象 | 本 job 的动作 |
+ * |---|---|
+ * | `users` | **保留行**，`status='anonymized'`；`email` 重置为 `deleted-<uuid>@invalid`
+ * （腾出真实邮箱供重新注册）、`display_name='已注销用户'`、`password_hash`/`avatar_key`/`bio`
+ * 置 `NULL`、`publisher_name` 加 `-deleted-<6>` 后缀释放原名（原本 `NULL` 则保持 `NULL`） |
+ * | `devices` / `refresh_tokens` / `web_sessions` / `user_identities` | **真删** |
+ * | `plugins` | **保留行**（`owner_user_id` 仍指向匿名行），其**全部版本** `audit_status='yanked'` |
+ * | `plugin_reviews` | **保留行**且不复制作者名 —— 读侧 join `users.display_name` 得到「已注销用户」 |
+ * | `audit_logs` | **一行不删**，并新增一条 `account.anonymized` |
  *
- * 幂等：本骨架**不写数据** ⇒ 实际处理行数恒为 0，连跑两次第二次必是 no-op；
- * 候选数放在 `details.due` 里（AUTH-9 接管后 `rows` 才会变成真实处理数）。
+ * ## 为什么绝不 `DELETE FROM users`
+ *
+ * `audit_logs.actor_user_id` 是 `ON DELETE SET NULL` + 只增不改三腿（data-model §6.5）：
+ * 删 `users` 行会让 PG 对 `audit_logs` 发一条 `UPDATE`，被 `audit_logs_append_only`
+ * 触发器当场拒绝。这是**刻意的不变式**（step-03 已登记），不是本 job 绕开的障碍 ——
+ * 匿名化方案的全部收益就是「审计链不断」，所以这里连尝试都不尝试。
+ *
+ * ## 幂等与并发
+ *
+ *  - **游标就是状态本身**：候选 = `status='deleted_pending' AND deletion_scheduled_at <= now`，
+ *    处理完立刻变 `anonymized` ⇒ 第二次跑候选为 0、`rows=0`；
+ *  - **每个账户一个事务**（不是整批一个）：一个账户失败不能回滚掉其它已到期账户，
+ *    也不会把一次大事务的锁窗口拉长到整批；
+ *  - **`FOR UPDATE` 锁候选行**：同一账户被两个实例同时处理时，第二个事务在行锁上等第一个
+ *    提交，随后看到 `status='anonymized'` ⇒ 候选条件不满足 ⇒ 记 `skipped`；
+ *  - 跨实例互斥仍由 BE‑7 的 advisory lock 负责（`runJobOnce` 取锁失败即 `lock-skip`），
+ *    行锁是第二道腿，专治「锁被释放后重入」与「手工 `job:run` 插队」。
+ *
+ * ## dry-run
+ *
+ * `rows` = **到期候选数**（「将处理 N 行」），且**零写入**：不写审计、不改状态。
+ * 这是 AUTH‑9⑥ 的判据 —— 报 N 却偷偷写库是最难发现的一类破坏。
  */
 
-const TABLE = `"${getTableName(users)}"`
+const USERS = `"${getTableName(users)}"`
+const ID = `"${users.id.name}"`
 const STATUS = `"${users.status.name}"`
-const DELETION_SCHEDULED_AT = `"${users.deletionScheduledAt.name}"`
+const SCHEDULED = `"${users.deletionScheduledAt.name}"`
+const EMAIL = `"${users.email.name}"`
+const DISPLAY_NAME = `"${users.displayName.name}"`
+const PASSWORD_HASH = `"${users.passwordHash.name}"`
+const AVATAR_KEY = `"${users.avatarKey.name}"`
+const BIO = `"${users.bio.name}"`
+const PUBLISHER_NAME = `"${users.publisherName.name}"`
+const UPDATED_AT = `"${users.updatedAt.name}"`
 
-const COUNT_DUE_SQL = [
-  'select count(*)::int as due',
-  `from ${TABLE}`,
-  `where ${STATUS} = 'deleted_pending'`,
-  `and ${DELETION_SCHEDULED_AT} is not null`,
-  `and ${DELETION_SCHEDULED_AT} <= $1::timestamptz`,
+const DEVICES = `"${getTableName(devices)}"`
+const DEVICES_USER = `"${devices.userId.name}"`
+const REFRESH = `"${getTableName(refreshTokens)}"`
+const REFRESH_USER = `"${refreshTokens.userId.name}"`
+const WEB_SESSIONS = `"${getTableName(webSessions)}"`
+const WEB_SESSIONS_USER = `"${webSessions.userId.name}"`
+const IDENTITIES = `"${getTableName(userIdentities)}"`
+const IDENTITIES_USER = `"${userIdentities.userId.name}"`
+const PLUGINS = `"${getTableName(plugins)}"`
+const PLUGINS_OWNER = `"${plugins.ownerUserId.name}"`
+const PLUGINS_ID = `"${plugins.id.name}"`
+const VERSIONS = `"${getTableName(pluginVersions)}"`
+const VERSIONS_PLUGIN = `"${pluginVersions.pluginId.name}"`
+const VERSIONS_AUDIT = `"${pluginVersions.auditStatus.name}"`
+const VERSIONS_ID = `"${pluginVersions.id.name}"`
+const AUDIT_LOGS = `"${getTableName(auditLogs)}"`
+const AUDIT_ACTOR = `"${auditLogs.actorUserId.name}"`
+const AUDIT_ACTION = `"${auditLogs.action.name}"`
+const AUDIT_TARGET_TYPE = `"${auditLogs.targetType.name}"`
+const AUDIT_TARGET_ID = `"${auditLogs.targetId.name}"`
+const AUDIT_METADATA = `"${auditLogs.metadata.name}"`
+
+/** 候选口径（`deletion_scheduled_at` 由请求侧写入，本 job 只比对时间，不自己算天数）。 */
+const CANDIDATE_WHERE = [
+  `${STATUS} = 'deleted_pending'`,
+  `and ${SCHEDULED} is not null`,
+  `and ${SCHEDULED} <= $1::timestamptz`,
 ].join(' ')
+
+const COUNT_DUE_SQL = `select count(*)::int as due from ${USERS} where ${CANDIDATE_WHERE}`
+
+const LIST_DUE_SQL = [
+  `select ${ID} as id, ${PUBLISHER_NAME} as publisher_name`,
+  `from ${USERS}`,
+  `where ${CANDIDATE_WHERE}`,
+  `order by ${SCHEDULED} asc, ${ID} asc`,
+].join(' ')
+
+/** 行锁：**同一句里再判一次候选条件**（等锁期间别人可能已经把它处理掉了）。 */
+const LOCK_DUE_SQL = [
+  `select ${ID} as id`,
+  `from ${USERS}`,
+  `where ${ID} = $1::uuid`,
+  `and ${STATUS} = 'deleted_pending'`,
+  `and ${SCHEDULED} is not null`,
+  `and ${SCHEDULED} <= $2::timestamptz`,
+  'for update',
+].join(' ')
+
+const COUNT_RELATED_SQL = [
+  'select',
+  `(select count(*)::int from ${DEVICES} where ${DEVICES_USER} = $1::uuid) as devices,`,
+  `(select count(*)::int from ${REFRESH} where ${REFRESH_USER} = $1::uuid) as refresh_tokens,`,
+  `(select count(*)::int from ${WEB_SESSIONS} where ${WEB_SESSIONS_USER} = $1::uuid) as web_sessions,`,
+  `(select count(*)::int from ${IDENTITIES} where ${IDENTITIES_USER} = $1::uuid) as identities,`,
+  `(select count(*)::int from ${PLUGINS} where ${PLUGINS_OWNER} = $1::uuid) as plugins`,
+].join(' ')
+
+const ANONYMIZE_USER_SQL = [
+  `update ${USERS} set`,
+  `${STATUS} = 'anonymized',`,
+  `${EMAIL} = $2::citext,`,
+  `${DISPLAY_NAME} = $3,`,
+  `${PASSWORD_HASH} = null,`,
+  `${AVATAR_KEY} = null,`,
+  `${BIO} = null,`,
+  `${PUBLISHER_NAME} = $4::citext,`,
+  `${SCHEDULED} = null,`,
+  `${UPDATED_AT} = $5::timestamptz`,
+  `where ${ID} = $1::uuid`,
+].join(' ')
+
+const DELETE_REFRESH_SQL = `delete from ${REFRESH} where ${REFRESH_USER} = $1::uuid`
+const DELETE_DEVICES_SQL = `delete from ${DEVICES} where ${DEVICES_USER} = $1::uuid`
+const DELETE_WEB_SESSIONS_SQL = `delete from ${WEB_SESSIONS} where ${WEB_SESSIONS_USER} = $1::uuid`
+const DELETE_IDENTITIES_SQL = `delete from ${IDENTITIES} where ${IDENTITIES_USER} = $1::uuid`
+
+const YANK_VERSIONS_SQL = [
+  `update ${VERSIONS} set ${VERSIONS_AUDIT} = 'yanked'`,
+  `where ${VERSIONS_AUDIT} <> 'yanked'`,
+  `and ${VERSIONS_PLUGIN} in (select ${PLUGINS_ID} from ${PLUGINS} where ${PLUGINS_OWNER} = $1::uuid)`,
+  `returning ${VERSIONS_ID}`,
+].join(' ')
+
+const INSERT_AUDIT_SQL = [
+  `insert into ${AUDIT_LOGS}`,
+  `(${AUDIT_ACTOR}, ${AUDIT_ACTION}, ${AUDIT_TARGET_TYPE}, ${AUDIT_TARGET_ID}, ${AUDIT_METADATA})`,
+  `values ($1::uuid, $2, $3, $4, $5::jsonb)`,
+].join(' ')
+
+/** 匿名化后的显示名（data-model §6.3 的逐字措辞）。 */
+export const ANONYMIZED_DISPLAY_NAME = '已注销用户'
+
+/** 审计动作名。 */
+export const PURGE_AUDIT_ACTION = 'account.anonymized'
+
+/** `publisher_name` 后缀撞名时的重试次数（6 位十六进制，碰撞率极低但必须可恢复）。 */
+const PUBLISHER_SUFFIX_ATTEMPTS = 3
+
+/**
+ * 行类型一律用**对象字面量类型**（`type X = {…}`）而不是 `interface`：
+ * `JobSql` 的行泛型约束是 `Record<string, unknown>`，而只有对象字面量类型带隐式索引签名，
+ * `interface` 不带 ⇒ 用 `interface` 会直接编译失败（TS2344）。
+ */
+type DueCandidate = {
+  id: string
+  publisher_name: string | null
+}
+
+type RelatedCounts = {
+  devices: number
+  refresh_tokens: number
+  web_sessions: number
+  identities: number
+  plugins: number
+}
+
+type AnonymizedRow = {
+  devices: number
+  refreshTokens: number
+  webSessions: number
+  identities: number
+  plugins: number
+  versionsYanked: number
+}
+
+function toNumber(value: unknown): number {
+  const parsed = Number(value ?? 0)
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+/** 6 位十六进制后缀（`-deleted-<6>`，data-model §6.3）。 */
+function publisherSuffix(): string {
+  return randomBytes(3).toString('hex')
+}
+
+/** 匿名化后的 email：用**行自己**的 id ⇒ 稳定、唯一、且不含任何 PII 线索。 */
+function anonymizedEmail(userId: string): string {
+  return `deleted-${userId}@invalid`
+}
+
+/**
+ * 单条 SQL 事务（`begin / commit / rollback` 都发在**持锁那同一条连接**上）。
+ *
+ * `JobSql` 就是 advisory lock 的专属连接（见 `lock.ts` 的硬约束）⇒ 在同一连接上开事务
+ * 是安全的，也是唯一安全的做法：换连接就等于「事务里的语句不在同一个事务里」。
+ */
+async function inTransaction<T>(sql: JobSql, body: () => Promise<T>): Promise<T> {
+  await sql('begin')
+  let committed = false
+  try {
+    const result = await body()
+    await sql('commit')
+    committed = true
+    return result
+  } finally {
+    if (!committed) {
+      // rollback 自身失败不覆盖原始错误（连接可能已断，事务随会话结束自动回滚）
+      try {
+        await sql('rollback')
+      } catch {
+        /* 忽略：原始错误更重要 */
+      }
+    }
+  }
+}
+
+/**
+ * 匿名化一个账户（**一个事务**）。返回 `null` = 该行已不再满足候选条件（被别的实例处理）。
+ */
+async function anonymizeOne(
+  sql: JobSql,
+  candidate: DueCandidate,
+  nowIso: string,
+  suffix: string,
+): Promise<AnonymizedRow | null> {
+  return inTransaction(sql, async () => {
+    const locked = await sql<{ id: string }>(LOCK_DUE_SQL, [candidate.id, nowIso])
+    if (locked.length === 0) return null
+
+    const counts = await sql<RelatedCounts>(COUNT_RELATED_SQL, [candidate.id])
+    const related = counts[0]
+    const devices = toNumber(related?.devices)
+    const refreshTokenCount = toNumber(related?.refresh_tokens)
+    const webSessionCount = toNumber(related?.web_sessions)
+    const identityCount = toNumber(related?.identities)
+    const pluginCount = toNumber(related?.plugins)
+
+    const publisherName =
+      candidate.publisher_name === null ? null : `${candidate.publisher_name}-deleted-${suffix}`
+
+    await sql(ANONYMIZE_USER_SQL, [
+      candidate.id,
+      anonymizedEmail(candidate.id),
+      ANONYMIZED_DISPLAY_NAME,
+      publisherName,
+      nowIso,
+    ])
+
+    // 含 PII 的四张表**真删**（顺序：先 refresh（引用 devices），再 devices）
+    await sql(DELETE_REFRESH_SQL, [candidate.id])
+    await sql(DELETE_DEVICES_SQL, [candidate.id])
+    await sql(DELETE_WEB_SESSIONS_SQL, [candidate.id])
+    await sql(DELETE_IDENTITIES_SQL, [candidate.id])
+
+    // 插件行保留（市场历史不断），其名下**全部版本** yank ⇒ 检索与 tarball 都不可见
+    const yanked = await sql<{ id: string }>(YANK_VERSIONS_SQL, [candidate.id])
+
+    await sql(INSERT_AUDIT_SQL, [
+      candidate.id,
+      PURGE_AUDIT_ACTION,
+      'user',
+      candidate.id,
+      JSON.stringify({
+        // 只放计数与口径，**不放**邮箱/口令/身份 id（PII 只进哈希，见 audit.ts）
+        devicesDeleted: devices,
+        refreshTokensDeleted: refreshTokenCount,
+        webSessionsDeleted: webSessionCount,
+        identitiesDeleted: identityCount,
+        pluginsRetained: pluginCount,
+        versionsYanked: yanked.length,
+        publisherNameSuffixed: publisherName !== null,
+        displayName: ANONYMIZED_DISPLAY_NAME,
+      }),
+    ])
+
+    return {
+      devices,
+      refreshTokens: refreshTokenCount,
+      webSessions: webSessionCount,
+      identities: identityCount,
+      plugins: pluginCount,
+      versionsYanked: yanked.length,
+    }
+  })
+}
 
 export const authPurgeDueJob: JobDefinition = {
   name: 'auth/purge-due',
   description:
-    '冷静期到期注销账户的匿名化（AUTH-9）；本阶段骨架 = 到期候选只读清点，不写数据',
+    '冷静期到期注销账户的匿名化（AUTH-9 / data-model §6.3）：不删 users 行，清 PII、真删四张会话表、全部版本 yank、写审计',
   idempotency:
-    '骨架不改数据 ⇒ rows 恒为 0；匿名化接线后以 status/deletion_scheduled_at 为游标，已处理账户不再满足候选条件',
+    "候选 = status='deleted_pending' and deletion_scheduled_at <= now；处理完即 status='anonymized' ⇒ 第二次候选为 0、rows=0（dry-run 同样只读）",
   async run(context): Promise<JobResult> {
-    const rows = await context.sql<{ due: number | string }>(COUNT_DUE_SQL, [context.now.toISOString()])
-    const due = Number(rows[0]?.due ?? 0)
+    const sql = context.sql
+    const nowIso = context.now.toISOString()
     const graceDays = context.config.retention.deletionGraceDays
 
+    if (context.dryRun) {
+      const rows = await sql<{ due: number | string }>(COUNT_DUE_SQL, [nowIso])
+      const due = toNumber(rows[0]?.due)
+      return {
+        // dry-run 的 rows 语义 = 「将处理 N 行」，且**零写入**（AUTH-9⑥）
+        rows: due,
+        details: {
+          due,
+          graceDays,
+          dryRun: true,
+          candidateRule: "status='deleted_pending' and deletion_scheduled_at <= now",
+        },
+      }
+    }
+
+    const candidates = await sql<DueCandidate>(LIST_DUE_SQL, [nowIso])
+    const totals: AnonymizedRow = {
+      devices: 0,
+      refreshTokens: 0,
+      webSessions: 0,
+      identities: 0,
+      plugins: 0,
+      versionsYanked: 0,
+    }
+    let anonymized = 0
+    let skipped = 0
+
+    for (const candidate of candidates) {
+      const id = String(candidate.id)
+      const publisherName = candidate.publisher_name === null ? null : String(candidate.publisher_name)
+      let result: AnonymizedRow | null = null
+      // `publisher_name` 是 citext UNIQUE：后缀理论上有碰撞可能 ⇒ 换后缀重试整条事务
+      // （撞了的那条事务已回滚，不会留下半吊子匿名化行）
+      for (let attempt = 0; attempt < PUBLISHER_SUFFIX_ATTEMPTS; attempt += 1) {
+        try {
+          result = await anonymizeOne(
+            sql,
+            { id, publisher_name: publisherName },
+            nowIso,
+            publisherSuffix(),
+          )
+          break
+        } catch (error) {
+          if (isUniqueViolation(error) && attempt < PUBLISHER_SUFFIX_ATTEMPTS - 1) {
+            context.logger.warn(
+              { job: context.job, attempt: attempt + 1 },
+              'auth/purge-due: publisher_name 后缀撞名，换后缀重试该账户',
+            )
+            continue
+          }
+          throw error
+        }
+      }
+
+      if (result === null) {
+        skipped += 1
+        continue
+      }
+      anonymized += 1
+      totals.devices += result.devices
+      totals.refreshTokens += result.refreshTokens
+      totals.webSessions += result.webSessions
+      totals.identities += result.identities
+      totals.plugins += result.plugins
+      totals.versionsYanked += result.versionsYanked
+    }
+
     return {
-      // 骨架：真正写入 0 行（dry-run 也报 0 —— 报 N 会让「将处理」与实际行为不符）
-      rows: 0,
+      rows: anonymized,
       details: {
-        due,
+        due: candidates.length,
+        anonymized,
+        skipped,
         graceDays,
-        deferredTo: 'AUTH-9（step-03）：匿名化 + 会话/token 撤销 + 审计',
-        candidateRule: "status='deleted_pending' and deletion_scheduled_at <= now",
+        dryRun: false,
+        ...totals,
       },
     }
   },
 }
+
+/** 供用例/运维断言用（避免在测试里手拼表名）。 */
+export const PURGE_JOB_TABLES = {
+  users: USERS,
+  devices: DEVICES,
+  refresh_tokens: REFRESH,
+  web_sessions: WEB_SESSIONS,
+  user_identities: IDENTITIES,
+  plugins: PLUGINS,
+  plugin_versions: VERSIONS,
+  audit_logs: AUDIT_LOGS,
+} as const
