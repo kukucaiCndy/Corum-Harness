@@ -489,6 +489,45 @@ describe('MK‑2/MK‑3 · 插件上传与门禁（M‑a / M‑b，真库 + 真�
     expect(res.json<UploadErrorBody>().error.code).toBe('bad_request')
   })
 
+  /**
+   * ADM‑5① 的「上传」这一类（`steps/step-05-review-admin.md` ADM‑5①）：
+   * `POST /plugins` 成功 ⇒ `audit_logs(action='plugin.upload')` 一行，目标 = **刚建的版本行**。
+   *
+   * 为什么这条落在本文件而不是 admin 的用例里：只有这里同时持有真 `LocalStorage` 与真上传链；
+   * 而 ADM‑5① 的判据是「10 类动作每一类都在 `audit_logs` 有行」，上传这一类的唯一触发入口
+   * 就是 M‑a/M‑b。
+   */
+  it('⑭ ADM‑5①：上传成功写 audit_logs(plugin.upload)，目标为版本行、metadata 带 name/version/mode', async () => {
+    const { userId, headers } = await userWithToken()
+    const name = uniqueName('audited-upload')
+    const res = await uploadCreate(headers, buildHelloPlugin({ name, version: '2.0.0' }).tarball)
+    expect(res.statusCode, res.body).toBe(200)
+    const body = res.json<PluginUploadResponse>()
+
+    const rows = await database.sql.unsafe<
+      Array<{
+        actor_user_id: string | null
+        target_type: string | null
+        target_id: string | null
+        metadata: Record<string, unknown> | null
+      }>
+    >(
+      `select actor_user_id, target_type, target_id, metadata from public.audit_logs
+        where action = 'plugin.upload' and target_id = $1`,
+      [body.versionId],
+    )
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.actor_user_id).toBe(userId)
+    expect(rows[0]?.target_type).toBe('plugin_version')
+    expect(rows[0]?.metadata).toMatchObject({
+      pluginId: body.pluginId,
+      name,
+      version: '2.0.0',
+      mode: 'create',
+      gateErrors: 0,
+    })
+  })
+
   it('⑬ 限流接线：上传走 `upload` 桶（ip + account 双维），打满 ⇒ 429 + Retry-After', async () => {
     const { userId, headers } = await userWithToken()
     const limiter = api.app.auth.rateLimiter

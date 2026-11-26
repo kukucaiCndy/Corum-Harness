@@ -23,20 +23,24 @@ import { writeAudit } from '../auth/audit.js'
  * ## 状态图（逐条对齐 T‑6，`AUDIT_STATUS_TRANSITIONS` 是它的可执行形式）
  *
  * ```
- * draft ──(作者 submit)──► submitted ──(审核员领单)──► reviewing ──(审核员)──► approved ──(yank)──► yanked(终态)
- *                             │                          │
- *                             └──(作者撤回 / 审核员拒)────┴──(审核员驳回)──► rejected(终点)
+ * draft ─(作者 submit)─► submitted ─(审核员领单)─► reviewing ─(审核员)─► approved ─(yank)─► yanked
+ *                            │                          │                                    │
+ *                            └─(作者撤回 / 审核员拒)─────┴─(审核员驳回)─► rejected(终点)      │
+ *                                                                                            │
+ *              yanked ─(管理员/系统重开审核，ADM‑4 落地)─► submitted（重审：解封/恢复不自动回 approved）
  * ```
  *
- * 允许的迁移只有 6 条：
+ * 允许的迁移只有 7 条：
  *   · `draft → submitted`（作者显式提交，M‑c 的 `action:'submit'`）
  *   · `submitted → reviewing`（审核员领单，AD‑a 队列的 `status=reviewing`）
  *   · `submitted → rejected`（作者撤回 / 审核员直接拒，跳过领单）
  *   · `reviewing → approved`（AD‑c 的 `decision:'approve'`）
  *   · `reviewing → rejected`（AD‑c 的 `decision:'reject'`）
  *   · `approved → yanked`（作者自行下架 M‑c 的 `action:'yank'` / 管理员下架 AD‑e / 封禁级联 AD‑d）
+ *   · `yanked → submitted`（**重审**：管理员/系统把已下架版本重新推进审核 —— ADM‑4 的落地，
+ *     见下方歧义②的裁决记录）
  *
- * **`yanked` 是终态，`rejected` 也是**（两者都没有出边）。
+ * **`rejected` 仍是终态；`yanked` 不再是**（它多了一条出边 `→ submitted`）。
  *
  * ### 文档歧义处的取舍（按「最保守」办理，逐条留痕）
  *
@@ -45,19 +49,23 @@ import { writeAudit } from '../auth/audit.js'
  *    **版本不可变**（data-model §6.1：同一 `version` 不可重传，只能 yank）意味着
  *    「再提交」若要有，只能是对同一版本号重开审核 —— 那等于允许「被驳回的内容原样重投」，
  *    把驳回闸门变成可重试的轮询。保守处理：**驳回即终点，作者改完发新版本号**。
- * ② **`yanked → *` 一律不允许。** `steps/step-05-review-admin.md` §执行记录第 1 条要求
- *    「因注销被 yank、随后撤销注销的版本必须能重新走一次审核」，与 T‑6 的「yank 后从检索
- *    剔除」并不冲突，但**文档没写它走哪条边**：可能重开 `submitted`，也可能由管理员另发
- *    新版本。本状态机取 T‑6 字面（yanked 终态），**把该义务显式登记为缺口**
- *    （见下方「未来的扩展点」），而不是自己发明一条边 —— 一条没人审过的边比没有边更危险。
+ * ② **`yanked → submitted` 已补上（ADM‑4 裁决，2026‑11‑28 落地）。** 原先按 T‑6 字面把
+ *    `yanked` 当终态、把义务登记为缺口；硬前置 1（`steps/step-05-review-admin.md` §执行记录）
+ *    要求「因注销/封禁被 yank、随后解封或撤销注销的版本**必须能重新走一次审核**」，否则流程
+ *    在「解封」之后就断了（插件恢复可见性却永远没有可上架的版本）。
+ *    **裁决**：补一条边，且**只授予 `admin` / `system`** —— 作者拿不到它，因此
+ *    「被驳回/被下架的内容原样重投」这条轮询通道仍然不存在（作者要上架只能发新版本号，
+ *    或等管理员重开审核）。这与歧义①的处理一致：闸门变松必须换来一个**有人负责**的入口。
  * ③ **`draft` 不能直接 `approved` / `rejected`**，`reviewing` 不能回退 `submitted`
  *    （没有「取消领单」的需求，多一条边就多一个可被利用的状态）。
  *
  * ### 未来的扩展点（**故意留白，不是忘了**）
  *
- * · `yanked → submitted`（重审）：等 ADM‑4 的「解封不自动回 approved」落地时，按
- *   `steps/step-05-review-admin.md` 的实际实现补一条边 + 一个 actor（只允许 `admin`／`system`），
- *   并同步本文件与 `test/domains/state-machine.spec.ts` 的矩阵期望表。**不要**在路由层绕过本表。
+ * · ~~`yanked → submitted`（重审）~~ —— **已落地**（见歧义②的裁决记录）：矩阵里
+ *   `yanked.submitted = ['admin','system']`，消费面是 ADM‑4 的封禁/解封与 AD‑e 的下架/恢复
+ *   （`src/domains/admin/{ban,yank}.ts` 只负责把插件/用户状态摆到位；真正「谁把版本推回审核队列」
+ *   仍由 AD‑b/AD‑c 的审核面与 `scripts/dev-approve.ts` 这类 `system` 入口发起）。
+ *   **不要**在路由层绕过本表。
  * · `plugins.latest_approved_version` 的回填（AD‑c 要求「通过后立刻出现在 `/market/search`」）
  *   与 MK‑14 的审核结果通知**不在本文件**：它们要 join `plugins` 并走 `mailer` 队列，
  *   属 ADM‑1b/ADM‑3 的职责。本文件只保证「状态列与审计列原子地一起变」，把这两件事
@@ -189,10 +197,11 @@ export const AUDIT_STATUS_TRANSITIONS: AuditTransitionMatrix = {
     rejected: [],
     yanked: [],
   },
-  // 已下架：终态（见文件头歧义②：yanked 的出边登记为待定缺口，故意留白）。
+  // 已下架：**只有重审一条出边**（歧义②的裁决）—— 只授予管理面与系统脚本，
+  // 作者拿不到（否则「被下架的内容原样重投」会变成一条轮询通道）。
   yanked: {
     draft: [],
-    submitted: [],
+    submitted: ['admin', 'system'],
     reviewing: [],
     approved: [],
     rejected: [],

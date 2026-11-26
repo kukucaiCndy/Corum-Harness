@@ -65,9 +65,11 @@ function asTimestamp(value: unknown): Date | null {
  * 与文档的对应（`reference/architecture.md` 的 T‑6 框 + `reference/api.md` M‑c/AD‑c）：
  *  `draft→submitted`（作者 submit）/ `submitted→reviewing`（审核员领单）/
  *  `submitted→rejected`（作者撤回 / 审核员直接拒）/ `reviewing→approved|rejected`（AD‑c）/
- *  `approved→yanked`（M‑c yank / AD‑e 下架 / AD‑d 级联）。
- *  `rejected` 与 `yanked` 无出边（文档未写 `rejected→submitted`、未定义 yanked 重审边 ⇒
- *  取最保守，理由见 `state-machine.ts` 文件头歧义 ①②）。
+ *  `approved→yanked`（M‑c yank / AD‑e 下架 / AD‑d 级联）/
+ *  `yanked→submitted`（**重审**：ADM‑4 的裁决，只授予 `admin`/`system`）。
+ *  `rejected` 无出边（文档未写 `rejected→submitted`）；`yanked` 的出边**只有重审一条**
+ *  （理由见 `state-machine.ts` 文件头歧义 ①②：硬前置 1 要求解封/撤销注销后能重新走审核，
+ *  否则流程在「解封」之后断掉 —— 但闸门变松必须换来一个有人负责的入口，故不放给 author）。
  */
 const EXPECTED_TRANSITIONS: Record<AuditStatus, Record<AuditStatus, readonly AuditActorKind[]>> = {
   draft: {
@@ -112,7 +114,7 @@ const EXPECTED_TRANSITIONS: Record<AuditStatus, Record<AuditStatus, readonly Aud
   },
   yanked: {
     draft: [],
-    submitted: [],
+    submitted: ['admin', 'system'],
     reviewing: [],
     approved: [],
     rejected: [],
@@ -173,8 +175,10 @@ describe('审核状态机 · 迁移矩阵 6×6（ADM‑1a②）', () => {
         if (EXPECTED_TRANSITIONS[from][to].length > 0) allowedCells += 1
       }
     }
-    // 36 格里只有 6 格有边（其余 30 格必须为空 —— 空一格不多、少一格不少）
-    expect(allowedCells).toBe(6)
+    // 36 格里只有 7 格有边（其余 29 格必须为空 —— 空一格不多、少一格不少）。
+    // 7 = 6 条原边（draft→submitted / submitted→reviewing|rejected / reviewing→approved|rejected /
+    //     approved→yanked）+ ADM‑4 裁决的 yanked→submitted 重审边。
+    expect(allowedCells).toBe(7)
   })
 
   // 逐行（每个 from 一个 it）：6 个目标 × 4 个入口 = 24 条判定
@@ -203,10 +207,10 @@ describe('审核状态机 · 迁移矩阵 6×6（ADM‑1a②）', () => {
     })
   }
 
-  it('终态由表推导：yanked / rejected 无出边，其余四个状态都有出边', () => {
+  it('终态由表推导：只有 rejected 无出边（yanked 有重审这条出边），其余五个状态都有出边', () => {
     const terminal = AUDIT_STATUSES.filter((status) => isTerminalAuditStatus(status))
-    expect([...terminal].sort()).toEqual(['rejected', 'yanked'])
-    for (const status of ['draft', 'submitted', 'reviewing', 'approved'] as const) {
+    expect([...terminal].sort()).toEqual(['rejected'])
+    for (const status of ['draft', 'submitted', 'reviewing', 'approved', 'yanked'] as const) {
       expect(isTerminalAuditStatus(status)).toBe(false)
     }
   })
@@ -220,7 +224,11 @@ describe('审核状态机 · 迁移矩阵 6×6（ADM‑1a②）', () => {
     expect(allowedNextStatuses('submitted', actorOf('admin'))).toEqual([])
     expect(allowedNextStatuses('approved', actorOf('admin'))).toEqual(['yanked'])
     expect(allowedNextStatuses('approved', actorOf('author'))).toEqual(['yanked'])
-    expect(allowedNextStatuses('yanked', actorOf('admin'))).toEqual([])
+    // ADM‑4 裁决：重审这条边只给管理面与系统（作者拿不到 —— 否则就是「下架后原样重投」）
+    expect(allowedNextStatuses('yanked', actorOf('admin'))).toEqual(['submitted'])
+    expect(allowedNextStatuses('yanked', actorOf('system'))).toEqual(['submitted'])
+    expect(allowedNextStatuses('yanked', actorOf('author'))).toEqual([])
+    expect(allowedNextStatuses('yanked', actorOf('reviewer'))).toEqual([])
   })
 
   it('拒绝原因可区分：脏状态 / 脏入口 / 同状态 / 无边 / 入口未授予', () => {
@@ -466,7 +474,7 @@ describe('审核状态机 · 唯一写入口 applyVersionTransition（ADM‑1a�
     ])
   })
 
-  it('approved→yanked（作者自行下架）；yanked 终态：任何出边都 409 且零写入', async () => {
+  it('approved→yanked（作者自行下架）；yanked 的出边只剩重审一条，其余 5 个目标一律 409 且零写入', async () => {
     // 上架状态由 factory 直接造（不是状态机推上去的）：本用例只关心「从 approved 出发」
     const plugin = await factory().plugin()
     const version = await factory().pluginVersion(plugin, {
@@ -480,13 +488,56 @@ describe('审核状态机 · 唯一写入口 applyVersionTransition（ADM‑1a�
     expect(row.audit_status).toBe('yanked')
 
     for (const to of AUDIT_STATUSES) {
-      if (to === 'yanked') continue
+      // `yanked` 自身（same_status）与重审边（`submitted`，ADM‑4 裁决后 admin 可走）之外，
+      // 其余目标仍然一格不通 —— 本用例的「零写入」判据就落在这四个 reject 上
+      if (to === 'yanked' || to === 'submitted') continue
       await expect(
         applyVersionTransition(database.db, version.id, to, actorOf('admin'), NOW),
       ).rejects.toMatchObject({ statusCode: 409 })
     }
     expect((await readVersion(version.id)).audit_status).toBe('yanked')
     expect(await auditRows(version.id)).toHaveLength(1)
+  })
+
+  it('yanked→submitted（重审，ADM‑4 裁决）：admin/system 可走，author/reviewer 403；重审会重置 submitted_at', async () => {
+    const plugin = await factory().plugin()
+    const author: AuditActor = { kind: 'author', userId: plugin.ownerUserId }
+
+    // ① 作者/reviewer 拿不到这条边（403 transition_forbidden，而不是 409 not_allowed：
+    //    边**存在**，只是这个入口没被授予 —— 两者的区分是「门开了但没给你钥匙」）
+    const denied = await factory().pluginVersion(plugin, {
+      version: '3.0.0',
+      auditStatus: 'yanked',
+    })
+    for (const kind of ['author', 'reviewer'] as const) {
+      await expect(
+        applyVersionTransition(database.db, denied.id, 'submitted', actorOf(kind), NOW),
+      ).rejects.toMatchObject({
+        statusCode: 403,
+        code: STATE_MACHINE_ERROR_CODES.transitionForbidden,
+      })
+    }
+    expect((await readVersion(denied.id)).audit_status).toBe('yanked')
+
+    // ② 管理面可走：状态变 submitted，`submitted_at` 重写为本次时刻（AD‑a 的等待时长从此刻算）
+    const admin = actorOf('admin')
+    const reviewedAt = new Date(NOW.getTime() + 60_000)
+    const result = await applyVersionTransition(
+      database.db,
+      denied.id,
+      'submitted',
+      admin,
+      reviewedAt,
+      { auditAction: 'plugin.reapprove' },
+    )
+    expect(result).toMatchObject({ from: 'yanked', to: 'submitted' })
+    const after = await readVersion(denied.id)
+    expect(after.audit_status).toBe('submitted')
+    expect(after.submitted_at?.toISOString()).toBe(reviewedAt.toISOString())
+    // 审计：新的一条（重审是一条真实迁移），动作名走 `auditAction` 覆盖
+    const audits = await auditRows(denied.id)
+    expect(audits.map((entry) => entry.action)).toEqual(['plugin.reapprove'])
+    expect(audits[0]?.metadata).toMatchObject({ from: 'yanked', to: 'submitted' })
   })
 
   it('管理面 approved→yanked（AD‑e 下架）也被允许；版本不存在 ⇒ 404', async () => {

@@ -1,6 +1,12 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify'
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import { z } from 'zod'
 
 import {
+  cloudIdSchema,
+  cloudTimestampSchema,
+  pageLimitSchema,
+  pluginNameParamSchema,
+  reasonSchema,
   reviewHideRequestSchema,
   reviewIdParamSchema,
 } from '@corum/corum-cloud-contract'
@@ -10,19 +16,35 @@ import { createBearerGuard } from '../auth/bearer.js'
 import { createClock, type Clock } from '../auth/clock.js'
 import type { TokenService } from '../auth/jwt.js'
 import { hashIp } from '../auth/tokens.js'
+import { queryAuditLogs } from '../audit/index.js'
 import { requireAdmin } from '../../http/context.js'
 import { assertCsrf } from '../../http/csrf.js'
 import { clientIpOf, enforceRateLimit, type RateLimiter } from '../../http/rate-limit.js'
-import { validateBody, validateParams } from '../../http/validate.js'
+import { validateBody, validateParams, validateQuery } from '../../http/validate.js'
 import {
   defaultModerationDeps,
   setReviewHidden,
   type ModerationDeps,
 } from '../review/moderation.js'
+import { banUser, unbanUser, type AdminBanDeps } from './ban.js'
+import { restorePlugin, yankPlugin, type AdminYankDeps } from './yank.js'
 
 /**
- * **最小管理后台**（`reference/api.md` §5.5，`/admin/**`）：本单元只落 **AD‑g**
- * `POST /admin/reviews/:id/hide`（F‑11 / MK‑13③）。
+ * **最小管理后台**（`reference/api.md` §5.5，`/admin/**`）。
+ *
+ * 已接线的端点（本文件只做 HTTP 接线，业务在各自的域模块里）：
+ *
+ * | # | 端点 | 落点 |
+ * |---|---|---|
+ * | AD‑g | `POST /admin/reviews/:id/hide` | `../review/moderation.ts`（MK‑13③，F‑11） |
+ * | AD‑d | `POST /admin/users/:userId/ban` | `./ban.ts`（ADM‑4：级联下架 + 全会话吊销） |
+ * | AD‑d′ | `POST /admin/users/:userId/unban` | `./ban.ts`（解封：**版本不回 approved**） |
+ * | AD‑e | `POST /admin/plugins/:name/yank` | `./yank.ts`（ADM‑4：只影响本插件） |
+ * | AD‑e′ | `POST /admin/plugins/:name/restore` | `./yank.ts`（恢复可见性 ≠ 重新上架） |
+ * | AD‑f | `GET /admin/audit` | `../audit/index.ts`（ADM‑5：按 action/actor/时间筛） |
+ *
+ * AD‑a/AD‑b/AD‑c（审核队列与决策）与 `/admin` 网页面由 ADM‑2/ADM‑3 在同一插件里追加
+ * —— 本文件是**多个 worker 共享**的接线点，追加端点时只在末尾加段，不要重排既有段。
  *
  * ## 鉴权：三条判定，缺一不可
  *
@@ -55,6 +77,41 @@ import {
  *
  * @module src/domains/admin/routes
  */
+
+/**
+ * AD‑d / AD‑e 的路径参数：`userId` 是 uuid（与 `reviewIdParamSchema` 同一个
+ * `cloudIdSchema` —— 脏 uuid 在**路由层**就折成 400/422，不让它走到 DB 的 uuid 转换错）。
+ */
+const adminUserParamSchema = z.object({ userId: cloudIdSchema })
+
+/**
+ * AD‑d / AD‑e 的入参：`{reason}` 必填。
+ *
+ * 复用契约的 `reasonSchema`（1..500）而不是另写一条：审核理由、注销原因、下架理由在
+ * 「长度上限」上必须是同一个数，否则同一段文本在三个入口一处能过一处 422。
+ */
+const adminReasonRequestSchema = z.object({ reason: reasonSchema })
+
+/**
+ * AD‑f 的查询参数（api.md §5.5：`?actor=&action=&targetType=&from=&to=&cursor=`）。
+ *
+ * **为什么这几个 schema 写在这里而不是契约包**：`/admin/**` 是服务端渲染的网页面
+ * （`reference/architecture.md` §4.4），桌面客户端**不调**它 —— 契约包是「双端要分支的
+ * wire 形状」的登记处，把只有服务端自己用的入参塞进去会给客户端一个不存在的承诺。
+ * 其中 `actor`/`action`/`targetType` 直接复用契约的 uuid/时间/分页口径（`cloudIdSchema`
+ * 等），所以「同一语义同一上限」这条纪律仍然成立。
+ *
+ * `cursor` 是 `audit_logs.id`（bigserial）⇒ 收**正整数**并 `coerce`（query 永远是字符串）。
+ */
+const adminAuditQuerySchema = z.object({
+  actor: cloudIdSchema.optional(),
+  action: z.string().min(1).max(100).optional(),
+  targetType: z.string().min(1).max(100).optional(),
+  from: cloudTimestampSchema.optional(),
+  to: cloudTimestampSchema.optional(),
+  cursor: z.coerce.number().int().positive().optional(),
+  limit: pageLimitSchema.default(20),
+})
 
 /** AD‑g 的装配期依赖（四件装配物都是认证域的**同一批实例**，不新建）。 */
 export interface AdminRouteOptions {
@@ -130,4 +187,110 @@ export async function registerAdminRoutes(
       return reply.code(204).send()
     },
   )
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // ADM‑4：封禁用户 / 下架插件 + 解封/恢复（AD‑d / AD‑e）
+  // ═══════════════════════════════════════════════════════════════════════════
+  //
+  // 四条写端点共用同一套前置（**顺序即判据**，与 AD‑g 逐字一致）：
+  //   ① `requireAdmin()`：未认证 401 / 非 admin 403（`http/context.ts` 的唯一实现）；
+  //   ② `assertCsrf()`：只有 cookie 面校验（Bearer 面加不了自定义头，见文件头）；
+  //   ③ `enforceRateLimit()`：`review` 桶（ip+account），**不新开** `admin` 桶；
+  //   ④ 入参（路径 + body）在鉴权与限流之后 —— CSRF 失败必须一个字节都不落库。
+  //
+  // 业务动作全部在 `./ban.ts` / `./yank.ts` 里（本文件只做 HTTP 接线）：两个模块各自
+  // 用一个事务完成「版本轴 + 插件轴 + 审计」，HTTP 层不做部分成功。
+  const adminDeps: AdminBanDeps & AdminYankDeps = {
+    db: options.db,
+    clock: options.clock ?? createClock(),
+  }
+
+  /** 四条写端点共用的 admin 闸门（抽出来是为了让「四条端点一条不落」可读）。 */
+  const adminWriteGuard = async (
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ): Promise<{ actorUserId: string }> => {
+    const actor = requireAdmin(request)
+    if (actor.via === 'webSession') assertCsrf(request)
+    enforceRateLimit(reply, options.rateLimiter, {
+      bucket: 'review',
+      keys: { ip: clientIpOf(request), account: actor.userId },
+    })
+    return { actorUserId: actor.userId }
+  }
+
+  /** AD‑d：封禁用户（级联下架 + 全会话吊销 + 审计）。 */
+  app.post('/users/:userId/ban', { preHandler: optionalBearer }, async (request, reply) => {
+    const { actorUserId } = await adminWriteGuard(request, reply)
+    const { userId } = validateParams(request, adminUserParamSchema)
+    const body = validateBody(request, adminReasonRequestSchema)
+    await banUser(adminDeps, {
+      userId,
+      actorUserId,
+      reason: body.reason,
+      ipHash: ipHashOf(request),
+    })
+    return reply.code(204).send()
+  })
+
+  /**
+   * AD‑d 的反向：解封（`users.status` 与 `plugins.status` 回 `active`，
+   * **版本 `audit_status` 保持 `yanked`** —— 恢复不等于重新上架，需重审，见 `ban.ts`）。
+   */
+  app.post('/users/:userId/unban', { preHandler: optionalBearer }, async (request, reply) => {
+    const { actorUserId } = await adminWriteGuard(request, reply)
+    const { userId } = validateParams(request, adminUserParamSchema)
+    const body = validateBody(request, adminReasonRequestSchema)
+    await unbanUser(adminDeps, { userId, actorUserId, reason: body.reason, ipHash: ipHashOf(request) })
+    return reply.code(204).send()
+  })
+
+  /** AD‑e：下架单个插件（只影响本插件，同 owner 的其它插件不受影响）。 */
+  app.post('/plugins/:name/yank', { preHandler: optionalBearer }, async (request, reply) => {
+    const { actorUserId } = await adminWriteGuard(request, reply)
+    const { name } = validateParams(request, pluginNameParamSchema)
+    const body = validateBody(request, adminReasonRequestSchema)
+    await yankPlugin(adminDeps, { name, actorUserId, reason: body.reason, ipHash: ipHashOf(request) })
+    return reply.code(204).send()
+  })
+
+  /** AD‑e 的反向：恢复插件可见性（版本仍需重审，ADM‑4④）。 */
+  app.post('/plugins/:name/restore', { preHandler: optionalBearer }, async (request, reply) => {
+    const { actorUserId } = await adminWriteGuard(request, reply)
+    const { name } = validateParams(request, pluginNameParamSchema)
+    const body = validateBody(request, adminReasonRequestSchema)
+    await restorePlugin(adminDeps, {
+      name,
+      actorUserId,
+      reason: body.reason,
+      ipHash: ipHashOf(request),
+    })
+    return reply.code(204).send()
+  })
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // ADM‑5：审计查询（AD‑f `GET /admin/audit`）
+  // ═══════════════════════════════════════════════════════════════════════════
+  //
+  // 只读端点：**不**过 CSRF（`GET` 不改状态，api.md 的 CSRF 要求针对写端点），
+  // 但**仍**要 `requireAdmin()` —— 审计流水里有 actor、目标与元数据，非 admin 一条都不该看到。
+  // 限流沿用 `review` 桶（同一个实例、同一张计数表）：匿名与非 admin 都走不到计数这一行。
+  app.get('/audit', { preHandler: optionalBearer }, async (request, reply) => {
+    const actor = requireAdmin(request)
+    enforceRateLimit(reply, options.rateLimiter, {
+      bucket: 'review',
+      keys: { ip: clientIpOf(request), account: actor.userId },
+    })
+    const query = validateQuery(request, adminAuditQuerySchema)
+    const page = await queryAuditLogs(options.db, {
+      actor: query.actor,
+      action: query.action,
+      targetType: query.targetType,
+      from: query.from === undefined ? undefined : new Date(query.from),
+      to: query.to === undefined ? undefined : new Date(query.to),
+      cursor: query.cursor,
+      limit: query.limit,
+    })
+    return { entries: page.entries, nextCursor: page.nextCursor }
+  })
 }
