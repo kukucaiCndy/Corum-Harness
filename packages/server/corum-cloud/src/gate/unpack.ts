@@ -282,6 +282,10 @@ export function unpackPluginTarball(
     if (!entry.path.startsWith(`${MANIFEST_ROOT}/`)) continue
     const relative = entry.path.slice(MANIFEST_ROOT.length + 1)
     if (relative === '') continue
+    // 归档器附带的元数据文件（macOS `bsdtar` 会给每个文件补一份 AppleDouble `._*`，
+    // 还有 `.DS_Store`）不是包内容：跳过，免得它们以 `lib/**` 的白名单身份混进提取结果
+    // （实测：用系统 `tar` 手工打的包会带一串 `lib/._index.js`）。
+    if (isArchiverMetadata(relative)) continue
 
     const isManifest = relative === 'package.json'
     const isReadme = !relative.includes('/') && relative.toLowerCase() === README_FILENAME
@@ -337,6 +341,20 @@ export function findLifecycleScripts(
   const scripts = manifest['scripts']
   if (!isRecord(scripts)) return []
   return LIFECYCLE_SCRIPT_KEYS.filter((key) => Object.hasOwn(scripts, key))
+}
+
+// ───────────────────────────── 白名单细则 ─────────────────────────────
+
+/**
+ * 是否归档器附带的元数据文件（不是包内容）。
+ *
+ * `._<name>`：macOS 的 AppleDouble（资源分支）；`.DS_Store`：Finder 目录状态。
+ * 这两类会在「用系统 `tar` 手工打包」的真实场景里成批出现，且都是二进制噪声 ——
+ * 让它们以 `lib/**` 的白名单身份进入提取结果没有意义（还会污染 MK‑3 的静态校验面）。
+ */
+function isArchiverMetadata(relativePath: string): boolean {
+  const basename = relativePath.slice(relativePath.lastIndexOf('/') + 1)
+  return basename === '.DS_Store' || basename.startsWith('._')
 }
 
 // ───────────────────────────── 上限解析 ─────────────────────────────
@@ -502,7 +520,15 @@ function decodeTarString(field: Buffer, what: string): string {
   return text
 }
 
-/** 解析 PAX 扩展头（`'x'`）的 `"%d key=value\n"` 记录序列。 */
+/**
+ * 解析 PAX 扩展头（`'x'`）的 `"%d key=value\n"` 记录序列。
+ *
+ * **只收 `path` 与 `size` 两条**（其余记录忽略，只做结构校验）。这不是懒：
+ * macOS 的 `bsdtar` 会写 `SCHILY.xattr.com.apple.provenance` 这类记录，其值是**二进制**
+ * （含 NUL）。若对所有记录都要求「合法 UTF‑8 且无 NUL」，一个用系统 `tar` 手工打的合法包
+ * 会被判 `bad_tarball`（实测复现）；而我们本来就只消费 `path`/`size`，其余记录既不读也不
+ * 往下传 —— 忽略它既更兼容、也把「任意扩展记录」这个攻击面直接删掉。
+ */
 function parsePaxRecords(payload: Buffer, entryPath: string | null): Map<string, string> {
   const records = new Map<string, string>()
   let cursor = 0
@@ -526,11 +552,14 @@ function parsePaxRecords(payload: Buffer, entryPath: string | null): Map<string,
     const equals = body.indexOf(0x3d)
     if (equals <= 0) throw new UnpackError('bad_tarball', 'PAX 记录缺少 key=value', entryPath)
     const key = body.toString('latin1', 0, equals)
-    const rawValue = body.subarray(equals + 1)
-    if (rawValue.includes(0)) {
-      throw new UnpackError('bad_tarball', `PAX 记录 ${key} 的值含 NUL`, entryPath)
+    if (key === 'path' || key === 'size') {
+      // 这两条会被真正消费 ⇒ 严格校验（NUL 截断与非法编码都不接受）。
+      const rawValue = body.subarray(equals + 1)
+      if (rawValue.includes(0)) {
+        throw new UnpackError('bad_tarball', `PAX 记录 ${key} 的值含 NUL`, entryPath)
+      }
+      records.set(key, decodeTarString(rawValue, `PAX ${key}`))
     }
-    records.set(key, decodeTarString(rawValue, `PAX ${key}`))
     cursor += length
   }
   return records

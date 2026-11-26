@@ -235,6 +235,23 @@ describe('SEC-4 解包：正常形态', () => {
     expect(pathsOf(result.files)).not.toContain('stray.js')
   })
 
+  it('归档器附带的元数据文件（`._*` AppleDouble / `.DS_Store`）不进提取结果', () => {
+    // 实测来源：macOS 的 `bsdtar` 会给每个文件补一份 `._<name>`，用系统 tar 手工打的包
+    // 因此带一串 `lib/._index.js`；它们是二进制噪声，不该以 `lib/**` 的身份被提取。
+    const result = unpackPluginTarball(
+      buildTgz([
+        ...helloFixtures(),
+        { name: 'package/lib/._index.js', data: Buffer.from([0, 5, 22, 7]) },
+        { name: 'package/.DS_Store', data: Buffer.from([0, 0, 0, 1]) },
+      ]),
+    )
+    const paths = pathsOf(result.files)
+    expect(paths).not.toContain('lib/._index.js')
+    expect(paths).not.toContain('.DS_Store')
+    // 正常内容一个不少（过滤元数据不等于收窄白名单）
+    expect(paths).toContain('lib/index.js')
+  })
+
   it('README 不区分大小写（readme.md / ReadMe.MD 都取到）', () => {
     const lower = unpackPluginTarball(
       buildTgz([
