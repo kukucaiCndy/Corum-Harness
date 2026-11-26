@@ -4,6 +4,7 @@ import { CLOUD_API_PREFIX } from '@corum/corum-cloud-contract'
 
 import type { AppConfig } from './config.js'
 import { createAppDb, type CorumCloudDb } from './db/client.js'
+import { registerAdminRoutes } from './domains/admin/routes.js'
 import { createClock, type Clock } from './domains/auth/clock.js'
 import type { AuthLimits } from './domains/auth/limits.js'
 import type { Mailer } from './domains/auth/mailer.js'
@@ -55,6 +56,9 @@ import { registerWebRoutes } from './web/routes.js'
  *     可见性判据的唯一实现在 `domains/market/visibility.ts`）。
  *   **npm 兼容 registry（Step 4 MK‑5）**：`/api/v1/registry/**`（M‑h packument + M‑i tarball，
  *     `registerRegistryRoutes`，前缀 = `REGISTRY_BASE_PATH`）。见下方装配段。
+ *   **最小管理后台（Step 4 MK‑13③）**：`/admin/reviews/:id/hide`（AD‑g，`registerAdminRoutes`，
+ *     前缀 `/admin`，`requireAdmin` + 两档凭证；Bearer 不要 CSRF，WebSession 必须过 CSRF）。
+ *     评论域另外挂了一个 `POST /api/v1/market/reviews/:id/report`（MK‑13⑤ 举报，只落审计）。
  *
  * ## DB 句柄的生命周期（Step 2 定稿）
  *
@@ -326,6 +330,28 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     ipHashSalt: config.ipHashSalt,
   })
 
+  // ── 最小管理后台（Step 4 MK‑13③：AD‑g `POST /admin/reviews/:id/hide`）─────────
+  // **前缀 `/admin`（不带 `/api/v1`）**：AD 组是网页/运维面，api.md §5.5 的路径就是
+  // `/admin/...`；桌面客户端面（`/api/v1/**`）不挂它。
+  //
+  // 鉴权是**两档共存**（`domains/admin/routes.ts` 的文件头写了完整理由）：
+  //  · Bearer（桌面/运维脚本）⇒ 验签与错误码与 `/api/v1/**` 同一份 `createBearerGuard()`；
+  //  · WebSession（浏览器）⇒ 靠上面 `installWebSession()` 装在**根实例**的钩子解析 cookie，
+  //    并要求 CSRF 双提交校验（`assertCsrf`）—— 这就是为什么本段必须在
+  //    `installCsrf` / `installWebSession` **之后**注册（根钩子只继承给之后注册的上下文）。
+  // 两档之后统一过 `requireAdmin()`：401（未认证）/ 403（非 admin）在同一处定死。
+  //
+  // `rateLimiter` 用**同一个实例**、桶选 `review`（ip+account）：本端点改的是评论状态，
+  // 与 R‑b/R‑c/R‑d 写面同域；桶清单是 12 个固定名字，不新开 `admin` 桶（见该文件注释）。
+  void app.register(registerAdminRoutes, {
+    prefix: '/admin',
+    db,
+    tokens: auth.tokens,
+    rateLimiter: auth.rateLimiter,
+    clock,
+    ipHashSalt: config.ipHashSalt,
+  })
+
   // ── 网页面（Step 2 WEB‑1 / Step 3 AUTH‑7，服务端模板）──────────────────────
   // `/login`、`/register`、`/verify-email`、`/forgot`、`/reset-password`（别名 `/reset`）、
   // `/error/:code`、`/terms`、`/privacy`、`/account`、`/logout`，
@@ -381,10 +407,13 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   //
   // 待接线（各域 worker 在此追加一行）：
   //   （市场域 `registerMarketRoutes`、上传 `registerMarketUploadRoutes`、评分评论
-  //      `registerReviewRoutes`、registry `registerRegistryRoutes` 均已接线，见上面四段；
-  //      这里只剩下面两段待接）
+  //      `registerReviewRoutes`、registry `registerRegistryRoutes`、最小管理后台
+  //      `registerAdminRoutes`（MK‑13 的 AD‑g）均已接线，见上面五段；
+  //      这里只剩统计读面一段待接）
   //   await app.register(registerStatsRoutes,   { prefix: '/api/v1', config })
-  //   await app.register(registerAdminRoutes,   { prefix: '/admin', config })
+  //   （AD‑a..AD‑f 由各自 worker 在 `domains/admin/routes.ts` 里追加端点，**不新开**
+  //     `/admin` 前缀的第二个插件：同一前缀两个封装上下文会让「哪个插件管哪些 AD 端点」
+  //     变成注释里的说法，而 `installCsrf`/`installWebSession` 的继承关系也多一处要核对。）
   //
   // **AUTH‑10 的两枚 cookie 插件已挂**（`installCsrf` / `installWebSession`，见上面的
   // 认证域段）：装的是**根实例**钩子，因此后续 Step 3 的 `/device/**` 与 Step 5 的

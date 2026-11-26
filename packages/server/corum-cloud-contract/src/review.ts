@@ -117,3 +117,28 @@ export const reviewHideRequestSchema = z.object({
   hide: z.boolean().optional(),
 })
 export type ReviewHideRequest = z.infer<typeof reviewHideRequestSchema>
+
+/**
+ * MK‑13⑤ 的**举报**入参（最小化：`reference/api.md` 没有举报端点，本契约是该口的唯一形状）。
+ *
+ * 事实源缺位的处理口径写在 `corum-cloud/src/domains/review/moderation.ts` 的文件头⑤：
+ * `reference/data-model.md` 的 15 张表里没有举报表，因此 P0 **不建表**，举报事件写进
+ * `audit_logs(action='review.report')`。于是这里只需要「理由」一个字段 —— 不加
+ * `target`/`severity`/`anonymous` 之类没有落点的字段（契约里多一个字段就多一个
+ * 「客户端会发、服务端不读」的谎言）。
+ *
+ * `reason` 与 AD‑g 的审核理由同一个 schema（`reasonSchema`：1..REASON_MAX_LENGTH）。
+ */
+export const reviewReportRequestSchema = z.object({
+  reason: reasonSchema,
+})
+export type ReviewReportRequest = z.infer<typeof reviewReportRequestSchema>
+
+/**
+ * 举报的出参（`202`）。
+ *
+ * `reported` 恒 `true` 而不是 `{ok}`：语义是「这条事件已经进了审计流水」，
+ * 而 `202` 本身说明它是**受理**而非「已处理」（是否屏蔽属 AD‑g）。
+ */
+export const reviewReportResponseSchema = z.object({ reported: z.literal(true) })
+export type ReviewReportResponse = z.infer<typeof reviewReportResponseSchema>

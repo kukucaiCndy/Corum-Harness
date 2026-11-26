@@ -6,6 +6,7 @@ import {
   reviewCreateRequestSchema,
   reviewIdParamSchema,
   reviewListQuerySchema,
+  reviewReportRequestSchema,
   reviewUpdateRequestSchema,
   type RatingDistribution,
   type Review,
@@ -28,6 +29,7 @@ import {
 } from '../../http/rate-limit.js'
 import { requireBearerActor } from '../../http/web-session.js'
 import { validateBody, validateParams, validateQuery } from '../../http/validate.js'
+import { reportReview } from './moderation.js'
 import {
   countVisibleRatingsByValue,
   findPublicPluginByName,
@@ -85,6 +87,13 @@ import {
  * `metadata` 只放**非 PII**：`pluginId`、`rating`、`replaced`（POST 是否为覆盖）。
  * 评论正文**不进审计**（它是用户内容，审计表是只增不改的，写进去就永远删不掉）。
  * `ip_hash` 走 `hashIp(IP_HASH_SALT, ip)`（F‑12c），库里没有 IP 明文。
+ *
+ * **MK‑13（审核态）的两条动作不在本文件**：`review.hide`（AD‑g 屏蔽/撤销）与
+ * `review.report`（举报）都由 `./moderation.ts` 写，路由分别在 `domains/admin/routes.ts`
+ * （AD‑g，`/admin/reviews/:id/hide`）与本文件末尾的 R‑e（`POST /market/reviews/:id/report`）。
+ * 分家的理由：屏蔽是**管理面**、举报是**用户面**，两者的鉴权与限流门槛不同（前者
+ * `requireAdmin`，后者 Bearer + review 桶），把两套闸门塞进同一个函数只会让「谁有权限」
+ * 更难读。
  *
  * @module src/domains/review/service
  */
@@ -279,13 +288,15 @@ export interface ReviewRouteOptions {
 }
 
 /**
- * 挂四个端点（前缀由调用方给：`/api/v1`）。
+ * 挂五个端点（前缀由调用方给：`/api/v1`）。
  *
  * 路径逐字对应 api.md §5.6：
  *  · `GET    /market/plugins/:name/reviews`（公开）
  *  · `POST   /market/plugins/:name/reviews`（Bearer，`review` 桶）
  *  · `PATCH  /market/reviews/:id`（Bearer，仅本人）
  *  · `DELETE /market/reviews/:id`（Bearer，仅本人；`204`）
+ *  · `POST   /market/reviews/:id/report`（Bearer，`review` 桶；`202`）——**MK‑13⑤**，
+ *    api.md 没有这个端点，口径与理由写在 `./moderation.ts` 的文件头⑤（只落审计不建表）
  *
  * 守卫与根实例的关系：本插件**自己**挂 `createBearerGuard()`（`auth/**` 的 `preHandler`
  * 是另一个封装上下文里的，不会继承过来）；`requireBearerActor()` 在 handler 里再挡一次
@@ -375,6 +386,35 @@ export async function registerReviewRoutes(
     })
     return reply.code(204).send()
   })
+
+  // R‑e 举报（MK‑13⑤，**最小化**：只写 audit_logs(review.report)，不建表、不改状态、不建 UI）
+  //
+  // 为什么在 `/market/**` 而不是 `/admin/**`：举报是**普通登录用户**的动作（F‑11 的另一半：
+  // admin 才有屏蔽权，用户只有「标记」权）。因此走 Bearer + `review` 桶（ip+account），
+  // 与三个写端点同一档限流 —— 举报刷屏与评论刷屏是同一类滥用。
+  //
+  // 202 + `{reported:true}` 而不是 204：举报是**受理**（进了审计流水），是否屏蔽属 AD‑g；
+  // 202 让「已受理、未处理」这件事在状态码上就成立。
+  app.post(
+    '/market/reviews/:id/report',
+    { preHandler: bearerGuard },
+    async (request, reply) => {
+      const actor = requireBearerActor(request)
+      enforceRateLimit(reply, options.rateLimiter, {
+        bucket: 'review',
+        keys: { ip: clientIpOf(request), account: actor.userId },
+      })
+      const { id } = validateParams(request, reviewIdParamSchema)
+      const body = validateBody(request, reviewReportRequestSchema)
+      await reportReview(deps, {
+        reviewId: id,
+        reporterUserId: actor.userId,
+        reason: body.reason,
+        ipHash: ipHashOf(request),
+      })
+      return reply.code(202).send({ reported: true })
+    },
+  )
 }
 
 // ── 内部：判据与投影 ────────────────────────────────────────────────────────
