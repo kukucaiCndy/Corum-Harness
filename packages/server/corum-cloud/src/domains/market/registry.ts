@@ -242,7 +242,7 @@ export async function buildPackument(
   for (const row of versionRows) {
     // 可见性判据（F‑6）：WHERE 已经把 approved 过滤掉了，这里仍走**同一个**函数 ——
     // 于是插件级 `status` 的判定与检索/详情/下载四处同源（SQL 过滤只是性能手段，不是判据）。
-    if (!isVersionPubliclyVisible({ pluginStatus: plugin.status, auditStatus: row.auditStatus })) {
+    if (!isVersionPubliclyVisible(plugin.status, row.auditStatus)) {
       continue
     }
     const dsh = manifestSection(row.manifest, 'dsh')
@@ -325,7 +325,7 @@ export async function findPublicTarball(
     .limit(1)
   const row = versionRows[0]
   if (row === undefined) return null
-  if (!isVersionPubliclyVisible({ pluginStatus: plugin.status, auditStatus: row.auditStatus })) {
+  if (!isVersionPubliclyVisible(plugin.status, row.auditStatus)) {
     return null
   }
 

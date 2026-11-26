@@ -1,4 +1,4 @@
-import { and, asc, eq, exists, inArray, sql, type SQL } from 'drizzle-orm'
+import { asc, inArray, sql } from 'drizzle-orm'
 
 import {
   categoryIdSchema,
@@ -7,7 +7,8 @@ import {
 } from '@corum/corum-cloud-contract'
 
 import type { CorumCloudDb } from '../../db/client.js'
-import { categories, pluginVersions, plugins } from '../../db/schema.js'
+import { categories, plugins } from '../../db/schema.js'
+import { publiclyVisiblePluginFilter } from './visibility.js'
 
 /**
  * 市场域 · 分类目录（`steps/step-04-market-core.md` **MK‑7**）。
@@ -24,8 +25,10 @@ import { categories, pluginVersions, plugins } from '../../db/schema.js'
  *
  * ① **`count` = 该分类下「公开可见」的插件数**，口径与 F‑6 的
  *    `isVersionPubliclyVisible()` **逐字同义**：`plugins.status='active'` **且**存在至少一个
- *    `plugin_versions.audit_status='approved'`（`publiclyVisiblePluginFilter()` 是这个判据的
- *    **唯一**定义点，本文件与后续 M‑e/M‑g 共用）。为什么数**插件**而不是版本：chips 上的
+ *    `plugin_versions.audit_status='approved'`。filters 的**唯一**定义点已移到
+ *    `domains/market/visibility.ts` 的 `publiclyVisiblePluginFilter()`（MK‑4④：可见性判据
+ *    只能有一份实现 —— M‑f / M‑e / M‑g / M‑h / M‑i 五处共用，本文件只是**消费者**）。
+ *    为什么数**插件**而不是版本：chips 上的
  *    数字是「点进去能看到几个条目」，M‑e 的 `total` 也是插件数 —— 一个插件有 3 个 approved
  *    版本时，`join plugin_versions` 再 `count(*)` 会得到 3，点进去却只有 1 条（数字与列表
  *    对不上是最难查的那类缺陷）。所以是「先按分类 `GROUP BY` 聚合插件，`EXISTS` 判可见性」。
@@ -65,30 +68,11 @@ import { categories, pluginVersions, plugins } from '../../db/schema.js'
 export const CATEGORY_IDS: readonly string[] = categoryIdSchema.options
 
 /**
- * 「插件是否公开可见」的**插件级**判据（F‑6 的一半：`status='active'` ∧ 存在 approved 版本）。
- *
- * 导出是为了让后续 M‑e（`/market/search` 的 `total`）与 M‑g 复用同一个条件：四个消费点同一
- * 判据是 F‑6 的硬要求，复制一份 SQL 就等于留一条会分叉的路（「检索看不到但 tarball 能下」）。
- *
- * `EXISTS` 而不是 `join plugin_versions`：`EXISTS` 天然「至多命中一次」，一个插件多个 approved
- * 版本不会把计数与列表放大。判据走 `plugin_versions_plugin_id_audit_status_idx`（schema.ts）。
- */
-export function publiclyVisiblePluginFilter(db: CorumCloudDb): SQL<unknown> {
-  // 两个条件用 `sql` 拼而不是 `and(...)`：`and()` 的返回类型是 `SQL | undefined`，
-  // 而这里两个条件都非空 ⇒ 让它返回 `undefined` 会让调用点要么加断言、要么留一条
-  // 「漏传就变成全量计数」的路径。
-  return sql`${eq(plugins.status, 'active')} and ${exists(
-    db
-      .select({ one: sql`1` })
-      .from(pluginVersions)
-      .where(
-        and(eq(pluginVersions.pluginId, plugins.id), eq(pluginVersions.auditStatus, 'approved')),
-      ),
-  )}`
-}
-
-/**
  * MK‑7 的读取点：`GET /market/categories` 的**唯一**实现（路由只负责限流 + 返回）。
+ *
+ * 「插件是否公开可见」的 SQL 判据不在本文件 —— 它是
+ * `visibility.ts` 的 `publiclyVisiblePluginFilter(db)`（唯一实现，MK‑4④）。
+ * 本文件只决定**怎么数**（`GROUP BY` + `EXISTS`，理由见文件头）。
  *
  * 出参已过 `marketCategoriesResponseSchema`（含 `id` 枚举与 `count ≥ 0` 的整数断言）⇒
  * 调用方拿到的就是契约类型 `MarketCategoriesResponse`，不需要再投影一次。

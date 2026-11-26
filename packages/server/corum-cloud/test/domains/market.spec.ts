@@ -180,8 +180,9 @@ describe('market 域 · DB 契约（U-5①、D-5、§6.6）', () => {
  *  · ③ `citext` 唯一 ⇒ 大小写变体撞名 `409 name_taken`（含并发 23505 的 cause 链形态）；
  *  · ④ 六分类种子随迁移就位（上一组断言）；
  *  · ⑤ 保留名 ⇒ `422 name_reserved` + `details.rule`；
- *  · 版本：`(plugin_id, version)` 唯一 ⇒ `409 version_taken`、semver core 之外 ⇒
- *    `422 version_invalid`、建档即 `draft`（**没有**任何入参能造出 `approved`）。
+ *  · 版本：`(plugin_id, version)` 唯一 ⇒ `409 version_taken`、形态畸形 ⇒ `422 version_invalid`、
+ *    合法 semver 带 prerelease/build ⇒ `422 prerelease_not_allowed`（MK‑4⑥ 的拆分）、
+ *    回退发布 ⇒ `422 version_regression`、建档即 `draft`（**没有**任何入参能造出 `approved`）。
  *
  * 每条「被拒」的用例都同时断言**行数没变** —— 三道闸全在写之前，失败必须一行都不落库。
  * HTTP 422 的**路由级**验证（把 `ApiError` 折成响应信封与状态码）属 Step 4 的 M‑a/M‑b：
@@ -441,15 +442,27 @@ describe('market 域 · 仓储层（MK‑1：owner 绑定 / 名字判据 / 版�
     expect(second.auditStatus).toBe('draft')
   })
 
-  it('semver core 之外 ⇒ 422 version_invalid（DB CHECK 是最后一道门，见上一组）', async () => {
+  it('版本号形态错 ⇒ 422 version_invalid；合法 semver 带 prerelease/build ⇒ 422 prerelease_not_allowed', async () => {
     const publisher = await factory().publisher()
     const name = `@corum-test/${uniqueName('semver')}`
     const plugin = await createPlugin(database.db, pluginInput(publisher.id, name))
 
-    for (const bad of ['1.0.0-beta.1', '1.0.0+build.5', 'v1.0.0', '1.0', '01.0.0']) {
-      const error = await rejection(createVersion(database.db, versionInput(plugin.id, plugin.name, bad)))
+    // ① 畸形形态（不是 semver）⇒ version_invalid
+    for (const malformed of ['v1.0.0', '1.0', '01.0.0', '1.2.3.4', '1.2.3-', 'latest']) {
+      const error = await rejection(
+        createVersion(database.db, versionInput(plugin.id, plugin.name, malformed)),
+      )
       expect(error.statusCode).toBe(422)
       expect(error.code).toBe(VERSION_ERROR_CODES.versionInvalid)
+    }
+    // ② 合法 semver 但带后缀（D‑5 禁令）⇒ **另一个码** prerelease_not_allowed
+    //    （MK‑4⑥ 的三条正交用例：prerelease / rc / build metadata）
+    for (const suffixed of ['1.0.0-beta.1', '1.0.0-rc.0', '1.0.0+build.5']) {
+      const error = await rejection(
+        createVersion(database.db, versionInput(plugin.id, plugin.name, suffixed)),
+      )
+      expect(error.statusCode).toBe(422)
+      expect(error.code).toBe(VERSION_ERROR_CODES.prereleaseNotAllowed)
     }
     // 一条都没落库
     const [row] = await database.sql.unsafe<Array<{ n: number }>>(
