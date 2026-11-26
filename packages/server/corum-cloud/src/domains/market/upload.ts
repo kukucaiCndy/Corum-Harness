@@ -23,6 +23,10 @@ import {
 } from '../../gate/verify-plugin.js'
 import { createBearerGuard } from '../auth/bearer.js'
 import type { TokenService } from '../auth/jwt.js'
+import { hashIp } from '../auth/tokens.js'
+// ⑫ 审计（ADM‑5① 的「上传」这一类）：动作名与目标类型取自 `domains/audit` 的**唯一登记处**，
+// 写入实现仍是 `domains/auth/audit.ts` 的 `writeAudit()`（只 insert，不 update/delete）。
+import { AUDIT_ACTIONS, AUDIT_TARGET_TYPE, writeAudit } from '../audit/index.js'
 import { apiErrors, createApiError } from '../../http/errors.js'
 import {
   MultipartFormatError,
@@ -324,6 +328,8 @@ async function handleUpload(
     hashes,
     gate,
     categoryId,
+    // ⑫ 审计的 IP：在这里算（request 只在这个函数作用域里），库里永远只有 HMAC（F‑12c）
+    ipHash: hashIp(deps.config.ipHashSalt, clientIpOf(request)),
   })
 }
 
@@ -345,6 +351,8 @@ async function persistUpload(input: {
   hashes: TarballHashes
   gate: PluginGateReport
   categoryId: string | null
+  /** 已哈希的来源 IP（`hashIp()`；未配盐为 `null`）—— 只进审计的 `ip_hash`，不进 metadata。 */
+  ipHash: Buffer | null
 }): Promise<PluginUploadResponse> {
   const { deps, mode, name, version, unpacked, hashes, gate, categoryId } = input
   const manifest = unpacked.manifest
@@ -421,6 +429,30 @@ async function persistUpload(input: {
     if (mode === 'create' && iconKey !== null) {
       await deps.db.update(plugins).set({ iconKey }).where(eq(plugins.id, pluginId))
     }
+
+    // ── ⑫ 审计（ADM‑5① 的「上传」这一类）─────────────────────────────────
+    // 目标 = **刚建的版本行**（不是插件行）：AD‑f 按 `targetType=plugin_version` 查一次
+    // 就能把「这个版本是谁在什么时候传上来的」对上一个具体的审核链。
+    // 位置刻意在 try 内、且在所有对象写入之后：审计写失败会走下面同一条补偿路径
+    // （删对象 + 删版本行 + 删刚建的插件行），于是**不会**留下「传上去了但没人知道」的行。
+    // `metadata` 只放 id/名字/版本/入口类别与门禁计数 —— 不放 tarball 内容、不放 IP 明文
+    // （IP 只以 `ip_hash` 落库，F‑12c）。
+    await writeAudit(deps.db, {
+      action: AUDIT_ACTIONS.pluginUpload,
+      actorUserId: input.ownerUserId,
+      targetType: AUDIT_TARGET_TYPE.pluginVersion,
+      targetId: versionRow.id,
+      ipHash: input.ipHash,
+      metadata: {
+        pluginId,
+        name,
+        version,
+        // `create` = M‑a 首次建档；`version` = M‑b 给已有插件加版本
+        mode,
+        gateErrors: gate.errors.length,
+        gateWarnings: gate.warnings.length,
+      },
+    })
   } catch (error) {
     // 回滚方向见文件头「补偿方向」：删已写对象 + 删刚建的版本行（M‑a 再删刚建的插件行）
     await deleteObjects(deps.storage, written)
