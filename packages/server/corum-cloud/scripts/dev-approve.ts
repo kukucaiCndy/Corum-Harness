@@ -265,7 +265,7 @@ function refusalHint(reason: 'draft' | 'rejected' | 'yanked'): string {
     case 'rejected':
       return 'rejected 是终态（T‑6 没有出边，见 state-machine.ts 文件头歧义①）：改完之后由作者发**新版本号**，不要指望重开审核。'
     case 'yanked':
-      return 'yanked 是终态（见 state-machine.ts 文件头歧义②，重审边已登记为缺口）：请发新版本号，不要在这里补一条没人审过的边。'
+      return 'yanked 不是「待审」状态：重审边 yanked→submitted 已在矩阵里（ADM‑4 裁决，只授予 admin/system，见 state-machine.ts 文件头歧义②），但本脚本不走那条边 —— 重开审核要由管理面（AD‑b/AD‑c）或另一次显式的 `system` 动作发起；作者侧请发新版本号。'
   }
 }
 

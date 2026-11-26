@@ -52,13 +52,25 @@ export const AUDIT_ACTIONS = {
   /**
    * 审核通过（AD‑c `decision:'approve'`）。
    *
-   * 名字取 `reference/data-model.md` §6.1 的举例（`plugin.approve`）；审核面的路由把
-   * 它传给 `applyVersionTransition(…, { auditAction: AUDIT_ACTIONS.pluginApprove })`
+   * 审核面的路由把它传给 `applyVersionTransition(…, { auditAction: AUDIT_ACTIONS.pluginApprove })`
    * —— 状态机是 `audit_status` 的唯一写入口（ADM‑1b③），**不**在别处补一条 UPDATE。
+   *
+   * **名字跟写点（ADM‑3 的 `domains/admin/review.ts`）：`review.approve`。**
+   * `reference/data-model.md` §6.1 的 `plugin.approve` 只是那一列的举例，而真实写点早在
+   * MK‑13/ADM‑3 就定成了 `review.*`（main 的 `test/domains/state-machine.spec.ts` 的
+   * 「审计动作名可覆盖」用例也以 `review.approve` 为准）。本表若另立一个名字，
+   * AD‑f 按 `action=plugin.approve` 查就永远查不到那批行 —— 正是本文件头警告的
+   * 「两条都『有行』、都不报错」的形态，所以这里**跟随写点**而不是跟随举例。
    */
-  pluginApprove: 'plugin.approve',
+  pluginApprove: 'review.approve',
   /** 审核驳回（AD‑c `decision:'reject'`，`metadata.rejectReason` 带原文）。 */
-  pluginReject: 'plugin.reject',
+  pluginReject: 'review.reject',
+
+  // ── 审核流水里的另两个写点（ADM‑3 / MK‑14；不在 10 类必达清单里，但名字要登记）──
+  /** 审核员领单（AD‑c 的 `submitted → reviewing`；与决策分开，追溯链才看得出谁领了哪条）。 */
+  reviewClaim: 'review.claim',
+  /** MK‑14 审核结果通知投递失败（`market/review-notify.ts`；不被抛出，只留痕）。 */
+  reviewNotifyFailed: 'review.notify_failed',
 
   // ── 管理面（AD‑d / AD‑e，本单元新增）──────────────────────────────────────
   /** 封禁用户（AD‑d）。`metadata` = 级联计数（yank 版本数 / 插件数 / 吊销会话数）。 */

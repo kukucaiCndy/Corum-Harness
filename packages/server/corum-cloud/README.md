@@ -424,6 +424,16 @@ open http://127.0.0.1:8787/admin/review/queue
 | AD-b | `GET /admin/review/:pluginId/:version` | — | HTML 详情：manifest 关键字段 + 原文、`gate_report` 原文、**README 原文**（未渲染，见下） | admin | ADM-3② |
 | AD-c | `POST /admin/review/:pluginId/:version/decision` | 表单：`decision=approve\|reject` + `reason`（reject 必填）+ `_csrf`；JSON：`{decision, reason?}` + `X-CSRF-Token` | 表单 ⇒ `303` 回详情（`?notice=approved\|rejected`）；JSON ⇒ `200 {auditStatus, latestApprovedVersion}` | admin + **CSRF** | ADM-3③④ |
 | AD-g | `POST /admin/reviews/:id/hide`（MK-13，已有） | `{reason, hide?}` | `204` | admin（Bearer 不要 CSRF / WebSession 要 CSRF） | MK-13③ |
+| AD-d | `POST /admin/users/:userId/ban` | `{reason}` | `204`（级联：该用户全部 approved 版本 ⇒ `yanked` + `plugins.status='yanked'` + 全会话吊销） | admin | ADM-4① ② |
+| AD-d′ | `POST /admin/users/:userId/unban` | `{reason}` | `204`（插件可见性回 `active`，**版本 `audit_status` 仍是 `yanked`**，需重审） | admin | ADM-4④ |
+| AD-e | `POST /admin/plugins/:name/yank` | `{reason}` | `204`（只影响本插件；同 owner 其它插件不动） | admin | ADM-4③ |
+| AD-e′ | `POST /admin/plugins/:name/restore` | `{reason}` | `204`（恢复可见性 ≠ 重新上架） | admin | ADM-4④ |
+| AD-f | `GET /admin/audit` | `?actor=&action=&targetType=&from=&to=&cursor=&limit=` | `200 {entries, nextCursor}`（游标是 `audit_logs.id`） | admin（读面不过 CSRF） | ADM-5④ |
+
+> **AD-d/AD-d′/AD-e/AD-e′/AD-f 是 JSON 面**（`src/domains/admin/{ban,yank}.ts` +
+> `src/domains/audit/index.ts`，注册在 `src/app.ts` 的 `registerAdminRoutes`，前缀 `/admin`），
+> 与上面 AD-a..AD-c 的**网页**面（`src/web/admin/**`）是两个封装上下文：前者给运维脚本/桌面用
+> `Bearer`，后者给审核员用 cookie 表单。两边的鉴权判定是**同一份** `src/http/admin-guard.ts`。
 
 几处**刻意**的取舍（判据要求它们如此，别「补全」）：
 
