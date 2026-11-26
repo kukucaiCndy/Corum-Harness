@@ -22,6 +22,7 @@
     "db:migrate": "tsx src/db/migrate.ts",
     "db:reset": "tsx src/db/reset.ts",
     "seed": "tsx scripts/seed.ts",
+    "dev-approve": "tsx scripts/dev-approve.ts",
     "job:run": "tsx src/jobs/cli.ts",
     "test": "vitest run",
     "posttest": "tsx scripts/test-sweep.ts --posttest",
