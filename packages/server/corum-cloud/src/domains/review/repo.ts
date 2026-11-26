@@ -1,7 +1,8 @@
 import { and, asc, desc, eq, sql } from 'drizzle-orm'
 
 import type { CorumCloudDb } from '../../db/client.js'
-import { pluginReviews, pluginVersions, plugins, users } from '../../db/schema.js'
+import { pluginReviews, plugins, users } from '../../db/schema.js'
+import { publiclyVisiblePluginFilter } from '../market/visibility.js'
 
 /**
  * 市场域 · 评分评论**仓储层**（MK‑11，`steps/step-04-market-core.md` MK‑11①–⑥）。
@@ -29,12 +30,16 @@ import { pluginReviews, pluginVersions, plugins, users } from '../../db/schema.j
  * ④ **`body` 落库前已是非空字符串**（契约 `reviewBodySchema` min(1)）⇒ 读侧不必区分
  *    `NULL` 与 `''`；仍保留 `?? ''` 兜底，因为库里允许 `NULL`（历史行 / 未来 P1 的「只打分」）。
  *
- * ## 可见性判据（**MK‑6 待收编**，见 `findPublicPluginByName`）
+ * ## 可见性判据：**本文件不再自己拼条件**（MK‑12 收编）
  *
- * MK‑11 的判据是「插件必须存在且公开可见」。本文件按
- * **`plugins.status='active'` 且存在 `audit_status='approved'` 的版本**实现，并把它收敛成
- * 一个函数 —— MK‑4/MK‑6 的 `isVersionPubliclyVisible()` 落地后，应把本函数改成调用它
- * （唯一实现，不许两处口径分叉），届时这里的注释与 `service.ts` 的同名说明一起删。
+ * MK‑11 落地时本文件自拼过一份「`plugins.status='active'` ∧ 存在 `approved` 版本」的 WHERE，
+ * 那是 F‑6「可见性唯一判据」的第二份实现。本单元把它收编到
+ * `domains/market/visibility.ts` 的 `publiclyVisiblePluginFilter(db)`（EXISTS 形态，与 M‑e
+ * 检索 / M‑f 分类计数**同一个函数**）：`findPublicPluginByName()` 今天只剩
+ * `eq(plugins.name, $1)` 一个自有条件，可见性判据一行都不是自己的。
+ *
+ * 于是「评论读面看到的插件」与「检索看到的插件」永远是同一集合 —— 插件被 yank 时评论面
+ * 同时消失，不需要第二处同步。
  *
  * @module src/domains/review/repo
  */
@@ -54,6 +59,12 @@ export type PluginRow = typeof plugins.$inferSelect
 export interface ReviewWithAuthor {
   readonly id: string
   /**
+   * 评论所属插件 `plugins.id`——**只给审核与审计元数据用**（AD‑g 的 `metadata.pluginId`）。
+   *
+   * 它**不进 wire**：`toWireReview()` 只投影 `id/author/rating/body/createdAt`。
+   */
+  readonly pluginId: string
+  /**
    * 作者 `users.id`——**只给归属判定用**（MK‑11③ 的「只能改/删自己的」）。
    *
    * 它**不进 wire**：`toWireReview()` 只投影 `id/author/rating/body/createdAt`，
@@ -62,6 +73,14 @@ export interface ReviewWithAuthor {
   readonly userId: string
   readonly rating: number
   readonly body: string | null
+  /**
+   * 可见性（`visible` / `hidden`）——**审核域要读它**（MK‑13：屏蔽/撤销必须能分辨
+   * 「本来就不可见」与「刚刚才被屏蔽」，否则审计会把一次幂等调用记成一次审核动作）。
+   *
+   * 同样**不进 wire**：公开列表的每一条都必然是 `visible`，下发这个字段只会给客户端
+   * 一个「这里有隐藏评论」的探针。
+   */
+  readonly status: ReviewRow['status']
   readonly createdAt: Date
   readonly authorName: string | null
   readonly authorStatus: string
@@ -79,13 +98,15 @@ export interface ListVisibleReviewsQuery {
 /**
  * 按名字取**公开可见**的插件（MK‑11 的入口判据）。
  *
- * 两条同时满足才算可见：`plugins.status='active'` ∧ 存在 `plugin_versions.audit_status='approved'`。
+ * 判据**一行都不是本文件自己的**：`publiclyVisiblePluginFilter(db)` 是 F‑6 的唯一实现
+ * （`plugins.status='active'` ∧ 存在 `audit_status='approved'` 的版本，EXISTS 形态；
+ * `domains/market/visibility.ts`），M‑e 检索 / M‑f 分类计数 / 本函数共用它。
  * 返回 `null` 表示「不存在**或**不可见」—— 路由层把两者折成**同一个 404 信封**
  * （不泄露「这个包名存在过」，`steps/step-04-market-core.md` 的 MK‑11 口径）。
  *
- * 两步查询（先插件、再判版本）而不是一条 JOIN + EXISTS：判据只有两行 SQL，可读性换的是
- * 一次索引命中（`plugin_versions_plugin_id_audit_status_idx`）。MK‑12 做性能优化时若要合并，
- * **必须**保留同一个语义（两条都满足），不要顺手放宽成「只要有版本」。
+ * 为什么是一条查询而不是「先查插件、再查版本」（MK‑11 的旧形态）：两次往返换来的只是
+ * 「条件写在两个地方」的可能性；EXISTS 由 `plugin_versions_plugin_id_audit_status_idx`
+ * 承担，一次索引命中即可，且语义更不可能被改坏。
  */
 export async function findPublicPluginByName(
   db: CorumCloudDb,
@@ -94,22 +115,9 @@ export async function findPublicPluginByName(
   const rows = await db
     .select()
     .from(plugins)
-    .where(and(eq(plugins.name, name), eq(plugins.status, 'active')))
+    .where(and(eq(plugins.name, name), publiclyVisiblePluginFilter(db)))
     .limit(1)
-  const plugin = rows[0]
-  if (plugin === undefined) return null
-
-  const approved = await db
-    .select({ id: pluginVersions.id })
-    .from(pluginVersions)
-    .where(
-      and(
-        eq(pluginVersions.pluginId, plugin.id),
-        eq(pluginVersions.auditStatus, 'approved'),
-      ),
-    )
-    .limit(1)
-  return approved[0] === undefined ? null : plugin
+  return rows[0] ?? null
 }
 
 /** 按主键取一条评论（含作者展示信息）；不存在 ⇒ `null`。 */
@@ -145,18 +153,34 @@ export async function findReviewByPluginAndUser(
  * `sort='helpful'` **当前等价于 `newest`**：`plugin_reviews` 没有（也没有计划在 P0 加）
  * 有用性计数列，契约里保留这个枚举是为了 M‑h（桌面详情页）不因缺信号而报错。真要做
  * 有用性排序时，先加列/加表，再在这里分支 —— 不要用「点赞数默认 0」造一个假序。
+ *
+ * ## 为什么查询构造单独导出（`buildVisibleReviewsPageQuery`）
+ *
+ * MK‑12④ 的 EXPLAIN 判据必须打**生产那一句**。若用例里另写一句「看起来差不多」的 SQL，
+ * 生产语句被改坏（例如把 `status` 过滤挪到应用层、或换成 `status <> 'hidden'`）时
+ * EXPLAIN 仍然会绿 —— 那是「证据没测被测对象」。因此 WHERE/ORDER BY/LIMIT 的构造只有
+ * 这一处，`findVisibleReviewsPage()` 与证据用例都消费它（`toSQL()` 拿原文 + 参数）。
  */
-export async function findVisibleReviewsPage(
+export function buildVisibleReviewsPageQuery(
   db: CorumCloudDb,
   pluginId: string,
   query: ListVisibleReviewsQuery,
-): Promise<ReviewWithAuthor[]> {
+) {
   // `sort === 'helpful'` 也走同一序（见上）
   return selectReviews(db)
     .where(and(eq(pluginReviews.pluginId, pluginId), eq(pluginReviews.status, 'visible')))
     .orderBy(desc(pluginReviews.createdAt), asc(pluginReviews.id))
     .limit(query.limit)
     .offset(query.offset)
+}
+
+/** 执行 `buildVisibleReviewsPageQuery()` 的结果（R‑a 的一页）。 */
+export async function findVisibleReviewsPage(
+  db: CorumCloudDb,
+  pluginId: string,
+  query: ListVisibleReviewsQuery,
+): Promise<ReviewWithAuthor[]> {
+  return buildVisibleReviewsPageQuery(db, pluginId, query)
 }
 
 /**
@@ -168,16 +192,24 @@ export async function findVisibleReviewsPage(
  *
  * 只统计 `status='visible'`：被隐藏的评论不计分（AD‑g / MK‑13①），过滤写在 WHERE 里
  * 以命中部分索引（§6.6）。
+ *
+ * 查询构造同样单独导出（理由见 `buildVisibleReviewsPageQuery`）：MK‑12④ 的 EXPLAIN
+ * 要证明聚合读路径也打在那张部分索引上。
  */
-export async function countVisibleRatingsByValue(
-  db: CorumCloudDb,
-  pluginId: string,
-): Promise<Map<number, number>> {
-  const rows = await db
+export function buildVisibleRatingsQuery(db: CorumCloudDb, pluginId: string) {
+  return db
     .select({ rating: pluginReviews.rating, total: sql<number>`count(*)::int` })
     .from(pluginReviews)
     .where(and(eq(pluginReviews.pluginId, pluginId), eq(pluginReviews.status, 'visible')))
     .groupBy(pluginReviews.rating)
+}
+
+/** 执行 `buildVisibleRatingsQuery()` 并折成 `rating ⇒ 条数` 的 Map。 */
+export async function countVisibleRatingsByValue(
+  db: CorumCloudDb,
+  pluginId: string,
+): Promise<Map<number, number>> {
+  const rows = await buildVisibleRatingsQuery(db, pluginId)
 
   const counts = new Map<number, number>()
   for (const row of rows) counts.set(row.rating, row.total)
@@ -283,19 +315,46 @@ export async function hideReviewById(
 }
 
 /**
+ * AD‑g 的**撤销**（`{hide:false}`）：`status='hidden' → 'visible'`。返回 `false` 表示本来
+ * 就可见（幂等，与 `hideReviewById` 对称）。
+ *
+ * 与 `hideReviewById` 成对存在的理由：`{hide:false}` 是 MK‑13④ 的判据（撤销后必须重新
+ * 计入 `average`/`count`），而「恢复」只能写回 `visible` —— 若允许调用方直接写
+ * `status`，审核域就又多了一条能造出非法枚举值的路径。两个函数各只允许一个方向，
+ * 调用方（`review/moderation.ts`）也只是二选一。
+ */
+export async function restoreReviewById(
+  db: CorumCloudDb,
+  reviewId: string,
+  now: Date,
+): Promise<boolean> {
+  const rows = await db
+    .update(pluginReviews)
+    .set({ status: 'visible', updatedAt: now })
+    .where(and(eq(pluginReviews.id, reviewId), eq(pluginReviews.status, 'hidden')))
+    .returning({ id: pluginReviews.id })
+  return rows.length > 0
+}
+
+/**
  * 列表与单条的**同一个投影**（同一个 `select` + `join`，避免两处字段集分叉）。
  *
  * 用 `innerJoin`：`plugin_reviews.user_id` 是 `NOT NULL` + `ON DELETE RESTRICT` ⇒ 作者行
  * 必然存在（注销是匿名化而不是删行），所以 `innerJoin` 不会悄悄吃掉评论；
  * 若哪天真出现孤儿行，`leftJoin` 会把它变成一条 `author=null` 的幽灵评论 —— 那更难查。
+ *
+ * `pluginId` / `status` 也在投影里（审核域与审计元数据要读），但**都不进 wire**：
+ * `toWireReview()` 只投影契约 `reviewSchema` 的五个字段。
  */
 function selectReviews(db: CorumCloudDb) {
   return db
     .select({
       id: pluginReviews.id,
+      pluginId: pluginReviews.pluginId,
       userId: pluginReviews.userId,
       rating: pluginReviews.rating,
       body: pluginReviews.body,
+      status: pluginReviews.status,
       createdAt: pluginReviews.createdAt,
       authorName: users.displayName,
       authorStatus: users.status,
