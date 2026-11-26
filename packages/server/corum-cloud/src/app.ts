@@ -9,6 +9,7 @@ import type { AuthLimits } from './domains/auth/limits.js'
 import type { Mailer } from './domains/auth/mailer.js'
 import { registerAuthRoutes } from './domains/auth/routes.js'
 import { createAuthServices, defaultWebBaseUrl, type AuthServices } from './domains/auth/services.js'
+import { registerMarketUploadRoutes } from './domains/market/upload.js'
 import { registerAvatarStaticRoutes } from './domains/profile/avatar-static.js'
 import { registerProfileRoutes } from './domains/profile/me.js'
 import { installRequestContext, normalizeRequestId, REQUEST_ID_HEADER } from './http/context.js'
@@ -36,6 +37,8 @@ import { registerWebRoutes } from './web/routes.js'
  *   **资料域（Step 2）**：`/api/v1/me`（GET/PATCH）+ `/api/v1/me/avatar`（POST，
  *     multipart）+ 头像静态读面 `/avatars/**`（`registerProfileRoutes` /
  *     `registerAvatarStaticRoutes`）。
+ *   **市场域上传（Step 4 MK‑2）**：`/api/v1/plugins`（M‑a）+ `/api/v1/plugins/:name/versions`
+ *     （M‑b）（`registerMarketUploadRoutes`；门禁适配层在 `src/gate/verify-plugin.ts`）。
  *
  * ## DB 句柄的生命周期（Step 2 定稿）
  *
@@ -234,6 +237,23 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   // 进 `<img src>` 被页面缓存）。与 `avatarUrlForKey()` 共用同一个前缀常量。
   // 匿名可达 ⇒ 按 IP 走 `search` 桶（理由见 `avatar-static.ts` 的选项注释）。
   void app.register(registerAvatarStaticRoutes, { storage, rateLimiter: auth.rateLimiter })
+
+  // ── 市场域上传（Step 4 MK‑2 / MK‑3）────────────────────────────────────────
+  // `/api/v1/plugins`（M‑a 首次上传建插件）+ `/api/v1/plugins/:name/versions`
+  // （M‑b 已有插件加版本）。与资料域同一套装配口径：
+  //  · `tokens` ⇒ 本插件自己挂 `createBearerGuard()`（auth 的 preHandler 不继承到这里）；
+  //  · `rateLimiter` ⇒ **同一个实例**（`upload` 桶与头像/认证共享计数，SEC‑1①）；
+  //  · `config` ⇒ 只用 `gate.profile`（MK‑3 的判据档位，默认 `third-party`）。
+  // 装配期会 `assertVerifierScriptPresent()`：门禁脚本缺失 ⇒ **启动即炸**
+  // （漏带 `scripts/verify-plugin-spec.mjs` 的部署不该跑起来）。
+  void app.register(registerMarketUploadRoutes, {
+    prefix: CLOUD_API_PREFIX,
+    db,
+    config,
+    tokens: auth.tokens,
+    storage,
+    rateLimiter: auth.rateLimiter,
+  })
 
   // ── 网页面（Step 2 WEB‑1 / Step 3 AUTH‑7，服务端模板）──────────────────────
   // `/login`、`/register`、`/verify-email`、`/forgot`、`/reset-password`（别名 `/reset`）、
