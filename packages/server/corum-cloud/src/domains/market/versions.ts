@@ -21,8 +21,15 @@ import { isUniqueViolation } from '../auth/register.js'
  *    `audit_status`），没有任何改内容的入口。
  * ② **`version` 只允许 semver core**（禁 prerelease / build metadata，D‑5）。DB 有 CHECK
  *    `plugin_versions_semver_core_only` 兜底，这里在写之前先用同一套正则拒一次：
- *    让 `1.0.0-beta.1` 拿到 **422 `version_invalid`**（可操作）而不是一条 500（CHECK 违反
- *    23514 在仓储层没有映射）。
+ *    让 `1.0.0-beta.1` 拿到 **422**（可操作）而不是一条 500（CHECK 违反 23514 在仓储层
+ *    没有映射）。**MK‑4 起这一道拆成两个码**：形态畸形（`v1.0.0` / `1.0` / `01.0.0`）⇒
+ *    `422 version_invalid`，**合法 semver 但带 prerelease / build metadata**
+ *    （`1.2.3-beta.1` / `1.2.3-rc.0` / `1.2.3+build.5`）⇒ `422 prerelease_not_allowed`。
+ *    两个码给的是两条不同的操作指引（「写错了」vs「换个版本号形态」），合成一个码会让
+ *    桌面侧无法分别提示。
+ * ②′ **新版本必须严格大于该插件已有最大版本**（MK‑4②）：回退 / 重复旧号 ⇒
+ *    `422 version_regression`。这条在 `createVersion()` 内做 ⇒ M‑b 上传路径自动覆盖，
+ *    不需要路由层再写一遍。
  * ③ **`audit_status` 建档即 `draft`**：作者显式 submit 才进审核队列（M‑c）。本函数**不接**
  *    `auditStatus` 入参 —— 一个能自己造 `approved` 版本的仓储等于把审核闸门拆了。
  *
@@ -39,12 +46,101 @@ import { isUniqueViolation } from '../auth/register.js'
 export const VERSION_ERROR_CODES = {
   /** `(plugin_id, version)` 已被占用（版本不可重传）。 */
   versionTaken: 'version_taken',
-  /** 版本号不是 semver core（D‑5）。 */
+  /** 版本号**形态畸形**（不是 semver：`v1.0.0` / `1.0` / `01.0.0` / 空串）。 */
   versionInvalid: 'version_invalid',
+  /**
+   * 版本号是**合法 semver**，但带 prerelease 或 build metadata（D‑5：市场不收预发布版）。
+   *
+   * 与 `version_invalid` **刻意分成两个码**：MK‑4⑥ 要求 `1.2.3-beta.1` / `1.2.3-rc.0` /
+   * `1.2.3+build.5` 拿到 `422 prerelease_not_allowed`，而「写错格式」仍是 `version_invalid`。
+   * 合成一个码等于让桌面侧把「换版本号形态」和「改格式」提示成同一句话。
+   */
+  prereleaseNotAllowed: 'prerelease_not_allowed',
+  /** 新版本号没有严格大于该插件已有最大版本（MK‑4②，`422`）。 */
+  versionRegression: 'version_regression',
 } as const
 
 /** semver **core** 的唯一口径（与 `schema.ts` 的 `plugin_versions_semver_core_only` CHECK 逐字同义）。 */
 export const SEMVER_CORE_PATTERN = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/
+
+/**
+ * 一个**完整** semver 的解析结果（含 prerelease / build metadata）。
+ *
+ * `prerelease` / `build` 在 core 版本上是空数组 —— 于是「有没有后缀」这件事只有
+ * `length > 0` 一个判据，不需要另存布尔位。
+ */
+export interface ParsedSemver {
+  readonly major: number
+  readonly minor: number
+  readonly patch: number
+  readonly prerelease: readonly string[]
+  readonly build: readonly string[]
+}
+
+/** semver 标识符的字符集（[SemVer 2.0.0](https://semver.org) `identifiers`）。 */
+const SEMVER_IDENTIFIER = /^[0-9A-Za-z-]+$/
+
+/** 完整的 semver（core + 可选 `-prerelease` + 可选 `+build`）。 */
+const SEMVER_FULL_PATTERN =
+  /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/
+
+/** prerelease 标识符：字符集合法；**纯数字标识符不许有前导零**（`1.2.3-01` 是非法 semver）。 */
+function isPrereleaseIdentifier(identifier: string): boolean {
+  if (!SEMVER_IDENTIFIER.test(identifier)) return false
+  if (/^[0-9]+$/.test(identifier) && identifier.length > 1 && identifier.startsWith('0')) return false
+  return true
+}
+
+/** build metadata 标识符：字符集合法（**允许**前导零 —— SemVer 2.0.0 §9）。 */
+function isBuildIdentifier(identifier: string): boolean {
+  return SEMVER_IDENTIFIER.test(identifier)
+}
+
+/**
+ * 解析一个**完整** semver；不是合法 semver ⇒ `null`（不抛异常：调用方决定码与状态码）。
+ *
+ * 严格按 SemVer 2.0.0 判：core 三段无前导零、prerelease 的纯数字标识符无前导零、
+ * 点分段非空。**只接受 core 的调用方**（MK‑2 的 `assertSemverCore()`）用返回值里的
+ * `prerelease` / `build` 是不是空来判断，而不是另写一条正则。
+ */
+export function parseSemver(value: string): ParsedSemver | null {
+  const match = SEMVER_FULL_PATTERN.exec(value)
+  if (match === null) return null
+  const prerelease = match[4] === undefined ? [] : match[4].slice(1).split('.')
+  const build = match[5] === undefined ? [] : match[5].slice(1).split('.')
+  if (!prerelease.every(isPrereleaseIdentifier)) return null
+  if (!build.every(isBuildIdentifier)) return null
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    prerelease,
+    build,
+  }
+}
+
+/**
+ * 比较两个 semver **core**（`a > b` ⇒ 正数，`a < b` ⇒ 负数，相等 ⇒ 0）。
+ *
+ * 为什么不用 SQL `max(version)`：`version` 是 `text`，字典序把 `1.10.0` 排在 `1.9.0`
+ * 前面 —— 一个静默的「最大版本算错」。市场上每个插件的版本数是几十的量级，取回列在
+ * JS 里比三段数字即可。参数**必须是**合法 core（调用前都过了 `assertSemverCore()`）；
+ * 畸形值直接抛，避免「比较失败 ⇒ 误判成不回退」。
+ */
+export function compareSemverCore(a: string, b: string): number {
+  for (const value of [a, b]) {
+    if (!SEMVER_CORE_PATTERN.test(value)) {
+      throw new Error(`compareSemverCore: 非法 semver core（${value}）`)
+    }
+  }
+  const left = a.split('.').map(Number)
+  const right = b.split('.').map(Number)
+  for (let index = 0; index < 3; index += 1) {
+    const diff = (left[index] ?? 0) - (right[index] ?? 0)
+    if (diff !== 0) return diff
+  }
+  return 0
+}
 
 /** 一行 `plugin_versions`。 */
 export type PluginVersionRow = typeof pluginVersions.$inferSelect
@@ -86,21 +182,93 @@ function versionTakenError(pluginId: string, version: string): Error {
   )
 }
 
-/** 判据②：semver core 前置校验（写库前拒，给出 422 而不是 CHECK 违反的 500）。 */
+/**
+ * 判据②：semver core 前置校验（写库前拒，给出 422 而不是 CHECK 违反的 500）。
+ *
+ * **两个码的分界线就在这里的两个分支**：
+ *  · 解析不了 ⇒ `version_invalid`（形态错了：`v1.0.0` / `1.0` / `01.0.0` / 空串）；
+ *  · 解析得了但 `prerelease` 或 `build` 非空 ⇒ `prerelease_not_allowed`（D‑5：市场不收预发布）。
+ *
+ * 后者的 `details` 带上 `prerelease` / `build` 两段原文，桌面侧能直接显示「哪一段不被接受」。
+ */
 export function assertSemverCore(version: string): void {
   if (SEMVER_CORE_PATTERN.test(version)) return
+  const parsed = parseSemver(version)
+  if (parsed === null) {
+    throw createApiError(
+      422,
+      VERSION_ERROR_CODES.versionInvalid,
+      '版本号必须是 semver core（形如 1.2.3；不允许 v 前缀 / 缺段 / 前导零）',
+      { field: 'version', version },
+    )
+  }
+  // 走到这里说明它是**合法 semver**（否则上面已抛）—— 只剩「带后缀」这一种可能
   throw createApiError(
     422,
-    VERSION_ERROR_CODES.versionInvalid,
-    '版本号必须是 semver core（形如 1.2.3；不允许 prerelease / build metadata / v 前缀）',
-    { field: 'version', version },
+    VERSION_ERROR_CODES.prereleaseNotAllowed,
+    '市场不接受 prerelease / build metadata 版本号（D-5：请发 1.2.3 形态的正式版本）',
+    {
+      field: 'version',
+      version,
+      prerelease: parsed.prerelease.join('.'),
+      build: parsed.build.join('.'),
+    },
   )
 }
 
 /**
- * 建一个版本行（判据①②③）。
+ * 读该插件**已有的最大版本**（semver 比较，不是字典序）；一个版本都没有 ⇒ `null`。
  *
- * 顺序：semver core（422）⇒ 插件存在（404）⇒ 撞号预查（409）⇒ 插入（23505 再兜一次）。
+ * 导出是为了让 M‑c 的 yank 重算与上传路径的回退判据共用同一条「最大版本」口径：
+ * `plugins.latest_approved_version` 的重算（MK‑4 → `version-status.ts`）同样要在这里取数，
+ * 只是它只看 `approved` 子集。
+ */
+export async function readLatestVersion(
+  db: CorumCloudDb,
+  pluginId: string,
+): Promise<string | null> {
+  const rows = await db
+    .select({ version: pluginVersions.version })
+    .from(pluginVersions)
+    .where(eq(pluginVersions.pluginId, pluginId))
+  let latest: string | null = null
+  for (const row of rows) {
+    if (latest === null || compareSemverCore(row.version, latest) > 0) latest = row.version
+  }
+  return latest
+}
+
+/**
+ * 判据②′：新版本必须**严格大于**该插件已有最大版本（MK‑4②）。
+ *
+ * 回退发布（`1.2.0` 之后又想发 `1.1.9`）会让 `dist-tags.latest` 与「发布历史」的口径打架，
+ * 也是「同一版本内容不可变」之外的另一类版本线污染 ⇒ `422 version_regression`。
+ * `details.latestVersion` 给出当前最大版本，桌面侧能直接提示「应大于 X」。
+ *
+ * 同版本号走的是 `version_taken`（409，`createVersion()` 里先判），**不是**本判据 ——
+ * 「版本不可重传」与「不许回退」是两条正交禁令。
+ */
+export async function assertVersionNotRegression(
+  db: CorumCloudDb,
+  pluginId: string,
+  version: string,
+): Promise<void> {
+  const latest = await readLatestVersion(db, pluginId)
+  if (latest === null) return
+  if (compareSemverCore(version, latest) > 0) return
+  throw createApiError(
+    422,
+    VERSION_ERROR_CODES.versionRegression,
+    `新版本号必须严格大于当前最大版本 ${latest}（不允许回退发布）`,
+    { field: 'version', version, latestVersion: latest },
+  )
+}
+
+/**
+ * 建一个版本行（判据①②③ + MK‑4 的②′）。
+ *
+ * 顺序：semver core（422）⇒ 插件存在（404）⇒ 撞号预查（409 ⇒ `version_taken`）⇒
+ * 严格递增（422 ⇒ `version_regression`）⇒ 插入（23505 再兜一次）。
  * 全部闸门在写之前 ⇒ 失败时一行都没落库。
  */
 export async function createVersion(
@@ -123,6 +291,9 @@ export async function createVersion(
     .where(and(eq(pluginVersions.pluginId, input.pluginId), eq(pluginVersions.version, input.version)))
     .limit(1)
   if (existing.length > 0) throw versionTakenError(input.pluginId, input.version)
+
+  // 判据②′：严格递增（同号已在上面折成 409 ⇒ 这里只剩「回退」与「跳过」两种）
+  await assertVersionNotRegression(db, input.pluginId, input.version)
 
   try {
     const rows = await db

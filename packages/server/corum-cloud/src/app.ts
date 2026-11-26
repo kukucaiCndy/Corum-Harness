@@ -11,6 +11,7 @@ import { registerAuthRoutes } from './domains/auth/routes.js'
 import { createAuthServices, defaultWebBaseUrl, type AuthServices } from './domains/auth/services.js'
 import { registerMarketRoutes } from './domains/market/routes.js'
 import { registerMarketUploadRoutes } from './domains/market/upload.js'
+import { registerMarketVersionStatusRoutes } from './domains/market/version-status.js'
 import { registerAvatarStaticRoutes } from './domains/profile/avatar-static.js'
 import { registerProfileRoutes } from './domains/profile/me.js'
 import { registerReviewRoutes } from './domains/review/service.js'
@@ -43,6 +44,9 @@ import { registerWebRoutes } from './web/routes.js'
  *     公开读面、`search` 桶）。
  *   **市场域上传（Step 4 MK‑2）**：`/api/v1/plugins`（M‑a）+ `/api/v1/plugins/:name/versions`
  *     （M‑b）（`registerMarketUploadRoutes`；门禁适配层在 `src/gate/verify-plugin.ts`）。
+ *   **市场域版本状态（Step 4 MK‑4）**：`PATCH /api/v1/plugins/:name/versions/:version/status`
+ *     （M‑c，`registerMarketVersionStatusRoutes`；状态迁移走 `domains/market/state-machine.ts`，
+ *     可见性判据的唯一实现在 `domains/market/visibility.ts`）。
  *
  * ## DB 句柄的生命周期（Step 2 定稿）
  *
@@ -269,6 +273,20 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     tokens: auth.tokens,
     storage,
     rateLimiter: auth.rateLimiter,
+  })
+
+  // ── 市场域版本状态（Step 4 MK‑4：M‑c `PATCH /plugins/:name/versions/:version/status`）
+  // 作者面 `submit`（draft→submitted）/ `yank`（approved→yanked），走 ADM‑1a 状态机的
+  // `actor='author'` 那一格。装配口径与上传段一致：`tokens` 自己挂 bearer、
+  // `rateLimiter` 用**同一个实例**（`upload` 桶与 M‑a/M‑b 共享计数）、`clock` 供
+  // `submitted_at`、`ipHashSalt` 供审计 `ip_hash`（F‑12c）。
+  void app.register(registerMarketVersionStatusRoutes, {
+    prefix: CLOUD_API_PREFIX,
+    db,
+    tokens: auth.tokens,
+    rateLimiter: auth.rateLimiter,
+    clock,
+    ipHashSalt: config.ipHashSalt,
   })
 
   // ── 评分评论（Step 4 MK‑11）────────────────────────────────────────────────
