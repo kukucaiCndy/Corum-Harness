@@ -105,8 +105,9 @@ export type MailDriver = 'mailhog' | 'smtp' | 'log'
  *
  * **词表对齐记录（2026‑12）**：`steps/step-04-market-core.md` 与 `README` 里曾写作
  * `thirdparty`（无连字符），而脚本与 `PLUGIN-SPEC.md` 用 `third-party`。两处不一致会让
- * 「按文档配 `GATE_PROFILE=thirdparty` 的服务启动失败」——已对齐为**脚本的词表**，
- * 文档同步改正（见 `docs/user-management/server/EVIDENCE/step4-upload-gate.md`）。
+ * 「按文档配 `GATE_PROFILE=thirdparty` 的服务启动失败」——代码侧已对齐为**脚本的词表**；
+ * 那几份文档在主树的未跟踪区（本单元改不到），待改点登记在
+ * `docs/user-management/server/EVIDENCE/step4-upload-gate.md` §5/§9。
  */
 export type GateProfile = 'repo' | 'third-party'
 
