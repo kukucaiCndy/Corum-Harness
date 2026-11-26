@@ -2,7 +2,7 @@ import postgres from 'postgres'
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { loadConfig, loadEnvFiles, type AppConfig } from '../src/config.js'
+import { DEFAULT_GATE_PROFILE, loadConfig, loadEnvFiles, type AppConfig } from '../src/config.js'
 import { createDb, type DbHandle } from '../src/db/client.js'
 import {
   createJobScheduler,
@@ -75,6 +75,8 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     jobs: { tickIntervalMs: 30_000 },
     // SEC-1 的阈值：HTTP/jobs 用例不测限流，给默认表即可（深度用例在 test/rate-limit.spec.ts）
     rateLimits: DEFAULT_RATE_LIMITS,
+    // MK-3 门禁档位：本文件不测门禁，给默认档（深度用例在 test/gate/*.spec.ts）
+    gate: { profile: DEFAULT_GATE_PROFILE },
     retention: {
       deletionGraceDays: 14,
       auditRetentionDays: 365,

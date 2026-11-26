@@ -10,6 +10,7 @@ import type { Mailer } from './domains/auth/mailer.js'
 import { registerAuthRoutes } from './domains/auth/routes.js'
 import { createAuthServices, defaultWebBaseUrl, type AuthServices } from './domains/auth/services.js'
 import { registerMarketRoutes } from './domains/market/routes.js'
+import { registerMarketUploadRoutes } from './domains/market/upload.js'
 import { registerAvatarStaticRoutes } from './domains/profile/avatar-static.js'
 import { registerProfileRoutes } from './domains/profile/me.js'
 import { installRequestContext, normalizeRequestId, REQUEST_ID_HEADER } from './http/context.js'
@@ -39,6 +40,8 @@ import { registerWebRoutes } from './web/routes.js'
  *     `registerAvatarStaticRoutes`）。
  *   **市场域（Step 4 MK‑7）**：`/api/v1/market/categories`（`registerMarketRoutes`，
  *     公开读面、`search` 桶）。
+ *   **市场域上传（Step 4 MK‑2）**：`/api/v1/plugins`（M‑a）+ `/api/v1/plugins/:name/versions`
+ *     （M‑b）（`registerMarketUploadRoutes`；门禁适配层在 `src/gate/verify-plugin.ts`）。
  *
  * ## DB 句柄的生命周期（Step 2 定稿）
  *
@@ -238,14 +241,33 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   // 匿名可达 ⇒ 按 IP 走 `search` 桶（理由见 `avatar-static.ts` 的选项注释）。
   void app.register(registerAvatarStaticRoutes, { storage, rateLimiter: auth.rateLimiter })
 
+
   // ── 市场域（Step 4 MK‑7：M‑f `GET /market/categories`）─────────────────────
   // 公开读面、无鉴权 ⇒ 按 IP 走 `search` 桶（与 `/market/search`、`/avatars/*` 同一个桶，
   // 理由见 `domains/market/routes.ts` 的文件头）。限流器是 `auth.rateLimiter` 那**一个**
   // 实例（SEC‑1①：桶之间独立、端点之间共享），不新建。
-  // M‑a/M‑b/M‑d 等写面由 MK‑2 追加进同一个插件（`domains/market/routes.ts`）。
+  // M‑a/M‑b/M‑d 等写面由 MK‑2 落地（集成后为**独立插件** `domains/market/upload.ts`，
+  // 见下段；两条线对「追加进同一个插件」的记忆不同，以「各自 register、互不覆盖」为准）。
   void app.register(registerMarketRoutes, {
     prefix: CLOUD_API_PREFIX,
     db,
+    rateLimiter: auth.rateLimiter,
+  })
+
+  // ── 市场域上传（Step 4 MK‑2 / MK‑3）────────────────────────────────────────
+  // `/api/v1/plugins`（M‑a 首次上传建插件）+ `/api/v1/plugins/:name/versions`
+  // （M‑b 已有插件加版本）。与资料域同一套装配口径：
+  //  · `tokens` ⇒ 本插件自己挂 `createBearerGuard()`（auth 的 preHandler 不继承到这里）；
+  //  · `rateLimiter` ⇒ **同一个实例**（`upload` 桶与头像/认证共享计数，SEC‑1①）；
+  //  · `config` ⇒ 只用 `gate.profile`（MK‑3 的判据档位，默认 `third-party`）。
+  // 装配期会 `assertVerifierScriptPresent()`：门禁脚本缺失 ⇒ **启动即炸**
+  // （漏带 `scripts/verify-plugin-spec.mjs` 的部署不该跑起来）。
+  void app.register(registerMarketUploadRoutes, {
+    prefix: CLOUD_API_PREFIX,
+    db,
+    config,
+    tokens: auth.tokens,
+    storage,
     rateLimiter: auth.rateLimiter,
   })
 
