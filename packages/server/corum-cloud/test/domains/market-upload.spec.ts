@@ -464,8 +464,11 @@ describe('MK‑2/MK‑3 · 插件上传与门禁（M‑a / M‑b，真库 + 真�
     const versionRow = await versionRowOf(body.versionId)
     expect(versionRow?.version).toBe('1.0.1')
     expect(versionRow?.tarballKey).toBe(pluginTarballKey(pluginId, '1.0.1', name))
-    // 新版本目录独立，1.0.0 的键仍在
-    expect(objectKeys()).toEqual(
+    // 新版本目录独立，1.0.0 的键仍在。
+    // 断言**按本插件收窄**：本文件的存储根是**全文件共享**的（①/⑩ 建的对象还留在盘上），
+    // 拿全量键做等值断言只要文件内顺序/新增用例一变就误红。判据本身没变弱 ——
+    // 本插件的键仍逐条等值（多一个少一个都红），且下面对 1.0.0 的字节另有断言。
+    expect(objectKeys().filter((key) => key.startsWith(`plugins/${pluginId}/`))).toEqual(
       [
         pluginTarballKey(pluginId, '1.0.0', name),
         pluginReadmeKey(pluginId, '1.0.0'),
