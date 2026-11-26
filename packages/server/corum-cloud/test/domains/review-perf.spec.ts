@@ -222,10 +222,20 @@ describe('MK-12 · 评分聚合进检索与性能门', () => {
         )
       }
 
-      // 夹具自证：噪声行确实在库里（否则「索引命中」可能只是因为表太小）
+      // 夹具自证：噪声行确实在库里（否则「索引命中」可能只是因为表太小）。
+      //
+      // **只统计本次夹具造的插件**（`focus + noise`），不是整张表：本文件与 ①②③ 共用一个
+      // 一次性库，那三条用例各自也往 `plugin_reviews` 插了行（5 + 4 + 3 = 12 条 / 5 个插件）。
+      // 整表 count 会让这条自证变成「依赖用例执行顺序」——实测首次全量跑就因此红在
+      // `expected 20012 to be 20000`，而当时代码与夹具都正确（2 万条一条不少）。
+      // 判据要的是「本次夹具的行都在」，所以按 plugin_id 收窄：
+      const seededIds: string[] = [seeded.focusPluginId, ...seeded.noisePluginIds]
+      const placeholders = seededIds.map((_, index) => `$${index + 1}`).join(', ')
       const [totals] = await database.sql.unsafe<Array<{ total: number; plugins: number }>>(
         `select count(*)::int as total, count(distinct plugin_id)::int as plugins
-           from public.plugin_reviews`,
+           from public.plugin_reviews
+          where plugin_id in (${placeholders})`,
+        seededIds,
       )
       expect(totals?.total).toBe(seeded.totalReviews)
       expect(totals?.plugins).toBe(SEED_NOISE_PLUGINS + 1)
