@@ -10,6 +10,15 @@ import { users } from '../../db/schema.js'
 import { createClock, type Clock } from '../auth/clock.js'
 import { assertObjectKey, type ObjectStorage } from '../../storage/index.js'
 import { apiErrors } from '../../http/errors.js'
+import {
+  MultipartFormatError,
+  extractBoundary,
+  multipartBodyLimit,
+  parseMultipart,
+  pickFirstFilePart,
+  pickNamedFilePart,
+  type MultipartPart,
+} from '../../http/multipart.js'
 import { clientIpOf, enforceRateLimit, type RateLimiter } from '../../http/rate-limit.js'
 import { requireBearerActor } from '../../http/web-session.js'
 
@@ -22,15 +31,12 @@ import { requireBearerActor } from '../../http/web-session.js'
  * ③ 旧头像被替换（存储不无限增长）；
  * ④ dev 本地驱动下 `avatarUrl` 由服务自身静态路由提供（`src/web/avatar-static.ts`）。
  *
- * ## 为什么不引 `@fastify/multipart`
+ * ## 为什么 multipart 解析器不在本文件了
  *
- * 本单元不改 `package.json`（依赖统一由主 Agent 加），且这里只需要「一个文件部件」。
- * 于是自带一个**有界**的 `multipart/form-data` 解析器（`parseMultipart()`）：
- *  · 只认 `Buffer` 体（`parseAs: 'buffer'`），部件数上限 8、头部上限 8KiB、单体上限由
- *    `maxBytes` 卡住 ⇒ 不存在「先收进内存再判断」的放大面；
- *  · 只做我们需要的子集（不用 `Content-Transfer-Encoding`、不解析嵌套 multipart）；
- *  · 任何结构异常 ⇒ `400 multipart_invalid`，**不猜**。
- * 若后续要接大文件（插件 tarball，Step 4）再统一换成流式解析器 —— 那是另一个量级的需求。
+ * 2026‑12 的 MK‑2（插件 tarball 上传）需要**同一套**有界解析，只是上限不同（2MiB vs 20MiB）。
+ * 复制一份的代价是两份边界语义（部件数到上限算「允许」还是「拒绝」、头超长算错误还是截断），
+ * 所以实现已挪到 `src/http/multipart.ts` 并**参数化上限**；本文件只保留头像专属判定
+ * （magic bytes / 对象键 / 旧图替换），并重新导出那几个公共名（既有 import 面不变）。
  *
  * ## magic bytes 判定的意义
  *
@@ -57,14 +63,15 @@ export const AVATAR_STATIC_PREFIX = '/avatars'
 /** 接受的文件部件名（表单里叫 `avatar` 或 `file` 都行；不限定时取第一个带 filename 的部件）。 */
 export const AVATAR_FIELD_NAMES = ['avatar', 'file'] as const
 
-/** multipart 的协议开销上限（边界串 + 部件头）。用于把 `bodyLimit` 设在「文件上限 + 这点余量」。 */
-export const MULTIPART_OVERHEAD_BYTES = 16 * 1024
-
-/** 部件数上限（正常请求 1 个文件部件；留余量给可能出现的 `_csrf` 等普通字段）。 */
-const MAX_MULTIPART_PARTS = 8
-
-/** 单个部件头部的长度上限（防「无限长的头」把解析器拖住）。 */
-const MAX_PART_HEADER_BYTES = 8 * 1024
+// 公共 multipart 面的**重新导出**：`src/http/multipart.ts` 是唯一实现，本文件只是头像视图。
+// 保留这些名字是因为既有测试/调用方按它们 import（改 import 面等于制造一次无收益的改动）。
+export {
+  MULTIPART_OVERHEAD_BYTES,
+  MultipartFormatError,
+  extractBoundary,
+  parseMultipart,
+} from '../../http/multipart.js'
+export type { MultipartPart } from '../../http/multipart.js'
 
 /** 识别出的图片类别。 */
 export interface ImageKind {
@@ -139,115 +146,9 @@ export function avatarUrlForKey(key: string, webBaseUrl: string): string {
   return `${base}/${urlPath}`
 }
 
-/** multipart 的一个部件（本单元只关心文件部件的这几项）。 */
-export interface MultipartPart {
-  fieldName: string | null
-  filename: string | null
-  contentType: string | null
-  data: Buffer
-}
-
-/** multipart 结构异常（⇒ `400 multipart_invalid`）。 */
-export class MultipartFormatError extends Error {
-  readonly code = 'multipart_invalid'
-
-  constructor(reason: string) {
-    super(`multipart 请求体不合法：${reason}`)
-    this.name = 'MultipartFormatError'
-  }
-}
-
-/** 从 `Content-Type` 里取 boundary（缺失/空 ⇒ `null`）。 */
-export function extractBoundary(contentType: string | undefined): string | null {
-  if (typeof contentType !== 'string') return null
-  const match = /;\s*boundary=(?:"([^"]+)"|([^;]+))/i.exec(contentType)
-  if (match === null) return null
-  const boundary = (match[1] ?? match[2] ?? '').trim()
-  return boundary === '' ? null : boundary
-}
-
-/** 解析 `content-disposition` 里的 `name` / `filename`（不认识的形态返回 null）。 */
-function readDisposition(header: string): { name: string | null; filename: string | null } {
-  const nameMatch = /(?:^|;)\s*name="([^"]*)"/i.exec(header)
-  const fileMatch = /(?:^|;)\s*filename="([^"]*)"/i.exec(header)
-  return {
-    name: nameMatch === null ? null : (nameMatch[1] ?? ''),
-    filename: fileMatch === null ? null : (fileMatch[1] ?? ''),
-  }
-}
-
-/**
- * 有界的 `multipart/form-data` 解析（**只做够用的子集**）。
- *
- * 行为：按 `--boundary` 切部件，逐件读 `content-disposition` / `content-type`，
- * 部件体是**原始字节**（不做 base64 等传输编码解码）。超限/结构错 ⇒ `MultipartFormatError`。
- */
-export function parseMultipart(body: Buffer, boundary: string): MultipartPart[] {
-  if (body.byteLength === 0) throw new MultipartFormatError('空请求体')
-  const delimiter = Buffer.from(`--${boundary}`, 'latin1')
-  const crlfDelimiter = Buffer.from(`\r\n--${boundary}`, 'latin1')
-  const headerSeparator = Buffer.from('\r\n\r\n', 'latin1')
-
-  const parts: MultipartPart[] = []
-  let cursor = body.indexOf(delimiter)
-  if (cursor < 0) throw new MultipartFormatError('找不到起始边界')
-  cursor += delimiter.byteLength
-
-  while (parts.length < MAX_MULTIPART_PARTS) {
-    if (body[cursor] === 0x2d && body[cursor + 1] === 0x2d) break // `--` = 结束
-    if (body[cursor] === 0x0d && body[cursor + 1] === 0x0a) cursor += 2
-
-    const headerEnd = body.indexOf(headerSeparator, cursor)
-    if (headerEnd < 0) throw new MultipartFormatError('部件头未闭合')
-    if (headerEnd - cursor > MAX_PART_HEADER_BYTES) {
-      throw new MultipartFormatError('部件头过长')
-    }
-    const headerText = body.subarray(cursor, headerEnd).toString('latin1')
-    const dataStart = headerEnd + headerSeparator.byteLength
-
-    const nextDelimiter = body.indexOf(crlfDelimiter, dataStart)
-    const dataEnd = nextDelimiter < 0 ? body.byteLength : nextDelimiter
-
-    let fieldName: string | null = null
-    let filename: string | null = null
-    let contentType: string | null = null
-    for (const rawLine of headerText.split('\r\n')) {
-      const line = rawLine.trim()
-      if (line === '') continue
-      const colon = line.indexOf(':')
-      if (colon <= 0) continue
-      const name = line.slice(0, colon).trim().toLowerCase()
-      const value = line.slice(colon + 1).trim()
-      if (name === 'content-disposition') {
-        const disposition = readDisposition(value)
-        fieldName = disposition.name
-        filename = disposition.filename
-      } else if (name === 'content-type') {
-        contentType = value
-      }
-    }
-
-    parts.push({ fieldName, filename, contentType, data: body.subarray(dataStart, dataEnd) })
-    if (nextDelimiter < 0) break
-    cursor = nextDelimiter + crlfDelimiter.byteLength
-  }
-
-  if (parts.length >= MAX_MULTIPART_PARTS) {
-    throw new MultipartFormatError(`部件数超过上限 ${MAX_MULTIPART_PARTS}`)
-  }
-  return parts
-}
-
 /** 从部件数组里挑出头像文件（`avatar`/`file` 优先，否则第一个带 filename 的部件）。 */
 export function pickAvatarPart(parts: readonly MultipartPart[]): MultipartPart | null {
-  const named = parts.find(
-    (part) =>
-      part.filename !== null &&
-      part.fieldName !== null &&
-      (AVATAR_FIELD_NAMES as readonly string[]).includes(part.fieldName),
-  )
-  if (named !== undefined) return named
-  return parts.find((part) => part.filename !== null && part.filename !== '') ?? null
+  return pickNamedFilePart(parts, AVATAR_FIELD_NAMES) ?? pickFirstFilePart(parts)
 }
 
 export interface AvatarRouteOptions {
@@ -288,7 +189,8 @@ export async function registerAvatarUploadRoutes(
   options: AvatarRouteOptions,
 ): Promise<void> {
   const maxBytes = options.maxBytes ?? AVATAR_MAX_BYTES
-  const bodyLimit = maxBytes + MULTIPART_OVERHEAD_BYTES
+  // 「文件上限 + 协议开销」的唯一算法在 `multipartBodyLimit()`（MK‑2 上传用同一个）
+  const bodyLimit = multipartBodyLimit(maxBytes)
   const clock = options.clock ?? createClock()
 
   app.addContentTypeParser(
