@@ -15,9 +15,11 @@ import {
   isReviewDecision,
   isReviewQueueStatus,
   listReviewQueue,
+  resubmitReviewVersion,
   REVIEW_ADMIN_ERROR_CODES,
   REVIEW_QUEUE_PAGE_SIZE,
 } from '../../domains/admin/review.js'
+import { STATE_MACHINE_ERROR_CODES, transitionAuditStatus } from '../../domains/market/state-machine.js'
 import { assertAdminMutation, createAdminGuard } from '../../http/admin-guard.js'
 import { getActor } from '../../http/context.js'
 import { getCsrfToken } from '../../http/csrf.js'
@@ -51,6 +53,7 @@ import {
   adminReviewDecisionPath,
   adminReviewDetailPath,
   adminReviewQueuePath,
+  adminReviewResubmitPath,
 } from './paths.js'
 
 /**
@@ -62,6 +65,7 @@ import {
  * | `GET  /admin/review/queue` | admin | AD‑a（ADM‑3①） |
  * | `GET  /admin/review/:pluginId/:version` | admin | AD‑b（ADM‑3②） |
  * | `POST /admin/review/:pluginId/:version/decision` | admin + **CSRF** | AD‑c（ADM‑3③④⑤⑥） |
+ * | `POST /admin/review/:pluginId/:version/resubmit` | admin + **CSRF** | ADM‑4④ 的可用面（`yanked → submitted` 重审） |
  *
  * ## 为什么注册成**独立封装上下文**（而不是塞进 `registerAdminRoutes` / `registerWebRoutes`）
  *
@@ -240,6 +244,19 @@ async function readReadme(
   }
 }
 
+/** 提示回显的取值范围（`?notice=` 只认这三个枚举值，query 的内容不参与回显）。 */
+const REVIEW_NOTICES = [
+  ADMIN_NOTICES.approved,
+  ADMIN_NOTICES.rejected,
+  ADMIN_NOTICES.resubmitted,
+] as const
+
+type ReviewNotice = (typeof REVIEW_NOTICES)[number]
+
+function noticeOf(raw: string): ReviewNotice | undefined {
+  return (REVIEW_NOTICES as readonly string[]).includes(raw) ? (raw as ReviewNotice) : undefined
+}
+
 export async function registerAdminWebRoutes(
   app: FastifyInstance,
   options: RegisterAdminWebRoutesOptions,
@@ -372,13 +389,7 @@ export async function registerAdminWebRoutes(
       })
     }
     const readmeText = await readReadme(options.storage, detail.version.readmeKey)
-    const noticeRaw = queryValue(request, ADMIN_NOTICE_PARAM)
-    const notice =
-      noticeRaw === ADMIN_NOTICES.approved
-        ? ADMIN_NOTICES.approved
-        : noticeRaw === ADMIN_NOTICES.rejected
-          ? ADMIN_NOTICES.rejected
-          : undefined
+    const notice = noticeOf(queryValue(request, ADMIN_NOTICE_PARAM))
 
     return sendPage(
       reply,
@@ -389,6 +400,7 @@ export async function registerAdminWebRoutes(
         operator,
         detail: toDetailView(detail, readmeText),
         decisionHref: adminReviewDecisionPath(detail.plugin.id, detail.version.version),
+        resubmitHref: adminReviewResubmitPath(detail.plugin.id, detail.version.version),
         notice,
       }),
     )
@@ -424,6 +436,7 @@ export async function registerAdminWebRoutes(
           operator,
           detail: toDetailView(detail, readmeText),
           decisionHref: adminReviewDecisionPath(detail.plugin.id, detail.version.version),
+          resubmitHref: adminReviewResubmitPath(detail.plugin.id, detail.version.version),
           error,
           ...(reasonDraft === undefined ? {} : { reasonDraft }),
         }),
@@ -499,6 +512,93 @@ export async function registerAdminWebRoutes(
       auditStatus: outcome.auditStatus,
       latestApprovedVersion: outcome.latestApprovedVersion,
     })
+  })
+
+  // ── POST /admin/review/:pluginId/:version/resubmit：重开审核（ADM‑4④ 的可用面）──
+  /**
+   * `yanked → submitted`（**只有管理员走得通**，见状态机矩阵）。
+   *
+   * 判据链与决策端点同形，顺序也一样 —— 每一道闸门都在写之前：
+   *   ① `assertAdminMutation()`：admin + （WebSession 面）CSRF，缺令牌 ⇒ `403 csrf_failed` 零写入；
+   *   ② 路径参数 + 详情查询（不存在 ⇒ `404 review_target_not_found`）；
+   *   ③ 状态预判：`transitionAuditStatus(from, 'submitted', admin)` 不成立 ⇒ 表单回页面提示（409）、
+   *      JSON 回统一信封。**这一步只是文案**：真正的拒绝仍由状态机在事务里给出
+   *      （`409 invalid_status_transition` / `403 transition_forbidden` / `409 status_conflict`）；
+   *   ④ `resubmitReviewVersion()`（内部 = `applyVersionTransition(actor='admin')` + 审计 `review.resubmit`）；
+   *   ⑤ 表单 ⇒ `303` 回详情（`?notice=resubmitted`）；JSON ⇒ `200 {auditStatus}`。
+   *
+   * **不发邮件**：MK‑14 只覆盖审核决策结果；「管理员重开了一个旧版本」不打扰作者。
+   */
+  app.post(`${ADMIN_WEB_PATHS.reviewDetail}/:pluginId/:version/resubmit`, async (request, reply) => {
+    // ① 身份 + CSRF（缺令牌 ⇒ 403 且零写入）
+    const adminActor = assertAdminMutation(request)
+    const { pluginId, version } = readParams(request)
+    const isForm = !isJsonRequest(request)
+    const detail = await getReviewDetail(db, { pluginId, version })
+    if (detail === null) {
+      throw createApiError(404, REVIEW_ADMIN_ERROR_CODES.notFound, '这个版本不存在（可能已被删除）', {
+        pluginId,
+        version,
+      })
+    }
+    const { operator, actor } = await loadOperator(db, request)
+    const detailHref = adminReviewDetailPath(detail.plugin.id, detail.version.version)
+
+    // ③ 状态预判（文案层；判定仍以状态机为准）
+    const allowed = transitionAuditStatus(detail.version.auditStatus, 'submitted', {
+      kind: 'admin',
+      userId: adminActor.userId,
+    })
+    if (!allowed.ok) {
+      const message =
+        detail.version.auditStatus === 'rejected'
+          ? '被驳回的版本是终态（作者要上架只能发新版本号），不能重开审核。'
+          : `只有 yanked 版本能重开审核，当前状态是 ${detail.version.auditStatus}。`
+      if (isForm) {
+        const readmeText = await readReadme(options.storage, detail.version.readmeKey)
+        return sendPage(
+          reply,
+          409,
+          reviewDetailPage({
+            csrfToken: getCsrfToken(request),
+            actor,
+            operator,
+            detail: toDetailView(detail, readmeText),
+            decisionHref: adminReviewDecisionPath(detail.plugin.id, detail.version.version),
+            resubmitHref: adminReviewResubmitPath(detail.plugin.id, detail.version.version),
+            error: message,
+          }),
+        )
+      }
+      throw createApiError(409, STATE_MACHINE_ERROR_CODES.invalidTransition, message, {
+        from: detail.version.auditStatus,
+        to: 'submitted',
+        field: 'auditStatus',
+      })
+    }
+
+    // ④ 迁移 + 审计（状态机是 `audit_status` 的唯一写入口）
+    const outcome = await resubmitReviewVersion({
+      db,
+      versionId: detail.version.id,
+      adminUserId: adminActor.userId,
+      ipHash: ipHashOf(request),
+      now: clock.nowDate(),
+    })
+    request.log.info(
+      {
+        pluginId: outcome.pluginId,
+        pluginVersionId: detail.version.id,
+        from: outcome.from,
+        auditStatus: outcome.auditStatus,
+      },
+      '管理员重开了审核（yanked → submitted）',
+    )
+
+    if (isForm) {
+      return redirectTo(reply, `${detailHref}?${ADMIN_NOTICE_PARAM}=${ADMIN_NOTICES.resubmitted}`)
+    }
+    return reply.code(200).send({ auditStatus: outcome.auditStatus })
   })
 }
 

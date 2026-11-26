@@ -13,6 +13,7 @@
  * GET  /admin/review/queue                     队列（?status=submitted|reviewing&cursor=…）
  * GET  /admin/review/:pluginId/:version        详情（manifest / gate_report / README 原文）
  * POST /admin/review/:pluginId/:version/decision   通过 / 驳回
+ * POST /admin/review/:pluginId/:version/resubmit   重开审核（`yanked → submitted`，ADM‑4④）
  * ```
  *
  * 与 AD‑g（`POST /admin/reviews/:id/hide`）**不冲突**：那是 `/admin/reviews/...`（复数、评论），
@@ -44,6 +45,8 @@ export const ADMIN_NOTICE_PARAM = 'notice'
 export const ADMIN_NOTICES = {
   approved: 'approved',
   rejected: 'rejected',
+  /** 重开审核成功（`yanked → submitted`）：版本已回到队列等审。 */
+  resubmitted: 'resubmitted',
 } as const
 
 /** 决策表单的字段名（`decision` = approve|reject；`reason` 驳回理由）。 */
@@ -58,6 +61,16 @@ export function adminReviewDetailPath(pluginId: string, version: string): string
 /** 决策提交地址。 */
 export function adminReviewDecisionPath(pluginId: string, version: string): string {
   return `${adminReviewDetailPath(pluginId, version)}/decision`
+}
+
+/**
+ * 重开审核的提交地址（`yanked → submitted`）。
+ *
+ * **只在版本是 `yanked` 时由详情页渲染成表单**：矩阵里这条边只授予 `admin`/`system`，
+ * 所以它既不是「作者的再提交」也不是决策的替代品（`rejected` 仍是终态）。
+ */
+export function adminReviewResubmitPath(pluginId: string, version: string): string {
+  return `${adminReviewDetailPath(pluginId, version)}/resubmit`
 }
 
 /** 队列地址（可选 status / cursor）。 */

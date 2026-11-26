@@ -384,6 +384,68 @@ export const REVIEW_DECISION_AUDIT_ACTIONS: Readonly<Record<ReviewDecision, stri
 /** 「领单」的审计动作名（`submitted → reviewing`；与决策分开，追溯链才看得出谁领了哪一条）。 */
 export const REVIEW_CLAIM_AUDIT_ACTION = 'review.claim'
 
+/**
+ * 「重开审核」的审计动作名（`yanked → submitted`，ADM‑4④ 的落地入口）。
+ *
+ * 与 `review.claim` / `review.approve` 并列登记在 `domains/audit/index.ts` 的
+ * `AUDIT_ACTIONS`（那一张是动作名的唯一登记处）。**不复用** `market.version_status_changed`：
+ * 重开审核是「谁把这条被下架的版本放回队列」的追溯点，混在通用动作里就查不出来了。
+ */
+export const REVIEW_RESUBMIT_AUDIT_ACTION = 'review.resubmit'
+
+export interface ResubmitReviewInput {
+  readonly db: CorumCloudDb
+  /** `plugin_versions.id`（不是 `(pluginId, version)`：路由已经用详情查询换成了行 id）。 */
+  readonly versionId: string
+  /** 管理员（`users.id`，从 `role='admin'` 的 WebSession 来；写进审计与 `reviewer_id`）。 */
+  readonly adminUserId: string
+  readonly ipHash?: Buffer | null | undefined
+  readonly now: Date
+}
+
+export interface ResubmitReviewOutcome {
+  /** 迁移后的状态（恒为 `submitted`，与库里的值同源）。 */
+  readonly auditStatus: AuditStatus
+  readonly pluginId: string
+  readonly from: AuditStatus
+}
+
+/**
+ * ADM‑4④ 的可用面：把 **`yanked`** 版本重开审核（`yanked → submitted`）。
+ *
+ * ## 为什么必须有这条入口
+ *
+ * 「封禁/下架/注销」这三条路径只把版本推到 `yanked`，**恢复时不自动回 approved**
+ * （`admin/ban.ts`、`admin/yank.ts`、`auth/deletion.ts` 的文件头都写着这一条）。
+ * 于是「解封」「恢复插件可见性」「撤销注销」之后，插件可见但**没有任何可上架的版本** ——
+ * 流程在恢复那一步就断了。唯一能接上的是把版本重新推进审核队列，而状态机把这条边
+ * **只授予 `admin` / `system`**（`AUDIT_STATUS_TRANSITIONS.yanked.submitted`，见该表的歧义②裁决）。
+ * 本函数就是那个 `admin` 入口：路由层 `POST /admin/review/:pluginId/:version/resubmit`。
+ *
+ * ## 只做一件事
+ *
+ * 状态迁移（含 `submitted_at = now`、清 `reject_reason`）与审计都由
+ * `applyVersionTransition()` 完成 —— 本文件不拼 `update`（ADM‑1b③：状态机是唯一写入口）。
+ * 这里**不**重算 `plugins.latest_approved_version`：`submitted` 不是「已上架」，
+ * 可见性判据（`visibility.ts`）读的是 `approved` + `plugins.status='active'`，重开审核不该动它。
+ * 也**不**发通知：作者不会收到「管理员重开了你的旧版本」的邮件（MK‑14 只覆盖决策结果）。
+ *
+ * 非法来源状态（`draft` / `submitted` / `reviewing` / `approved` / `rejected`）由状态机的表拒绝：
+ * `409 invalid_status_transition`（没有这条边）或 `403 transition_forbidden`（有边但入口没授予）。
+ * 路由层会先做一次同样的判定以便给出可读的页面提示，**但判定本身仍以状态机为准**
+ * （路由的预判只是文案，不是第二套规则）。
+ */
+export async function resubmitReviewVersion(
+  input: ResubmitReviewInput,
+): Promise<ResubmitReviewOutcome> {
+  const admin: AuditActor = { kind: 'admin', userId: input.adminUserId }
+  const result = await applyVersionTransition(input.db, input.versionId, 'submitted', admin, input.now, {
+    ipHash: input.ipHash ?? null,
+    auditAction: REVIEW_RESUBMIT_AUDIT_ACTION,
+  })
+  return { auditStatus: result.to, pluginId: result.pluginId, from: result.from }
+}
+
 export interface DecideReviewInput {
   readonly db: CorumCloudDb
   readonly versionId: string

@@ -69,6 +69,15 @@ export const AUDIT_ACTIONS = {
   // ── 审核流水里的另两个写点（ADM‑3 / MK‑14；不在 10 类必达清单里，但名字要登记）──
   /** 审核员领单（AD‑c 的 `submitted → reviewing`；与决策分开，追溯链才看得出谁领了哪条）。 */
   reviewClaim: 'review.claim',
+  /**
+   * 管理员把**已下架**版本重开审核（`yanked → submitted`，ADM‑4④ 的可用面；
+   * 写点 = `domains/admin/review.ts` 的 `REVIEW_RESUBMIT_AUDIT_ACTION`，
+   * 入口 = `POST /admin/review/:pluginId/:version/resubmit`）。
+   *
+   * 与「作者撤回/审核员驳回」区分开：这条边上**只有管理员**走得通（矩阵只授予
+   * `admin`/`system`），所以它追的是「谁把被下架的内容放回了队列」，而不是作者行为。
+   */
+  reviewResubmit: 'review.resubmit',
   /** MK‑14 审核结果通知投递失败（`market/review-notify.ts`；不被抛出，只留痕）。 */
   reviewNotifyFailed: 'review.notify_failed',
 

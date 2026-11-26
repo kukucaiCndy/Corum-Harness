@@ -398,8 +398,10 @@ export interface ReviewDetailPageInput {
   readonly operator: AdminOperator
   readonly detail: ReviewDetailView
   readonly decisionHref: string
-  /** 决策成功后的固定提示（只认两个枚举值）。 */
-  readonly notice?: 'approved' | 'rejected' | undefined
+  /** 「重开审核」的提交地址（只在 `yanked` 版本上渲染成表单；路径唯一来源见 `paths.ts`）。 */
+  readonly resubmitHref: string
+  /** 决策/重开后的固定提示（只认枚举值）。 */
+  readonly notice?: 'approved' | 'rejected' | 'resubmitted' | undefined
   /** 表单被拒时的页内提示（例如驳回没填理由）。 */
   readonly error?: string | undefined
   /** 驳回理由的回填（表单被拒时保留审核员已经写的内容）。 */
@@ -416,12 +418,15 @@ function gateIssueList(title: string, issues: readonly GateIssueView[]): Page {
     </ul>`
 }
 
-function noticeText(notice: 'approved' | 'rejected' | undefined): string | undefined {
+function noticeText(notice: 'approved' | 'rejected' | 'resubmitted' | undefined): string | undefined {
   if (notice === ADMIN_NOTICES.approved) {
     return '已通过：该版本现在是 approved，已经出现在插件市场的检索结果里，作者也收到了通知邮件。'
   }
   if (notice === ADMIN_NOTICES.rejected) {
     return '已驳回：驳回理由已落库（并进了审计），作者会收到含理由原文的通知邮件。'
+  }
+  if (notice === ADMIN_NOTICES.resubmitted) {
+    return '已重开审核：该版本回到 submitted 并重新进入队列（等待时长从这一刻起算），需要再走一次通过才会上架。'
   }
   return undefined
 }
@@ -461,11 +466,29 @@ export function reviewDetailPage(input: ReviewDetailPageInput): Page {
           </div>
         </form>
       </div>`
-    : html`<h2>审核决定</h2>
-      <p class="hint">
-        当前状态是 <code>${detail.auditStatus}</code>，不是可判定的 <code>submitted</code> /
-        <code>reviewing</code> ⇒ 这一页只读（状态机不允许从这个状态再判定一次）。
-      </p>`
+    : detail.auditStatus === 'yanked'
+      ? html`<h2>审核决定</h2>
+        <p class="hint">
+          当前状态是 <code>yanked</code>（已下架：作者自行下架 / 管理员下架 / 封禁或注销的级联）。
+          恢复插件可见性、解封、撤销注销都**不会**把版本自动放回 <code>approved</code>
+          （防「封禁期偷偷发布」），所以要重新上架必须先把这条版本<strong>重开审核</strong>：
+          它会回到 <code>submitted</code> 并重新进入队列，等待时长从这一刻起算，
+          之后仍要再走一次「通过并上架」。
+        </p>
+        <p class="hint">
+          只有管理员能做这一步（状态机矩阵里 <code>yanked → submitted</code> 只授予
+          <code>admin</code> / <code>system</code>，作者拿不到这条边）。动作会写一条
+          <code>review.resubmit</code> 审计。
+        </p>
+        <form class="decision" method="post" action="${input.resubmitHref}">
+          ${csrfField(input.csrfToken)}
+          <button class="primary inline" type="submit">重开审核（转 submitted）</button>
+        </form>`
+      : html`<h2>审核决定</h2>
+        <p class="hint">
+          当前状态是 <code>${detail.auditStatus}</code>，不是可判定的 <code>submitted</code> /
+          <code>reviewing</code> ⇒ 这一页只读（状态机不允许从这个状态再判定一次）。
+        </p>`
 
   const body = html`${ADMIN_STYLES}
   <section class="card">

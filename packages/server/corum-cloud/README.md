@@ -424,6 +424,7 @@ open http://127.0.0.1:8787/admin/review/queue
 | AD-b | `GET /admin/review/:pluginId/:version` | — | HTML 详情：manifest 关键字段 + 原文、`gate_report` 原文、**README 原文**（未渲染，见下） | admin | ADM-3② |
 | AD-c | `POST /admin/review/:pluginId/:version/decision` | 表单：`decision=approve\|reject` + `reason`（reject 必填）+ `_csrf`；JSON：`{decision, reason?}` + `X-CSRF-Token` | 表单 ⇒ `303` 回详情（`?notice=approved\|rejected`）；JSON ⇒ `200 {auditStatus, latestApprovedVersion}` | admin + **CSRF** | ADM-3③④ |
 | AD-g | `POST /admin/reviews/:id/hide`（MK-13，已有） | `{reason, hide?}` | `204` | admin（Bearer 不要 CSRF / WebSession 要 CSRF） | MK-13③ |
+| AD-b′ | `POST /admin/review/:pluginId/:version/resubmit` | 表单：只带 `_csrf`；JSON：空体 + `X-CSRF-Token` | 表单 ⇒ `303` 回详情（`?notice=resubmitted`）；JSON ⇒ `200 {auditStatus:'submitted'}`；非 `yanked` ⇒ `409 invalid_status_transition` | admin + **CSRF** | ADM-4④（**`yanked → submitted` 重审的可用面**，详情页对 yanked 版本显示「重开审核」） |
 | AD-d | `POST /admin/users/:userId/ban` | `{reason}` | `204`（级联：该用户全部 approved 版本 ⇒ `yanked` + `plugins.status='yanked'` + 全会话吊销） | admin | ADM-4① ② |
 | AD-d′ | `POST /admin/users/:userId/unban` | `{reason}` | `204`（插件可见性回 `active`，**版本 `audit_status` 仍是 `yanked`**，需重审） | admin | ADM-4④ |
 | AD-e | `POST /admin/plugins/:name/yank` | `{reason}` | `204`（只影响本插件；同 owner 其它插件不动） | admin | ADM-4③ |
