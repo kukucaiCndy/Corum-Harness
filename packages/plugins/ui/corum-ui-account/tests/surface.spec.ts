@@ -52,7 +52,13 @@ describe('源码形状守卫（红线 1 / 4）', () => {
 
   it('服务注册唯一：super(ctx, ACCOUNT_STATE_SERVICE) 恰好一处', () => {
     const hits = sourceFiles().flatMap(file => {
-      const count = file.text.match(/super\(ctx,\s*ACCOUNT_STATE_SERVICE\)/g) ?? []
+      // 只数**代码行**（去掉注释与字符串字面量），否则文档里的同形写法会被误判。
+      const code = file.text
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/\/\/[^\n]*/g, '')
+        .replace(/'(?:[^'\\]|\\.)*'/g, "''")
+        .replace(/"(?:[^"\\]|\\.)*"/g, '""')
+      const count = code.match(/super\(ctx,\s*ACCOUNT_STATE_SERVICE\)/g) ?? []
       return count.map(() => file.name)
     })
     expect(hits).toEqual(['/client/service.ts'])
