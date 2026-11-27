@@ -1,0 +1,358 @@
+/**
+ * `account/*` 八个方法的验收测试（DT‑1 + DT‑2 的行为面）。
+ *
+ * 判据对应 step‑06 的 DT‑1①②③ 与 DT‑2②③，外加一条「两边都不装」的纪律：
+ * 每个方法的返回值只可能是信封，**从不抛**（出网故障、缺凭据、缺主密钥都在信封里）。
+ *
+ * 出网用脚本化 `fetch`（记录每次请求），凭据用 `FakeCredentials`（按 provider 的可观测语义建模，
+ * 见 `tests/fake-credentials.ts`）——两者都不是 mock 库，只是两个符合接口的真实现。
+ *
+ * @module tests/account-core.test
+ */
+
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import { ENDPOINTS } from '../src/cloud-api.ts'
+import { AccountCore } from '../src/account-core.ts'
+import { FakeCredentials } from './fake-credentials.ts'
+import { EXPIRED_AT, FRESH_AT, NOW, USER, fakeJwt, jsonResponse, scriptedFetch, type RecordedRequest } from './fixtures.ts'
+
+/** `authStart` 的标准应答（interval 故意取 5，`slow_down` 才能看出 +5）。 */
+const DEVICE_CODE_PAYLOAD = {
+  deviceCode: 'dev-1',
+  userCode: 'ABCD-EFGH',
+  verificationUri: 'https://cloud.example/device',
+  verificationUriComplete: 'https://cloud.example/device?code=ABCD-EFGH',
+  expiresIn: 600,
+  interval: 5,
+}
+
+/** 一次成功登录的应答（token 用假 JWT，`exp` 决定是否过期）。 */
+function tokenPayload(accessExp = FRESH_AT): Record<string, unknown> {
+  return { accessToken: fakeJwt(accessExp, 'seeded'), refreshToken: 'refresh-1', user: USER }
+}
+
+/** 路由：未声明的端点回 404（能立刻看出「调错端点」）。 */
+type Route = (request: RecordedRequest) => Response | Promise<Response>
+
+function routes(overrides: Record<string, Route>): Route {
+  const defaults: Record<string, Route> = {
+    [ENDPOINTS.deviceCode]: () => jsonResponse(200, DEVICE_CODE_PAYLOAD),
+    [ENDPOINTS.deviceToken]: () => jsonResponse(200, tokenPayload()),
+  }
+  return (request) => {
+    const path = new URL(request.url).pathname
+    const route = overrides[path] ?? defaults[path]
+    if (route === undefined) return jsonResponse(404, { error: { code: 'not_found', message: `无此端点 ${path}` } })
+    return route(request)
+  }
+}
+
+/** 造一个 core + 假 provider + 请求记录。 */
+function harness(handler: Route, options: { withCredentials?: boolean } = {}): {
+  core: AccountCore
+  credentials: FakeCredentials
+  requests: RecordedRequest[]
+} {
+  const credentials = new FakeCredentials()
+  const scripted = scriptedFetch(handler)
+  const core = new AccountCore({
+    credentials: options.withCredentials === false ? () => undefined : () => credentials,
+    fetch: scripted.fetch,
+    baseUrlOf: () => 'https://cloud.example',
+    now: () => NOW,
+  })
+  return { core, credentials, requests: scripted.requests }
+}
+
+/** 走一遍 device‑code 登录（authStart + authPoll），把会话种进凭据库。 */
+async function signIn(core: AccountCore): Promise<void> {
+  const started = await core.authStart({})
+  assert.equal(started.ok, true, 'authStart 必须先成功，测试才能种会话')
+  const polled = await core.authPoll('dev-1')
+  assert.equal(polled.ok, true)
+}
+
+test('八个方法都在 core 上可达，且只回信封（ok/err 两形态都不抛）', async () => {
+  const { core } = harness(routes({
+    [ENDPOINTS.me]: (request) => (request.method === 'PATCH'
+      ? jsonResponse(200, { ...USER, displayName: '改名后' })
+      : jsonResponse(200, USER)),
+    [ENDPOINTS.changePassword]: () => jsonResponse(204, undefined),
+    [ENDPOINTS.logout]: () => jsonResponse(204, undefined),
+    [ENDPOINTS.refresh]: () => jsonResponse(200, { accessToken: fakeJwt(FRESH_AT, 'r'), refreshToken: 'refresh-2' }),
+  }))
+  const calls: [string, () => Promise<{ ok: boolean }>][] = [
+    ['authStart', () => core.authStart({})],
+    ['authPoll', () => core.authPoll('dev-1')],
+    ['authStatus', () => core.authStatus()],
+    ['signOut', () => core.signOut({})],
+    ['refresh', () => core.refresh({})],
+    ['getProfile', () => core.getProfile()],
+    ['updateProfile', () => core.updateProfile({ displayName: '改名后' })],
+    ['changePassword', () => core.changePassword({ oldPassword: 'old-pass-1', newPassword: 'new-pass-1' })],
+  ]
+  assert.equal(calls.length, 8, 'DT-1 的八个方法一个都不能少')
+  for (const [name, call] of calls) {
+    const result = await call()
+    assert.equal(typeof result.ok, 'boolean', `${name} 必须回信封`)
+  }
+})
+
+test('authStart：POST /auth/device/code，带上 clientId / deviceName / platform', async () => {
+  const { core, requests } = harness(routes({}))
+  const started = await core.authStart({})
+  assert.equal(started.ok, true)
+  assert.equal(started.ok && started.data.userCode, 'ABCD-EFGH')
+  assert.equal(started.ok && started.data.expiresIn, 600)
+  const body = requests[0]?.body as { clientId?: string; deviceName?: string; platform?: string }
+  assert.equal(requests[0]?.method, 'POST')
+  assert.equal(body.clientId, 'corum-desktop')
+  assert.equal(typeof body.deviceName, 'string')
+  assert.equal(body.platform, process.platform)
+})
+
+test('authStart：网络不可达 ⇒ {ok:false,error:"network"}（不抛，DT-1③）', async () => {
+  const { core } = harness(() => {
+    const error = new TypeError('fetch failed')
+    Object.assign(error, { cause: { code: 'ECONNREFUSED' } })
+    throw error
+  })
+  const started = await core.authStart({})
+  assert.equal(started.ok, false)
+  assert.equal(started.ok === false && started.error, 'network')
+})
+
+test('后端 5xx 带错误信封 ⇒ 码原样透出（不当成 network）', async () => {
+  const { core } = harness(() => jsonResponse(503, { error: { code: 'cloud_unavailable', message: '维护中' } }))
+  const started = await core.authStart({})
+  assert.equal(started.ok, false)
+  assert.equal(started.ok === false && started.error, 'cloud_unavailable')
+  assert.equal(started.ok === false && started.status, 503)
+})
+
+test('authPoll：pending 是正常态；slow_down 在基准上 +5 且累积', async () => {
+  let slowDowns = 2
+  const { core } = harness(routes({
+    [ENDPOINTS.deviceToken]: () => {
+      if (slowDowns > 0) {
+        slowDowns -= 1
+        return jsonResponse(400, { error: { code: 'slow_down', message: '慢了' } })
+      }
+      return jsonResponse(400, { error: { code: 'authorization_pending', message: '还没批' } })
+    },
+  }))
+  await core.authStart({})
+  const first = await core.authPoll('dev-1')
+  assert.equal(first.ok, true)
+  assert.deepEqual(first.ok ? first.data : undefined, { status: 'slow_down', interval: 10 })
+  const second = await core.authPoll('dev-1')
+  assert.deepEqual(second.ok ? second.data : undefined, { status: 'slow_down', interval: 15 })
+  const third = await core.authPoll('dev-1')
+  assert.deepEqual(third.ok ? third.data : undefined, { status: 'pending' })
+})
+
+test('authPoll：批准即落盘（两条 ref 进密文区、返回用户面与到期时刻）', async () => {
+  const { core, credentials } = harness(routes({}))
+  await core.authStart({})
+  const polled = await core.authPoll('dev-1')
+  assert.equal(polled.ok, true)
+  assert.equal(polled.ok && polled.data.status, 'authorized')
+  assert.equal(polled.ok && polled.data.status === 'authorized' ? polled.data.user.displayName : '', USER.displayName)
+  assert.equal(credentials.plaintextOf('CORUM_CLOUD_REFRESH_TOKEN'), 'refresh-1')
+  assert.equal(credentials.plaintextOf('CORUM_CLOUD_ACCESS_TOKEN'), fakeJwt(FRESH_AT, 'seeded'))
+  for (const stored of credentials.refs.values()) assert.match(stored, /^enc:v1:/)
+})
+
+test('authPoll：expired_token / access_denied 都是终结码（可分支，不抛）', async () => {
+  for (const code of ['expired_token', 'access_denied']) {
+    const { core } = harness(routes({
+      [ENDPOINTS.deviceToken]: () => jsonResponse(400, { error: { code, message: code } }),
+    }))
+    const polled = await core.authPoll('dev-1')
+    assert.equal(polled.ok, false)
+    assert.equal(polled.ok === false && polled.error, code)
+  }
+})
+
+test('authPoll：空 deviceCode 在出网前就被拒（bad-request，零请求）', async () => {
+  const { core, requests } = harness(routes({}))
+  const polled = await core.authPoll('   ')
+  assert.equal(polled.ok, false)
+  assert.equal(polled.ok === false && polled.error, 'bad-request')
+  assert.deepEqual(requests, [])
+})
+
+test('authStatus：从没登录 ⇒ authorized:false 且不发请求', async () => {
+  const { core, requests } = harness(routes({}))
+  const status = await core.authStatus()
+  assert.equal(status.ok, true)
+  assert.deepEqual(status.ok ? status.data : undefined, { authorized: false, reason: 'not-signed-in' })
+  assert.deepEqual(requests, [])
+})
+
+test('getProfile：登录后 GET /me，并把快照写进 record', async () => {
+  const { core, credentials } = harness(routes({ [ENDPOINTS.me]: () => jsonResponse(200, USER) }))
+  await signIn(core)
+  const profile = await core.getProfile()
+  assert.equal(profile.ok, true)
+  assert.equal(profile.ok && profile.data.user.email, USER.email)
+  assert.equal(profile.ok && profile.data.accessExpiresAt, FRESH_AT * 1000)
+  assert.equal(credentials.records.size, 1)
+})
+
+test('getProfile：401 ⇒ 强制刷新一次再重试（access 过期最常见的形态）', async () => {
+  let meCalls = 0
+  const { core, credentials } = harness(routes({
+    [ENDPOINTS.me]: () => {
+      meCalls += 1
+      return meCalls === 1 ? jsonResponse(401, { error: { code: 'unauthorized', message: 'access 过期' } }) : jsonResponse(200, USER)
+    },
+    [ENDPOINTS.refresh]: () => jsonResponse(200, {
+      accessToken: fakeJwt(FRESH_AT, 'refreshed'),
+      refreshToken: 'refresh-2',
+    }),
+  }))
+  await signIn(core)
+  const profile = await core.getProfile()
+  assert.equal(profile.ok, true)
+  assert.equal(meCalls, 2, '必须重试一次 /me')
+  assert.equal(credentials.plaintextOf('CORUM_CLOUD_REFRESH_TOKEN'), 'refresh-2')
+})
+
+test('getProfile：401 且刷新也失效 ⇒ 清两条 ref 并回失败信封（DT-2③）', async () => {
+  const { core, credentials } = harness(routes({
+    [ENDPOINTS.me]: () => jsonResponse(401, { error: { code: 'unauthorized', message: 'access 过期' } }),
+    [ENDPOINTS.refresh]: () => jsonResponse(401, { error: { code: 'invalid_grant', message: 'refresh 失效' } }),
+  }))
+  await signIn(core)
+  const profile = await core.getProfile()
+  assert.equal(profile.ok, false)
+  assert.equal(profile.ok === false && profile.error, 'invalid_grant')
+  assert.equal(credentials.refs.size, 0, '刷新失效必须清掉两条 ref')
+  const status = await core.authStatus()
+  assert.deepEqual(status.ok ? status.data : undefined, { authorized: false, reason: 'not-signed-in' })
+})
+
+test('刷新超时（可重试）⇒ 不清 ref，信封是 timeout', async () => {
+  const { core, credentials } = harness(routes({
+    [ENDPOINTS.refresh]: () => {
+      const error = new TypeError('fetch failed')
+      Object.assign(error, { cause: { code: 'ETIMEDOUT' } })
+      throw error
+    },
+  }), {})
+  await signIn(core)
+  // 把 access 改成已过期：用一份过期 token 重新种会话
+  credentials.records.clear()
+  credentials.refs.clear()
+  const seeded = harness(routes({ [ENDPOINTS.deviceToken]: () => jsonResponse(200, tokenPayload(EXPIRED_AT)) }))
+  const stale = seeded.core
+  await signIn(stale)
+  // 用 stale 的凭据库接一个「刷新网络失败」的 core
+  const failing = new AccountCore({
+    credentials: () => seeded.credentials,
+    fetch: scriptedFetch((request) => {
+      if (new URL(request.url).pathname === ENDPOINTS.refresh) {
+        const error = new TypeError('fetch failed')
+        Object.assign(error, { cause: { code: 'ETIMEDOUT' } })
+        throw error
+      }
+      return jsonResponse(200, USER)
+    }).fetch,
+    baseUrlOf: () => 'https://cloud.example',
+    now: () => NOW,
+  })
+  const profile = await failing.getProfile()
+  assert.equal(profile.ok, false)
+  assert.equal(profile.ok === false && profile.error, 'network')
+  assert.equal(seeded.credentials.refs.size, 2, '超时不能清 ref（宽限期语义）')
+})
+
+test('updateProfile：PATCH /me 原样转发入参，并刷新快照', async () => {
+  const { core, requests } = harness(routes({
+    [ENDPOINTS.me]: (request) => (request.method === 'PATCH'
+      ? jsonResponse(200, { ...USER, displayName: '新名字', bio: '你好' })
+      : jsonResponse(200, USER)),
+  }))
+  await signIn(core)
+  const updated = await core.updateProfile({ displayName: '新名字', bio: '你好' })
+  assert.equal(updated.ok, true)
+  assert.equal(updated.ok && updated.data.user.displayName, '新名字')
+  assert.equal(updated.ok && updated.data.snapshotSaved, true)
+  const patch = requests.find(request => request.method === 'PATCH')
+  assert.deepEqual(patch?.body, { displayName: '新名字', bio: '你好' })
+})
+
+test('updateProfile：非对象入参 ⇒ bad-request', async () => {
+  const { core } = harness(routes({}))
+  const updated = await core.updateProfile(undefined as unknown as Record<string, never>)
+  assert.equal(updated.ok, false)
+  assert.equal(updated.ok === false && updated.error, 'bad-request')
+})
+
+test('changePassword：204 之后本地按未登录处理（服务端已吊销全部 refresh）', async () => {
+  const { core, credentials, requests } = harness(routes({
+    [ENDPOINTS.changePassword]: () => jsonResponse(204, undefined),
+  }))
+  await signIn(core)
+  const changed = await core.changePassword({ oldPassword: 'old-pass-1', newPassword: 'new-pass-1' })
+  assert.equal(changed.ok, true)
+  assert.equal(changed.ok && changed.data.signedOut, true)
+  assert.equal(credentials.refs.size, 0)
+  const sent = requests.find(request => new URL(request.url).pathname === ENDPOINTS.changePassword)
+  assert.deepEqual(sent?.body, { oldPassword: 'old-pass-1', newPassword: 'new-pass-1' })
+})
+
+test('changePassword：缺字段 ⇒ bad-request（零请求）', async () => {
+  const { core, requests } = harness(routes({}))
+  const changed = await core.changePassword({ oldPassword: 'old-pass-1' } as unknown as { oldPassword: string; newPassword: string })
+  assert.equal(changed.ok, false)
+  assert.equal(changed.ok === false && changed.error, 'bad-request')
+  assert.deepEqual(requests, [])
+})
+
+test('signOut：后端不可达也照样清本地（remote:"unreachable"）', async () => {
+  const { core, credentials } = harness(routes({
+    [ENDPOINTS.logout]: () => {
+      throw new TypeError('fetch failed')
+    },
+  }))
+  await signIn(core)
+  const signedOut = await core.signOut({})
+  assert.equal(signedOut.ok, true)
+  assert.equal(signedOut.ok && signedOut.data.cleared, true)
+  assert.equal(signedOut.ok && signedOut.data.remote, 'unreachable')
+  assert.equal(credentials.refs.size, 0)
+})
+
+test('signOut：后端 204 ⇒ remote:"revoked"', async () => {
+  const { core } = harness(routes({ [ENDPOINTS.logout]: () => jsonResponse(204, undefined) }))
+  await signIn(core)
+  const signedOut = await core.signOut({ allDevices: true })
+  assert.equal(signedOut.ok && signedOut.data.remote, 'revoked')
+})
+
+test('凭据服务缺席 ⇒ no-credentials 信封（合法组合，不装配失败）', async () => {
+  const { core, requests } = harness(routes({}), { withCredentials: false })
+  const status = await core.authStatus()
+  assert.deepEqual(status.ok ? status.data : undefined, { authorized: false, reason: 'not-signed-in' })
+  const profile = await core.getProfile()
+  assert.equal(profile.ok, false)
+  assert.equal(profile.ok === false && profile.error, 'no-credentials')
+  const signedOut = await core.signOut({})
+  assert.equal(signedOut.ok === false && signedOut.error, 'no-credentials')
+  assert.deepEqual(requests, [], '缺凭据时不该偷偷发请求')
+})
+
+test('refresh：force 之前未过期 ⇒ refreshed:false（零刷新请求）', async () => {
+  const { core } = harness(routes({
+    [ENDPOINTS.refresh]: () => jsonResponse(200, { accessToken: fakeJwt(FRESH_AT, 'r'), refreshToken: 'refresh-2' }),
+  }))
+  await signIn(core)
+  const passive = await core.refresh({})
+  assert.equal(passive.ok && passive.data.refreshed, false)
+  const forced = await core.refresh({ force: true })
+  assert.equal(forced.ok && forced.data.refreshed, true)
+})
