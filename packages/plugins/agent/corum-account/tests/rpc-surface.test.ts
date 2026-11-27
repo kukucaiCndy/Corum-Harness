@@ -7,7 +7,7 @@
  * 这条约束对**源码文本**断言一遍，运行代价为零，且回归时立刻红。
  *
  * 覆盖：
- * ① DT‑1 的八个 `@Remote('…')` 一个不少 + 新增名**只允许** DT‑6 白名单里的五个（合计 13）；
+ * ① DT‑1 的八个 `@Remote('…')` 一个不少 + 新增名**只允许** DT‑6 的五个 + DT‑8 的一个（合计 14）；
  * ② 每个被装饰的方法**零形参或单标识符形参**；
  * ③ `src/**` 里 `window.` / `document.` / `localStorage` 命中数为 **0**（DT‑1④ grep 判据）；
  * ④ 只有 transport 层依赖 `dsh-typert-protocol`（纯逻辑层保持可单测）；
@@ -61,10 +61,21 @@ const DT6_METHODS = [
   'listMyPlugins',
 ] as const
 
-/** 当前允许出现的全部名字（8 + 5 = 13）。 */
-const EXPECTED_METHODS = [...DT1_METHODS, ...DT6_METHODS] as const
+/**
+ * DT‑8 追加的白名单（Step 7）。
+ *
+ * `marketCategories`：云端 M‑f `GET /market/categories` 的 host 转发面 —— 分类 chips 的
+ * 唯一数据源。为什么必须经 host：后端 `app.ts` 没有注册任何 CORS 头，而渲染层拿不到
+ * token、也不该直连云端，所以「公开端点」四个字在这里不改变通路结论。
+ *
+ * 与 DT‑6 同一纪律：**加一个方法必须改这份白名单**（RPC 面是冻结契约）。
+ */
+const DT8_METHODS = ['marketCategories'] as const
 
-test('DT-1 的八个 @Remote 一个不少，新增只允许 DT-6 白名单里的五个（合计 13）', () => {
+/** 当前允许出现的全部名字（8 + 5 + 1 = 14）。 */
+const EXPECTED_METHODS = [...DT1_METHODS, ...DT6_METHODS, ...DT8_METHODS] as const
+
+test('DT-1 的八个 @Remote 一个不少，新增只允许白名单里的（DT-6 五个 + DT-8 一个，合计 14）', () => {
   const matches = [...SERVICE_SOURCE.matchAll(/@Remote\('([^']+)'\)/g)].map(match => match[1])
   for (const name of DT1_METHODS) {
     assert.ok(matches.includes(name), `DT-1 的 ${name} 不能消失`)
@@ -72,7 +83,7 @@ test('DT-1 的八个 @Remote 一个不少，新增只允许 DT-6 白名单里的
   for (const name of matches) {
     assert.ok(
       EXPECTED_METHODS.includes(name as (typeof EXPECTED_METHODS)[number]),
-      `${name} 不在白名单里（新增 RPC 方法必须同步这份名单与 DT-1/DT-6 规格）`,
+      `${name} 不在白名单里（新增 RPC 方法必须同步这份名单与 DT-1/DT-6/DT-8 规格）`,
     )
   }
   assert.deepEqual([...matches].sort(), [...EXPECTED_METHODS].sort(), '名字集合必须与白名单逐字相同')

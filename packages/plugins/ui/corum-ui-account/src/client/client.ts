@@ -34,6 +34,7 @@ import type {
   Envelope,
   GetProfileData,
   LoginRequest,
+  MarketCategoriesData,
   MyPluginsData,
   ProfilePatch,
   RefreshData,
@@ -46,11 +47,10 @@ import type {
 /**
  * 账户 RPC 面（client 侧）。
  *
- * 前八个与 host `@Remote` 面一一对应（DT‑1）。后面的 `login` / `listSessions` /
- * `listMyPlugins` / `deleteAccount` 是 `reference/api.md` 存在、而 P0 的 host 面**尚未**
- * 提供的方法（A‑d / A‑g / M‑d / A‑p）：本包先把客户端形状写死，调用方按失败信封降级；
- * host 侧接线后这些方法**零改动**即可用。详见 `docs/user-management/desktop/EVIDENCE/step6-ui.md`
- * 的「已知缺口」。
+ * 十三个方法与 host `@Remote` 面**一一对应**（DT‑1 八个 + DT‑6 追加的 `login` /
+ * `listSessions` / `listMyPlugins` / `deleteAccount`）。DT‑6 期间这里曾有「host 面尚未
+ * 提供，先写死客户端形状」的注释，host 侧早在 `de2b867e` 就补齐了 —— 那段陈旧描述
+ * 已在 Step 7 清除，避免后来的人以为这些方法是空壳。
  */
 export interface AccountClient {
   authStart(request?: AuthStartRequestLike): Promise<Envelope<AuthStartData>>
@@ -64,6 +64,8 @@ export interface AccountClient {
   login(request: LoginRequest): Promise<Envelope<GetProfileData>>
   listSessions(): Promise<Envelope<AccountSessionsData>>
   listMyPlugins(): Promise<Envelope<MyPluginsData>>
+  /** 市场分类（M‑f，零形参 ⇒ wire 上 `{args:{}}`）。 */
+  marketCategories(): Promise<Envelope<MarketCategoriesData>>
   deleteAccount(request?: { readonly password?: string; readonly reason?: string }): Promise<Envelope<DeleteAccountData>>
 }
 
@@ -141,6 +143,7 @@ export function createAccountClient(connection: ConnectionHandle): AccountClient
     login: async (request) => await call<GetProfileData>('login', { request }),
     listSessions: async () => await call<AccountSessionsData>('listSessions', {}),
     listMyPlugins: async () => await call<MyPluginsData>('listMyPlugins', {}),
+    marketCategories: async () => await call<MarketCategoriesData>('marketCategories', {}),
     deleteAccount: async (request = {}) => await call<DeleteAccountData>('deleteAccount', { request }),
   }
 }

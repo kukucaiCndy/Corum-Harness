@@ -36,8 +36,10 @@ import type {
   GetProfileData,
   ListMyPluginsData,
   ListSessionsData,
+  MarketCategoriesData,
   LoginData,
   LoginRequest,
+  MarketCategory,
   Me,
   MyPlugin,
   ProfileUpdateRequest,
@@ -543,5 +545,45 @@ export class AccountCore {
       plugins.push(row as MyPlugin)
     }
     return ok({ plugins })
+  }
+
+  /**
+   * 市场分类（M‑f `GET /market/categories`）——**公开端点，不带 Bearer**。
+   *
+   * ## 为什么不走 `send()`
+   *
+   * `send()` 会先 `ensureAccessToken()`（未登录直接返回 `not-signed-in`）。而分类 chips
+   * 是**未登录用户也要看到**的东西（市场检索本身不需要登录）⇒ 这里直接用
+   * {@link CloudApi.request}，鉴权缺席不影响调用。
+   *
+   * ## 出参校验
+   *
+   * 后端出的是裸数组（`marketCategoriesResponseSchema`）。逐项收窄到 `{id,label,count}`：
+   * 缺字段的行直接丢弃而不是编零值——一个 id 为空的 chip 点了也没法检索，留着只会误导。
+   *
+   * @returns 分类数组（失败时是失败信封，不抛）。
+   */
+  async marketCategories(): Promise<Envelope<MarketCategoriesData>> {
+    const sent = await this.api.request(ENDPOINTS.marketCategories, { method: 'GET' })
+    if (!sent.ok) return sent
+    if (sent.response.status !== 200) return this.httpFailure(sent.response)
+    const raw = sent.response.json
+    if (!Array.isArray(raw)) return fail('parse-error', 'GET /market/categories 成功但响应不是数组')
+    const categories: MarketCategory[] = []
+    for (const item of raw) {
+      const row = item as Partial<MarketCategory> | undefined
+      if (
+        typeof row?.id !== 'string'
+        || typeof row.label !== 'string'
+        || typeof row.count !== 'number'
+      ) {
+        continue
+      }
+      // `id` 是契约里的枚举（`categoryIdSchema`），但本层**不做穷举校验**：后端新增一个
+      // 分类时，host 该把它透出去让 UI 画 chip，而不是在这里静默丢掉（丢掉的 chip
+      // 不会报错，只会「市场里少一类」——那是最难查的失真形态）。
+      categories.push({ id: row.id as MarketCategory['id'], label: row.label, count: row.count })
+    }
+    return ok({ categories })
   }
 }

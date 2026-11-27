@@ -43,8 +43,12 @@
  * 不解 tarball 里的传递依赖：`verifyPackage()` 只 `readFileSync(<dir>/package.json)`，从不
  * 打遍历依赖的动作。因此**这条门禁不单独封闭整个依赖树**——传递依赖的 lifecycle 是**运行期**
  * 兜底的两层（缺一不可）：
- *   ① `spawnPnpm()` 对 `add`/`remove`/`update` 统一前置注入 `--ignore-scripts`
- *      （版本无关的硬闸；SP-1 实测在「已授权执行」状态下仍拦得住，且把退出码拉回 0）；
+ *   ① `spawnPnpm()` 对 `add`/`remove`/`update` 统一前置注入 `--config.ignore-scripts=true`
+ *      （版本无关的硬闸；SP-1 实测在「已授权执行」状态下仍拦得住，且把退出码拉回 0。
+ *      ⚠️ 不用裸 `--ignore-scripts`：pnpm 11 的 `remove` 把它当未知选项直接报错
+ *      —— `[ERROR] Unknown option: 'ignore-scripts'`，会把卸载拉成「安装失败」。
+ *      通用透传写法三条子命令都认，Step 7 实机逐条验过，
+ *      见 `docs/user-management/desktop/EVIDENCE/step7-market.md` §SEC-9）；
  *   ② profile 的 `pnpm-workspace.yaml` 写 `ignoreScripts: true`
  *      （覆盖「不经 `spawnPnpm` 也在这个目录装包」的路径；pnpm 11 **不读**项目 `.npmrc` 的
  *      `ignore-scripts`，实测是空操作，见 `steps/EVIDENCE/step0-sp1.md` §3.1）。

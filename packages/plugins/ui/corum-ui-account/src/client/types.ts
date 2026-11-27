@@ -206,3 +206,22 @@ export interface DeleteAccountData {
   /** 到期执行时刻（ISO‑8601 UTC 毫秒字符串）；取不到时 null。 */
   readonly scheduledAt: string | null
 }
+
+/**
+ * 市场分类的一项（M‑f `GET /market/categories` 的元素）。
+ *
+ * `id` 不写成联合字面量（`'agent' | 'tool' | …`）：那会把服务端分类枚举冻在 UI 包里，
+ * 后端加一个分类就得改三处 UI（X‑3 的漂移面）。chips 只按 `id` 做「选中比较」，
+ * 不做穷举分支。
+ */
+export interface MarketCategoryEntry {
+  readonly id: string
+  readonly label: string
+  /** 该分类下**公开可见的插件数**（不是版本数）。 */
+  readonly count: number
+}
+
+/** `marketCategories` 结果（M‑f 出参是裸数组，host 包一层命名键）。 */
+export interface MarketCategoriesData {
+  readonly categories: readonly MarketCategoryEntry[]
+}

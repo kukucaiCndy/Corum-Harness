@@ -39,6 +39,14 @@ export const ENDPOINTS = {
   cancelDeletion: `${API_PREFIX}/account/cancel-deletion`,
   /** M‑d `GET /plugins/mine`（「我的发布」+ 各版本审核态）。 */
   myPlugins: `${API_PREFIX}/plugins/mine`,
+  /**
+   * M‑f `GET /market/categories`（**公开**端点：分类 chips 的数据源）。
+   *
+   * 为什么非要经 host 转发：后端 `app.ts` **没有注册任何 CORS 头**，而渲染层拿不到
+   * token、也不能直连云端 ⇒ 市场页/插件中心的分类 chips 自己 fetch 必被浏览器拦。
+   * host 侧出网没有 CORS 约束（同 {@link ENDPOINTS.myPlugins} 的那条通路）。
+   */
+  marketCategories: `${API_PREFIX}/market/categories`,
 } as const
 
 /**

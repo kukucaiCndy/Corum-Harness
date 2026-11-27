@@ -12,7 +12,18 @@
  *                                       + 禁用清单持久化（boot 时作 patch 层叠加）
  *   install(spec) / update(spec)        pnpm add/update（cwd=profile 目录）+ reconcile
  *   uninstall(entryId)                  pnpm remove + reconcile + 清禁用记录 + 停 fiber
- *   search(query)                       npm registry 搜索插件候选
+ *   search(query)                       **自建市场源**（`{CORUM_CLOUD_BASE_URL}/api/v1/market/search`）检索
+ *
+ * ## 两条安全/数据纪律（Step 7）
+ *
+ * 1. **SEC‑9（F‑1 critical）**：`spawnPnpm` 是 add/remove/update 的**唯一**出口，它给
+ *    每一次 pnpm 调用前置注入 `--config.ignore-scripts=true`（**不用**裸 `--ignore-scripts`：
+ *    pnpm 11 的 `remove` 把它当未知选项直接报错，会把卸载拉成 fail）。第二层保险写进
+ *    profile 的 `pnpm-workspace.yaml`（`ignoreScripts: true`），覆盖「不经本模块也在该目录
+ *    装包」的路径。落法与实测见 `docs/user-management/steps/EVIDENCE/step0-sp1.md`。
+ * 2. **市场源**：`search` 打自建源、`install` 显式带 `--registry`（SP‑3：profile 目录没有
+ *    自己的 `.npmrc`，不显式给就会打到用户默认 registry），安装成功后 best-effort 上报
+ *    `POST /market/install-events`（MK‑9，失败静默、绝不让安装失败）。
  *
  * 安装/更新/卸载这一期不做免重启热载：包元数据缓存永不过期、组合在 boot 时
  * 定死，所以返回 restartRequired 提示，由 UI 引导重启（restartHost bridge）。
@@ -20,6 +31,7 @@
  */
 
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
@@ -38,6 +50,82 @@ import { resolveDesktopHome } from './home.ts'
 
 /** 禁用清单文件名（$CORUM_HOME/plugins.disabled.json），boot 时作 patch 层叠加。 */
 export const DISABLED_FILENAME = 'plugins.disabled.json'
+
+/**
+ * 市场源基址：`CORUM_CLOUD_BASE_URL` 优先，其次联调默认值。
+ *
+ * **每次调用现取 env**（不在模块加载时冻结）——dev 态可以用
+ * `CORUM_CLOUD_BASE_URL=…` 起进程后换指向，测试也能直接改 `process.env` 断言。
+ *
+ * 与 `@corum/corum-account` 的 `resolveCloudBaseUrl()` 读**同一个环境变量、同一个默认值**
+ * （不是第二套配置口：本模块是桌面壳自有代码，不该为了三个字符串去依赖一个插件包）。
+ *
+ * @param env - 取 env 的来源；默认 `process.env`。
+ * @returns 去掉尾部 `/` 的基址。
+ */
+export function resolveMarketBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = env.CORUM_CLOUD_BASE_URL?.trim() ?? ''
+  const base = raw === '' ? 'http://127.0.0.1:8787' : raw
+  return base.replace(/\/+$/, '')
+}
+
+/** 自建市场的三条端点（`reference/api.md` §5.4 的 M‑e / M‑i / M‑j）。 */
+export const MARKET_PATHS = {
+  /** M‑e `GET /market/search`（出参 `{results,total}`，`installed` 服务端恒 false）。 */
+  search: '/api/v1/market/search',
+  /** M‑i 包 registry 前缀（`pnpm --registry=<base>+本路径`）。 */
+  registry: '/api/v1/registry',
+  /** M‑j `POST /market/install-events`（客户端侧安装上报）。 */
+  installEvents: '/api/v1/market/install-events',
+} as const
+
+/** 安装事件 id 的持久化文件名（`$CORUM_HOME/market-install-id`，设备级一次性 UUID）。 */
+export const INSTALL_ID_FILENAME = 'market-install-id'
+
+/**
+ * SEC‑9 参数层的注入项（pnpm 11 的**通用**配置透传写法）。
+ *
+ * ⚠️ 为什么不是裸 `--ignore-scripts`（改写前实测，pnpm 11.7.0）：
+ *
+ * ```
+ * $ pnpm --ignore-scripts add is-number@7.0.0        → exit 0（add 认这个选项）
+ * $ pnpm remove is-number --ignore-scripts           → [ERROR] Unknown option: 'ignore-scripts'
+ * $ pnpm --config.ignore-scripts=true remove is-number → exit 0（通用配置透传，三条路径都认）
+ * ```
+ *
+ * `pnpm remove` 不认裸 flag，一旦注入它，**卸载/扩展包卸载全部变成「安装失败」**
+ * —— 那正是 SP‑1 警告过的失败模式（默认拦把退出码拉成 1 ⇒ 正常操作误报失败）。
+ * `--config.*` 形式的阻断效果与裸 flag **逐格等价**（关缓存 + 显式授权下仍 ABSENT，
+ * 见 `docs/user-management/desktop/EVIDENCE/step7-market.md` §SEC‑9）。
+ */
+export const IGNORE_SCRIPTS_FLAG = '--config.ignore-scripts=true'
+
+/**
+ * 市场 registry 的 URL（`pnpm add` 的 `--registry` 值）。
+ *
+ * ## 为什么 registry 只加在 `add` 上、**不**像 `ignore-scripts` 那样全局注入（实测反证）
+ *
+ * 两个方向都试过，都有硬证据（2026-11-27 真机 profile）：
+ *
+ * 1. **裸 `--registry` 只有 `add` 认**：`pnpm remove x --registry=…`
+ *    → `[ERROR] Unknown option: 'registry'`。照「统一注入」写会把卸载拉成失败。
+ * 2. **通用透传 `--config.registry` 三条命令都认，但会改变整棵树的解析上下文**：
+ *    指向自建源之后，pnpm 11 的 `minimumReleaseAge` 策略要对 lockfile 里每个**非市场**
+ *    条目（react / scheduler / zod …）取 packument，取不到就判违反 ⇒
+ *    `ERR_PNPM_RESOLUTION_POLICY_VIOLATIONS_UNHANDLED` 硬错（关掉 side-effects 缓存时必现）。
+ *
+ * 所以本模块的选择是：**只在 install 显式给 `--registry`**（SP‑3 实测通过的唯一形态）。
+ * 由此剩下的已知缺口（profile 里存在 marketplace 依赖时，`remove`/`update` 会去默认源
+ * 404）根因是**后端 registry 没有 npm uplink**，登记在
+ * `docs/user-management/desktop/EVIDENCE/step7-market.md` §7 缺口 1。不用客户端开关去糊
+ * ——关掉年龄策略或全局改源，都是把供应链策略换掉，不该由一个安装路径顺手做掉。
+ *
+ * @param baseUrl - 市场基址（`resolveMarketBaseUrl()`）。
+ * @returns 形如 `--registry=https://…/api/v1/registry` 的开关（**只给 `add`**）。
+ */
+export function marketRegistryFlag(baseUrl: string = resolveMarketBaseUrl()): string {
+  return `--registry=${baseUrl}${MARKET_PATHS.registry}`
+}
 
 /**
  * corum 框架的基础能力插件（按包名）：对用户是产品功能的一部分，不可在
@@ -146,18 +234,37 @@ export interface PluginManagerMutationResult {
   readonly log?: string
 }
 
-/** npm registry 检索出的一条插件候选。 */
+/**
+ * 市场检索出的一条插件候选（wire 形状 = 契约 `searchResultSchema` 的 **12 字段**）。
+ *
+ * 前 7 个字段是换源前就有的（npm search 时代），后 5 个是 DT‑8 换到自建源后**只追加**
+ * 的：`publisher` / `license` / `changelog` / `rating` / `reviewCount`。**任何字段都不改名**
+ * —— 三处 UI（PluginManagerPanel / MarketPage / PluginsPage）各抄了一份同名 interface，
+ * 改名会让其中一处静默失真（X‑3 红线）。
+ *
+ * `installed` 是**唯一由 host 覆盖**的字段（服务端恒 false，它不知道本机装了什么）。
+ */
 export interface PluginSearchResult {
   readonly name: string
   readonly version: string
   readonly description?: string
   readonly installed: boolean
-  /** 发布/最后更新日期（ISO 字符串，来自 npm search 的 package.date）。 */
+  /** 发布/最后更新日期（ISO 字符串；自建源取自 `plugin_versions.created_at`）。 */
   readonly date?: string
-  /** 周下载量（npm search object.downloads.weekly）。 */
+  /** 周下载量（自建源：近 7 天 `kind='download'` 事件的周化值）。 */
   readonly weeklyDownloads?: number
-  /** 综合评分 0-1（npm search object.score.final）。 */
+  /** 综合评分 0-1（自建源：`0.7 × rating/5 + 0.3 × min(downloads,1000)/1000`）。 */
   readonly score?: number
+  /** 发布者（自建源 `users.publisher_name` 真值；注销用户带后缀仍是真值）。 */
+  readonly publisher?: string
+  /** 许可证（`plugin_versions.license` 的原文）。 */
+  readonly license?: string
+  /** 更新日志（版本变更记录；自建源详情才有，检索结果可能缺省）。 */
+  readonly changelog?: ReadonlyArray<{ readonly version: string; readonly date: string; readonly note: string }>
+  /** 星级均值 0-5（与详情页 `rating.average` 同一语义；无评价时 0）。 */
+  readonly rating?: number
+  /** 可见评论数。 */
+  readonly reviewCount?: number
 }
 
 /** Runtime mirror: FiberState is a cross-package const enum. */
@@ -179,13 +286,22 @@ const FIBER_PHASE = {
   [FIBER_STATE.UNLOADING]: 'unloading',
 } as const
 
-/** npm registry 搜索响应里我们关心的最小形状。 */
-interface NpmSearchResponse {
-  objects?: Array<{
-    package?: { name?: string; version?: string; description?: string; date?: string }
-    downloads?: { weekly?: number; monthly?: number }
-    score?: { final?: number }
+/** 自建市场 M‑e `GET /market/search` 响应里我们关心的最小形状（`searchResultSchema` 的子集）。 */
+interface MarketSearchResponse {
+  results?: Array<{
+    name?: string
+    version?: string
+    description?: string
+    date?: string
+    weeklyDownloads?: number
+    score?: number
+    publisher?: string
+    license?: string
+    changelog?: Array<{ version?: string; date?: string; note?: string }>
+    rating?: number
+    reviewCount?: number
   }>
+  total?: number
 }
 
 /**
@@ -327,7 +443,13 @@ export class CorumPluginManager extends TypertRemoteService {
       const result = linkInstallLocalPlugin({ home: resolveDesktopHome(), dir: localDir })
       return { ok: result.ok, restartRequired: result.ok, log: result.log }
     }
-    return this.runPnpm(['add', spec])
+    // DT‑8：`--registry` **逐次显式给**（SP‑3 §4.2 实测：profile 目录没有自己的 `.npmrc`，
+    // 继承到的是用户默认 registry ⇒ 不带这个参数就会去 npmjs 找自建源的包，必然 404）。
+    // 包名后面的 `dist.tarball` 由后端 packument 给绝对 URL，所以 registry 只需指到前缀。
+    const result = await this.runPnpm(['add', spec, marketRegistryFlag()])
+    // MK‑9：安装成功后 best‑effort 上报（**不 await、不抛**——上报绝不能让安装失败）。
+    if (result.ok) this.reportInstallEvent(spec)
+    return result
   }
 
   /**
@@ -480,29 +602,57 @@ export class CorumPluginManager extends TypertRemoteService {
     return this.runPnpm(['update', spec])
   }
 
-  /** 检索 npm registry 的插件候选，标注已安装状态。 */
+  /**
+   * 检索**自建市场源**的插件候选，标注已安装状态（DT‑8）。
+   *
+   * ## 与换源前的关系
+   *
+   * - **入参不变**：仍是单标量 `query`（wire 上 `{args:{query}}`）。VF‑2 的 RPC 面契约
+   *   因此不动（不加 `category` 入参：分类由 chips 继续映射成检索词，见 Panel 侧注释）。
+   * - **出参只追加**：`{results}` 里的行按 {@link PluginSearchResult} 的 12 字段透传。
+   * - **`installed` 覆盖逻辑一字未改**（原 `:492-502` 三行）：服务端恒 `false`，本机真相
+   *   只来自 `loader().entries()`——那是 VF‑2④ 的保留断言点。
+   *
+   * ## 空查询不再短路
+   *
+   * 换源前 `trimmed === ''` 直接返回空；现在**空 q 也打后端**（M‑e 的 `q` 是可选的，
+   * 缺省 = 默认排序），「推荐」chip 靠它拿到「全量默认排序」的结果。
+   *
+   * ## 失败语义
+   *
+   * 后端不可达 / 5xx ⇒ **抛错**（RPC error 冒到 UI），市场显示明确错误态而不是「空结果」
+   * —— 空结果会让人以为「市场里没有插件」，那是隐形的假信息（DT‑8⑥）。
+   */
   @Remote('search')
   async search(query: string): Promise<{ results: PluginSearchResult[] }> {
     const trimmed = query.trim()
-    if (trimmed === '') return { results: [] }
-    const url = `https://registry.npmjs.org/-/v1/search?size=20&text=${encodeURIComponent(trimmed)}`
+    const suffix = trimmed === '' ? '' : `?q=${encodeURIComponent(trimmed)}`
+    const url = `${resolveMarketBaseUrl()}${MARKET_PATHS.search}${suffix}`
     const response = await fetch(url, { headers: { accept: 'application/json' } })
-    if (!response.ok) throw new Error(`npm registry search failed: HTTP ${response.status}`)
-    const body = await response.json() as NpmSearchResponse
+    if (!response.ok) throw new Error(`market search failed: HTTP ${response.status}（${url}）`)
+    const body = await response.json() as MarketSearchResponse
     const installed = new Set<string>()
     for (const entry of this.loader().entries()) installed.add(entry.options.name)
     const results: PluginSearchResult[] = []
-    for (const object of body.objects ?? []) {
-      const pkg = object.package
-      if (pkg?.name === undefined || pkg.version === undefined) continue
+    for (const row of body.results ?? []) {
+      if (typeof row.name !== 'string' || typeof row.version !== 'string') continue
+      const changelog = (row.changelog ?? [])
+        .filter((item): item is { version: string; date: string; note: string } =>
+          typeof item.version === 'string' && typeof item.date === 'string' && typeof item.note === 'string')
+        .map(item => ({ version: item.version, date: item.date, note: item.note }))
       results.push({
-        name: pkg.name,
-        version: pkg.version,
-        ...(pkg.description !== undefined ? { description: pkg.description } : {}),
-        installed: installed.has(pkg.name),
-        ...(pkg.date !== undefined ? { date: pkg.date } : {}),
-        ...(object.downloads?.weekly !== undefined ? { weeklyDownloads: object.downloads.weekly } : {}),
-        ...(object.score?.final !== undefined ? { score: object.score.final } : {}),
+        name: row.name,
+        version: row.version,
+        ...(typeof row.description === 'string' ? { description: row.description } : {}),
+        installed: installed.has(row.name),
+        ...(typeof row.date === 'string' ? { date: row.date } : {}),
+        ...(typeof row.weeklyDownloads === 'number' ? { weeklyDownloads: row.weeklyDownloads } : {}),
+        ...(typeof row.score === 'number' ? { score: row.score } : {}),
+        ...(typeof row.publisher === 'string' ? { publisher: row.publisher } : {}),
+        ...(typeof row.license === 'string' ? { license: row.license } : {}),
+        ...(changelog.length > 0 ? { changelog } : {}),
+        ...(typeof row.rating === 'number' ? { rating: row.rating } : {}),
+        ...(typeof row.reviewCount === 'number' ? { reviewCount: row.reviewCount } : {}),
       })
     }
     return { results }
@@ -633,6 +783,92 @@ export class CorumPluginManager extends TypertRemoteService {
   }
 
   /**
+   * 设备级一次性安装事件 id（MK‑9）——`$CORUM_HOME/market-install-id`。
+   *
+   * 后端去重键是 `installId+name+version`（`install_event` 的部分唯一索引），所以这个 id
+   * 必须是**设备级持久 UUID**而不是每次现生成的随机串：网络抖动导致的重试才能被去重，
+   * 而不是各记一条。文件不存在就生成并落盘；读写失败一律降级为「现生成一个」——
+   * 上报是 best‑effort，不能因为一个记账文件把安装拖下水。
+   */
+  private installEventId(): string {
+    const file = join(resolveDesktopHome(), INSTALL_ID_FILENAME)
+    try {
+      const raw = readFileSync(file, 'utf8').trim()
+      if (raw !== '') return raw
+    } catch {
+      // 不存在 / 读不到：下面生成。
+    }
+    const id = randomUUID()
+    try {
+      mkdirSync(dirname(file), { recursive: true })
+      writeFileSync(file, `${id}\n`)
+    } catch {
+      // 写不进就算了：本次用一个一次性 id，下一轮会再生成（去重变弱，但不上报更糟）。
+    }
+    return id
+  }
+
+  /**
+   * 把一个 install spec 折成 `{name, version?}`。
+   *
+   * 只处理 registry 形态：`name` / `name@1.2.3` / `@scope/name@1.2.3`（scoped 的名字本身
+   * 带 `@`，所以按**最后一个** `@` 且位置 > 0 切）。范围（`@^1`）、tag（`@beta`）、
+   * URL / 路径 / `file:` 一律返回 undefined —— 那些没有可信的「版本」可上报。
+   */
+  private parseRegistrySpec(spec: string): { name: string; version?: string } | undefined {
+    if (/^(file:|git\+|https?:|\.{0,2}\/)/.test(spec)) return undefined
+    const at = spec.lastIndexOf('@')
+    const name = at > 0 ? spec.slice(0, at) : spec
+    const version = at > 0 ? spec.slice(at + 1) : undefined
+    if (name.trim() === '') return undefined
+    // 版本只认「纯 semver 形态」：范围/标签/分支（`^1.0.0`、`beta`、`workspace:*`）不报。
+    if (version !== undefined && !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) return undefined
+    return { name, ...(version === undefined ? {} : { version }) }
+  }
+
+  /**
+   * MK‑9：安装成功后 best‑effort 上报 `POST /market/install-events`。
+   *
+   * 三条纪律：
+   * 1. **不 await**（调用方已返回安装成功；上报慢不该让 UI 等）；
+   * 2. **全吞**（`catch` 里只 warn 一条 debug 日志，绝不冒成未捕获的 promise 拒绝，
+   *    也绝不改安装结果）；
+   * 3. **版本未知就不报**（拿不到纯 semver 时宁可少一条数据，不写编造的版本）。
+   *
+   * @param spec - 与交给 pnpm 的同一个 spec。
+   */
+  private reportInstallEvent(spec: string): void {
+    const parsed = this.parseRegistrySpec(spec)
+    // 版本可缺省：后端 schema 要求 `version` 非空，缺版本时退回 `0.0.0-unknown` 会污染统计，
+    // 所以直接不报（只 warn），并留一条可诊断的日志。
+    if (parsed?.version === undefined) {
+      this.ctx.logger?.warn?.(`plugin-manager: 安装上报跳过（spec 里没有可信版本）：${spec}`)
+      return
+    }
+    const body = JSON.stringify({
+      installId: this.installEventId(),
+      name: parsed.name,
+      version: parsed.version,
+      outcome: 'success',
+    })
+    void (async (): Promise<void> => {
+      try {
+        const response = await fetch(`${resolveMarketBaseUrl()}${MARKET_PATHS.installEvents}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body,
+        })
+        if (!response.ok) {
+          this.ctx.logger?.warn?.(`plugin-manager: 安装上报返回 HTTP ${response.status}（不影响安装）`)
+        }
+      } catch (error) {
+        // 后端不可达是**预期路径**（DT‑8⑥ / MK‑9②：安装仍必须成功）。
+        this.ctx.logger?.debug?.('plugin-manager: 安装上报失败（已忽略）', error)
+      }
+    })()
+  }
+
+  /**
    * 在 profile 目录跑一次 pnpm 子命令（安装/更新/卸载共用），成功后对
    * dsh.profile.bundles 做 reconcile（声明 dsh.bundle 的依赖加入层栈）。
    * 参照 dsh apps/cli/src/plugin.ts 的 runPlugin + reconcilePlugins。
@@ -642,6 +878,10 @@ export class CorumPluginManager extends TypertRemoteService {
     if (!existsSync(join(dir, 'package.json'))) {
       return { ok: false, restartRequired: false, log: `profile directory missing: ${dir}` }
     }
+    // SEC‑9 第二层（保险）：把 `ignoreScripts: true` 补进 profile 的 pnpm-workspace.yaml。
+    // 参数层已经挡住了本模块的每一次调用，这一层覆盖「不经本模块也在该目录装包」的路径
+    // （手工 pnpm / 第三方脚本 / 未来的批量安装）。幂等：已经有这个键就一个字都不动。
+    ensureProfileIgnoreScripts(dir)
     const beforeDeps = new Set(Object.keys(this.readProfileDeps(dir)))
     const ran = await this.spawnPnpm(dir, args)
     if (!ran.ok) return { ok: false, restartRequired: false, log: ran.log }
@@ -745,10 +985,19 @@ export class CorumPluginManager extends TypertRemoteService {
    */
   private spawnPnpm(cwd: string, args: string[]): Promise<{ ok: boolean; log: string }> {
     return new Promise((resolvePromise) => {
+      // SEC‑9 参数层（权威）：**每一次** pnpm 调用都前置注入忽略 lifecycle 脚本的配置，
+      // 且用三条子命令都认的 `--config.*` 透传形态（裸 `--ignore-scripts` 会被
+      // `pnpm remove` 判成未知选项，见 {@link IGNORE_SCRIPTS_FLAG}）。
+      //
+      // 注入点在 args 数组里（不碰 env、不碰 shell、不碰 cwd），因此：
+      //  · win32 的 `shell: true` + `.cmd` shim 解析不受影响（仍是裸名 + 一个开关字符串）；
+      //  · `pnpmEnv()` 的 PATH 补全不受影响（GUI 最小 PATH 下仍能找到 pnpm/node）。
+      // 三条调用路径（add / remove / update）共用本函数 ⇒ 一处注入全覆盖。
+      const spawnArgs = args.includes(IGNORE_SCRIPTS_FLAG) ? args : [IGNORE_SCRIPTS_FLAG, ...args]
       // Windows resolves pnpm through its .cmd shim, which spawn() refuses
       // without a shell since the CVE-2024-27980 hardening. windowsHide 让
       // cmd 中转也不闪黑框（stdio 已管道化，不需要控制台）。
-      const child = spawn('pnpm', args, {
+      const child = spawn('pnpm', spawnArgs, {
         cwd,
         shell: process.platform === 'win32',
         windowsHide: true,
@@ -829,6 +1078,57 @@ export function pnpmEnv(platform: NodeJS.Platform = process.platform): NodeJS.Pr
     parts.push(dir)
   }
   return { ...process.env, PATH: parts.join(delimiter) }
+}
+
+/**
+ * SEC‑9 第二层（保险）：确保 profile 的 `pnpm-workspace.yaml` 带 `ignoreScripts: true`。
+ *
+ * ## 为什么是 `pnpm-workspace.yaml` 而不是 `.npmrc`（SP‑1 裁决，实测过）
+ *
+ * pnpm 11 起配置从 `.npmrc` / `package.json` 的 `pnpm` 字段迁到 `pnpm-workspace.yaml`。
+ * 同一个 `ignore-scripts=true` 写进项目 `.npmrc` 实测是**空操作**（`pnpm config get
+ * ignore-scripts` → `undefined`，脚本照跑）；写成 yaml 的 `ignoreScripts: true` 后
+ * `config get` → `true`，且在**已显式授权执行**（`--config.dangerously-allow-all-builds=true`）
+ * 时仍然拦得住、且**不改退出码**（`step0-sp1.md` §3.3 的 Z3/Z4）。
+ *
+ * ## 为什么用文本追加而不是 yaml 解析/重写
+ *
+ * 这个文件是**双写方**：pnpm 自己也会往它写 `minimumReleaseAgeExclude`（SP‑3 §4.3）。
+ * 我们只做「没有这个键就追加一行」的最小编辑，其余字节一概不动 —— 任何 yaml 反序列化
+ * + 重写都会顺手改格式/丢注释/丢掉 pnpm 自己刚写的键。
+ *
+ * ## 幂等与容错
+ *
+ * - 已含 `ignoreScripts` 键 ⇒ 不写、返回 `false`；
+ * - 目录/文件不存在 ⇒ 不创建（profile 由 dsh profile init 负责；本函数只管补一个键），
+ *   返回 `false`。缺 yaml 时参数层仍然挡住了本模块的全部 pnpm 调用；
+ * - 写入失败（只读盘等）⇒ 吞掉异常返回 `false`。**安全层不能用「失败就抛」的方式
+ *   让正常安装炸掉**，参数层已独立成立（两法各自单独有效，SP‑1 §4）。
+ *
+ * @param profileDir - profile 目录绝对路径。
+ * @returns 是否真的写了文件（true = 本次补上了这个键）。
+ */
+export function ensureProfileIgnoreScripts(profileDir: string): boolean {
+  const file = join(profileDir, 'pnpm-workspace.yaml')
+  let text: string
+  try {
+    if (!existsSync(file)) return false
+    text = readFileSync(file, 'utf8')
+  } catch {
+    return false
+  }
+  // 顶层键匹配（行首无缩进）。`^` + `m` 让它不误判嵌套在别处的同名键。
+  if (/^ignoreScripts\s*:/m.test(text)) return false
+  const head = text.endsWith('\n') || text === '' ? text : `${text}\n`
+  const appended = `${head}\n# SEC-9（F-1）：第三方包的 lifecycle 脚本在客户端一律不执行。\n`
+    + `# 参数层已由 plugin-manager 的 spawnPnpm 注入；这一层覆盖「不经宿主也在本目录装包」的路径。\n`
+    + 'ignoreScripts: true\n'
+  try {
+    writeFileSync(file, appended)
+    return true
+  } catch {
+    return false
+  }
 }
 
 export default CorumPluginManager

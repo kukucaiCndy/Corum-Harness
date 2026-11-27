@@ -18,6 +18,7 @@
  * | `deleteAccount` | `request`（`{password?,reason?}`） | `DELETE /api/v1/account`（`202` 冷静期） | `DeleteAccountData` |
  * | `cancelDeletion` | —（无参） | `POST /api/v1/account/cancel-deletion` | `CancelDeletionData` |
  * | `listMyPlugins` | —（无参） | `GET /api/v1/plugins/mine` | `ListMyPluginsData` |
+ * | `marketCategories` | —（无参） | `GET /api/v1/market/categories` | `MarketCategoriesData` |
  *
  * 前八个是 DT‑1 的冻结面；后五个是 DT‑6 追加的（`login` 解锁设置面①的邮箱密码登录，
  * `listSessions` / `deleteAccount` / `cancelDeletion` 解锁⑥的会话与注销区，
@@ -55,6 +56,7 @@ import type {
   GetProfileData,
   ListMyPluginsData,
   ListSessionsData,
+  MarketCategoriesData,
   LoginData,
   LoginRequest,
   ProfileUpdateRequest,
@@ -194,5 +196,17 @@ export class AccountService extends TypertRemoteService {
   @Remote('listMyPlugins')
   async listMyPlugins(): Promise<Envelope<ListMyPluginsData>> {
     return this.core.listMyPlugins()
+  }
+
+  /**
+   * 市场分类（M‑f）——**分类 chips 的唯一数据源**（DT‑8④）。
+   *
+   * 零形参 ⇒ wire 上是 `{args:{}}`（网关按形参名解析，无参就是空对象）。
+   * 为什么放在 `corumAccount` 而不是 plugin-manager：云基址解析（`CORUM_CLOUD_BASE_URL`
+   * → 默认 `127.0.0.1:8787`）与出网客户端都在本插件里，另起一份等于多一个云端配置口。
+   */
+  @Remote('marketCategories')
+  async marketCategories(): Promise<Envelope<MarketCategoriesData>> {
+    return this.core.marketCategories()
   }
 }

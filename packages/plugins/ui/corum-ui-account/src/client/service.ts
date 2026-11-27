@@ -41,6 +41,7 @@ import type {
   DeleteAccountData,
   Envelope,
   GetProfileData,
+  MarketCategoriesData,
   MyPluginsData,
   ProfilePatch,
   RefreshData,
@@ -99,13 +100,15 @@ export interface AccountStateFace {
   signOut(allDevices?: boolean): Promise<Envelope<SignOutData>>
   updateProfile(patch: ProfilePatch): Promise<Envelope<UpdateProfileData>>
   changePassword(request: { readonly oldPassword: string; readonly newPassword: string }): Promise<Envelope<ChangePasswordData>>
-  /** 邮箱密码登录（A‑d）：host 面**尚未**提供方法，调用会拿到失败信封。 */
+  /** 邮箱密码登录（A‑d）：host `corumAccount/login` 已提供。 */
   login(email: string, password: string): Promise<Envelope<GetProfileData>>
-  /** 已授权设备（A‑g）：host 面**尚未**提供方法。 */
+  /** 已授权设备（A‑g）：host `corumAccount/listSessions` 已提供。 */
   listSessions(): Promise<Envelope<AccountSessionsData>>
-  /** 「我的发布」（M‑d）：host 面**尚未**提供方法。 */
+  /** 「我的发布」（M‑d）：host `corumAccount/listMyPlugins` 已提供。 */
   listMyPlugins(): Promise<Envelope<MyPluginsData>>
-  /** 注销（A‑p，进冷静期）：host 面**尚未**提供方法。 */
+  /** 市场分类 chips 的数据源（M‑f）：host `corumAccount/marketCategories`（公开端点）。 */
+  marketCategories(): Promise<Envelope<MarketCategoriesData>>
+  /** 注销（A‑p，进冷静期）：host `corumAccount/deleteAccount` 已提供。 */
   deleteAccount(password?: string, reason?: string): Promise<Envelope<DeleteAccountData>>
   /** 用系统浏览器打开授权页（走 `window.corumDesktop.openExternal`；不可用时返回 false）。 */
   openBrowser(url: string): Promise<boolean>
@@ -350,6 +353,10 @@ export class AccountStateServiceImpl extends Service implements AccountStateFace
 
   async listMyPlugins(): Promise<Envelope<MyPluginsData>> {
     return await this.client.listMyPlugins()
+  }
+
+  async marketCategories(): Promise<Envelope<MarketCategoriesData>> {
+    return await this.client.marketCategories()
   }
 
   async deleteAccount(password?: string, reason?: string): Promise<Envelope<DeleteAccountData>> {

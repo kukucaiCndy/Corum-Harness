@@ -575,3 +575,46 @@ test('listMyPlugins：401 且刷新失败 ⇒ 失败信封（err，且不抛）'
   assert.equal(result.ok, false)
   assert.equal(result.ok === false && result.error, 'invalid_grant')
 })
+/**
+ * M‑f 分类（DT‑8④）：**公开端点 ⇒ 不带 Bearer、也不需要已登录**。
+ *
+ * 这条判据的理由是通路：渲染层不能直 fetch 云端（无 CORS + token 在 host），所以分类必须
+ * 由 host 转发；而「未登录用户也要能看市场」⇒ 它**不能**走 `send()`（那条会先
+ * `ensureAccessToken()`，未登录直接 not-signed-in）。这里钉死两件事：
+ * ① 未登录也能拿到结果；② 请求上没有 Authorization 头。
+ */
+test('marketCategories：未登录也能拿到（公开端点，且不带 Bearer）', async () => {
+  const payload = [
+    { id: 'agent', label: 'Agent', count: 2 },
+    { id: 'other', label: '其他', count: 0 },
+  ]
+  const { core, requests } = harness(routes({
+    [ENDPOINTS.marketCategories]: () => jsonResponse(200, payload),
+  }))
+  const result = await core.marketCategories()
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.ok ? result.data.categories : undefined, payload)
+  const sent = requests.find(request => new URL(request.url).pathname === ENDPOINTS.marketCategories)
+  assert.equal(sent?.method, 'GET', 'M‑f 是 GET')
+  assert.equal(sent?.headers?.authorization, undefined, '公开端点不得带 Authorization')
+})
+
+test('marketCategories：非数组 / 坏行 ⇒ 丢弃坏行或 parse-error（不编造 id）', async () => {
+  // 不是数组（例如后端换成了 {categories:[]} 形态）⇒ 明确 parse-error，而不是静默空列表。
+  const notArray = harness(routes({ [ENDPOINTS.marketCategories]: () => jsonResponse(200, { categories: [] }) }))
+  const bad = await notArray.core.marketCategories()
+  assert.equal(bad.ok, false)
+  assert.equal(bad.ok === false && bad.error, 'parse-error')
+
+  // 数组里混着缺字段的行：**丢掉坏行、保留好行**（一个 id 为空的 chip 点了也没法检索）。
+  const mixed = harness(routes({
+    [ENDPOINTS.marketCategories]: () => jsonResponse(200, [
+      { id: 'tool', label: '工具', count: 5 },
+      { label: '没有 id' },
+      { id: 'theme' },
+    ]),
+  }))
+  const kept = await mixed.core.marketCategories()
+  assert.equal(kept.ok, true)
+  assert.deepEqual(kept.ok ? kept.data.categories : undefined, [{ id: 'tool', label: '工具', count: 5 }])
+})

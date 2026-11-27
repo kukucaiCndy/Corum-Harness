@@ -37,7 +37,12 @@ import css from './MarketPage.module.css'
 
 /* ── 数据投影（与 host plugin-manager.ts 的 wire 形状对齐）────────────────── */
 
-/** pluginManager.search 的一条结果（npm registry 候选）。 */
+/**
+ * pluginManager.search 的一条结果（**自建市场源**候选；契约 `searchResultSchema` 的 12 字段）。
+ *
+ * 前 7 个字段自 npm search 时代就有，后 5 个是 DT‑8 换源后**只追加**的。
+ * 字段名一个都不许改：三处 UI 各有一份同名 interface（X‑3）。
+ */
 interface SearchResult {
   readonly name: string
   readonly version: string
@@ -46,6 +51,14 @@ interface SearchResult {
   readonly date?: string
   readonly weeklyDownloads?: number
   readonly score?: number
+  /** 发布者真值（自建源 `users.publisher_name`；缺省时按包域反推）。 */
+  readonly publisher?: string
+  readonly license?: string
+  readonly changelog?: ReadonlyArray<{ readonly version: string; readonly date: string; readonly note: string }>
+  /** 星级均值 0-5。 */
+  readonly rating?: number
+  /** 可见评论数。 */
+  readonly reviewCount?: number
 }
 
 /** pluginManager.install 的结果（restartRequired = 需重启 host 生效）。 */
@@ -64,10 +77,13 @@ interface MarketTile {
   readonly name: string
   readonly version: string
   readonly description?: string
+  /** 作者：自建源 `publisher` 真值优先（缺省按包域反推）。 */
   readonly author: string
   readonly installed: boolean
   readonly weeklyDownloads?: number
   readonly date?: string
+  /** 许可证（自建源真值；缺省不渲染）。 */
+  readonly license?: string
 }
 
 /* ── 展示常量 ─────────────────────────────────────────────────────────────── */
@@ -92,7 +108,7 @@ const NO_SOURCE_KINDS: ReadonlySet<MarketKind> = new Set(['skill', 'mcp', 'pack'
 /** 搜索防抖时长（毫秒）。 */
 const SEARCH_DEBOUNCE_MS = 350
 
-/** 作者名：npm 结果不带 publisher 字段，按包域反推。 */
+/** 作者名兜底：结果行没有 `publisher` 真值时按包域反推（换源前的老口径）。 */
 function authorOf(moduleName: string): string {
   if (moduleName.startsWith('@corum/')) return 'corum'
   if (moduleName.startsWith('@deepseek-ai/')) return 'deepseek-ai'
@@ -217,7 +233,10 @@ function MarketView({ rpc }: { rpc: CorumRpcCall }) {
       setBusy(prev => new Set(prev).add(tile.name))
       setNotice(null)
       try {
-        const result = await rpc<InstallResult>('pluginManager', 'install', { spec: tile.name })
+        // DT‑8⑤：装 `name@version`（用户点的是哪一版就装哪一版；裸名会装 dist-tags.latest，
+        // 而市场磁贴上显示的是结果行给的版本 —— 两处不一致就是静默装错版本）。
+        // registry 由 host 侧 `install` 显式带 `--registry`（SP‑3：profile 目录无自己的 .npmrc）。
+        const result = await rpc<InstallResult>('pluginManager', 'install', { spec: `${tile.name}@${tile.version}` })
         if (!result.ok) {
           setNotice(`安装失败：${result.log ?? '未知错误'}`)
           return
@@ -243,10 +262,12 @@ function MarketView({ rpc }: { rpc: CorumRpcCall }) {
       name: r.name,
       version: r.version,
       ...(r.description !== undefined ? { description: r.description } : {}),
-      author: authorOf(r.name),
+      // 作者：自建源给了 `publisher` 真值就优先用它；缺省才按包域反推（不编造）。
+      author: r.publisher !== undefined && r.publisher !== '' ? r.publisher : authorOf(r.name),
       installed: r.installed,
       ...(r.weeklyDownloads !== undefined ? { weeklyDownloads: r.weeklyDownloads } : {}),
       ...(r.date !== undefined ? { date: r.date } : {}),
+      ...(r.license !== undefined ? { license: r.license } : {}),
     }))
   }, [results])
 

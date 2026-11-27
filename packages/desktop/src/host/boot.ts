@@ -54,7 +54,7 @@ export { publishRuntimeBundle, extractInsertBlocks, RUNTIME_BUNDLE_NAME } from '
 export type { RuntimeBundleResult, RuntimeInsertRow } from './runtime-bundle.ts'
 import { migrateKvStoreAtBoot } from '@corum/corum-agent'
 import { loadExtensionEntries, extensionPatches } from '@corum/corum-extension-pack'
-import { CorumPluginManager, DISABLED_FILENAME, isCorePluginEntry } from './plugin-manager.ts'
+import { CorumPluginManager, DISABLED_FILENAME, ensureProfileIgnoreScripts, isCorePluginEntry } from './plugin-manager.ts'
 import { CorumExtensionManager } from './extension-manager.ts'
 import { CorumFsService } from './corum-fs.ts'
 import { CorumTerminalService } from './corum-terminal.ts'
@@ -501,6 +501,16 @@ export async function bootDesktop(): Promise<Context> {
     supportedApis: SUPPORTED_PLUGIN_APIS,
   })
   let loaded = loadProfileWithSkip(loadOptions())
+  // SEC‑9 第二层（保险）的**每次启动兜底**：profile 的 pnpm-workspace.yaml 里缺
+  // `ignoreScripts: true` 就补上（幂等：有则一个字不动）。
+  //
+  // 为什么不是一次性迁移（与下面 `migrateToLinks` 同一条教训）：profile 目录可能在
+  // 任何时刻被重建（换 `CORUM_DESKTOP_PROFILE`、用户删掉 profile 重装），而要求「该目录
+  // 里装任何包都不跑 lifecycle 脚本」的条件**随时可能重新成立**；一次性迁移会在第一条
+  // 无关的 boot 上把 id 记成已执行，之后新的 profile 永远补不上。本函数只有
+  // 「读一个键 + 追加一行」的成本，放在这里比一条会静默失效的迁移可靠。
+  // 时机在 `loadProfile` 之后：首次启动时 profile 目录是它建的。
+  ensureProfileIgnoreScripts(join(resolveDshHome(), PROFILES_DIR, profileName()))
   // 干净启动必须清掉上一次留下的诊断，否则「旧错误」就一直是「当前错误」——
   // 启动页读的是这个文件，留着它就等于永远报同一条。
   if (loaded.skipped.length === 0) clearBootDiagnostics(resolveDshHome())

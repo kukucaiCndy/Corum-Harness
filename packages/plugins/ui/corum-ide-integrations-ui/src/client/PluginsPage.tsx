@@ -227,10 +227,17 @@ interface SearchResult {
   /** 许可证（详情面板可选行）。 */
   readonly license?: string
   /**
-   * 更新日志：该插件自己的版本变更记录。host 的 registry 接口目前不返回，
-   * 展示用假数据先填；真值接入后此处替换为 wire 字段即可。
+   * 更新日志：该插件自己的版本变更记录。
+   *
+   * DT‑8 换到自建源后 **wire 上已经有这个字段**（`searchResultSchema.changelog`；
+   * 检索结果通常缺省、详情才有），命中时优先用真值；本页仍保留假数据作演示态的兜底，
+   * 真值接入后只需把兜底分支删掉。
    */
   readonly changelog?: readonly ChangelogEntry[]
+  /** 星级均值 0-5（自建源真值；`score` 是 0-1 的另一口径，两者不是同一个东西）。 */
+  readonly rating?: number
+  /** 可见评论数（自建源真值）。 */
+  readonly reviewCount?: number
 }
 
 /** pluginManager.detail 的详情投影（详情面板「配置」用）。 */

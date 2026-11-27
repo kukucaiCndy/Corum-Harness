@@ -7,8 +7,9 @@
  *     （统一事件中心三-2 服务化：原 corum:open-plugin-manager 跨 bundle
  *     CustomEvent + 双份字面量镜像已退役——订阅面有编译期联动），打开 modal
  *     面板；
- *   - 面板三区（已安装清单 / npm 检索 / 视图管理），数据走 pluginManager RPC
- *     （0.1.2 起官方 connection.rpc）+ ctx.layout 网格面（hidden 集投影 +
+ *   - 面板三区（已安装清单 / **自建市场源**检索 / 视图管理），数据走 pluginManager
+ *     RPC（0.1.2 起官方 connection.rpc）+ `corumAccount/marketCategories`（分类
+ *     chips，云端 M‑f 经 host 转发）+ ctx.layout 网格面（hidden 集投影 +
  *     setRegionHidden + isInGrid）。
  *
  * 壳（corum-ide-ui）不再 import/渲染本面板——它只持
@@ -75,6 +76,32 @@ export function apply(ctx: ClientContext): void {
     return result.value as T
   }
 
+  /**
+   * 分类 chips 的数据源（DT‑8④）：`corumAccount/marketCategories` → 云端 M‑f。
+   *
+   * 三条硬理由让这件事**只能在这里做**：
+   *  1. 后端没有 CORS，渲染层直 fetch 云端必被拦；
+   *  2. token 只在 host（`corum-account` 的凭据 ref），渲染层拿不到也不需要；
+   *  3. `@corum/corum-ui-account` 的 client 是**值导出**，静态 import 进本 bundle 会在
+   *     dsh 的内联机制下变成第二份副本（AGENTS 红线 2）——所以本包不依赖它，
+   *     只借挂载点已有的 `connection` 发同一趟 RPC。
+   *
+   * 零形参 ⇒ wire 上 `{args:{}}`（typert 按形参名解析）。信封由 host 侧
+   * `{ok,data}` / `{ok:false,error,message}` 包一层：非 ok 直接抛，由面板回落写死表。
+   */
+  const fetchCategories = async (): Promise<ReadonlyArray<{ id: string; label: string; count: number }>> => {
+    const result = await connection.rpc.call('/api', 'corumAccount/marketCategories', { args: {} })
+    if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
+    const envelope = result.value as
+      | { ok: true; data?: { categories?: ReadonlyArray<{ id: string; label: string; count: number }> } }
+      | { ok: false; error?: string; message?: string }
+    if (envelope === null || typeof envelope !== 'object' || envelope.ok !== true) {
+      const failure = envelope as { error?: string; message?: string } | null
+      throw new Error(`${failure?.error ?? 'bad-envelope'}: ${failure?.message ?? '分类拉取失败'}`)
+    }
+    return envelope.data?.categories ?? []
+  }
+
   ctx.effect(() => {
     let host: HTMLDivElement | null = null
     let root: Root | null = null
@@ -103,6 +130,7 @@ export function apply(ctx: ClientContext): void {
           onSetRegionHidden: (slot, hidden) => { layout.setRegionHidden(slot, hidden) },
           onClose: close,
           callRemote,
+          fetchCategories,
         }),
       )
     }

@@ -16,6 +16,7 @@ import type {
   DeleteAccountRequest,
   LoginRequest,
   Me,
+  MarketCategory,
   MyPlugin,
   ProfileUpdateRequest,
 } from '@corum/corum-cloud-contract'
@@ -25,6 +26,7 @@ export type {
   CloudSession,
   DeleteAccountRequest,
   LoginRequest,
+  MarketCategory,
   Me,
   MyPlugin,
   ProfileUpdateRequest,
@@ -150,4 +152,14 @@ export interface CancelDeletionData {
 /** `listMyPlugins` 结果（M‑d 出参是裸数组，这里同样包一层命名键）。 */
 export interface ListMyPluginsData {
   readonly plugins: readonly MyPlugin[]
+}
+
+/**
+ * `marketCategories` 结果（M‑f 出参是裸数组，这里同样包一层命名键）。
+ *
+ * `count` 是**插件数**（不是版本数），后端口径：空分类返回 0、按 `sort_order` 稳定排序。
+ * 渲染层只负责按 `id/label/count` 画 chips，不自己数。
+ */
+export interface MarketCategoriesData {
+  readonly categories: readonly MarketCategory[]
 }
