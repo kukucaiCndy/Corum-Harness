@@ -13,6 +13,15 @@
  * | `getProfile` | —（无参） | `GET /api/v1/me` | `GetProfileData` |
  * | `updateProfile` | `request`（`ProfileUpdateRequest`） | `PATCH /api/v1/me` | `UpdateProfileData` |
  * | `changePassword` | `request`（`{oldPassword,newPassword}`） | `POST /api/v1/me/password` | `ChangePasswordData` |
+ * | `login` | `request`（`{email,password,deviceName?,platform?}`） | `POST /api/v1/auth/login` | `LoginData` |
+ * | `listSessions` | —（无参） | `GET /api/v1/auth/sessions` | `ListSessionsData` |
+ * | `deleteAccount` | `request`（`{password?,reason?}`） | `DELETE /api/v1/account`（`202` 冷静期） | `DeleteAccountData` |
+ * | `cancelDeletion` | —（无参） | `POST /api/v1/account/cancel-deletion` | `CancelDeletionData` |
+ * | `listMyPlugins` | —（无参） | `GET /api/v1/plugins/mine` | `ListMyPluginsData` |
+ *
+ * 前八个是 DT‑1 的冻结面；后五个是 DT‑6 追加的（`login` 解锁设置面①的邮箱密码登录，
+ * `listSessions` / `deleteAccount` / `cancelDeletion` 解锁⑥的会话与注销区，
+ * `listMyPlugins` 解锁「我的发布」）。
  *
  * ## 形参的硬约束（照抄网关实现，不是风格偏好）
  *
@@ -38,9 +47,16 @@ import type {
   AuthStartData,
   AuthStartRequest,
   AuthStatusData,
+  CancelDeletionData,
   ChangePasswordData,
   ChangePasswordRequest,
+  DeleteAccountData,
+  DeleteAccountRequest,
   GetProfileData,
+  ListMyPluginsData,
+  ListSessionsData,
+  LoginData,
+  LoginRequest,
   ProfileUpdateRequest,
   RefreshData,
   RefreshRequest,
@@ -140,5 +156,35 @@ export class AccountService extends TypertRemoteService {
   @Remote('changePassword')
   async changePassword(request: ChangePasswordRequest): Promise<Envelope<ChangePasswordData>> {
     return this.core.changePassword(request)
+  }
+
+  /** 邮箱密码登录（A‑d，成功后与 device‑code 登录同路径落盘）。 @param request - `{email,password,deviceName?,platform?}`。 */
+  @Remote('login')
+  async login(request: LoginRequest): Promise<Envelope<LoginData>> {
+    return this.core.login(request)
+  }
+
+  /** 已授权设备列表（A‑g）。 */
+  @Remote('listSessions')
+  async listSessions(): Promise<Envelope<ListSessionsData>> {
+    return this.core.listSessions()
+  }
+
+  /** 注销账号（A‑p，进冷静期）。 @param request - `{password?,reason?}`（OAuth‑only 账户免填密码）。 */
+  @Remote('deleteAccount')
+  async deleteAccount(request: DeleteAccountRequest): Promise<Envelope<DeleteAccountData>> {
+    return this.core.deleteAccount(request)
+  }
+
+  /** 撤回注销（A‑q）。 */
+  @Remote('cancelDeletion')
+  async cancelDeletion(): Promise<Envelope<CancelDeletionData>> {
+    return this.core.cancelDeletion()
+  }
+
+  /** 「我的发布」（M‑d `GET /plugins/mine`）。 */
+  @Remote('listMyPlugins')
+  async listMyPlugins(): Promise<Envelope<ListMyPluginsData>> {
+    return this.core.listMyPlugins()
   }
 }

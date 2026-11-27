@@ -1,5 +1,5 @@
 /**
- * `account/*` 八个方法的验收测试（DT‑1 + DT‑2 的行为面）。
+ * `account/*` 方法的验收测试（DT‑1 + DT‑2 的行为面，末尾追加 DT‑6 的五个方法）。
  *
  * 判据对应 step‑06 的 DT‑1①②③ 与 DT‑2②③，外加一条「两边都不装」的纪律：
  * 每个方法的返回值只可能是信封，**从不抛**（出网故障、缺凭据、缺主密钥都在信封里）。
@@ -355,4 +355,223 @@ test('refresh：force 之前未过期 ⇒ refreshed:false（零刷新请求）',
   assert.equal(passive.ok && passive.data.refreshed, false)
   const forced = await core.refresh({ force: true })
   assert.equal(forced.ok && forced.data.refreshed, true)
+})
+
+// ── DT‑6 追加的五个方法（A‑d / A‑g / A‑p / A‑q / M‑d）：ok/err 两形态都不抛 ─────
+
+/** A‑d 的成功应答（`accessExpiresIn` 单位秒 + `deviceId`，与 api.md A‑d 一致）。 */
+const LOGIN_PAYLOAD = {
+  accessToken: fakeJwt(FRESH_AT, 'login'),
+  refreshToken: 'refresh-login',
+  accessExpiresIn: 900,
+  user: USER,
+  deviceId: 'dev_login_1',
+}
+
+/** A‑g 的应答：**裸数组**（不是 `{sessions:[…]}`）。 */
+const SESSIONS_PAYLOAD = [
+  {
+    deviceId: 'dev_1',
+    name: '本机',
+    platform: 'darwin',
+    firstSeenAt: '2026-11-01T00:00:00.000Z',
+    lastSeenAt: '2026-11-27T00:00:00.000Z',
+    current: true,
+  },
+  {
+    deviceId: 'dev_2',
+    name: '办公室',
+    platform: 'linux',
+    firstSeenAt: '2026-11-02T00:00:00.000Z',
+    lastSeenAt: '2026-11-26T00:00:00.000Z',
+    current: false,
+  },
+]
+
+test('login：POST /auth/login，带 email/password + host 补的设备名与平台（ok）', async () => {
+  const { core, requests } = harness(routes({ [ENDPOINTS.login]: () => jsonResponse(200, LOGIN_PAYLOAD) }))
+  const result = await core.login({ email: ' tester@corum.example ', password: 'pass-1234' })
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.ok ? result.data.user : undefined, USER)
+  assert.equal(result.ok && result.data.accessExpiresAt, FRESH_AT * 1000)
+  assert.equal(requests[0]?.method, 'POST')
+  assert.equal(new URL(requests[0]?.url ?? '').pathname, ENDPOINTS.login)
+  const body = requests[0]?.body as { email?: string; password?: string; deviceName?: string; platform?: string }
+  assert.equal(body.email, 'tester@corum.example', 'email 两端的空白要被裁掉')
+  assert.equal(body.password, 'pass-1234')
+  assert.equal(typeof body.deviceName, 'string', 'deviceName 缺省由 host 补（A-g 的列表要给人看）')
+  assert.equal(body.platform, process.platform)
+})
+
+test('login：成功后与 device-code 登录同路径落盘（两条 ref + 用户面）', async () => {
+  const { core, credentials } = harness(routes({ [ENDPOINTS.login]: () => jsonResponse(200, LOGIN_PAYLOAD) }))
+  await core.login({ email: 'tester@corum.example', password: 'pass-1234' })
+  assert.equal(credentials.plaintextOf('CORUM_CLOUD_REFRESH_TOKEN'), 'refresh-login')
+  assert.equal(credentials.plaintextOf('CORUM_CLOUD_ACCESS_TOKEN'), LOGIN_PAYLOAD.accessToken)
+  for (const stored of credentials.refs.values()) assert.match(stored, /^enc:v1:/, 'token 必须是密文落盘')
+})
+
+test('login：凭据错（401 + 错误信封）⇒ 码原样透出（err）', async () => {
+  const { core } = harness(routes({
+    [ENDPOINTS.login]: () => jsonResponse(401, { error: { code: 'invalid_credentials', message: '邮箱或密码不对' } }),
+  }))
+  const result = await core.login({ email: 'tester@corum.example', password: 'wrong-pass' })
+  assert.equal(result.ok, false)
+  assert.equal(result.ok === false && result.error, 'invalid_credentials')
+  assert.equal(result.ok === false && result.status, 401)
+})
+
+test('login：缺 email/password ⇒ bad-request（零请求）', async () => {
+  const { core, requests } = harness(routes({}))
+  for (const request of [{ password: 'pass-1234' }, { email: 'tester@corum.example' }, { email: '  ', password: '  ' }]) {
+    const result = await core.login(request as unknown as { email: string; password: string })
+    assert.equal(result.ok, false)
+    assert.equal(result.ok === false && result.error, 'bad-request')
+  }
+  assert.deepEqual(requests, [])
+})
+
+test('listSessions：GET /auth/sessions，裸数组包成 {sessions}（ok）', async () => {
+  const { core, requests } = harness(routes({ [ENDPOINTS.sessions]: () => jsonResponse(200, SESSIONS_PAYLOAD) }))
+  await signIn(core)
+  const result = await core.listSessions()
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.ok ? result.data.sessions : undefined, SESSIONS_PAYLOAD)
+  const sent = requests.find(request => new URL(request.url).pathname === ENDPOINTS.sessions)
+  assert.equal(sent?.method, 'GET')
+  assert.equal(typeof sent?.bearer, 'string', 'A-g 是 Bearer 端点')
+})
+
+test('listSessions：非数组 ⇒ parse-error（err）', async () => {
+  const { core } = harness(routes({ [ENDPOINTS.sessions]: () => jsonResponse(200, { sessions: SESSIONS_PAYLOAD }) }))
+  await signIn(core)
+  const result = await core.listSessions()
+  assert.equal(result.ok, false)
+  assert.equal(result.ok === false && result.error, 'parse-error')
+})
+
+test('listSessions：后端 5xx ⇒ 码原样透出（err）', async () => {
+  const { core } = harness(routes({
+    [ENDPOINTS.sessions]: () => jsonResponse(503, { error: { code: 'cloud_unavailable', message: '维护中' } }),
+  }))
+  await signIn(core)
+  const result = await core.listSessions()
+  assert.equal(result.ok === false && result.error, 'cloud_unavailable')
+  assert.equal(result.ok === false && result.status, 503)
+})
+
+test('deleteAccount：DELETE /account 202 ⇒ 回冷静期截止时刻（ok，且不动本地会话）', async () => {
+  const { core, credentials, requests } = harness(routes({
+    [ENDPOINTS.account]: () => jsonResponse(202, {
+      status: 'deleted_pending',
+      deletionScheduledAt: '2026-12-11T00:00:00.000Z',
+    }),
+  }))
+  await signIn(core)
+  const result = await core.deleteAccount({ password: 'pass-1234', reason: '  不想用了  ' })
+  assert.equal(result.ok === true && result.data.scheduledAt, '2026-12-11T00:00:00.000Z')
+  const sent = requests.find(request => new URL(request.url).pathname === ENDPOINTS.account)
+  assert.equal(sent?.method, 'DELETE')
+  assert.deepEqual(sent?.body, { password: 'pass-1234', reason: '不想用了' })
+  assert.equal(
+    credentials.plaintextOf('CORUM_CLOUD_REFRESH_TOKEN'),
+    'refresh-1',
+    '冷静期内必须还能用同一账号撤回（A-q），所以不清本地会话',
+  )
+})
+
+test('deleteAccount：空密码按「没填」处理（OAuth-only 账户免填）', async () => {
+  const { core, requests } = harness(routes({
+    [ENDPOINTS.account]: () => jsonResponse(202, {
+      status: 'deleted_pending',
+      deletionScheduledAt: '2026-12-11T00:00:00.000Z',
+    }),
+  }))
+  await signIn(core)
+  const result = await core.deleteAccount({ password: '' })
+  assert.equal(result.ok, true)
+  const sent = requests.find(request => new URL(request.url).pathname === ENDPOINTS.account)
+  assert.deepEqual(sent?.body, {}, '空串不进请求体（由服务端按账户形态决定必填）')
+})
+
+test('deleteAccount：后端 403 ⇒ 码原样透出（err）', async () => {
+  const { core } = harness(routes({
+    [ENDPOINTS.account]: () => jsonResponse(403, { error: { code: 'forbidden', message: '需要近期密码验证' } }),
+  }))
+  await signIn(core)
+  const result = await core.deleteAccount({ password: 'pass-1234' })
+  assert.equal(result.ok, false)
+  assert.equal(result.ok === false && result.error, 'forbidden')
+  assert.equal(result.ok === false && result.status, 403)
+})
+
+test('cancelDeletion：POST /account/cancel-deletion 200 ⇒ {status:"active",deletionScheduledAt:null}（ok）', async () => {
+  const { core, requests } = harness(routes({
+    [ENDPOINTS.cancelDeletion]: () => jsonResponse(200, { status: 'active', deletionScheduledAt: null }),
+  }))
+  await signIn(core)
+  const result = await core.cancelDeletion()
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.ok ? result.data : undefined, { status: 'active', deletionScheduledAt: null })
+  const sent = requests.find(request => new URL(request.url).pathname === ENDPOINTS.cancelDeletion)
+  assert.equal(sent?.method, 'POST')
+})
+
+test('cancelDeletion：没有待撤销申请（409）⇒ 不伪装成功（err）', async () => {
+  const { core } = harness(routes({
+    [ENDPOINTS.cancelDeletion]: () => jsonResponse(409, {
+      error: { code: 'deletion_not_pending', message: '没有待撤销的注销申请' },
+    }),
+  }))
+  await signIn(core)
+  const result = await core.cancelDeletion()
+  assert.equal(result.ok, false)
+  assert.equal(result.ok === false && result.error, 'deletion_not_pending')
+  assert.equal(result.ok === false && result.status, 409)
+})
+
+test('listMyPlugins：GET /plugins/mine，裸数组包成 {plugins}（ok）', async () => {
+  const payload = [
+    {
+      pluginId: 'plg_1',
+      name: 'corum-plugin-demo',
+      displayName: '演示插件',
+      categoryId: 'tool',
+      status: 'active',
+      latestApprovedVersion: '1.0.0',
+      versions: [
+        { version: '1.0.0', auditStatus: 'approved', rejectReason: null, submittedAt: '2026-11-10T00:00:00.000Z' },
+        { version: '1.1.0', auditStatus: 'rejected', rejectReason: 'README 缺少安装说明', submittedAt: null },
+      ],
+    },
+  ]
+  const { core, requests } = harness(routes({ [ENDPOINTS.myPlugins]: () => jsonResponse(200, payload) }))
+  await signIn(core)
+  const result = await core.listMyPlugins()
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.ok ? result.data.plugins : undefined, payload)
+  assert.equal(result.ok ? result.data.plugins[0]?.versions[1]?.rejectReason : undefined, 'README 缺少安装说明')
+  const sent = requests.find(request => new URL(request.url).pathname === ENDPOINTS.myPlugins)
+  assert.equal(sent?.method, 'GET')
+})
+
+test('listMyPlugins：缺字段的项 ⇒ parse-error（err）', async () => {
+  const { core } = harness(routes({
+    [ENDPOINTS.myPlugins]: () => jsonResponse(200, [{ pluginId: 'plg_1', name: 'x' }]),
+  }))
+  await signIn(core)
+  const result = await core.listMyPlugins()
+  assert.equal(result.ok, false)
+  assert.equal(result.ok === false && result.error, 'parse-error')
+})
+
+test('listMyPlugins：401 且刷新失败 ⇒ 失败信封（err，且不抛）', async () => {
+  const { core } = harness(routes({
+    [ENDPOINTS.myPlugins]: () => jsonResponse(401, { error: { code: 'unauthorized', message: 'token 失效' } }),
+    [ENDPOINTS.refresh]: () => jsonResponse(401, { error: { code: 'invalid_grant', message: 'refresh 失效' } }),
+  }))
+  await signIn(core)
+  const result = await core.listMyPlugins()
+  assert.equal(result.ok, false)
+  assert.equal(result.ok === false && result.error, 'invalid_grant')
 })
