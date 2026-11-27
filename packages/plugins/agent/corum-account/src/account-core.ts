@@ -1,0 +1,391 @@
+/**
+ * 账户面**逻辑层**（八个方法的本体）——不依赖 `dsh-typert-protocol`，也不碰 `ctx`。
+ *
+ * 拆出来的理由有三个，都是硬的：
+ *   1. **可测**：RPC 网关的形参约束（`Function.prototype.toString` 解析）让 `@Remote` 方法
+ *      的签名必须是最朴素的标识符形参，而业务逻辑需要一堆注入点（凭据 seam、`fetch`、时钟）。
+ *      混在一个类里，测试就只能连着 cordis + 网关一起装；
+ *   2. **职责单一**：`account-service.ts` 只声明「wire 面是什么」（名字、形参、信封），
+ *      这里只回答「每个方法做什么」；
+ *   3. **DT‑3 的窄口**：UI 半只需要信封类型与语义，不需要把整个 host 服务类拖进渲染层。
+ *
+ * 调用关系：`AccountService`（Typert 面）→ 本类 →（`TokenStore` → 凭据 provider）/`CloudApi`（出网）。
+ *
+ * @module @corum/corum-account/account-core
+ */
+
+import { hostname } from 'node:os'
+
+import type { CloudDeviceTokenErrorCode, CloudErrorEnvelope } from '@corum/corum-cloud-contract'
+
+import { CloudApi, ENDPOINTS, type CloudResponse, type FetchLike } from './cloud-api.ts'
+import { MAX_POLL_INTERVAL_SECONDS, SLOW_DOWN_STEP_SECONDS } from './device-flow.ts'
+import { fail, ok, type AccountFailure, type Envelope } from './envelope.ts'
+import { TokenStore, type CredentialSeam, type RefreshOutcome } from './token-store.ts'
+import type {
+  AuthPollData,
+  AuthStartData,
+  AuthStartRequest,
+  AuthStatusData,
+  ChangePasswordData,
+  ChangePasswordRequest,
+  GetProfileData,
+  Me,
+  ProfileUpdateRequest,
+  RefreshData,
+  RefreshRequest,
+  SignOutData,
+  SignOutRequest,
+  UpdateProfileData,
+} from './types.ts'
+
+/** 自报客户端标识（A‑m 的 `clientId`）。 */
+export const CLOUD_CLIENT_ID = 'corum-desktop'
+
+/** `deviceName` 的契约上限（`common.ts` 的 `DEVICE_NAME_MAX_LENGTH`）。 */
+const DEVICE_NAME_MAX_LENGTH = 120
+
+/** `authPoll` 的四种非致命码（A‑n 裁决：落在统一信封的 `error.code` 上）。 */
+const DEVICE_TOKEN_ERROR_CODES: readonly CloudDeviceTokenErrorCode[] = [
+  'authorization_pending',
+  'slow_down',
+  'expired_token',
+  'access_denied',
+]
+
+/** 逻辑层构造参数（全部可注入，测试不给真的 `fetch`/`ctx`）。 */
+export interface AccountCoreOptions {
+  /** 现取凭据服务（缺席是合法组合：账户插件先起来、凭据插件后到）。 */
+  readonly credentials: () => CredentialSeam | undefined
+  /** `fetch` 实现（默认全局 `fetch`）。 */
+  readonly fetch?: FetchLike
+  /** 出站基址解析（默认 `CORUM_CLOUD_BASE_URL` → `http://127.0.0.1:8787`）。 */
+  readonly baseUrlOf?: () => string
+  /** 时钟（测试注入）。 */
+  readonly now?: () => number
+  /** 注入现成的 {@link TokenStore}（测试用；不给则按本类注入点现造）。 */
+  readonly tokenStore?: TokenStore
+}
+
+/**
+ * 八个方法的本体。
+ *
+ * 无持久状态：`pollIntervalBase` 是唯一的内存表（`deviceCode` → 轮询间隔基准），
+ * token 与用户面都在凭据库里。
+ */
+export class AccountCore {
+  private readonly api: CloudApi
+  private readonly tokenStore: TokenStore
+  private readonly now: () => number
+  /** `deviceCode` → 轮询间隔**基准**（秒）。`slow_down` 更新它，不写死 5。 */
+  private readonly pollIntervalBase = new Map<string, number>()
+
+  constructor(options: AccountCoreOptions) {
+    this.now = options.now ?? Date.now
+    this.api = new CloudApi({
+      ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+      ...(options.baseUrlOf === undefined ? {} : { baseUrlOf: options.baseUrlOf }),
+    })
+    this.tokenStore = options.tokenStore ?? new TokenStore({
+      credentials: options.credentials,
+      refresh: (refreshToken) => this.refreshPair(refreshToken),
+      now: this.now,
+    })
+  }
+
+  // ── 内部：响应 → 信封 ────────────────────────────────────────────
+
+  /**
+   * 把一次非 2xx 响应映射成失败信封（后端统一错误信封 ⇒ 可分支的码）。
+   * @param response - 非 2xx 响应。
+   * @returns 失败信封。
+   */
+  private httpFailure(response: CloudResponse): AccountFailure {
+    const envelope = response.json as CloudErrorEnvelope | undefined
+    const code = envelope?.error?.code
+    const message = envelope?.error?.message
+    const details = envelope?.error?.details
+    return fail(
+      typeof code === 'string' && code !== '' ? code : response.status === 401 ? 'unauthorized' : 'http',
+      typeof message === 'string' && message !== '' ? message : `云端返回 ${response.status}`,
+      { status: response.status, ...(details === undefined ? {} : { details }) },
+    )
+  }
+
+  /**
+   * 发一次带 Bearer 的请求；401 时**强制刷新一次再重试**（access 过期最常见的形态）。
+   * @param path - 端点。
+   * @param method - 方式。
+   * @param body - 请求体（无则不发体）。
+   * @returns 响应或失败信封。
+   */
+  private async send(
+    path: string,
+    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+    body?: unknown,
+  ): Promise<Envelope<CloudResponse>> {
+    const grant = await this.tokenStore.ensureAccessToken()
+    if (!grant.ok) return grant
+    const first = await this.api.request(path, {
+      method,
+      bearer: grant.data.token,
+      ...(body === undefined ? {} : { body }),
+    })
+    if (!first.ok) return first
+    if (first.response.status !== 401) return ok(first.response)
+    const forced = await this.tokenStore.ensureAccessToken({ force: true })
+    if (!forced.ok) return forced
+    const retry = await this.api.request(path, {
+      method,
+      bearer: forced.data.token,
+      ...(body === undefined ? {} : { body }),
+    })
+    if (!retry.ok) return retry
+    return ok(retry.response)
+  }
+
+  /**
+   * 刷新网络调用（注入给 {@link TokenStore}）：`POST /auth/refresh`。
+   *
+   * 分类决定「要不要留 ref」：`network`/`timeout` ⇒ `retryable: true`（宽限期语义，保留）；
+   * 后端明确回 `invalid_grant`/`401` ⇒ `retryable: false`（TokenStore 随即清两条 ref）。
+   * @param refreshToken - 当前 refresh token。
+   * @returns 新的一对，或失败分类。
+   */
+  private async refreshPair(refreshToken: string): Promise<RefreshOutcome> {
+    const outcome = await this.api.request(ENDPOINTS.refresh, { method: 'POST', body: { refreshToken } })
+    if (!outcome.ok) {
+      return { ok: false, error: outcome.error, message: outcome.message, retryable: true }
+    }
+    const { status, json } = outcome.response
+    if (status === 200) {
+      const pair = json as { accessToken?: unknown; refreshToken?: unknown } | undefined
+      if (typeof pair?.accessToken === 'string' && typeof pair.refreshToken === 'string') {
+        return { ok: true, pair: { accessToken: pair.accessToken, refreshToken: pair.refreshToken } }
+      }
+      return { ok: false, error: 'parse-error', message: '刷新成功但响应缺少 token 对', retryable: false }
+    }
+    const failure = this.httpFailure(outcome.response)
+    const rejected = status === 401 || failure.error === 'invalid_grant'
+    return { ok: false, error: failure.error, message: failure.message, retryable: !rejected }
+  }
+
+  /** 把响应体当 `Me` 取（形状不对就报 parse-error，绝不把半个对象当真值）。 */
+  private meOf(response: CloudResponse): Envelope<Me> {
+    const user = response.json as Partial<Me> | undefined
+    if (typeof user?.id !== 'string' || typeof user.email !== 'string' || typeof user.displayName !== 'string') {
+      return fail('parse-error', `GET ${ENDPOINTS.me} 成功但响应不像用户面`)
+    }
+    return ok(user as Me)
+  }
+
+  // ── 八个方法的本体 ──────────────────────────────────────────────
+
+  /**
+   * 申请 device code（A‑m）。`slow_down` 的基准在这里落定（`interval`），**不写死**。
+   * @param request - 可选的 `deviceName` / `platform`（缺省由 host 补）。
+   * @returns `userCode` + 倒计时所需的一切。
+   */
+  async authStart(request: AuthStartRequest): Promise<Envelope<AuthStartData>> {
+    const requestedName = request?.deviceName?.trim() ?? ''
+    const deviceName = (requestedName === '' ? hostname() : requestedName).slice(0, DEVICE_NAME_MAX_LENGTH)
+    const requestedPlatform = request?.platform?.trim() ?? ''
+    const platform = requestedPlatform === '' ? process.platform : requestedPlatform
+    const outcome = await this.api.request(ENDPOINTS.deviceCode, {
+      method: 'POST',
+      body: { clientId: CLOUD_CLIENT_ID, deviceName, platform },
+    })
+    if (!outcome.ok) return outcome
+    if (outcome.response.status !== 200) return this.httpFailure(outcome.response)
+    const payload = outcome.response.json as Partial<AuthStartData> | undefined
+    if (
+      typeof payload?.deviceCode !== 'string'
+      || typeof payload.userCode !== 'string'
+      || typeof payload.verificationUri !== 'string'
+      || typeof payload.verificationUriComplete !== 'string'
+      || typeof payload.expiresIn !== 'number'
+      || typeof payload.interval !== 'number'
+    ) {
+      return fail('parse-error', 'device code 响应缺少 deviceCode/userCode/verificationUri/expiresIn/interval')
+    }
+    this.pollIntervalBase.set(payload.deviceCode, payload.interval)
+    return ok({
+      deviceCode: payload.deviceCode,
+      userCode: payload.userCode,
+      verificationUri: payload.verificationUri,
+      verificationUriComplete: payload.verificationUriComplete,
+      expiresIn: payload.expiresIn,
+      interval: payload.interval,
+    })
+  }
+
+  /**
+   * 轮询授权结果（A‑n）。`authorization_pending` / `slow_down` 都是**正常态**（`ok:true`）；
+   * `slow_down` 返回 `基准 + 5`（就地更新基准，上限 60），**不写死 5**。
+   *
+   * 成功即落盘（token → 两条 ref、用户面 → profile 快照），于是「浏览器批准 → 桌面自动已登录」
+   * 只差一次轮询往返。
+   * @param deviceCode - `authStart` 给的票。
+   * @returns 三种成功态或失败信封（`network` 可重试、`expired_token`/`access_denied` 终结）。
+   */
+  async authPoll(deviceCode: string): Promise<Envelope<AuthPollData>> {
+    if (typeof deviceCode !== 'string' || deviceCode.trim() === '') {
+      return fail('bad-request', 'deviceCode 不能为空')
+    }
+    const ticket = deviceCode.trim()
+    const outcome = await this.api.request(ENDPOINTS.deviceToken, { method: 'POST', body: { deviceCode: ticket } })
+    if (!outcome.ok) return outcome
+    const { status, json } = outcome.response
+    if (status === 200) {
+      const payload = json as { accessToken?: unknown; refreshToken?: unknown; user?: unknown } | undefined
+      if (typeof payload?.accessToken !== 'string' || typeof payload.refreshToken !== 'string') {
+        return fail('parse-error', 'device token 响应缺少 accessToken/refreshToken')
+      }
+      const user = payload.user as Partial<Me> | undefined
+      if (typeof user?.id !== 'string' || typeof user.email !== 'string' || typeof user.displayName !== 'string') {
+        return fail('parse-error', 'device token 响应缺少用户面')
+      }
+      const persisted = await this.tokenStore.persistSession({
+        accessToken: payload.accessToken,
+        refreshToken: payload.refreshToken,
+        user: user as Me,
+      })
+      if (!persisted.ok) return persisted
+      this.pollIntervalBase.delete(ticket)
+      return ok({ status: 'authorized', user: user as Me, accessExpiresAt: persisted.data.accessExpiresAt })
+    }
+    const failure = this.httpFailure(outcome.response)
+    const code = String(failure.error)
+    // 四码之内才按 device‑code 语义分支；`expired_token` / `access_denied` 与其它错误
+    // 都原样透出，由 `device-flow.ts` 的状态机决定是终结、拒绝还是失败。
+    if (DEVICE_TOKEN_ERROR_CODES.includes(code as CloudDeviceTokenErrorCode)) {
+      if (code === 'authorization_pending') return ok({ status: 'pending' })
+      if (code === 'slow_down') {
+        const base = this.pollIntervalBase.get(ticket) ?? SLOW_DOWN_STEP_SECONDS
+        const next = Math.min(MAX_POLL_INTERVAL_SECONDS, base + SLOW_DOWN_STEP_SECONDS)
+        this.pollIntervalBase.set(ticket, next)
+        return ok({ status: 'slow_down', interval: next })
+      }
+    }
+    return failure
+  }
+
+  /**
+   * 授权状态：`authorized:false` 是**正常态**，不是错误。
+   *
+   * 没有 refresh token ⇒ 直接判未登录（不发请求）；有 ⇒ 先 `ensureAccessToken`（必要时锁内刷新），
+   * 再 `GET /me` 验活。刷新凭据失效 ⇒ 判未登录，且两条 ref 已被 TokenStore 清掉（DT‑2③）。
+   * @returns 授权状态。
+   */
+  async authStatus(): Promise<Envelope<AuthStatusData>> {
+    if (!await this.tokenStore.hasRefreshToken()) {
+      return ok({ authorized: false, reason: 'not-signed-in' })
+    }
+    const sent = await this.send(ENDPOINTS.me, 'GET')
+    if (!sent.ok) {
+      if (sent.error === 'not-signed-in' || sent.error === 'invalid-grant' || sent.error === 'unauthorized') {
+        return ok({ authorized: false, reason: 'invalid-token' })
+      }
+      return sent
+    }
+    const response = sent.data
+    if (response.status === 401) return ok({ authorized: false, reason: 'invalid-token' })
+    if (response.status !== 200) return this.httpFailure(response)
+    const user = this.meOf(response)
+    if (!user.ok) return user
+    return ok({ authorized: true, user: user.data })
+  }
+
+  /**
+   * 登出：先尽力让服务端吊销（A‑f），**无论后端是否可达**都清掉本地两条 ref。
+   *
+   * 顺序刻意是「先远端后本地」：反过来会先丢掉 refresh token，吊销请求就没料可带。
+   * @param request - `allDevices` 为真时吊销该用户全部 refresh。
+   * @returns 本地是否清干净 + 远端结果。
+   */
+  async signOut(request: SignOutRequest): Promise<Envelope<SignOutData>> {
+    const grant = await this.tokenStore.ensureAccessToken()
+    let remote: SignOutData['remote'] = 'skipped'
+    if (grant.ok) {
+      const outcome = await this.api.request(ENDPOINTS.logout, {
+        method: 'POST',
+        bearer: grant.data.token,
+        body: { ...(request?.allDevices === true ? { allDevices: true } : {}) },
+      })
+      if (!outcome.ok) remote = 'unreachable'
+      else if (outcome.response.status === 204 || outcome.response.status === 200) remote = 'revoked'
+    }
+    const cleared = await this.tokenStore.clearSession()
+    if (!cleared.ok) return fail(cleared.error, cleared.message)
+    return ok({ cleared: cleared.data.cleared, remote })
+  }
+
+  /**
+   * 手动刷新（未过期时什么都不做，除非 `force`）。
+   *
+   * 刷新在 `modifyRecord` 的锁内完成（见 `token-store.ts` 文件头）；超时/断网**不**清 ref
+   * （宽限期语义：旧 refresh 在 `grace_until` 内仍能换到新对，重试即可）。
+   * @param request - `force: true` 时无条件换票。
+   * @returns 是否真的刷了 + 新的到期时刻。
+   */
+  async refresh(request: RefreshRequest): Promise<Envelope<RefreshData>> {
+    const grant = await this.tokenStore.ensureAccessToken({ force: request?.force === true })
+    if (!grant.ok) return grant
+    return ok({ refreshed: grant.data.refreshed, accessExpiresAt: grant.data.expiresAt })
+  }
+
+  /**
+   * 拉当前用户面（B‑a），并顺手把快照写进 profile record。
+   * @returns 用户面 + 本地 access 到期时刻。
+   */
+  async getProfile(): Promise<Envelope<GetProfileData>> {
+    const sent = await this.send(ENDPOINTS.me, 'GET')
+    if (!sent.ok) return sent
+    if (sent.data.status !== 200) return this.httpFailure(sent.data)
+    const user = this.meOf(sent.data)
+    if (!user.ok) return user
+    const snapshot = await this.tokenStore.writeSnapshot(user.data)
+    if (!snapshot.ok && snapshot.error !== 'no-credentials') return fail(snapshot.error, snapshot.message)
+    const record = await this.tokenStore.readSnapshot()
+    return ok({ user: user.data, accessExpiresAt: record?.accessExpiresAt ?? null })
+  }
+
+  /**
+   * 改资料（B‑b）：`PATCH /me`，回更新后的用户面并刷新本地快照。
+   * @param request - 契约的 `ProfileUpdateRequest`（单对象入参）。
+   * @returns 更新后的用户面。
+   */
+  async updateProfile(request: ProfileUpdateRequest): Promise<Envelope<UpdateProfileData>> {
+    if (request === null || typeof request !== 'object') {
+      return fail('bad-request', 'updateProfile 需要一个对象入参（displayName/bio/locale/publisherName）')
+    }
+    const sent = await this.send(ENDPOINTS.me, 'PATCH', request)
+    if (!sent.ok) return sent
+    if (sent.data.status !== 200) return this.httpFailure(sent.data)
+    const user = this.meOf(sent.data)
+    if (!user.ok) return user
+    const snapshot = await this.tokenStore.writeSnapshot(user.data)
+    return ok({ user: user.data, snapshotSaved: snapshot.ok })
+  }
+
+  /**
+   * 改密码（A‑r）：服务端会**吊销该用户全部 refresh（含当前设备）**并写审计，所以成功后
+   * 本地立刻按未登录处理（清两条 ref）——否则界面会显示「已改密但仍已登录」，
+   * 而下一次调用才突然 401。
+   * @param request - `{oldPassword, newPassword}`。
+   * @returns `signedOut` 反映本地是否已切未登录。
+   */
+  async changePassword(request: ChangePasswordRequest): Promise<Envelope<ChangePasswordData>> {
+    if (typeof request?.oldPassword !== 'string' || typeof request.newPassword !== 'string') {
+      return fail('bad-request', 'changePassword 需要 {oldPassword, newPassword}')
+    }
+    const sent = await this.send(ENDPOINTS.changePassword, 'POST', {
+      oldPassword: request.oldPassword,
+      newPassword: request.newPassword,
+    })
+    if (!sent.ok) return sent
+    if (sent.data.status !== 204 && sent.data.status !== 200) return this.httpFailure(sent.data)
+    const cleared = await this.tokenStore.clearSession()
+    return ok({ signedOut: cleared.ok })
+  }
+}

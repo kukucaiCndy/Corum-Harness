@@ -1,0 +1,144 @@
+/**
+ * `account/*` RPC 面（DT‑1）——**只声明 wire 形状**，本体在 `account-core.ts`。
+ *
+ * ## 线上形状（客户端 `connection.rpc.call('/api', 'account/<m>', { args })`）
+ *
+ * | method | 形参（wire 字段名 = 形参名） | 端点 | 成功 `data` |
+ * |---|---|---|---|
+ * | `authStart` | `request`（`{deviceName?, platform?}`） | `POST /api/v1/auth/device/code` | `AuthStartData` |
+ * | `authPoll` | `deviceCode`（字符串） | `POST /api/v1/auth/device/token` | `AuthPollData` |
+ * | `authStatus` | —（无参） | `GET /api/v1/me`（有 token 时） | `AuthStatusData` |
+ * | `signOut` | `request`（`{allDevices?}`） | `POST /api/v1/auth/logout` + 清 ref | `SignOutData` |
+ * | `refresh` | `request`（`{force?}`） | `POST /api/v1/auth/refresh`（锁内） | `RefreshData` |
+ * | `getProfile` | —（无参） | `GET /api/v1/me` | `GetProfileData` |
+ * | `updateProfile` | `request`（`ProfileUpdateRequest`） | `PATCH /api/v1/me` | `UpdateProfileData` |
+ * | `changePassword` | `request`（`{oldPassword,newPassword}`） | `POST /api/v1/me/password` | `ChangePasswordData` |
+ *
+ * ## 形参的硬约束（照抄网关实现，不是风格偏好）
+ *
+ * `@Remote` 方法的形参**只能**是普通标识符：网关用 `Function.prototype.toString` 解析形参名
+ * （`dsh-api-gateway/lib/index.js:1010-1039`），**解构 / 默认值 / rest 一律 `gateway/signature-invalid`**。
+ * 所以「一个方法一个对象入参」落成 `updateProfile(request)` 而**不是** `updateProfile({ patch })`；
+ * 无入参的方法是零形参（`authStatus()`），wire 上是 `{ args: {} }`。
+ *
+ * 这一层刻意薄到只剩「一行转发」：换掉它是纯 transport 动作，语义改动一律落在 core。
+ *
+ * @module @corum/corum-account/account-service
+ */
+
+import type { Context } from '@deepseek-ai/cordis'
+import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
+
+import { AccountCore } from './account-core.ts'
+import type { FetchLike } from './cloud-api.ts'
+import type { Envelope } from './envelope.ts'
+import type { CredentialSeam, TokenStore } from './token-store.ts'
+import type {
+  AuthPollData,
+  AuthStartData,
+  AuthStartRequest,
+  AuthStatusData,
+  ChangePasswordData,
+  ChangePasswordRequest,
+  GetProfileData,
+  ProfileUpdateRequest,
+  RefreshData,
+  RefreshRequest,
+  SignOutData,
+  SignOutRequest,
+  UpdateProfileData,
+} from './types.ts'
+
+/** cordis 服务键 / RPC 命名空间（`account/<method>`）。 */
+export const ACCOUNT_SERVICE = 'account'
+
+/** 构造参数（测试注入点：`fetch` / 时钟 / 现成 store；生产不传）。 */
+export interface AccountServiceOptions {
+  /** `fetch` 实现（测试注入；默认全局 `fetch`）。 */
+  readonly fetch?: FetchLike
+  /** 出站基址解析（默认 `CORUM_CLOUD_BASE_URL` → `http://127.0.0.1:8787`）。 */
+  readonly baseUrlOf?: () => string
+  /** 时钟。 */
+  readonly now?: () => number
+  /** 注入现成的 {@link TokenStore}（测试用）。 */
+  readonly tokenStore?: TokenStore
+}
+
+/**
+ * 云端账户服务（host 半）。
+ *
+ * 无持久状态：device‑code 的轮询间隔基准在 core 里（`slow_down` 要在它上面 +5），
+ * token / 用户面都在凭据库里（见 `token-store.ts`）。
+ */
+export class AccountService extends TypertRemoteService {
+  /** 依赖由插件层声明（见 `index.ts`）；credentials 是**可选** seam，刻意不进 inject。 */
+  static inject: string[] = []
+
+  private readonly core: AccountCore
+
+  constructor(ctx: Context, options: AccountServiceOptions = {}) {
+    super(ctx, ACCOUNT_SERVICE)
+    this.core = new AccountCore({ credentials: () => this.credentialsOf(), ...options })
+  }
+
+  /**
+   * 现取凭据服务（**刻意不进 inject**）。
+   *
+   * 理由与 `corum-issue-reporter-ui/src/index.ts:277-281` 同构：credentials 可能在本插件**之后**
+   * 装配，而「账户插件先起来、凭据插件后到」是合法组合——放进 `inject` 会让整块账户面因为
+   * 一个可选 seam 而拒绝装配。缺席时相关方法返回 `no-credentials` 信封，而不是让插件不出现。
+   * @returns 凭据服务的最小结构面，或 undefined。
+   */
+  private credentialsOf(): CredentialSeam | undefined {
+    // cordis 的服务查询返回宽类型；这是**唯一**一处收窄点（结构面见 CredentialSeam）。
+    return this.ctx.get('credentials') as CredentialSeam | undefined
+  }
+
+  /** 申请 device code（A‑m）。 @param request - 设备名/平台（缺省由 host 补）。 */
+  @Remote('authStart')
+  async authStart(request: AuthStartRequest): Promise<Envelope<AuthStartData>> {
+    return this.core.authStart(request)
+  }
+
+  /** 轮询授权结果（A‑n）。 @param deviceCode - `authStart` 给的票。 */
+  @Remote('authPoll')
+  async authPoll(deviceCode: string): Promise<Envelope<AuthPollData>> {
+    return this.core.authPoll(deviceCode)
+  }
+
+  /** 授权状态（`authorized:false` 是正常态）。 */
+  @Remote('authStatus')
+  async authStatus(): Promise<Envelope<AuthStatusData>> {
+    return this.core.authStatus()
+  }
+
+  /** 登出（先远端吊销、再清本地两条 ref）。 @param request - `{allDevices?}`。 */
+  @Remote('signOut')
+  async signOut(request: SignOutRequest): Promise<Envelope<SignOutData>> {
+    return this.core.signOut(request)
+  }
+
+  /** 手动刷新（`force` 才强制换票）。 @param request - `{force?}`。 */
+  @Remote('refresh')
+  async refresh(request: RefreshRequest): Promise<Envelope<RefreshData>> {
+    return this.core.refresh(request)
+  }
+
+  /** 拉当前用户面（B‑a）。 */
+  @Remote('getProfile')
+  async getProfile(): Promise<Envelope<GetProfileData>> {
+    return this.core.getProfile()
+  }
+
+  /** 改资料（B‑b）。 @param request - 契约的 `ProfileUpdateRequest`。 */
+  @Remote('updateProfile')
+  async updateProfile(request: ProfileUpdateRequest): Promise<Envelope<UpdateProfileData>> {
+    return this.core.updateProfile(request)
+  }
+
+  /** 改密码（A‑r，成功后本地切未登录）。 @param request - `{oldPassword,newPassword}`。 */
+  @Remote('changePassword')
+  async changePassword(request: ChangePasswordRequest): Promise<Envelope<ChangePasswordData>> {
+    return this.core.changePassword(request)
+  }
+}
