@@ -42,6 +42,9 @@ export const zh = {
   // ✂️ 'nav.mcp' / 'nav.skills' 已随两个分区迁出删除（PR6：MCP 与技能成为集成中心
   //    的内容页，文案由 @corum/corum-ide-integrations-pages-ui 自持）。
   //    ⚠️ 不要加回：本字典只服务设置中心剩下的 section，留着是死键。
+  // 插件中心（浮层）入口页：2026-11 补的既存 UI 缺口（settings 里原本无任何 section
+  // 消费 SectionNavContext.openPluginManager ⇒ 浮层点不开）。
+  'nav.pluginCenter': '插件中心',
   'nav.aiPolish': 'AI 润色',
   'nav.advanced': '高级',
   // ✂️ 'nav.extensions' 已随「插件管理」分区删除（2026-10-03：插件管理由集成中心
@@ -79,6 +82,7 @@ export const en = {
   'nav.privacy': 'Privacy',
   'nav.data': 'Data Management',
   'nav.sessionManagement': 'Session Management',
+  'nav.pluginCenter': 'Plugin Center',
   'nav.aiPolish': 'AI Polish',
   'nav.advanced': 'Advanced',
 } satisfies Record<SettingsKey, string>
