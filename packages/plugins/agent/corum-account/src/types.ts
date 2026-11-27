@@ -10,9 +10,25 @@
  * @module @corum/corum-account/types
  */
 
-import type { ChangePasswordRequest, Me, ProfileUpdateRequest } from '@corum/corum-cloud-contract'
+import type {
+  ChangePasswordRequest,
+  CloudSession,
+  DeleteAccountRequest,
+  LoginRequest,
+  Me,
+  MyPlugin,
+  ProfileUpdateRequest,
+} from '@corum/corum-cloud-contract'
 
-export type { ChangePasswordRequest, Me, ProfileUpdateRequest }
+export type {
+  ChangePasswordRequest,
+  CloudSession,
+  DeleteAccountRequest,
+  LoginRequest,
+  Me,
+  MyPlugin,
+  ProfileUpdateRequest,
+}
 
 /**
  * `authStart` 入参（A‑m）。
@@ -99,4 +115,39 @@ export interface UpdateProfileData {
 /** `changePassword` 结果（A‑r 服务端会吊销全部 refresh ⇒ 本地随即视为未登录）。 */
 export interface ChangePasswordData {
   readonly signedOut: boolean
+}
+
+/**
+ * `login` 结果（A‑d 邮箱密码登录）。
+ *
+ * 与 {@link GetProfileData} **同形**（用户面 + 本地到期时刻）：登录成功后本地已经落盘，
+ * 对调用方来说「刚登录」与「再拉一次资料」是同一个视图 ⇒ 不发明第二种形状。
+ */
+export type LoginData = GetProfileData
+
+/** `listSessions` 结果（A‑g 出参是**裸数组**，这里包一层命名键，便于以后加分页字段）。 */
+export interface ListSessionsData {
+  readonly sessions: readonly CloudSession[]
+}
+
+/**
+ * `deleteAccount` 结果（A‑p）。
+ *
+ * 只回**冷静期截止时刻**（后端是唯一真值）：客户端不能按「现在 + 14 天」自己算——
+ * 算出来的日期一旦与真实排期不一致，用户看到的就是一条假承诺。
+ */
+export interface DeleteAccountData {
+  /** 到期执行时刻（ISO‑8601 UTC 毫秒字符串）；后端没给时为 null。 */
+  readonly scheduledAt: string | null
+}
+
+/** `cancelDeletion` 结果（A‑q）：撤销成功即回到可登录态，排期清空。 */
+export interface CancelDeletionData {
+  readonly status: 'active'
+  readonly deletionScheduledAt: null
+}
+
+/** `listMyPlugins` 结果（M‑d 出参是裸数组，这里同样包一层命名键）。 */
+export interface ListMyPluginsData {
+  readonly plugins: readonly MyPlugin[]
 }

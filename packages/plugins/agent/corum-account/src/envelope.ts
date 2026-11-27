@@ -1,7 +1,7 @@
 /**
  * 统一信封（DT‑1 的「错误收敛成信封」契约）。
  *
- * 八个 `@Remote` 方法的返回值**只有两种形状**：
+ * 每个 `@Remote` 方法的返回值**只有两种形状**：
  *
  * ```
  * { ok: true,  data: T }
@@ -69,7 +69,7 @@ export interface AccountSuccess<T> {
   readonly data: T
 }
 
-/** 八方法的一等公民。 */
+/** 每个 `@Remote` 方法的返回值（一等公民）。 */
 export type Envelope<T> = AccountSuccess<T> | AccountFailure
 
 /**

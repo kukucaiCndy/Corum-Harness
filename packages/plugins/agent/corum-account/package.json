@@ -1,7 +1,7 @@
 {
   "name": "@corum/corum-account",
   "version": "0.8.3",
-  "description": "云端账户 host 半（用户管理系统 Step 6 / DT-1 + DT-2）：account/* 八方法 Typert Remote 面（authStart/authPoll/authStatus/signOut/refresh/getProfile/updateProfile/changePassword）、出网基址可配置的 15s 超时 fetch、统一信封不抛；云端 token 落 corum-credentials-local 的两条 ref（enc:v1 密文），刷新在 modifyRecord 锁内完成",
+  "description": "云端账户 host 半（用户管理系统 Step 6 / DT-1 + DT-2 + DT-6）：account/* 十三方法 Typert Remote 面（authStart/authPoll/authStatus/signOut/refresh/getProfile/updateProfile/changePassword + login/listSessions/deleteAccount/cancelDeletion/listMyPlugins）、出网基址可配置的 15s 超时 fetch、统一信封不抛；云端 token 落 corum-credentials-local 的两条 ref（enc:v1 密文），刷新在 modifyRecord 锁内完成",
   "type": "module",
   "types": "lib/types/index.d.ts",
   "exports": {

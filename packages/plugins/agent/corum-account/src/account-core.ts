@@ -27,10 +27,19 @@ import type {
   AuthStartData,
   AuthStartRequest,
   AuthStatusData,
+  CancelDeletionData,
   ChangePasswordData,
   ChangePasswordRequest,
+  CloudSession,
+  DeleteAccountData,
+  DeleteAccountRequest,
   GetProfileData,
+  ListMyPluginsData,
+  ListSessionsData,
+  LoginData,
+  LoginRequest,
   Me,
+  MyPlugin,
   ProfileUpdateRequest,
   RefreshData,
   RefreshRequest,
@@ -387,5 +396,152 @@ export class AccountCore {
     if (sent.data.status !== 204 && sent.data.status !== 200) return this.httpFailure(sent.data)
     const cleared = await this.tokenStore.clearSession()
     return ok({ signedOut: cleared.ok })
+  }
+
+  // ── DT‑6 追加的五个方法（A‑d / A‑g / A‑p / A‑q / M‑d）───────────────
+
+  /**
+   * 邮箱密码登录（A‑d）：`POST /auth/login`。
+   *
+   * 与 device‑code 登录走**同一条落盘路径**（`persistSession`：两条 ref 进密文区、用户面进
+   * profile 快照），于是「登录成功后重启仍是已登录」不依赖调用方补一次 `getProfile`。
+   *
+   * `deviceName` / `platform` 缺省由 host 补（与 `authStart` 同口径：本机名 + `process.platform`）
+   * ——后端虽然能按请求头兜底，但 A‑g 的设备列表是**给人看的**，用兜底值会出现一串 "unknown"。
+   * @param request - `{email, password, deviceName?, platform?}`。
+   * @returns 用户面 + 本地 access 到期时刻（与 `getProfile` 同形）。
+   */
+  async login(request: LoginRequest): Promise<Envelope<LoginData>> {
+    if (request === null || typeof request !== 'object') {
+      return fail('bad-request', 'login 需要一个对象入参（email/password）')
+    }
+    const email = typeof request.email === 'string' ? request.email.trim() : ''
+    const password = typeof request.password === 'string' ? request.password : ''
+    if (email === '' || password === '') return fail('bad-request', 'login 需要 email 与 password')
+    const requestedName = request.deviceName?.trim() ?? ''
+    const deviceName = (requestedName === '' ? hostname() : requestedName).slice(0, DEVICE_NAME_MAX_LENGTH)
+    const requestedPlatform = request.platform?.trim() ?? ''
+    const platform = requestedPlatform === '' ? process.platform : requestedPlatform
+    const outcome = await this.api.request(ENDPOINTS.login, {
+      method: 'POST',
+      body: { email, password, deviceName, platform },
+    })
+    if (!outcome.ok) return outcome
+    if (outcome.response.status !== 200) return this.httpFailure(outcome.response)
+    const payload = outcome.response.json as
+      | { accessToken?: unknown; refreshToken?: unknown; user?: unknown }
+      | undefined
+    if (typeof payload?.accessToken !== 'string' || typeof payload.refreshToken !== 'string') {
+      return fail('parse-error', 'login 响应缺少 accessToken/refreshToken')
+    }
+    const user = payload.user as Partial<Me> | undefined
+    if (typeof user?.id !== 'string' || typeof user.email !== 'string' || typeof user.displayName !== 'string') {
+      return fail('parse-error', 'login 响应缺少用户面')
+    }
+    const persisted = await this.tokenStore.persistSession({
+      accessToken: payload.accessToken,
+      refreshToken: payload.refreshToken,
+      user: user as Me,
+    })
+    if (!persisted.ok) return persisted
+    return ok({ user: user as Me, accessExpiresAt: persisted.data.accessExpiresAt })
+  }
+
+  /**
+   * 已授权设备列表（A‑g）：`GET /auth/sessions`（出参是**裸数组**）。
+   *
+   * 逐项校验再返回：`current` 是服务端按 access token 的 `deviceId` 算出来的，UI 只用它加
+   * 「本机」标——半个对象当真值会让列表里出现一条没有名字的设备。
+   * @returns 设备会话数组（包一层命名键，便于以后加分页字段）。
+   */
+  async listSessions(): Promise<Envelope<ListSessionsData>> {
+    const sent = await this.send(ENDPOINTS.sessions, 'GET')
+    if (!sent.ok) return sent
+    if (sent.data.status !== 200) return this.httpFailure(sent.data)
+    const raw = sent.data.json
+    if (!Array.isArray(raw)) return fail('parse-error', 'GET /auth/sessions 成功但响应不是数组')
+    const sessions: CloudSession[] = []
+    for (const item of raw) {
+      const row = item as Partial<CloudSession> | undefined
+      if (
+        typeof row?.deviceId !== 'string'
+        || typeof row.name !== 'string'
+        || typeof row.platform !== 'string'
+        || typeof row.firstSeenAt !== 'string'
+        || typeof row.lastSeenAt !== 'string'
+        || typeof row.current !== 'boolean'
+      ) {
+        return fail('parse-error', '设备会话项缺少 deviceId/name/platform/firstSeenAt/lastSeenAt/current')
+      }
+      sessions.push(row as CloudSession)
+    }
+    return ok({ sessions })
+  }
+
+  /**
+   * 注销账号（A‑p）：`DELETE /account` ⇒ `202`，**进冷静期而不是立即删**。
+   *
+   * `password` 对 OAuth‑only 账户是免填的（`password_hash IS NULL`），所以这里不强制：
+   * 空串按「没填」处理（服务端按账户形态决定必填），真的填了错密码就由后端的 4xx 透出。
+   * **不动本地会话**：冷静期内可以用同一账号登录并撤回（A‑q），清掉 ref 会让撤回无票可用。
+   * @param request - `{password?, reason?}`（契约的 `DeleteAccountRequest`）。
+   * @returns 冷静期截止时刻（后端是唯一真值，客户端不自己算）。
+   */
+  async deleteAccount(request: DeleteAccountRequest): Promise<Envelope<DeleteAccountData>> {
+    const password = typeof request?.password === 'string' && request.password !== '' ? request.password : undefined
+    const reason = typeof request?.reason === 'string' && request.reason.trim() !== '' ? request.reason.trim() : undefined
+    const sent = await this.send(ENDPOINTS.account, 'DELETE', {
+      ...(password === undefined ? {} : { password }),
+      ...(reason === undefined ? {} : { reason }),
+    })
+    if (!sent.ok) return sent
+    if (sent.data.status !== 202 && sent.data.status !== 200) return this.httpFailure(sent.data)
+    const payload = sent.data.json as { deletionScheduledAt?: unknown } | undefined
+    return ok({ scheduledAt: typeof payload?.deletionScheduledAt === 'string' ? payload.deletionScheduledAt : null })
+  }
+
+  /**
+   * 撤回注销（A‑q）：`POST /account/cancel-deletion` ⇒ `200`，账号回到 `active`、排期清空。
+   *
+   * 没有待撤销申请时后端明确回 `409`（**不**伪装成功）：那会在界面上造出「已撤回」的假象。
+   * @returns 恢复结果（`status` 恒为 `active`、`deletionScheduledAt` 恒为 null）。
+   */
+  async cancelDeletion(): Promise<Envelope<CancelDeletionData>> {
+    const sent = await this.send(ENDPOINTS.cancelDeletion, 'POST')
+    if (!sent.ok) return sent
+    if (sent.data.status !== 200) return this.httpFailure(sent.data)
+    const payload = sent.data.json as { status?: unknown } | undefined
+    if (payload?.status !== 'active') return fail('parse-error', 'cancel-deletion 成功但状态不是 active')
+    return ok({ status: 'active', deletionScheduledAt: null })
+  }
+
+  /**
+   * 「我的发布」（M‑d）：`GET /plugins/mine`（出参是**裸数组**）。
+   *
+   * 逐项校验：`versions[].rejectReason` 是 UI 要显示的**驳回理由原文**，缺字段就当 parse-error，
+   * 不要在渲染层出现一片「—」。
+   * @returns 插件数组（含各版本审核态）。
+   */
+  async listMyPlugins(): Promise<Envelope<ListMyPluginsData>> {
+    const sent = await this.send(ENDPOINTS.myPlugins, 'GET')
+    if (!sent.ok) return sent
+    if (sent.data.status !== 200) return this.httpFailure(sent.data)
+    const raw = sent.data.json
+    if (!Array.isArray(raw)) return fail('parse-error', 'GET /plugins/mine 成功但响应不是数组')
+    const plugins: MyPlugin[] = []
+    for (const item of raw) {
+      const row = item as Partial<MyPlugin> | undefined
+      if (
+        typeof row?.pluginId !== 'string'
+        || typeof row.name !== 'string'
+        || typeof row.displayName !== 'string'
+        || typeof row.status !== 'string'
+        || !Array.isArray(row.versions)
+      ) {
+        return fail('parse-error', '我的插件项缺少 pluginId/name/displayName/status/versions')
+      }
+      plugins.push(row as MyPlugin)
+    }
+    return ok({ plugins })
   }
 }

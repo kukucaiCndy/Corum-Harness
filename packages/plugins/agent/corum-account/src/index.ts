@@ -8,8 +8,9 @@
  *
  * ## 服务面（{@link ACCOUNT_SERVICE} = `account`）
  *
- * 八个方法：`authStart` / `authPoll` / `authStatus` / `signOut` /
- * `refresh` / `getProfile` / `updateProfile` / `changePassword`。
+ * 十三个方法（DT‑1 的八个 + DT‑6 追加的五个）：`authStart` / `authPoll` / `authStatus` /
+ * `signOut` / `refresh` / `getProfile` / `updateProfile` / `changePassword` /
+ * `login` / `listSessions` / `deleteAccount` / `cancelDeletion` / `listMyPlugins`。
  * 逐个方法的 wire 形状见 `account-service.ts` 的文件头表；返回一律是统一信封
  * `{ok:true,data}` / `{ok:false,error,message}`（**不抛**）。
  *

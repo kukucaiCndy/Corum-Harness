@@ -7,7 +7,7 @@
  * 这条约束对**源码文本**断言一遍，运行代价为零，且回归时立刻红。
  *
  * 覆盖：
- * ① 恰好八个 `@Remote('…')`，名字与 DT‑1 一致；
+ * ① DT‑1 的八个 `@Remote('…')` 一个不少 + 新增名**只允许** DT‑6 白名单里的五个（合计 13）；
  * ② 每个被装饰的方法**零形参或单标识符形参**；
  * ③ `src/**` 里 `window.` / `document.` / `localStorage` 命中数为 **0**（DT‑1④ grep 判据）；
  * ④ 只有 transport 层依赖 `dsh-typert-protocol`（纯逻辑层保持可单测）；
@@ -35,8 +35,8 @@ function sourceFiles(): { name: string; text: string }[] {
 
 const SERVICE_SOURCE = readFileSync(join(SRC_DIR, 'account-service.ts'), 'utf8')
 
-/** DT‑1 点名的八个方法（顺序即规格顺序）。 */
-const EXPECTED_METHODS = [
+/** DT‑1 点名的八个方法（顺序即规格顺序）。一个一个都不能少。 */
+const DT1_METHODS = [
   'authStart',
   'authPoll',
   'authStatus',
@@ -47,9 +47,36 @@ const EXPECTED_METHODS = [
   'changePassword',
 ] as const
 
-test('恰好八个 @Remote，名字与 DT-1 完全一致', () => {
+/**
+ * DT‑6 追加的**白名单**（解锁设置面的登录 / 会话 / 注销 / 我的发布）。
+ *
+ * 守卫从「恰好八个」放宽成「八个俱在 + 新增只许这五个」，是为了既拦住**删方法**
+ * （回归）又拦住**顺手加面**（RPC 面是冻结契约，加一个方法必须改这份白名单）。
+ */
+const DT6_METHODS = [
+  'login',
+  'listSessions',
+  'deleteAccount',
+  'cancelDeletion',
+  'listMyPlugins',
+] as const
+
+/** 当前允许出现的全部名字（8 + 5 = 13）。 */
+const EXPECTED_METHODS = [...DT1_METHODS, ...DT6_METHODS] as const
+
+test('DT-1 的八个 @Remote 一个不少，新增只允许 DT-6 白名单里的五个（合计 13）', () => {
   const matches = [...SERVICE_SOURCE.matchAll(/@Remote\('([^']+)'\)/g)].map(match => match[1])
-  assert.deepEqual(matches, [...EXPECTED_METHODS])
+  for (const name of DT1_METHODS) {
+    assert.ok(matches.includes(name), `DT-1 的 ${name} 不能消失`)
+  }
+  for (const name of matches) {
+    assert.ok(
+      EXPECTED_METHODS.includes(name as (typeof EXPECTED_METHODS)[number]),
+      `${name} 不在白名单里（新增 RPC 方法必须同步这份名单与 DT-1/DT-6 规格）`,
+    )
+  }
+  assert.deepEqual([...matches].sort(), [...EXPECTED_METHODS].sort(), '名字集合必须与白名单逐字相同')
+  assert.equal(matches.length, EXPECTED_METHODS.length, '每个方法只允许出现一个 @Remote')
 })
 
 test('每个 @Remote 方法都是零形参或单标识符形参（网关用 Function.toString 解析）', () => {

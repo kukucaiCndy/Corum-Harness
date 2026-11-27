@@ -37,6 +37,12 @@ test('URL 拼装与端点表与 api.md 一致（含 /api/v1 前缀）', () => {
   assert.equal(ENDPOINTS.logout, '/api/v1/auth/logout')
   assert.equal(ENDPOINTS.me, '/api/v1/me')
   assert.equal(ENDPOINTS.changePassword, '/api/v1/me/password')
+  // DT‑6 追加的五个端点（A‑d / A‑g / A‑p / A‑q / M‑d）
+  assert.equal(ENDPOINTS.login, '/api/v1/auth/login')
+  assert.equal(ENDPOINTS.sessions, '/api/v1/auth/sessions')
+  assert.equal(ENDPOINTS.account, '/api/v1/account')
+  assert.equal(ENDPOINTS.cancelDeletion, '/api/v1/account/cancel-deletion')
+  assert.equal(ENDPOINTS.myPlugins, '/api/v1/plugins/mine')
 })
 
 test('网络不可达 ⇒ {ok:false,error:"network"}（DT-1③：不抛）', async () => {

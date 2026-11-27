@@ -23,14 +23,22 @@ export const DEFAULT_CLOUD_BASE_URL = 'http://127.0.0.1:8787'
 /** api.md 的统一前缀。 */
 export const API_PREFIX = '/api/v1'
 
-/** 本插件会打的端点（全部来自 `reference/api.md` §5.1 / §5.3）。 */
+/** 本插件会打的端点（全部来自 `reference/api.md` §5.1 / §5.3 / §5.4）。 */
 export const ENDPOINTS = {
   deviceCode: `${API_PREFIX}/auth/device/code`,
   deviceToken: `${API_PREFIX}/auth/device/token`,
+  login: `${API_PREFIX}/auth/login`,
+  sessions: `${API_PREFIX}/auth/sessions`,
   refresh: `${API_PREFIX}/auth/refresh`,
   logout: `${API_PREFIX}/auth/logout`,
   me: `${API_PREFIX}/me`,
   changePassword: `${API_PREFIX}/me/password`,
+  /** A‑p `DELETE /account`（进冷静期，**不是**立即删行）。 */
+  account: `${API_PREFIX}/account`,
+  /** A‑q `POST /account/cancel-deletion`（撤回注销；无待撤销申请时后端明确 409）。 */
+  cancelDeletion: `${API_PREFIX}/account/cancel-deletion`,
+  /** M‑d `GET /plugins/mine`（「我的发布」+ 各版本审核态）。 */
+  myPlugins: `${API_PREFIX}/plugins/mine`,
 } as const
 
 /**
