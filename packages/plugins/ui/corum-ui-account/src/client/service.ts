@@ -222,10 +222,14 @@ export class AccountStateServiceImpl extends Service implements AccountStateFace
   /** 需要 `connection`（RPC 载体）。**没有其它必需服务**：凭据在 host 进程里。 */
   static inject: string[] = ['connection']
 
-  readonly #store = new ViewStore(initialView())
-  readonly #client: AccountClient
-  #ensured = false
-  #ensuring: Promise<void> | null = null
+  // 注意：这里**不能用 JS `#private` 字段**。cordis 把服务实例包成代理，消费方经
+  // `ctx.accountState.<method>()` 调用时 getter/方法的 `this` 是**代理**而非声明私有
+  // 字段的类实例 ⇒ `#` 的 brand 校验抛「Cannot read private member …」（Step 6 真机
+  // 终验抓到的启动崩溃 P0）。TS `private` 只在编译期收窄、运行时擦除，无 brand 问题。
+  private readonly store = new ViewStore(initialView())
+  private readonly client: AccountClient
+  private ensured = false
+  private ensuring: Promise<void> | null = null
 
   /**
    * @param ctx - client root context。
@@ -233,22 +237,22 @@ export class AccountStateServiceImpl extends Service implements AccountStateFace
    */
   constructor(ctx: Context, connection: ConnectionHandle) {
     super(ctx, ACCOUNT_STATE_SERVICE)
-    this.#client = createAccountClient(connection)
+    this.client = createAccountClient(connection)
   }
 
   get view(): AccountSource {
-    return this.#store
+    return this.store
   }
 
   async ensure(): Promise<void> {
-    if (this.#ensured) return
-    if (this.#ensuring !== null) return await this.#ensuring
-    this.#ensuring = this.#runEnsure()
+    if (this.ensured) return
+    if (this.ensuring !== null) return await this.ensuring
+    this.ensuring = this.runEnsure()
     try {
-      await this.#ensuring
+      await this.ensuring
     } finally {
-      this.#ensuring = null
-      this.#ensured = true
+      this.ensuring = null
+      this.ensured = true
     }
   }
 
@@ -260,51 +264,51 @@ export class AccountStateServiceImpl extends Service implements AccountStateFace
    * （DT‑5⑤ / DT‑6⑧ 的「零 console error」判据）。
    * @returns 完成即 resolve。
    */
-  async #runEnsure(): Promise<void> {
-    const result = await this.#client.authStatus()
+  private async runEnsure(): Promise<void> {
+    const result = await this.client.authStatus()
     if (!result.ok) {
-      this.#store.set(signedOutView({ code: result.error, message: result.message }))
+      this.store.set(signedOutView({ code: result.error, message: result.message }))
       return
     }
-    this.#store.set(statusView(result.data.authorized, result.data.user))
+    this.store.set(statusView(result.data.authorized, result.data.user))
   }
 
   async reload(): Promise<Envelope<GetProfileData>> {
-    const result = await this.#client.getProfile()
+    const result = await this.client.getProfile()
     if (result.ok) {
-      this.#store.set(authorizedView(result.data.user, result.data.accessExpiresAt))
+      this.store.set(authorizedView(result.data.user, result.data.accessExpiresAt))
     } else if (result.error === 'not-signed-in' || result.error === 'unauthorized' || result.error === 'invalid-grant') {
       // 身份已失效 ⇒ 回落未登录（否则界面会停在「已登录但每个动作都失败」）。
-      this.#store.set(signedOutView({ code: result.error, message: result.message }))
+      this.store.set(signedOutView({ code: result.error, message: result.message }))
     } else {
-      this.#store.set({ ...this.#store.getSnapshot(), error: result.error, message: result.message })
+      this.store.set({ ...this.store.getSnapshot(), error: result.error, message: result.message })
     }
     return result
   }
 
   async authStart(request: { readonly deviceName?: string; readonly platform?: string } = {}): Promise<Envelope<AuthStartData>> {
-    return await this.#client.authStart(request)
+    return await this.client.authStart(request)
   }
 
   async pollDevice(deviceCode: string): Promise<Envelope<AuthPollData>> {
-    const result = await this.#client.authPoll(deviceCode)
+    const result = await this.client.authPoll(deviceCode)
     if (result.ok && result.data.status === 'authorized') {
-      this.#store.set(authorizedView(result.data.user, result.data.accessExpiresAt))
+      this.store.set(authorizedView(result.data.user, result.data.accessExpiresAt))
     }
     return result
   }
 
   async refresh(force = false): Promise<Envelope<RefreshData>> {
-    const before = this.#store.getSnapshot()
-    if (before.status === 'signedIn') this.#store.set({ ...before, status: 'refreshing' })
-    const result = await this.#client.refresh(force ? { force: true } : {})
-    const current = this.#store.getSnapshot()
+    const before = this.store.getSnapshot()
+    if (before.status === 'signedIn') this.store.set({ ...before, status: 'refreshing' })
+    const result = await this.client.refresh(force ? { force: true } : {})
+    const current = this.store.getSnapshot()
     if (result.ok) {
-      this.#store.set({ ...current, status: current.profile === null ? 'signedOut' : 'signedIn', accessExpiresAt: result.data.accessExpiresAt, error: null, message: null })
+      this.store.set({ ...current, status: current.profile === null ? 'signedOut' : 'signedIn', accessExpiresAt: result.data.accessExpiresAt, error: null, message: null })
     } else if (result.error === 'invalid-grant' || result.error === 'not-signed-in') {
-      this.#store.set(signedOutView({ code: result.error, message: result.message }))
+      this.store.set(signedOutView({ code: result.error, message: result.message }))
     } else {
-      this.#store.set({ ...current, status: current.profile === null ? 'signedOut' : 'signedIn', error: result.error, message: result.message })
+      this.store.set({ ...current, status: current.profile === null ? 'signedOut' : 'signedIn', error: result.error, message: result.message })
     }
     return result
   }
@@ -312,49 +316,49 @@ export class AccountStateServiceImpl extends Service implements AccountStateFace
   async signOut(allDevices = false): Promise<Envelope<SignOutData>> {
     // 乐观回落：本机凭据的清理由 host 在 RPC 里完成，但界面的「已登出」不等后端往返
     // （DT‑5②：登出后立刻回落，无残影）。
-    this.#store.set(signedOutView())
-    const result = await this.#client.signOut(allDevices ? { allDevices: true } : {})
-    if (!result.ok) this.#store.set(signedOutView({ code: result.error, message: result.message }))
+    this.store.set(signedOutView())
+    const result = await this.client.signOut(allDevices ? { allDevices: true } : {})
+    if (!result.ok) this.store.set(signedOutView({ code: result.error, message: result.message }))
     return result
   }
 
   async updateProfile(patch: ProfilePatch): Promise<Envelope<UpdateProfileData>> {
-    const result = await this.#client.updateProfile(patch)
+    const result = await this.client.updateProfile(patch)
     if (result.ok) {
-      const current = this.#store.getSnapshot()
-      this.#store.set({ ...authorizedView(result.data.user, current.accessExpiresAt), status: 'signedIn' })
+      const current = this.store.getSnapshot()
+      this.store.set({ ...authorizedView(result.data.user, current.accessExpiresAt), status: 'signedIn' })
     }
     return result
   }
 
   async changePassword(request: { readonly oldPassword: string; readonly newPassword: string }): Promise<Envelope<ChangePasswordData>> {
-    const result = await this.#client.changePassword(request)
+    const result = await this.client.changePassword(request)
     // A‑r 成功后服务端吊销全部 refresh（含本机）⇒ 界面必须立刻按未登录处理。
-    if (result.ok && result.data.signedOut) this.#store.set(signedOutView())
+    if (result.ok && result.data.signedOut) this.store.set(signedOutView())
     return result
   }
 
   async login(email: string, password: string): Promise<Envelope<GetProfileData>> {
-    const result = await this.#client.login({ email, password })
-    if (result.ok) this.#store.set(authorizedView(result.data.user, result.data.accessExpiresAt))
+    const result = await this.client.login({ email, password })
+    if (result.ok) this.store.set(authorizedView(result.data.user, result.data.accessExpiresAt))
     return result
   }
 
   async listSessions(): Promise<Envelope<AccountSessionsData>> {
-    return await this.#client.listSessions()
+    return await this.client.listSessions()
   }
 
   async listMyPlugins(): Promise<Envelope<MyPluginsData>> {
-    return await this.#client.listMyPlugins()
+    return await this.client.listMyPlugins()
   }
 
   async deleteAccount(password?: string, reason?: string): Promise<Envelope<DeleteAccountData>> {
-    const result = await this.#client.deleteAccount({
+    const result = await this.client.deleteAccount({
       ...(password === undefined ? {} : { password }),
       ...(reason === undefined ? {} : { reason }),
     })
     // 注销进冷静期：服务端已把账号标 deleted_pending，token 也可能被吊销 ⇒ 未登录。
-    if (result.ok) this.#store.set(signedOutView())
+    if (result.ok) this.store.set(signedOutView())
     return result
   }
 
