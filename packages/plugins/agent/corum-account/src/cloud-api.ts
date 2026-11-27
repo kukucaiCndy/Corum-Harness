@@ -23,7 +23,11 @@ export const DEFAULT_CLOUD_BASE_URL = 'http://127.0.0.1:8787'
 /** api.md 的统一前缀。 */
 export const API_PREFIX = '/api/v1'
 
-/** 本插件会打的端点（全部来自 `reference/api.md` §5.1 / §5.3 / §5.4）。 */
+/**
+ * 本插件会打的端点（全部来自 `reference/api.md` §5.1 / §5.3 / §5.4 / §5.6）。
+ *
+ * 带路径参数的四个端点（R‑a/R‑c/R‑d）**不在这张表里**，见 {@link reviewsPath} / {@link reviewPath}。
+ */
 export const ENDPOINTS = {
   deviceCode: `${API_PREFIX}/auth/device/code`,
   deviceToken: `${API_PREFIX}/auth/device/token`,
@@ -48,6 +52,30 @@ export const ENDPOINTS = {
    */
   marketCategories: `${API_PREFIX}/market/categories`,
 } as const
+
+/**
+ * R‑a 的评论列表路径（`GET /market/plugins/:name/reviews`，api.md §5.6）。
+ *
+ * 参数化的路径写成函数而不是往 {@link ENDPOINTS} 里塞模板串：`ENDPOINTS` 是**常量表**，
+ * 一半是模板一半是常量会让「某处忘了 encodeURIComponent」这种事无声发生。
+ * 包名允许 `@scope/name`，斜杠保留（后端路由是单段参数 + Fastify 的 decode），
+ * 因此这里只编码**会破坏 URL 结构或路径语义**的字符，不整体编码。
+ *
+ * @param pluginName - 市场包名（如 `corum-market-probe` / `@corum/x`）。
+ * @returns 以 `/api/v1` 开头的绝对路径。
+ */
+export function reviewsPath(pluginName: string): string {
+  return `${API_PREFIX}/market/plugins/${pluginName.split('/').map(encodeURIComponent).join('/')}/reviews`
+}
+
+/**
+ * R‑c / R‑d 的单条评论路径（`PATCH|DELETE /market/reviews/:id`）。
+ * @param reviewId - 评论 id（UUID）。
+ * @returns 以 `/api/v1` 开头的绝对路径。
+ */
+export function reviewPath(reviewId: string): string {
+  return `${API_PREFIX}/market/reviews/${encodeURIComponent(reviewId)}`
+}
 
 /**
  * 解析出站基址：`CORUM_CLOUD_BASE_URL` 优先，其次 {@link DEFAULT_CLOUD_BASE_URL}。

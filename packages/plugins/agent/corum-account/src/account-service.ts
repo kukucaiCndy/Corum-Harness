@@ -19,10 +19,15 @@
  * | `cancelDeletion` | —（无参） | `POST /api/v1/account/cancel-deletion` | `CancelDeletionData` |
  * | `listMyPlugins` | —（无参） | `GET /api/v1/plugins/mine` | `ListMyPluginsData` |
  * | `marketCategories` | —（无参） | `GET /api/v1/market/categories` | `MarketCategoriesData` |
+ * | `listReviews` | `pluginName`（字符串） | `GET /api/v1/market/plugins/:name/reviews` | `ReviewsData` |
+ * | `submitReview` | `request`（`{pluginName,rating,body}`） | `POST /api/v1/market/plugins/:name/reviews` | `ReviewData` |
+ * | `editReview` | `request`（`{reviewId,rating?,body?}`） | `PATCH /api/v1/market/reviews/:id` | `ReviewData` |
+ * | `deleteReview` | `request`（`{reviewId}`） | `DELETE /api/v1/market/reviews/:id` | `DeleteReviewData` |
  *
  * 前八个是 DT‑1 的冻结面；后五个是 DT‑6 追加的（`login` 解锁设置面①的邮箱密码登录，
  * `listSessions` / `deleteAccount` / `cancelDeletion` 解锁⑥的会话与注销区，
- * `listMyPlugins` 解锁「我的发布」）。
+ * `listMyPlugins` 解锁「我的发布」）；`marketCategories` 属 DT‑8；末尾四个属 DT‑9
+ * （评分评论的 host 转发面，api.md §5.6 R‑a ~ R‑d）。
  *
  * ## 形参的硬约束（照抄网关实现，不是风格偏好）
  *
@@ -53,6 +58,9 @@ import type {
   ChangePasswordRequest,
   DeleteAccountData,
   DeleteAccountRequest,
+  DeleteReviewData,
+  DeleteReviewRequest,
+  EditReviewRequest,
   GetProfileData,
   ListMyPluginsData,
   ListSessionsData,
@@ -62,8 +70,11 @@ import type {
   ProfileUpdateRequest,
   RefreshData,
   RefreshRequest,
+  ReviewsData,
+  ReviewData,
   SignOutData,
   SignOutRequest,
+  SubmitReviewRequest,
   UpdateProfileData,
 } from './types.ts'
 
@@ -208,5 +219,51 @@ export class AccountService extends TypertRemoteService {
   @Remote('marketCategories')
   async marketCategories(): Promise<Envelope<MarketCategoriesData>> {
     return this.core.marketCategories()
+  }
+
+  // ── DT‑9：评分评论转发（api.md §5.6 R‑a ~ R‑d）────────────────────────
+  //
+  // 形参形状（网关按形参名解析，写成什么样 wire 就是什么样）：
+  //  · `listReviews(pluginName)`  —— **单标量**形参 ⇒ 客户端发 `{args:{pluginName}}`
+  //  · 其余三个都是**单对象**形参 `request` ⇒ 客户端必须发 `{args:{request:payload}}`
+  //    （Step 6 真机抓到的 A/B 缺陷：扁平塞载荷会 `args fields do not match the descriptor`）
+  //
+  // 为什么四个方法都在 host 而不是渲染层直连云端：后端 `app.ts` 没有任何 CORS 头，
+  // 且 R‑b/R‑c/R‑d 需要 Bearer（token 只在 host 的 `enc:v1` ref 里）⇒ 渲染层一条都发不出去。
+
+  /**
+   * R‑a 某插件的评分与评论（公开端点，未登录也能看）。
+   * @param pluginName - 市场包名（单标量形参）。
+   */
+  @Remote('listReviews')
+  async listReviews(pluginName: string): Promise<Envelope<ReviewsData>> {
+    return this.core.listReviews(pluginName)
+  }
+
+  /**
+   * R‑b 提交/覆盖自己的评论。拒因按码透传：`self_review` / `email_unverified`。
+   * @param request - `{pluginName, rating, body}`。
+   */
+  @Remote('submitReview')
+  async submitReview(request: SubmitReviewRequest): Promise<Envelope<ReviewData>> {
+    return this.core.submitReview(request)
+  }
+
+  /**
+   * R‑c 改自己的评论（服务端 `403 review_not_owned` 表示不是本人）。
+   * @param request - `{reviewId, rating?, body?}`。
+   */
+  @Remote('editReview')
+  async editReview(request: EditReviewRequest): Promise<Envelope<ReviewData>> {
+    return this.core.editReview(request)
+  }
+
+  /**
+   * R‑d 删自己的评论（服务端软删，`204`）。
+   * @param request - `{reviewId}`。
+   */
+  @Remote('deleteReview')
+  async deleteReview(request: DeleteReviewRequest): Promise<Envelope<DeleteReviewData>> {
+    return this.core.deleteReview(request)
   }
 }

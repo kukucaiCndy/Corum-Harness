@@ -166,4 +166,44 @@ describe('createAccountClient —— 双层信封与失败收敛', () => {
     expect(seen[2]).toEqual({ args: { request: { oldPassword: 'o', newPassword: 'n' } } })
     expect(seen[3]).toEqual({ args: { request: { allDevices: true } } })
   })
+
+  /**
+   * DT‑9 的形参包装（Step 6 教训② 的第二次投影）。
+   *
+   * `listReviews` 是**单标量**形参（host 声明 `listReviews(pluginName)`）⇒ 按名发；
+   * 其余三个是单对象形参 `request` ⇒ 必须包在 `request` 下。两种形状混用的代价是真机
+   * 报 `args fields do not match the descriptor`，而单测里只要断言 payload 就能拦住。
+   */
+  it('DT-9：listReviews 按标量名发，submit/edit/deleteReview 包在 request 下', async () => {
+    const seen: { endpoint: string; payload: unknown }[] = []
+    const client = createAccountClient(fakeConnection((endpoint, payload) => {
+      seen.push({ endpoint, payload })
+      return {
+        ok: true,
+        value: {
+          ok: true,
+          data: {
+            average: null,
+            count: 0,
+            distribution: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0 },
+            reviews: [],
+            mineReviewId: null,
+            viewerIsAuthor: false,
+          },
+        },
+      }
+    }))
+    await client.listReviews('corum-market-probe')
+    await client.submitReview({ pluginName: 'corum-market-probe', rating: 5, body: '好' })
+    await client.editReview({ reviewId: 'rev_1', rating: 4 })
+    await client.deleteReview('rev_1')
+    expect(seen[0]?.endpoint).toBe('corumAccount/listReviews')
+    expect(seen[0]?.payload).toEqual({ args: { pluginName: 'corum-market-probe' } })
+    expect(seen[1]?.endpoint).toBe('corumAccount/submitReview')
+    expect(seen[1]?.payload).toEqual({ args: { request: { pluginName: 'corum-market-probe', rating: 5, body: '好' } } })
+    expect(seen[2]?.endpoint).toBe('corumAccount/editReview')
+    expect(seen[2]?.payload).toEqual({ args: { request: { reviewId: 'rev_1', rating: 4 } } })
+    expect(seen[3]?.endpoint).toBe('corumAccount/deleteReview')
+    expect(seen[3]?.payload).toEqual({ args: { request: { reviewId: 'rev_1' } } })
+  })
 })

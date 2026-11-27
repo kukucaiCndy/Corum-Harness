@@ -225,3 +225,71 @@ export interface MarketCategoryEntry {
 export interface MarketCategoriesData {
   readonly categories: readonly MarketCategoryEntry[]
 }
+
+// ── DT‑9（Step 7）：评分评论（host 转发面 `corumAccount/{list,submit,edit,delete}Review`）──
+
+/**
+ * 一条评论（R‑a 的 `reviews[]` 项；契约 `reviewSchema`）。
+ *
+ * `author` 是**展示字符串**（注销用户为「已注销用户」），不是用户 id ——
+ * 客户端不拿它反查任何人（契约文件头写死的口径）。
+ */
+export interface MarketReview {
+  readonly id: string
+  readonly author: string
+  /** 星级 1–5。 */
+  readonly rating: number
+  /** 正文（可能是空串：只打分不写字也是合法评论）。 */
+  readonly body: string
+  readonly createdAt: string
+}
+
+/** 星级分布（键是字符串化的星级）。 */
+export interface MarketReviewDistribution {
+  readonly '1': number
+  readonly '2': number
+  readonly '3': number
+  readonly '4': number
+  readonly '5': number
+}
+
+/**
+ * `listReviews` 结果（R‑a 的四个字段 + host 算的两个判定位）。
+ *
+ * `average` 在 0 条评论时是 **`null` 而不是 0**（0 会被渲染成「大家都打了 0 星」）。
+ * `mineReviewId` / `viewerIsAuthor` 由 host 结合本地身份判定，渲染层无法自己算。
+ */
+export interface ReviewsData {
+  readonly average: number | null
+  readonly count: number
+  readonly distribution: MarketReviewDistribution
+  readonly reviews: readonly MarketReview[]
+  /** 我在本插件下的评论 id（未登录 / 没评过 ⇒ null）。 */
+  readonly mineReviewId: string | null
+  /** 我是不是本插件的发布者（是 ⇒ 不显示评分入口，与 R‑b `self_review` 一致）。 */
+  readonly viewerIsAuthor: boolean
+}
+
+/** `submitReview` 入参（R‑b；重复提交 = 覆盖）。 */
+export interface SubmitReviewRequest {
+  readonly pluginName: string
+  readonly rating: number
+  readonly body: string
+}
+
+/** `submitReview` / `editReview` 结果。 */
+export interface ReviewData {
+  readonly review: MarketReview
+}
+
+/** `editReview` 入参（R‑c，仅本人；至少给一个字段）。 */
+export interface EditReviewRequest {
+  readonly reviewId: string
+  readonly rating?: number
+  readonly body?: string
+}
+
+/** `deleteReview` 结果（软删；`deleted` 表示服务端接受了删除）。 */
+export interface DeleteReviewData {
+  readonly deleted: boolean
+}

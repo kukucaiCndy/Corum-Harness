@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { ENDPOINTS } from '../src/cloud-api.ts'
+import { ENDPOINTS, reviewPath, reviewsPath } from '../src/cloud-api.ts'
 import { AccountCore } from '../src/account-core.ts'
 import { FakeCredentials } from './fake-credentials.ts'
 import { EXPIRED_AT, FRESH_AT, NOW, USER, fakeJwt, jsonResponse, scriptedFetch, type RecordedRequest } from './fixtures.ts'
@@ -596,7 +596,7 @@ test('marketCategories：未登录也能拿到（公开端点，且不带 Bearer
   assert.deepEqual(result.ok ? result.data.categories : undefined, payload)
   const sent = requests.find(request => new URL(request.url).pathname === ENDPOINTS.marketCategories)
   assert.equal(sent?.method, 'GET', 'M‑f 是 GET')
-  assert.equal(sent?.headers?.authorization, undefined, '公开端点不得带 Authorization')
+  assert.equal(sent?.bearer, undefined, '公开端点不得带 Authorization')
 })
 
 test('marketCategories：非数组 / 坏行 ⇒ 丢弃坏行或 parse-error（不编造 id）', async () => {
@@ -617,4 +617,153 @@ test('marketCategories：非数组 / 坏行 ⇒ 丢弃坏行或 parse-error（�
   const kept = await mixed.core.marketCategories()
   assert.equal(kept.ok, true)
   assert.deepEqual(kept.ok ? kept.data.categories : undefined, [{ id: 'tool', label: '工具', count: 5 }])
+})
+
+// ── DT‑9：评分评论转发（api.md §5.6 R‑a ~ R‑d）──────────────────────────────
+//
+// 这四条的判据不只在「请求发对了」，还在**错误码透传**：桌面 UI 的两个分支
+// （作者不能自评 / 未验邮箱请先验证）完全依赖信封上出现 `self_review` /
+// `email_unverified`，把它们折成笼统的 `http` 会让那两个分支变成死代码。
+
+/** R‑a 的一个完整出参（0 条评论时 `average` 必须是 null，不是 0）。 */
+const EMPTY_REVIEWS = {
+  average: null,
+  count: 0,
+  distribution: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0 },
+  reviews: [],
+}
+
+/** 一条评论的 wire 形状（契约 `reviewSchema`；`author` 是展示名，不是 id）。 */
+const ONE_REVIEW = {
+  id: 'rev_1',
+  author: USER.displayName,
+  rating: 4,
+  body: '很好用',
+  createdAt: '2026-11-27T10:00:00.000Z',
+}
+
+test('listReviews：未登录也能读（公开端点，不带 Bearer），average=null 原样透传', async () => {
+  const { core, requests } = harness(routes({
+    [reviewsPath('corum-market-probe')]: () => jsonResponse(200, EMPTY_REVIEWS),
+  }))
+  const result = await core.listReviews('corum-market-probe')
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  assert.equal(result.data.average, null, '0 条评论 ⇒ average 必须是 null（0 会渲染成「0.0 分」）')
+  assert.equal(result.data.count, 0)
+  assert.deepEqual(result.data.reviews, [])
+  assert.equal(result.data.mineReviewId, null)
+  assert.equal(result.data.viewerIsAuthor, false)
+  const sent = requests.find(request => new URL(request.url).pathname === reviewsPath('corum-market-probe'))
+  assert.equal(sent?.method, 'GET')
+  assert.equal(sent?.bearer, undefined, '公开端点不得带 Authorization')
+})
+
+test('listReviews：登录后 —— 自己发布的包 ⇒ viewerIsAuthor=true（/plugins/mine 判定）', async () => {
+  const { core } = harness(routes({
+    [reviewsPath('corum-market-probe')]: () => jsonResponse(200, { ...EMPTY_REVIEWS, count: 1, average: 4, reviews: [ONE_REVIEW] }),
+    [ENDPOINTS.myPlugins]: () => jsonResponse(200, [{ pluginId: 'plg_1', name: 'corum-market-probe' }]),
+  }))
+  await signIn(core)
+  const result = await core.listReviews('corum-market-probe')
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  assert.equal(result.data.viewerIsAuthor, true, '作者看不到自己插件的评分入口（与 R‑b 的 self_review 一致）')
+  // 这条评论的作者展示名 = 本地 displayName ⇒ 认作「我的」（跨机器后的启发式）
+  assert.equal(result.data.mineReviewId, 'rev_1')
+})
+
+test('listReviews：坏响应体 ⇒ parse-error（半个 distribution 比报错更难查）', async () => {
+  const badDistribution = harness(routes({
+    [reviewsPath('p')]: () => jsonResponse(200, { ...EMPTY_REVIEWS, distribution: { '5': 1 } }),
+  }))
+  const first = await badDistribution.core.listReviews('p')
+  assert.equal(first.ok, false)
+  assert.equal(first.ok === false && first.error, 'parse-error')
+
+  const badItem = harness(routes({
+    [reviewsPath('p')]: () => jsonResponse(200, { ...EMPTY_REVIEWS, reviews: [{ id: 'rev_1' }] }),
+  }))
+  const second = await badItem.core.listReviews('p')
+  assert.equal(second.ok, false)
+  assert.equal(second.ok === false && second.error, 'parse-error')
+})
+
+test('submitReview：POST 到 reviews 路径（带 Bearer）+ 记住「这条是我的」', async () => {
+  const { core, requests } = harness(routes({
+    [reviewsPath('corum-market-probe')]: () => jsonResponse(201, { review: ONE_REVIEW }),
+  }))
+  await signIn(core)
+  const submitted = await core.submitReview({ pluginName: 'corum-market-probe', rating: 4, body: '很好用' })
+  assert.equal(submitted.ok, true)
+  assert.equal(submitted.ok && submitted.data.review.id, 'rev_1')
+  const sent = requests.filter(request => new URL(request.url).pathname === reviewsPath('corum-market-probe'))
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0]?.method, 'POST')
+  assert.equal(typeof sent[0]?.bearer, 'string', 'R‑b 是 Bearer 端点')
+  assert.deepEqual(sent[0]?.body, { rating: 4, body: '很好用' })
+})
+
+test('submitReview：云端 403 的码原样透传（self_review / email_unverified，DT-9④⑤ 的判据）', async () => {
+  const selfReview = harness(routes({
+    [reviewsPath('mine')]: () => jsonResponse(403, { error: { code: 'self_review', message: '不能评价自己发布的插件' } }),
+  }))
+  await signIn(selfReview.core)
+  const denied = await selfReview.core.submitReview({ pluginName: 'mine', rating: 5, body: '自夸' })
+  assert.equal(denied.ok, false)
+  assert.equal(denied.ok === false && denied.error, 'self_review')
+
+  const unverified = harness(routes({
+    [reviewsPath('other')]: () => jsonResponse(403, { error: { code: 'email_unverified', message: '请先验证邮箱后再发表评论' } }),
+  }))
+  await signIn(unverified.core)
+  const blocked = await unverified.core.submitReview({ pluginName: 'other', rating: 5, body: '先占位' })
+  assert.equal(blocked.ok, false)
+  assert.equal(blocked.ok === false && blocked.error, 'email_unverified')
+  assert.equal(blocked.ok === false && blocked.status, 403)
+})
+
+test('editReview：PATCH /market/reviews/:id，只发送给出的字段', async () => {
+  const { core, requests } = harness(routes({
+    [reviewPath('rev_1')]: () => jsonResponse(200, { review: { ...ONE_REVIEW, rating: 5 } }),
+  }))
+  await signIn(core)
+  const edited = await core.editReview({ reviewId: 'rev_1', rating: 5 })
+  assert.equal(edited.ok, true)
+  assert.equal(edited.ok && edited.data.review.rating, 5)
+  const sent = requests.find(request => new URL(request.url).pathname === reviewPath('rev_1'))
+  assert.equal(sent?.method, 'PATCH')
+  assert.deepEqual(sent?.body, { rating: 5 }, '没有给的字段不能凭空发（服务端会把它当成一次改正文）')
+
+  // 一个字段都不给 ⇒ 本地就拒（服务端也是 400，省一次往返）
+  const nothing = await core.editReview({ reviewId: 'rev_1' })
+  assert.equal(nothing.ok, false)
+  assert.equal(nothing.ok === false && nothing.error, 'bad-request')
+})
+
+test('deleteReview：DELETE ⇒ 204 ⇒ {deleted:true}，并清掉本地「我的」记忆', async () => {
+  const reviews: unknown[] = [ONE_REVIEW]
+  const { core, requests } = harness(routes({
+    [reviewsPath('corum-market-probe')]: () => jsonResponse(201, { review: ONE_REVIEW }),
+    [reviewPath('rev_1')]: () => {
+      reviews.length = 0
+      return jsonResponse(204, undefined)
+    },
+  }))
+  await signIn(core)
+  await core.submitReview({ pluginName: 'corum-market-probe', rating: 4, body: '很好用' })
+  const deleted = await core.deleteReview({ reviewId: 'rev_1' })
+  assert.equal(deleted.ok, true)
+  assert.equal(deleted.ok && deleted.data.deleted, true)
+  const sent = requests.find(request => new URL(request.url).pathname === reviewPath('rev_1'))
+  assert.equal(sent?.method, 'DELETE')
+
+  // 别人的评论 ⇒ 服务端 403 review_not_owned，必须原样透出
+  const foreign = harness(routes({
+    [reviewPath('rev_2')]: () => jsonResponse(403, { error: { code: 'review_not_owned', message: '只能修改或删除自己的评论' } }),
+  }))
+  await signIn(foreign.core)
+  const denied = await foreign.core.deleteReview({ reviewId: 'rev_2' })
+  assert.equal(denied.ok, false)
+  assert.equal(denied.ok === false && denied.error, 'review_not_owned')
 })

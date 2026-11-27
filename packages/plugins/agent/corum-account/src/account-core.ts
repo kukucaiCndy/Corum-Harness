@@ -18,7 +18,7 @@ import { hostname } from 'node:os'
 
 import type { CloudDeviceTokenErrorCode, CloudErrorEnvelope } from '@corum/corum-cloud-contract'
 
-import { CloudApi, ENDPOINTS, type CloudResponse, type FetchLike } from './cloud-api.ts'
+import { CloudApi, ENDPOINTS, reviewPath, reviewsPath, type CloudResponse, type FetchLike } from './cloud-api.ts'
 import { MAX_POLL_INTERVAL_SECONDS, SLOW_DOWN_STEP_SECONDS } from './device-flow.ts'
 import { fail, ok, type AccountFailure, type Envelope } from './envelope.ts'
 import { TokenStore, type CredentialSeam, type RefreshOutcome } from './token-store.ts'
@@ -33,6 +33,9 @@ import type {
   CloudSession,
   DeleteAccountData,
   DeleteAccountRequest,
+  DeleteReviewData,
+  DeleteReviewRequest,
+  EditReviewRequest,
   GetProfileData,
   ListMyPluginsData,
   ListSessionsData,
@@ -43,10 +46,15 @@ import type {
   Me,
   MyPlugin,
   ProfileUpdateRequest,
+  RatingDistribution,
   RefreshData,
   RefreshRequest,
+  Review,
+  ReviewData,
+  ReviewsData,
   SignOutData,
   SignOutRequest,
+  SubmitReviewRequest,
   UpdateProfileData,
 } from './types.ts'
 
@@ -90,6 +98,16 @@ export class AccountCore {
   private readonly now: () => number
   /** `deviceCode` → 轮询间隔**基准**（秒）。`slow_down` 更新它，不写死 5。 */
   private readonly pollIntervalBase = new Map<string, number>()
+  /**
+   * 本 host 进程内「包名 → 我的评论 id」（DT‑9 的 own-review 记忆）。
+   *
+   * 为什么需要它：R‑a 的 `author` 是**展示字符串**（契约明确不回 user id），渲染层无法
+   * 自己判断「哪一条是我的」。本机提交成功后在这里记一笔，`listReviews` 优先用它；
+   * 换机器 / 重启进程后回落到「作者展示名与本地快照 `displayName` 相同」的启发式。
+   * 启发式可能误判（两个同名用户）时**不会造成越权**：改/删仍由服务端
+   * `assertReviewOwner()` 判（`403 review_not_owned`），UI 只是多显示了一个按钮。
+   */
+  private readonly ownReviewByPlugin = new Map<string, string>()
 
   constructor(options: AccountCoreOptions) {
     this.now = options.now ?? Date.now
@@ -586,4 +604,269 @@ export class AccountCore {
     }
     return ok({ categories })
   }
+
+  // ── DT‑9：评分评论转发（api.md §5.6 R‑a ~ R‑d）─────────────────────
+  //
+  // 为什么四个方法都在 host：后端 `app.ts` **没有注册任何 CORS 头**，渲染层从应用页源
+  // 直连云端必被浏览器拦；R‑b/R‑c/R‑d 还要 Bearer（token 只存在 host 的密文 ref 里）。
+  // 于是「公开端点」四个字不改变通路结论——一律经这里转发。
+  //
+  // 错误码**原样透传**：云端 403 的 `self_review` / `email_unverified` /
+  // `review_not_owned` 落在信封的 `error` 上（{@link httpFailure} 取的是
+  // `body.error.code`），DT‑9④⑤ 的分支判据直接依赖这三个码。
+
+  /**
+   * R‑a：某插件的评分与评论（**公开端点**，未登录也能看）。
+   *
+   * 不走 {@link send}：`send` 会先 `ensureAccessToken()`，未登录直接
+   * `not-signed-in`——而评论区在未登录时也必须能看到（只有写才需要登录）。
+   * 登录态只影响**两个判定位**（`mineReviewId` / `viewerIsAuthor`）的精度。
+   *
+   * @param pluginName - 市场包名。
+   * @returns 聚合 + 一页评论 + 两个判定位；失败时是失败信封（不抛）。
+   */
+  async listReviews(pluginName: string): Promise<Envelope<ReviewsData>> {
+    const name = typeof pluginName === 'string' ? pluginName.trim() : ''
+    if (name === '') return fail('bad-request', 'listReviews 需要插件名')
+    const outcome = await this.api.request(reviewsPath(name), { method: 'GET' })
+    if (!outcome.ok) return outcome
+    if (outcome.response.status !== 200) return this.httpFailure(outcome.response)
+    const parsed = parseReviewsResponse(outcome.response.json)
+    if (!parsed.ok) return parsed
+    const viewer = await this.viewerOf()
+    return ok({
+      ...parsed.data,
+      mineReviewId: this.mineReviewIdOf(name, parsed.data.reviews, viewer?.displayName ?? ''),
+      viewerIsAuthor: viewer?.ownsPlugin.has(name) === true,
+    })
+  }
+
+  /**
+   * R‑b：提交（或**覆盖**）自己的评论——一用户一插件一条。
+   *
+   * 两条服务端前置拒因按码透传，UI 据此渲染人话（而不是把 403 直接甩给用户）：
+   * `self_review`（作者评自己）、`email_unverified`（邮箱未验证，F‑9）。
+   *
+   * @param request - `{pluginName, rating, body}`。
+   * @returns 落库后的 `review`（含 id，供随后的改/删使用）。
+   */
+  async submitReview(request: SubmitReviewRequest): Promise<Envelope<ReviewData>> {
+    if (request === null || typeof request !== 'object') {
+      return fail('bad-request', 'submitReview 需要一个对象入参（pluginName/rating/body）')
+    }
+    const pluginName = typeof request.pluginName === 'string' ? request.pluginName.trim() : ''
+    if (pluginName === '') return fail('bad-request', 'submitReview 需要 pluginName')
+    if (!Number.isInteger(request.rating) || request.rating < 1 || request.rating > 5) {
+      return fail('bad-request', 'rating 必须是 1–5 的整数')
+    }
+    if (typeof request.body !== 'string' || request.body.trim() === '') {
+      return fail('bad-request', '评论正文不能为空')
+    }
+    const sent = await this.send(reviewsPath(pluginName), 'POST', {
+      rating: request.rating,
+      body: request.body,
+    })
+    if (!sent.ok) return sent
+    if (sent.data.status !== 201 && sent.data.status !== 200) return this.httpFailure(sent.data)
+    const review = reviewOf(sent.data.json)
+    if (!review.ok) return review
+    // 记住「这条是我的」：覆盖提交时 id 不变，所以直接覆盖映射即可。
+    this.ownReviewByPlugin.set(pluginName, review.data.review.id)
+    return ok({ review: review.data.review })
+  }
+
+  /**
+   * R‑c：改自己的评论（`PATCH /market/reviews/:id`）。
+   *
+   * 服务端要求「至少改一个字段」（否则 400）；这里先挡一次，省一次往返，
+   * 也让「点了保存但什么都没改」在本地就是明确失败而不是静默成功。
+   *
+   * @param request - `{reviewId, rating?, body?}`。
+   * @returns 更新后的 `review`。
+   */
+  async editReview(request: EditReviewRequest): Promise<Envelope<ReviewData>> {
+    if (request === null || typeof request !== 'object') {
+      return fail('bad-request', 'editReview 需要一个对象入参（reviewId/rating/body）')
+    }
+    const reviewId = typeof request.reviewId === 'string' ? request.reviewId.trim() : ''
+    if (reviewId === '') return fail('bad-request', 'editReview 需要 reviewId')
+    const rating = request.rating
+    const body = typeof request.body === 'string' ? request.body : undefined
+    const hasRating = rating !== undefined
+    const hasBody = body !== undefined
+    if (!hasRating && !hasBody) return fail('bad-request', '至少提供一个字段：rating / body')
+    if (hasRating && (!Number.isInteger(rating) || rating < 1 || rating > 5)) {
+      return fail('bad-request', 'rating 必须是 1–5 的整数')
+    }
+    if (hasBody && body.trim() === '') return fail('bad-request', '评论正文不能为空')
+    const sent = await this.send(reviewPath(reviewId), 'PATCH', {
+      ...(hasRating ? { rating } : {}),
+      ...(hasBody ? { body } : {}),
+    })
+    if (!sent.ok) return sent
+    if (sent.data.status !== 200) return this.httpFailure(sent.data)
+    const review = reviewOf(sent.data.json)
+    if (!review.ok) return review
+    return ok({ review: review.data.review })
+  }
+
+  /**
+   * R‑d：删自己的评论（`DELETE /market/reviews/:id` ⇒ `204`，服务端软删 `status='hidden'`）。
+   *
+   * 删成功后清掉本地「这条是我的」记忆：否则 UI 会继续把已隐藏的评论当成可编辑的自己的。
+   *
+   * @param request - `{reviewId}`。
+   * @returns `deleted: true`（表示服务端接受了删除）。
+   */
+  async deleteReview(request: DeleteReviewRequest): Promise<Envelope<DeleteReviewData>> {
+    if (request === null || typeof request !== 'object') {
+      return fail('bad-request', 'deleteReview 需要一个对象入参（reviewId）')
+    }
+    const reviewId = typeof request.reviewId === 'string' ? request.reviewId.trim() : ''
+    if (reviewId === '') return fail('bad-request', 'deleteReview 需要 reviewId')
+    const sent = await this.send(reviewPath(reviewId), 'DELETE')
+    if (!sent.ok) return sent
+    if (sent.data.status !== 204 && sent.data.status !== 200) return this.httpFailure(sent.data)
+    for (const [pluginName, id] of this.ownReviewByPlugin) {
+      if (id === reviewId) this.ownReviewByPlugin.delete(pluginName)
+    }
+    return ok({ deleted: true })
+  }
+
+  /**
+   * 当前登录者的**渲染判定位**（只给 `listReviews` 用）。
+   *
+   * 两件事都要，来源不同：
+   * - `displayName`：本地 profile 快照（**不发请求**）——「哪条评论是我的」的启发式依据；
+   * - `ownsPlugin`：`GET /plugins/mine`（Bearer）——R‑a 出参没有发布者，只能这么判
+   *   作者身份。该请求**失败即当空集**（结果只是「多显示一个评分入口」，
+   *   真按下去由服务端 `403 self_review` 兜住），不因为判定位拿不到就让整个评论区报错。
+   *
+   * @returns 未登录时 `null`。
+   */
+  private async viewerOf(): Promise<{ displayName: string; ownsPlugin: ReadonlySet<string> } | null> {
+    if (!await this.tokenStore.hasRefreshToken()) return null
+    const snapshot = await this.tokenStore.readSnapshot()
+    const displayName = snapshot?.user?.displayName?.trim() ?? ''
+    const ownsPlugin = new Set<string>()
+    const sent = await this.send(ENDPOINTS.myPlugins, 'GET')
+    if (sent.ok && sent.data.status === 200 && Array.isArray(sent.data.json)) {
+      for (const item of sent.data.json) {
+        const row = item as { name?: unknown } | undefined
+        if (typeof row?.name === 'string') ownsPlugin.add(row.name)
+      }
+    }
+    return { displayName, ownsPlugin }
+  }
+
+  /**
+   * 这一页里「我的评论」是哪条。
+   *
+   * 顺序：本进程记忆（精确，来自本机的提交）→ 作者展示名与本地 `displayName` 相同
+   * （启发式，跨机器/重启后仍能编辑）→ `null`。
+   * @param pluginName - 包名（记忆的键）。
+   * @param reviews - 这一页评论。
+   * @param displayName - 本地快照里的显示名（空串表示没有可用身份）。
+   * @returns 评论 id 或 null。
+   */
+  private mineReviewIdOf(
+    pluginName: string,
+    reviews: readonly Review[],
+    displayName: string,
+  ): string | null {
+    const remembered = this.ownReviewByPlugin.get(pluginName)
+    if (remembered !== undefined && reviews.some(review => review.id === remembered)) return remembered
+    const label = displayName.trim()
+    if (label === '') return null
+    return reviews.find(review => review.author === label)?.id ?? null
+  }
+}
+
+/**
+ * 校验 R‑a 的响应体（云端契约 `reviewsResponseSchema`）。
+ *
+ * 逐字段收窄而不是 `as ReviewsData`：`average` 允许 `null`、`count` 必须与分布**相容**
+ * 这件事在类型上就只能靠校验保证。任何一项不对就 `parse-error`，绝不把半个对象当真值
+ * （半个 `distribution` 会让分布条画出 5 根长度乱跳的柱子，比报错难查得多）。
+ *
+ * @param json - 已解析的响应体。
+ * @returns 收窄后的四字段，或失败信封。
+ */
+function parseReviewsResponse(json: unknown): Envelope<Omit<ReviewsData, 'mineReviewId' | 'viewerIsAuthor'>> {
+  const payload = json as
+    | { average?: unknown; count?: unknown; distribution?: unknown; reviews?: unknown }
+    | undefined
+  const average = payload?.average
+  if (average !== null && (typeof average !== 'number' || average < 0 || average > 5)) {
+    return fail('parse-error', 'R‑a 出参的 average 必须是 0–5 的数字或 null')
+  }
+  if (typeof payload?.count !== 'number' || !Number.isInteger(payload.count) || payload.count < 0) {
+    return fail('parse-error', 'R‑a 出参的 count 必须是非负整数')
+  }
+  const distribution = payload.distribution as Partial<RatingDistribution> | undefined
+  const stars = ['1', '2', '3', '4', '5'] as const
+  if (distribution === null || typeof distribution !== 'object') {
+    return fail('parse-error', 'R‑a 出参的 distribution 缺失')
+  }
+  for (const star of stars) {
+    const value = distribution[star]
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+      return fail('parse-error', `R‑a 出参的 distribution["${star}"] 必须是非负整数`)
+    }
+  }
+  if (!Array.isArray(payload.reviews)) return fail('parse-error', 'R‑a 出参的 reviews 不是数组')
+  const reviews: Review[] = []
+  for (const item of payload.reviews) {
+    const row = item as Partial<Review> | undefined
+    if (
+      typeof row?.id !== 'string'
+      || typeof row.author !== 'string'
+      || typeof row.rating !== 'number'
+      || typeof row.body !== 'string'
+      || typeof row.createdAt !== 'string'
+    ) {
+      return fail('parse-error', 'R‑a 出参的评论项缺少 id/author/rating/body/createdAt')
+    }
+    reviews.push({
+      id: row.id,
+      author: row.author,
+      rating: row.rating,
+      body: row.body,
+      createdAt: row.createdAt,
+    })
+  }
+  return ok({
+    average: average as number | null,
+    count: payload.count,
+    distribution: distribution as RatingDistribution,
+    reviews,
+  })
+}
+
+/**
+ * 校验 R‑b / R‑c 的 `{review}` 出参。
+ * @param json - 已解析的响应体。
+ * @returns 收窄后的 `review`，或失败信封。
+ */
+function reviewOf(json: unknown): Envelope<ReviewData> {
+  const payload = json as { review?: Partial<Review> } | undefined
+  const row = payload?.review
+  if (
+    typeof row?.id !== 'string'
+    || typeof row.author !== 'string'
+    || typeof row.rating !== 'number'
+    || typeof row.body !== 'string'
+    || typeof row.createdAt !== 'string'
+  ) {
+    return fail('parse-error', 'R‑b/R‑c 出参缺少 review.id/author/rating/body/createdAt')
+  }
+  return ok({
+    review: {
+      id: row.id,
+      author: row.author,
+      rating: row.rating,
+      body: row.body,
+      createdAt: row.createdAt,
+    },
+  })
 }

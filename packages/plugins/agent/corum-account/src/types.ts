@@ -19,6 +19,8 @@ import type {
   MarketCategory,
   MyPlugin,
   ProfileUpdateRequest,
+  RatingDistribution,
+  Review,
 } from '@corum/corum-cloud-contract'
 
 export type {
@@ -30,6 +32,8 @@ export type {
   Me,
   MyPlugin,
   ProfileUpdateRequest,
+  RatingDistribution,
+  Review,
 }
 
 /**
@@ -162,4 +166,75 @@ export interface ListMyPluginsData {
  */
 export interface MarketCategoriesData {
   readonly categories: readonly MarketCategory[]
+}
+
+// ── DT‑9（Step 7）：评分评论的 host 转发面（api.md §5.6 R‑a ~ R‑d）───────────
+
+/**
+ * `listReviews` 结果（R‑a 的四个聚合/列表字段 + 两个**渲染必需的判定位**）。
+ *
+ * 前四个字段逐字来自云端（`reviewsResponseSchema`）：`average` 在 0 条评论时是
+ * **`null` 而不是 0**（契约 `review.ts` 写死：0 会读成「大家都打了 0 星」）。
+ *
+ * 后两个字段是 host 侧算的，渲染层无法自己算：
+ * - `mineReviewId`：R‑a 的 `author` 是**展示字符串**（契约明确不给 user id），
+ *   所以「哪一条是我的」只能由 host 结合本地身份判定（详见 `account-core` 的口径）；
+ * - `viewerIsAuthor`：作者不能评自己的插件（R‑b `403 self_review`），
+ *   而 R‑a 出参里没有任何「谁发布的」字段 ⇒ 由 host 拿 `GET /plugins/mine` 对包名判定。
+ */
+export interface ReviewsData {
+  /** 星级均值 0–5；**0 条评论时为 `null`**。 */
+  readonly average: number | null
+  /** 可见评论数（全量口径，不是这一页的长度）。 */
+  readonly count: number
+  /** 星级分布（键是字符串化的星级）。 */
+  readonly distribution: RatingDistribution
+  /** 这一页的评论。 */
+  readonly reviews: readonly Review[]
+  /** 当前登录用户在本插件下的评论 id（未登录 / 没评过时为 `null`）。 */
+  readonly mineReviewId: string | null
+  /** 当前登录用户**是不是本插件的发布者**（是 ⇒ 不显示评分入口）。 */
+  readonly viewerIsAuthor: boolean
+}
+
+/**
+ * `submitReview` 入参（R‑b）。一用户一插件一条：重复提交 = **覆盖** + 推 `updated_at`。
+ *
+ * 服务端两条前置拒因（都以 `error` 码透传，渲染层据此分支，不解析文案）：
+ * `self_review`（作者评自己，`403`）/ `email_unverified`（邮箱未验证，`403`）。
+ */
+export interface SubmitReviewRequest {
+  /** 要评的市场包名。 */
+  readonly pluginName: string
+  /** 星级 1–5。 */
+  readonly rating: number
+  /** 评论正文（1–5000 字）。 */
+  readonly body: string
+}
+
+/** `submitReview` / `editReview` 的共同结果（两端点都回 `{review}`）。 */
+export interface ReviewData {
+  readonly review: Review
+}
+
+/** `editReview` 入参（R‑c，仅本人；两个字段都可单独改，但至少要给一个）。 */
+export interface EditReviewRequest {
+  readonly reviewId: string
+  readonly rating?: number
+  readonly body?: string
+}
+
+/** `deleteReview` 入参（R‑d，仅本人）。 */
+export interface DeleteReviewRequest {
+  readonly reviewId: string
+}
+
+/**
+ * `deleteReview` 结果。
+ *
+ * 云端回 `204` 无体（软删 `status='hidden'`），host 只能自报语义 ⇒ `deleted: true`
+ * 表示「服务端接受了这次删除」，不是说行被物理删掉了。
+ */
+export interface DeleteReviewData {
+  readonly deleted: true
 }

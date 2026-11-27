@@ -64,6 +64,37 @@ export type { IntegrationsPageOwnerProps } from './slots.ts'
 export const inject = ['slots', 'connection']
 
 /**
+ * `ctx.layout` 的**可选能力面**（本包只用一个动作：打开设置中心的某个 section）。
+ *
+ * 为什么是能力探测而不是 `inject`：市场页在**没有 IDE 壳 layout**的组合里也应该能
+ * 渲染（评论区本身不依赖它）；把它写成硬依赖会让整页因为「少了导航能力」而不装配。
+ * 这与 `corum-ide-sidebar-ui/src/client/index.ts` 的 `distillArchiveLayout` 同一手法。
+ */
+interface OpenSettingsCapableLayout {
+  openSettingsSection(id: string): void
+}
+
+/**
+ * 取「打开设置中心账户页」的能力（**每次点击现取**，不冻结在 apply 时刻）。
+ *
+ * `layout` 由 IDE 壳在它自己的 apply 里 `ctx.reflect.provide`，与本插件的装配先后
+ * 不由本插件决定 ⇒ 探测必须发生在使用点。返回值表示「这次点击是否真的处理了」：
+ * `false` 时调用方要给出文字引导 —— 一个点了没反应的「去登录」比没有按钮更糟。
+ *
+ * @param ctx - client root context。
+ * @returns `() => boolean`（true = 已打开设置中心）。
+ */
+function openAccountSettingsOf(ctx: ClientContext): () => boolean {
+  return () => {
+    const layout = ctx.get('layout') as OpenSettingsCapableLayout | undefined
+    const open = layout?.openSettingsSection
+    if (typeof open !== 'function') return false
+    open.call(layout, 'account')
+    return true
+  }
+}
+
+/**
  * Client plugin body：把两个内容页挂进集成中心骨架声明的槽。
  *
  * 页面组件本身不接 cordis——RPC 面经 `IntegrationsRpcContext` 下发（与它们
@@ -101,13 +132,16 @@ export function apply(ctx: ClientContext): void {
       </IntegrationsRpcContext.Provider>
     ),
   )), 'ide-integrations: 集成中心扩展包页')
-  // 市场页（P5e 占位）：避免第 5 页签点开是空白面板；真实磁贴市场在 P5e 落地。
+  // 市场页（P5e）：真实磁贴市场 + 详情栏的评分与评论（DT‑9）。
+  // `onOpenAccount` = 「去登录」的落点（设置中心账户页）。壳不具备该能力时点击返回 false，
+  // 评分区随即显示文字引导（`设置 → 账户`），仍然不静默失败。
+  const openAccount = openAccountSettingsOf(ctx)
   ctx.effect(() => ctx.slots.inject(INTEGRATIONS_PAGE_SLOTS.market, () => ctx.slots.register(
     { name: INTEGRATIONS_PAGE_SLOTS.market },
     () => (
       <IntegrationsRpcContext.Provider value={rpc}>
-        <MarketPage />
+        <MarketPage onOpenAccount={openAccount} />
       </IntegrationsRpcContext.Provider>
     ),
-  )), 'ide-integrations: 集成中心市场页（占位）')
+  )), 'ide-integrations: 集成中心市场页')
 }

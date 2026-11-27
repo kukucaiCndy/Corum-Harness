@@ -7,7 +7,7 @@
  * 这条约束对**源码文本**断言一遍，运行代价为零，且回归时立刻红。
  *
  * 覆盖：
- * ① DT‑1 的八个 `@Remote('…')` 一个不少 + 新增名**只允许** DT‑6 的五个 + DT‑8 的一个（合计 14）；
+ * ① DT‑1 的八个 `@Remote('…')` 一个不少 + 新增名**只允许** DT‑6 的五个 + DT‑8 的一个 + DT‑9 的四个（合计 18）；
  * ② 每个被装饰的方法**零形参或单标识符形参**；
  * ③ `src/**` 里 `window.` / `document.` / `localStorage` 命中数为 **0**（DT‑1④ grep 判据）；
  * ④ 只有 transport 层依赖 `dsh-typert-protocol`（纯逻辑层保持可单测）；
@@ -72,10 +72,20 @@ const DT6_METHODS = [
  */
 const DT8_METHODS = ['marketCategories'] as const
 
-/** 当前允许出现的全部名字（8 + 5 + 1 = 14）。 */
-const EXPECTED_METHODS = [...DT1_METHODS, ...DT6_METHODS, ...DT8_METHODS] as const
+/**
+ * DT‑9 追加的白名单（Step 7）：评分评论的 host 转发面（api.md §5.6 R‑a ~ R‑d）。
+ *
+ * 四个方法都必须是 host 侧转发而不是渲染层直连云端：后端 `app.ts` 没有注册任何 CORS 头，
+ * 且 R‑b/R‑c/R‑d 需要 Bearer（token 只在 host 的密文 ref 里）⇒ 「公开端点」也不改变通路结论。
+ *
+ * 与 DT‑6/DT‑8 同一纪律：**加一个方法必须改这份白名单**。
+ */
+const DT9_METHODS = ['listReviews', 'submitReview', 'editReview', 'deleteReview'] as const
 
-test('DT-1 的八个 @Remote 一个不少，新增只允许白名单里的（DT-6 五个 + DT-8 一个，合计 14）', () => {
+/** 当前允许出现的全部名字（8 + 5 + 1 + 4 = 18）。 */
+const EXPECTED_METHODS = [...DT1_METHODS, ...DT6_METHODS, ...DT8_METHODS, ...DT9_METHODS] as const
+
+test('DT-1 的八个 @Remote 一个不少，新增只允许白名单里的（DT-6 五个 + DT-8 一个 + DT-9 四个，合计 18）', () => {
   const matches = [...SERVICE_SOURCE.matchAll(/@Remote\('([^']+)'\)/g)].map(match => match[1])
   for (const name of DT1_METHODS) {
     assert.ok(matches.includes(name), `DT-1 的 ${name} 不能消失`)

@@ -31,6 +31,8 @@ import type {
   ChangePasswordData,
   ChangePasswordRequest,
   DeleteAccountData,
+  DeleteReviewData,
+  EditReviewRequest,
   Envelope,
   GetProfileData,
   LoginRequest,
@@ -39,18 +41,21 @@ import type {
   ProfilePatch,
   RefreshData,
   RefreshRequest,
+  ReviewData,
+  ReviewsData,
   SignOutData,
   SignOutRequest,
+  SubmitReviewRequest,
   UpdateProfileData,
 } from './types.ts'
 
 /**
  * 账户 RPC 面（client 侧）。
  *
- * 十三个方法与 host `@Remote` 面**一一对应**（DT‑1 八个 + DT‑6 追加的 `login` /
- * `listSessions` / `listMyPlugins` / `deleteAccount`）。DT‑6 期间这里曾有「host 面尚未
- * 提供，先写死客户端形状」的注释，host 侧早在 `de2b867e` 就补齐了 —— 那段陈旧描述
- * 已在 Step 7 清除，避免后来的人以为这些方法是空壳。
+ * 十七个方法与 host `@Remote` 面**一一对应**（DT‑1 八个 + DT‑6 五个 + DT‑8 的
+ * `marketCategories` + DT‑9 的 `listReviews` / `submitReview` / `editReview` / `deleteReview`）。
+ * DT‑6 期间这里曾有「host 面尚未提供，先写死客户端形状」的注释，host 侧早在 `de2b867e`
+ * 就补齐了 —— 那段陈旧描述已在 Step 7 清除，避免后来的人以为这些方法是空壳。
  */
 export interface AccountClient {
   authStart(request?: AuthStartRequestLike): Promise<Envelope<AuthStartData>>
@@ -66,6 +71,14 @@ export interface AccountClient {
   listMyPlugins(): Promise<Envelope<MyPluginsData>>
   /** 市场分类（M‑f，零形参 ⇒ wire 上 `{args:{}}`）。 */
   marketCategories(): Promise<Envelope<MarketCategoriesData>>
+  /** 某插件的评分与评论（R‑a，**单标量**形参 ⇒ wire 上 `{args:{pluginName}}`）。 */
+  listReviews(pluginName: string): Promise<Envelope<ReviewsData>>
+  /** 提交/覆盖自己的评论（R‑b，单对象形参 ⇒ `{args:{request:…}}`）。 */
+  submitReview(request: SubmitReviewRequest): Promise<Envelope<ReviewData>>
+  /** 改自己的评论（R‑c）。 */
+  editReview(request: EditReviewRequest): Promise<Envelope<ReviewData>>
+  /** 删自己的评论（R‑d，服务端软删）。 */
+  deleteReview(reviewId: string): Promise<Envelope<DeleteReviewData>>
   deleteAccount(request?: { readonly password?: string; readonly reason?: string }): Promise<Envelope<DeleteAccountData>>
 }
 
@@ -106,7 +119,7 @@ function unwrap(result: unknown, method: string): Envelope<unknown> {
  * 构造账户 RPC 客户端。
  *
  * @param connection - 官方 client connection 服务（`ctx.connection`）。
- * @returns 十二个方法的薄包装（**永不抛**：一切失败都是失败信封）。
+ * @returns 十七个方法的薄包装（**永不抛**：一切失败都是失败信封）。
  */
 export function createAccountClient(connection: ConnectionHandle): AccountClient {
   /**
@@ -144,6 +157,12 @@ export function createAccountClient(connection: ConnectionHandle): AccountClient
     listSessions: async () => await call<AccountSessionsData>('listSessions', {}),
     listMyPlugins: async () => await call<MyPluginsData>('listMyPlugins', {}),
     marketCategories: async () => await call<MarketCategoriesData>('marketCategories', {}),
+    // DT‑9：`listReviews` 是**单标量**形参（host 声明 `listReviews(pluginName)`）⇒ 按名发；
+    // 其余三个是单对象形参 `request` ⇒ 必须把载荷包在 `request` 下（见上面那段注释）。
+    listReviews: async (pluginName) => await call<ReviewsData>('listReviews', { pluginName }),
+    submitReview: async (request) => await call<ReviewData>('submitReview', { request }),
+    editReview: async (request) => await call<ReviewData>('editReview', { request }),
+    deleteReview: async (reviewId) => await call<DeleteReviewData>('deleteReview', { request: { reviewId } }),
     deleteAccount: async (request = {}) => await call<DeleteAccountData>('deleteAccount', { request }),
   }
 }

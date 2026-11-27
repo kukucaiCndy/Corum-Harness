@@ -33,6 +33,7 @@ import {
   buildMosaic, MosaicTileBody, MosaicWall, mosaicStyles, mosaicTileClass, useMosaicColumns, tintForName,
   type MosaicItemHint, type MosaicSize,
 } from '@corum/corum-ui-base/client'
+import { ReviewsPanel } from './ReviewsPanel.tsx'
 import css from './MarketPage.module.css'
 
 /* ── 数据投影（与 host plugin-manager.ts 的 wire 形状对齐）────────────────── */
@@ -157,13 +158,17 @@ function typeLabelOf(kind: MarketKind): string {
 
 /* ── 主组件 ───────────────────────────────────────────────────────── */
 
-export function MarketPage() {
+/**
+ * @param props.onOpenAccount - 「去登录」的能力（打开设置中心账户页）。缺席时评分区只显示
+ *   文字引导（`设置 → 账户`），不静默失败（DT‑9③）。
+ */
+export function MarketPage({ onOpenAccount }: { onOpenAccount?: () => boolean } = {}) {
   const rpc = useIntegrationsRpc()
   if (rpc === null) return <p className={css.hintText}>RPC 服务未就绪。</p>
-  return <MarketView rpc={rpc} />
+  return <MarketView rpc={rpc} {...(onOpenAccount === undefined ? {} : { onOpenAccount })} />
 }
 
-function MarketView({ rpc }: { rpc: CorumRpcCall }) {
+function MarketView({ rpc, onOpenAccount }: { rpc: CorumRpcCall; onOpenAccount?: () => boolean }) {
   const [sortTab, setSortTab] = useState<SortTab>('recommended')
   const [query, setQuery] = useState('')
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all')
@@ -502,6 +507,8 @@ function MarketView({ rpc }: { rpc: CorumRpcCall }) {
                 tile={selected}
                 busy={busy.has(selected.name)}
                 notice={notice}
+                rpc={rpc}
+                {...(onOpenAccount === undefined ? {} : { onOpenAccount })}
                 onInstall={() => onInstall(selected)}
                 onDismissNotice={() => setNotice(null)}
               />
@@ -530,10 +537,13 @@ function DetailEmpty() {
 
 /* ── 详情面板 ── */
 
-function MarketDetail({ tile, busy, notice, onInstall, onDismissNotice }: {
+function MarketDetail({ tile, busy, notice, rpc, onOpenAccount, onInstall, onDismissNotice }: {
   tile: MarketTile
   busy: boolean
   notice: string | null
+  rpc: CorumRpcCall
+  /** 「去登录」的能力（设置中心账户页）；返回 false = 壳没有该导航能力。 */
+  onOpenAccount?: () => boolean
   onInstall: () => void
   onDismissNotice: () => void
 }) {
@@ -639,6 +649,15 @@ function MarketDetail({ tile, busy, notice, onInstall, onDismissNotice }: {
           </div>
         </div>
       </div>
+
+      {/* DT‑9：评分与评论（只有插件类有评论：另外三类没有市场源，也就没有插件行可评） */}
+      {tile.kind === 'plugin' && (
+        <ReviewsPanel
+          rpc={rpc}
+          pluginName={tile.name}
+          {...(onOpenAccount === undefined ? {} : { onOpenAccount })}
+        />
+      )}
     </>
   )
 }

@@ -39,13 +39,18 @@ import type {
   AuthStartData,
   ChangePasswordData,
   DeleteAccountData,
+  DeleteReviewData,
+  EditReviewRequest,
   Envelope,
   GetProfileData,
   MarketCategoriesData,
   MyPluginsData,
   ProfilePatch,
   RefreshData,
+  ReviewData,
+  ReviewsData,
   SignOutData,
+  SubmitReviewRequest,
   UpdateProfileData,
 } from './types.ts'
 
@@ -108,6 +113,24 @@ export interface AccountStateFace {
   listMyPlugins(): Promise<Envelope<MyPluginsData>>
   /** 市场分类 chips 的数据源（M‑f）：host `corumAccount/marketCategories`（公开端点）。 */
   marketCategories(): Promise<Envelope<MarketCategoriesData>>
+  /**
+   * 某插件的评分与评论（R‑a，**公开**：未登录也能看）。
+   *
+   * 为什么必须经 host：后端没有 CORS 头 + 写端点要 Bearer（token 只在 host）⇒
+   * 渲染层一条云端请求都发不出去。`average` 在 0 条时是 `null` 而不是 0。
+   */
+  listReviews(pluginName: string): Promise<Envelope<ReviewsData>>
+  /**
+   * 提交/覆盖自己的评论（R‑b）。
+   *
+   * 两条**按码分支**的拒因（不要按 message 文案判）：
+   * `self_review` = 作者评自己的插件；`email_unverified` = 邮箱未验证（F‑9）。
+   */
+  submitReview(request: SubmitReviewRequest): Promise<Envelope<ReviewData>>
+  /** 改自己的评论（R‑c；`review_not_owned` = 不是本人）。 */
+  editReview(request: EditReviewRequest): Promise<Envelope<ReviewData>>
+  /** 删自己的评论（R‑d；服务端软删，列表里随即消失）。 */
+  deleteReview(reviewId: string): Promise<Envelope<DeleteReviewData>>
   /** 注销（A‑p，进冷静期）：host `corumAccount/deleteAccount` 已提供。 */
   deleteAccount(password?: string, reason?: string): Promise<Envelope<DeleteAccountData>>
   /** 用系统浏览器打开授权页（走 `window.corumDesktop.openExternal`；不可用时返回 false）。 */
@@ -357,6 +380,24 @@ export class AccountStateServiceImpl extends Service implements AccountStateFace
 
   async marketCategories(): Promise<Envelope<MarketCategoriesData>> {
     return await this.client.marketCategories()
+  }
+
+  // DT‑9：评分评论。四个方法都**不改本服务的快照**（`view` 只描述登录态；评论是市场侧
+  // 数据，不属于账户状态）——所以这里不做乐观更新，由调用方在拿到结果后自己重拉列表。
+  async listReviews(pluginName: string): Promise<Envelope<ReviewsData>> {
+    return await this.client.listReviews(pluginName)
+  }
+
+  async submitReview(request: SubmitReviewRequest): Promise<Envelope<ReviewData>> {
+    return await this.client.submitReview(request)
+  }
+
+  async editReview(request: EditReviewRequest): Promise<Envelope<ReviewData>> {
+    return await this.client.editReview(request)
+  }
+
+  async deleteReview(reviewId: string): Promise<Envelope<DeleteReviewData>> {
+    return await this.client.deleteReview(reviewId)
   }
 
   async deleteAccount(password?: string, reason?: string): Promise<Envelope<DeleteAccountData>> {
