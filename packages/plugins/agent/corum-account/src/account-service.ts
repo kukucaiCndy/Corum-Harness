@@ -1,7 +1,7 @@
 /**
  * `account/*` RPC 面（DT‑1）——**只声明 wire 形状**，本体在 `account-core.ts`。
  *
- * ## 线上形状（客户端 `connection.rpc.call('/api', 'account/<m>', { args })`）
+ * ## 线上形状（客户端 `connection.rpc.call('/api', 'corumAccount/<m>', { args })`）
  *
  * | method | 形参（wire 字段名 = 形参名） | 端点 | 成功 `data` |
  * |---|---|---|---|
@@ -65,8 +65,16 @@ import type {
   UpdateProfileData,
 } from './types.ts'
 
-/** cordis 服务键 / RPC 命名空间（`account/<method>`）。 */
-export const ACCOUNT_SERVICE = 'account'
+/**
+ * cordis 服务键 / RPC 命名空间（`corumAccount/<method>`）。
+ *
+ * **为什么不是 `account`**：官方 `@deepseek-ai/dsh-api-account-controller` 已占用 `/api`
+ * 的 `account` wire 命名空间（`super(ctx,'accountController',{namespace:'account'})`），
+ * 其 `signOut(client)` 等方法会与本 fork 的同名方法**争用描述符**——Step 6 真机终验抓到
+ * `account/signOut` 被官方描述符抢走（报 `missing "client"`），登出实际不生效（安全相关）。
+ * 只校验 cordis 服务名不冲突是不够的，**wire 命名空间**也必须独立。故用 `corumAccount`。
+ */
+export const ACCOUNT_SERVICE = 'corumAccount'
 
 /** 构造参数（测试注入点：`fetch` / 时钟 / 现成 store；生产不传）。 */
 export interface AccountServiceOptions {

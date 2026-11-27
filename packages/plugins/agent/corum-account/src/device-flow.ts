@@ -175,7 +175,7 @@ export function tickDeviceFlow(state: DeviceFlowState, nowMs: number): DeviceFlo
  * 幂等性：非 `pending` 态收到新结果时**原样返回**（迟到的响应不能把已批准/已过期的会话拉回来）。
  *
  * @param state - 当前状态。
- * @param result - `account/authPoll` 的信封。
+ * @param result - `corumAccount/authPoll` 的信封。
  * @param nowMs - 当前时刻。
  * @returns 下一个状态。
  */

@@ -139,7 +139,7 @@ test('插件入口三件套齐备，apply 幂等（先查后建）', () => {
   assert.match(index, /ctx\.get\(ACCOUNT_SERVICE\) === undefined/)
 })
 
-test('服务名是 account（RPC 命名空间 account/<method>）', () => {
-  assert.match(SERVICE_SOURCE, /export const ACCOUNT_SERVICE = 'account'/)
+test('服务名是 corumAccount（RPC 命名空间 corumAccount/<method>，避开官方 account 争用）', () => {
+  assert.match(SERVICE_SOURCE, /export const ACCOUNT_SERVICE = 'corumAccount'/)
   assert.match(SERVICE_SOURCE, /super\(ctx, ACCOUNT_SERVICE\)/)
 })

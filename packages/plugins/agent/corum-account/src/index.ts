@@ -3,10 +3,10 @@
  *
  * 用户管理系统 Step 6 的 DT‑1 + DT‑2（`docs/user-management/steps/step-06-desktop-account.md`）。
  * 出网**只在 host 进程发出**（渲染层拿不到 token，也就没有 CORS 与 token 泄漏面），
- * 渲染层通过 `connection.rpc.call('/api', 'account/<method>', { args })` 消费
+ * 渲染层通过 `connection.rpc.call('/api', 'corumAccount/<method>', { args })` 消费
  * （形态与 `issueReporter/*`、`localLlm/*` 逐字相同）。
  *
- * ## 服务面（{@link ACCOUNT_SERVICE} = `account`）
+ * ## 服务面（{@link ACCOUNT_SERVICE} = `corumAccount`）
  *
  * 十三个方法（DT‑1 的八个 + DT‑6 追加的五个）：`authStart` / `authPoll` / `authStatus` /
  * `signOut` / `refresh` / `getProfile` / `updateProfile` / `changePassword` /
@@ -22,11 +22,13 @@
  * | `token-store.ts` | 两条 ref 的读写、**锁内刷新**、宽限期语义、R‑9 写即抛 | 只依赖凭据 provider 的结构面 |
  * | `device-flow.ts` | device‑code 轮询状态机（`slow_down` 基准 +5 / 瞬时失败不废码 / 10min 过期 / 拒绝可重试） | **零依赖纯函数**（UI 侧 DT‑6 共用语义） |
  *
- * ## 服务名为什么是 `account`
+ * ## 服务名为什么是 `corumAccount`（而不是 `account`）
  *
- * `reference/architecture.md` §4.2 的鉴权分层图里，渲染层 → host → 云的那条边就叫
- * `account/<method>`；`grep 'account' cordis*.yml` = 0 命中 ⇒ 与官方/既有插件**不冲突**
- * （不需要 `disabled: true` 压制行，红线 5 的 filter 陷阱不涉及）。
+ * `reference/architecture.md` §4.2 的鉴权分层图里，渲染层 → host → 云的那条边逻辑上叫
+ * 「账户面」；但 **wire 命名空间不能用 `account`**：官方 `dsh-api-account-controller` 已占用
+ * `/api` 的 `account` 命名空间，同名方法（如 `signOut`）会争用描述符导致登出静默失效
+ * （Step 6 真机终验抓到的安全缺陷）。只查 cordis 服务名不冲突不够，**RPC 命名空间**也要独立。
+ * 故用 `corumAccount`（不需要 `disabled: true` 压制行，红线 5 的 filter 陷阱不涉及）。
  *
  * @module @corum/corum-account
  */
@@ -101,8 +103,8 @@ export const name = 'corum-account'
 export const inject: string[] = []
 
 /**
- * 挂载 `account` 服务（**幂等**：重复 apply 不再注册，避免 cordis
- * `service "account" has been registered` 硬错——同 corum-ollama / corum-issue-reporter 做法）。
+ * 挂载 `corumAccount` 服务（**幂等**：重复 apply 不再注册，避免 cordis
+ * `service "corumAccount" has been registered` 硬错——同 corum-ollama / corum-issue-reporter 做法）。
  * @param ctx - host cordis context。
  */
 export function apply(ctx: Context): void {

@@ -1,5 +1,5 @@
 /**
- * `createAccountClient(connection)` —— `account/*` RPC 的**薄包装**（DT‑3）。
+ * `createAccountClient(connection)` —— `corumAccount/*` RPC 的**薄包装**（DT‑3）。
  *
  * ## 职责边界
  *
@@ -86,7 +86,7 @@ function unwrap(result: unknown, method: string): Envelope<unknown> {
     | { readonly ok: false; readonly error?: { readonly code?: unknown; readonly message?: unknown } }
     | undefined
   if (transport === undefined || typeof transport !== 'object') {
-    return { ok: false, error: 'bad-envelope', message: `account/${method} 没有返回结果` }
+    return { ok: false, error: 'bad-envelope', message: `corumAccount/${method} 没有返回结果` }
   }
   if (!transport.ok) {
     const code = typeof transport.error?.code === 'string' ? transport.error.code : 'transport'
@@ -95,7 +95,7 @@ function unwrap(result: unknown, method: string): Envelope<unknown> {
   }
   const value = transport.value
   if (value === null || typeof value !== 'object' || typeof (value as { ok?: unknown }).ok !== 'boolean') {
-    return { ok: false, error: 'bad-envelope', message: `account/${method} 的返回不是信封` }
+    return { ok: false, error: 'bad-envelope', message: `corumAccount/${method} 的返回不是信封` }
   }
   return value as Envelope<unknown>
 }
@@ -108,14 +108,14 @@ function unwrap(result: unknown, method: string): Envelope<unknown> {
  */
 export function createAccountClient(connection: ConnectionHandle): AccountClient {
   /**
-   * 一次 `account/<method>` 调用。
-   * @param method - RPC 方法名（wire 上是 `account/<method>`）。
+   * 一次 `corumAccount/<method>` 调用。
+   * @param method - RPC 方法名（wire 上是 `corumAccount/<method>`）。
    * @param args - 形参对象（零形参传 `{}`）。
    * @returns host 形信封；**不抛**。
    */
   async function call<T>(method: string, args: object): Promise<Envelope<T>> {
     try {
-      const result = await connection.rpc.call('/api', `account/${method}`, { args })
+      const result = await connection.rpc.call('/api', `corumAccount/${method}`, { args })
       return unwrap(result, method) as Envelope<T>
     } catch (error) {
       // `connection.rpc.call` 极少 reject（传输层内部已折成 !ok），但一旦 reject
@@ -125,18 +125,22 @@ export function createAccountClient(connection: ConnectionHandle): AccountClient
     }
   }
 
+  // 单对象形参的方法（host 侧形参名都是 `request`）必须把载荷**包在形参名下**：
+  // typert 描述符按形参名生成（`updateProfile(request)` ⇒ 期望顶层键 `request`），
+  // 扁平塞载荷会报 `args fields do not match the descriptor: unexpected …`
+  // （Step 6 真机终验的 A/B 缺陷）。零形参发 `{}`，单标量形参按名（`authPoll` 的 deviceCode）。
   return {
-    authStart: async (request = {}) => await call<AuthStartData>('authStart', request),
+    authStart: async (request = {}) => await call<AuthStartData>('authStart', { request }),
     authPoll: async (deviceCode) => await call<AuthPollData>('authPoll', { deviceCode }),
     authStatus: async () => await call<AuthStatusData>('authStatus', {}),
-    signOut: async (request = {}) => await call<SignOutData>('signOut', request),
-    refresh: async (request = {}) => await call<RefreshData>('refresh', request),
+    signOut: async (request = {}) => await call<SignOutData>('signOut', { request }),
+    refresh: async (request = {}) => await call<RefreshData>('refresh', { request }),
     getProfile: async () => await call<GetProfileData>('getProfile', {}),
-    updateProfile: async (request) => await call<UpdateProfileData>('updateProfile', request),
-    changePassword: async (request) => await call<ChangePasswordData>('changePassword', request),
-    login: async (request) => await call<GetProfileData>('login', request),
+    updateProfile: async (request) => await call<UpdateProfileData>('updateProfile', { request }),
+    changePassword: async (request) => await call<ChangePasswordData>('changePassword', { request }),
+    login: async (request) => await call<GetProfileData>('login', { request }),
     listSessions: async () => await call<AccountSessionsData>('listSessions', {}),
     listMyPlugins: async () => await call<MyPluginsData>('listMyPlugins', {}),
-    deleteAccount: async (request = {}) => await call<DeleteAccountData>('deleteAccount', request),
+    deleteAccount: async (request = {}) => await call<DeleteAccountData>('deleteAccount', { request }),
   }
 }

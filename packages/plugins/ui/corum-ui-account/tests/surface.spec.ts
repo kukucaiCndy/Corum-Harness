@@ -104,14 +104,14 @@ describe('createAccountClient —— 双层信封与失败收敛', () => {
     expect(result).toEqual({ ok: true, data: { authorized: false } })
   })
 
-  it('wire 形状：endpoint 是 account/<method>，零形参方法发 { args: {} }', async () => {
+  it('wire 形状：endpoint 是 corumAccount/<method>（避开官方 account 争用），零形参方法发 { args: {} }', async () => {
     const seen: { endpoint: string; payload: unknown }[] = []
     const client = createAccountClient(fakeConnection((endpoint, payload) => {
       seen.push({ endpoint, payload })
       return { ok: true, value: { ok: true, data: { authorized: true } } }
     }))
     await client.authStatus()
-    expect(seen[0]?.endpoint).toBe('account/authStatus')
+    expect(seen[0]?.endpoint).toBe('corumAccount/authStatus')
     expect(seen[0]?.payload).toEqual({ args: {} })
   })
 
@@ -149,7 +149,7 @@ describe('createAccountClient —— 双层信封与失败收敛', () => {
     if (!result.ok) expect(result.error).toBe('bad-envelope')
   })
 
-  it('单对象形参：authPoll 发 { args: { deviceCode } }，updateProfile 原样透传', async () => {
+  it('形参包装：单标量 authPoll 发 { args: { deviceCode } }；单对象形参方法必须包在形参名 request 下（A/B 回归守卫）', async () => {
     const seen: unknown[] = []
     const client = createAccountClient(fakeConnection((_endpoint, payload) => {
       seen.push(payload)
@@ -157,7 +157,13 @@ describe('createAccountClient —— 双层信封与失败收敛', () => {
     }))
     await client.authPoll('dc-1')
     await client.updateProfile({ displayName: '甲' })
+    await client.changePassword({ oldPassword: 'o', newPassword: 'n' })
+    await client.signOut({ allDevices: true })
     expect(seen[0]).toEqual({ args: { deviceCode: 'dc-1' } })
-    expect(seen[1]).toEqual({ args: { displayName: '甲' } })
+    // typert 描述符按形参名生成：updateProfile(request)/changePassword(request)/signOut(request)
+    // 期望顶层键 request；扁平塞载荷会报 unexpected …（Step 6 真机 A/B 缺陷）。
+    expect(seen[1]).toEqual({ args: { request: { displayName: '甲' } } })
+    expect(seen[2]).toEqual({ args: { request: { oldPassword: 'o', newPassword: 'n' } } })
+    expect(seen[3]).toEqual({ args: { request: { allDevices: true } } })
   })
 })
