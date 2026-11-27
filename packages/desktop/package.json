@@ -177,6 +177,7 @@
   },
   "license": "Apache-2.0",
   "dependencies": {
+    "@corum/corum-account": "workspace:*",
     "@corum/corum-agent": "workspace:*",
     "@corum/corum-api-remotes": "workspace:*",
     "@corum/corum-artgen": "workspace:*",
@@ -209,6 +210,7 @@
     "@corum/corum-todo-guard": "workspace:*",
     "@corum/corum-tool-subagent": "workspace:*",
     "@corum/corum-ui-approval": "workspace:*",
+    "@corum/corum-ui-account": "workspace:*",
     "@corum/corum-ui-base": "workspace:*",
     "@corum/corum-ui-chat": "workspace:*",
     "@corum/corum-ui-commit-card": "workspace:*",

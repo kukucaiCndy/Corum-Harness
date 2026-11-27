@@ -1,0 +1,208 @@
+/**
+ * `account/*` 的**客户端类型面**（DT‑3 / 红线 3）。
+ *
+ * ## 为什么这些类型是「本地复制」而不是从实现包 import
+ *
+ * 渲染层与 host 之间只有 wire（`connection.rpc.call('/api','account/<m>',{args})`），
+ * 没有共享模块：从 `@corum/corum-account`（host 包）或 `@corum/corum-cloud-contract`
+ * 拉类型会把「实现包」写进 UI 包的依赖面，下次任一侧改形状时两边一起编译、一起绿，
+ * 而这正是红线 3 要避免的耦合。
+ *
+ * 所以这里按**消费方真正用到的字段**声明一遍窄接口：多出来的 wire 字段（例如服务端
+ * 以后追加的列）在结构类型下会被自动忽略，少一个字段则在本包内立刻红——这正是我们想
+ * 要的失败方向。
+ *
+ * ## 信封
+ *
+ * 一律 `{ok:true,data}` / `{ok:false,error,message}`（host 侧 `envelope.ts` 的唯一形状）。
+ * **`error` 是字符串码**（`network` / `timeout` / `authorization_pending` / `access_denied`
+ * / `expired_token` / `not-signed-in` / `no-credentials` / `bad-request` …），UI 按码分支，
+ * 不解析 message 文案。
+ *
+ * @module @corum/corum-ui-account/types
+ */
+
+/** 用户面（B‑a `GET /me`；DT‑1 的 `Me` 在 UI 侧的窄化视图）。 */
+export interface AccountProfile {
+  readonly id: string
+  readonly email: string
+  readonly emailVerified: boolean
+  readonly displayName: string
+  readonly avatarUrl: string | null
+  /** 个人简介（可空列 ⇒ nullable，不用 optional）。 */
+  readonly bio: string | null
+  readonly locale: string
+  /** `user` / `admin`（P0 只有两种；UI 只用来判「是否可进审核台」，此处不枚举死）。 */
+  readonly role: string
+  readonly publisherName: string | null
+  readonly createdAt: string
+}
+
+/** 统一信封：成功带 `data`，失败带码与人话。 */
+export type Envelope<T> =
+  | {
+    readonly ok: true
+    readonly data: T
+  }
+  | {
+    readonly ok: false
+    /** 失败码（见模块注释）。 */
+    readonly error: string
+    /** 人话（可以直接展示；**不含 token**）。 */
+    readonly message: string
+    /** 后端状态码（HTTP 分支才有）。 */
+    readonly status?: number
+    /** 后端字段级拒因。 */
+    readonly details?: unknown
+  }
+
+/** `authStart` 入参：两项都可省，host 自己补（本机名 / `process.platform`）。 */
+export interface AuthStartRequest {
+  readonly deviceName?: string
+  readonly platform?: string
+}
+
+/** `authStart` 结果（A‑m 六字段 + 轮询间隔**基准**）。 */
+export interface AuthStartData {
+  readonly deviceCode: string
+  readonly userCode: string
+  readonly verificationUri: string
+  readonly verificationUriComplete: string
+  /** 票有效期（秒，10 分钟口径）。 */
+  readonly expiresIn: number
+  /** 轮询间隔**基准**（秒）：`slow_down` 在这个值上 +5，不写死。 */
+  readonly interval: number
+}
+
+/** `authPoll` 结果（A‑n）：三成功态 + 终结失败走 `Envelope` 的 err 分支。 */
+export type AuthPollData =
+  | { readonly status: 'pending' }
+  | { readonly status: 'slow_down'; readonly interval: number }
+  | {
+    readonly status: 'authorized'
+    readonly user: AccountProfile
+    readonly accessExpiresAt: number | null
+  }
+
+/** `authStatus` 结果：`authorized:false` 是正常态，不是错误。 */
+export interface AuthStatusData {
+  readonly authorized: boolean
+  readonly user?: AccountProfile
+  /** 为什么判未登录（`not-signed-in` / `invalid-token`）。 */
+  readonly reason?: string
+}
+
+/** `signOut` 入参。 */
+export interface SignOutRequest {
+  readonly allDevices?: boolean
+}
+
+/** `signOut` 结果。 */
+export interface SignOutData {
+  /** 本地两条凭据 ref 是否确实被清掉。 */
+  readonly cleared: boolean
+  /** 账号面登出请求是否被后端接受。 */
+  readonly remote: 'revoked' | 'skipped' | 'unreachable'
+}
+
+/** `refresh` 入参。 */
+export interface RefreshRequest {
+  readonly force?: boolean
+}
+
+/** `refresh` 结果（**不回 token**）。 */
+export interface RefreshData {
+  readonly refreshed: boolean
+  readonly accessExpiresAt: number | null
+}
+
+/** `getProfile` 结果。 */
+export interface GetProfileData {
+  readonly user: AccountProfile
+  readonly accessExpiresAt: number | null
+}
+
+/** `updateProfile` 结果。 */
+export interface UpdateProfileData {
+  readonly user: AccountProfile
+  readonly snapshotSaved: boolean
+}
+
+/** `changePassword` 结果。 */
+export interface ChangePasswordData {
+  readonly signedOut: boolean
+}
+
+/** `updateProfile` 入参（B‑b `PATCH /me`，只列 P0 用到的字段）。 */
+export interface ProfilePatch {
+  readonly displayName?: string
+  readonly bio?: string
+  readonly locale?: string
+  readonly publisherName?: string
+  /** 已上架插件后改发布者名必须带上它，否则服务端 409。 */
+  readonly confirmPublisherRename?: boolean
+}
+
+/** `changePassword` 入参（A‑r）。 */
+export interface ChangePasswordRequest {
+  readonly oldPassword: string
+  readonly newPassword: string
+}
+
+/** `login` 入参（A‑d 邮箱密码登录）。 */
+export interface LoginRequest {
+  readonly email: string
+  readonly password: string
+  readonly deviceName?: string
+  readonly platform?: string
+}
+
+/**
+ * 已授权设备（A‑g `GET /auth/sessions` 的一项）。
+ *
+ * `current` 由服务端判定「是不是这一台」，UI 只用它加「本机」标。
+ */
+export interface AccountSession {
+  readonly deviceId: string
+  readonly name: string
+  readonly platform: string
+  readonly firstSeenAt: string
+  readonly lastSeenAt: string
+  readonly current: boolean
+}
+
+/** `listSessions` 结果。 */
+export interface AccountSessionsData {
+  readonly sessions: readonly AccountSession[]
+}
+
+/** 「我的发布」的一个版本（M‑d 的 `versions[]` 项）。 */
+export interface MyPluginVersion {
+  readonly version: string
+  readonly auditStatus: string
+  /** 驳回理由**原文**（MK‑14⑤）；非 rejected 时缺席或 null。 */
+  readonly rejectReason?: string | null
+  readonly submittedAt?: string | null
+}
+
+/** 「我的发布」的一个插件（M‑d 的一项）。 */
+export interface MyPlugin {
+  readonly pluginId: string
+  readonly name: string
+  readonly displayName: string
+  readonly categoryId?: string | null
+  readonly status: string
+  readonly latestApprovedVersion?: string | null
+  readonly versions: readonly MyPluginVersion[]
+}
+
+/** `listMyPlugins` 结果。 */
+export interface MyPluginsData {
+  readonly plugins: readonly MyPlugin[]
+}
+
+/** `deleteAccount` 结果（A‑p：进冷静期，不是立即删）。 */
+export interface DeleteAccountData {
+  /** 到期执行时刻（ISO‑8601 UTC 毫秒字符串）；取不到时 null。 */
+  readonly scheduledAt: string | null
+}
