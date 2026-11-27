@@ -1,0 +1,142 @@
+/**
+ * `createAccountClient(connection)` —— `account/*` RPC 的**薄包装**（DT‑3）。
+ *
+ * ## 职责边界
+ *
+ * 只做三件事：**组 wire 载荷**、**拆双层信封**、**把异常收敛成失败信封**。
+ * 不持状态、不排队、不重试（退避属于调用方的状态机，见 `device-flow.ts`）。
+ *
+ * ## 双层信封
+ *
+ * 传输层给一层（`ConnectionRpcResult`：`{ok,value}` / `{ok,error:{code,message}}`），
+ * host 侧再给一层（`Envelope`：`{ok,data}` / `{ok,error,message}`）。本模块把传输层
+ * 折成 host 层同形的失败（`error = result.error.code`），于是调用方只需认一种形状。
+ *
+ * ## 为什么 `args` 永远是对象
+ *
+ * 网关按形参名解析 `@Remote` 方法（`gateway/signature-invalid` 的另一半），wire 上
+ * 形参一律包在 `{ args: {...} }` 里；零形参方法发 `{ args: {} }`
+ * （与 `makeCorumRpcCall` 的既有形态逐字相同）。
+ *
+ * @module @corum/corum-ui-account/client
+ */
+
+import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
+
+import type {
+  AccountSessionsData,
+  AuthPollData,
+  AuthStartData,
+  AuthStatusData,
+  ChangePasswordData,
+  ChangePasswordRequest,
+  DeleteAccountData,
+  Envelope,
+  GetProfileData,
+  LoginRequest,
+  MyPluginsData,
+  ProfilePatch,
+  RefreshData,
+  RefreshRequest,
+  SignOutData,
+  SignOutRequest,
+  UpdateProfileData,
+} from './types.ts'
+
+/**
+ * 账户 RPC 面（client 侧）。
+ *
+ * 前八个与 host `@Remote` 面一一对应（DT‑1）。后面的 `login` / `listSessions` /
+ * `listMyPlugins` / `deleteAccount` 是 `reference/api.md` 存在、而 P0 的 host 面**尚未**
+ * 提供的方法（A‑d / A‑g / M‑d / A‑p）：本包先把客户端形状写死，调用方按失败信封降级；
+ * host 侧接线后这些方法**零改动**即可用。详见 `docs/user-management/desktop/EVIDENCE/step6-ui.md`
+ * 的「已知缺口」。
+ */
+export interface AccountClient {
+  authStart(request?: AuthStartRequestLike): Promise<Envelope<AuthStartData>>
+  authPoll(deviceCode: string): Promise<Envelope<AuthPollData>>
+  authStatus(): Promise<Envelope<AuthStatusData>>
+  signOut(request?: SignOutRequest): Promise<Envelope<SignOutData>>
+  refresh(request?: RefreshRequest): Promise<Envelope<RefreshData>>
+  getProfile(): Promise<Envelope<GetProfileData>>
+  updateProfile(request: ProfilePatch): Promise<Envelope<UpdateProfileData>>
+  changePassword(request: ChangePasswordRequest): Promise<Envelope<ChangePasswordData>>
+  login(request: LoginRequest): Promise<Envelope<GetProfileData>>
+  listSessions(): Promise<Envelope<AccountSessionsData>>
+  listMyPlugins(): Promise<Envelope<MyPluginsData>>
+  deleteAccount(request?: { readonly password?: string; readonly reason?: string }): Promise<Envelope<DeleteAccountData>>
+}
+
+/** `authStart` 的可选入参（未提供时 host 自己补设备名/平台）。 */
+type AuthStartRequestLike = {
+  readonly deviceName?: string
+  readonly platform?: string
+}
+
+/**
+ * 把传输层结果折成 host 层信封。
+ *
+ * @param result - `connection.rpc.call` 的返回值。
+ * @param method - 方法名（只进错误文案，便于定位是哪一侧缺方法）。
+ * @returns host 形信封。
+ */
+function unwrap(result: unknown, method: string): Envelope<unknown> {
+  const transport = result as
+    | { readonly ok: true; readonly value?: unknown }
+    | { readonly ok: false; readonly error?: { readonly code?: unknown; readonly message?: unknown } }
+    | undefined
+  if (transport === undefined || typeof transport !== 'object') {
+    return { ok: false, error: 'bad-envelope', message: `account/${method} 没有返回结果` }
+  }
+  if (!transport.ok) {
+    const code = typeof transport.error?.code === 'string' ? transport.error.code : 'transport'
+    const message = typeof transport.error?.message === 'string' ? transport.error.message : '传输层失败'
+    return { ok: false, error: code, message }
+  }
+  const value = transport.value
+  if (value === null || typeof value !== 'object' || typeof (value as { ok?: unknown }).ok !== 'boolean') {
+    return { ok: false, error: 'bad-envelope', message: `account/${method} 的返回不是信封` }
+  }
+  return value as Envelope<unknown>
+}
+
+/**
+ * 构造账户 RPC 客户端。
+ *
+ * @param connection - 官方 client connection 服务（`ctx.connection`）。
+ * @returns 十二个方法的薄包装（**永不抛**：一切失败都是失败信封）。
+ */
+export function createAccountClient(connection: ConnectionHandle): AccountClient {
+  /**
+   * 一次 `account/<method>` 调用。
+   * @param method - RPC 方法名（wire 上是 `account/<method>`）。
+   * @param args - 形参对象（零形参传 `{}`）。
+   * @returns host 形信封；**不抛**。
+   */
+  async function call<T>(method: string, args: object): Promise<Envelope<T>> {
+    try {
+      const result = await connection.rpc.call('/api', `account/${method}`, { args })
+      return unwrap(result, method) as Envelope<T>
+    } catch (error) {
+      // `connection.rpc.call` 极少 reject（传输层内部已折成 !ok），但一旦 reject
+      // （例如连接世代切换时），也不能让它冒成未捕获的 promise 拒绝 —— 那会变成
+      // 控制台里的红字，而「零 console error」是 DT‑5⑤ / DT‑6⑧ 的硬判据。
+      return { ok: false, error: 'transport', message: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  return {
+    authStart: async (request = {}) => await call<AuthStartData>('authStart', request),
+    authPoll: async (deviceCode) => await call<AuthPollData>('authPoll', { deviceCode }),
+    authStatus: async () => await call<AuthStatusData>('authStatus', {}),
+    signOut: async (request = {}) => await call<SignOutData>('signOut', request),
+    refresh: async (request = {}) => await call<RefreshData>('refresh', request),
+    getProfile: async () => await call<GetProfileData>('getProfile', {}),
+    updateProfile: async (request) => await call<UpdateProfileData>('updateProfile', request),
+    changePassword: async (request) => await call<ChangePasswordData>('changePassword', request),
+    login: async (request) => await call<GetProfileData>('login', request),
+    listSessions: async () => await call<AccountSessionsData>('listSessions', {}),
+    listMyPlugins: async () => await call<MyPluginsData>('listMyPlugins', {}),
+    deleteAccount: async (request = {}) => await call<DeleteAccountData>('deleteAccount', request),
+  }
+}

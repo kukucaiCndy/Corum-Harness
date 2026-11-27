@@ -3863,3 +3863,116 @@ body[data-ds-dark-theme] .btnDeleteGhost {
   font-weight: 700;
   color: var(--dsw-alias-state-error-primary);
 }
+
+/* ── 账户与用量分区（DT-6）────────────────────────────────────────────
+ * 账户页的专用排布：横向表单行、设备码块、notice/error/ok 三种状态条、
+ * 「我的发布」的两级列表。字体与颜色全部走既有 token（不新引硬编码值）。
+ * ------------------------------------------------------------------------- */
+
+/* 行内表单（邮箱+密码+按钮 / 旧密+新密+按钮）：允许换行，窄窗不破版。 */
+.accountInlineForm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  max-width: 100%;
+}
+
+/* 竖排块（device-code 等待态 / 改密区 / 注销确认区）。 */
+.accountStack {
+  display: flex;
+  flex-direction: column;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  padding: calc(10px * var(--corum-density-scale, 1)) 2px;
+}
+
+/* 设备码块：左侧标签 + 右侧等宽大字（用户要照着念给浏览器）。 */
+.accountCode {
+  display: flex;
+  align-items: baseline;
+  gap: calc(10px * var(--corum-density-scale, 1));
+}
+
+.accountCodeLabel {
+  font-family: var(--corum-ui-font-family, 'Inter', -apple-system, sans-serif);
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* 等宽（设备码 / 邮箱 / 版本号 / URL 原文）。 */
+.accountMono {
+  font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-primary);
+  letter-spacing: 0.02em;
+  word-break: break-all;
+}
+
+/* 按钮组。 */
+.accountActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  padding: calc(4px * var(--corum-density-scale, 1)) 2px;
+  justify-content: flex-end;
+}
+
+/* 三种状态条：提示（中性）/ 失败 / 成功。 */
+.accountNotice {
+  font-family: var(--corum-ui-font-family, 'Inter', -apple-system, sans-serif);
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+  line-height: 1.6;
+}
+
+.accountError {
+  font-family: var(--corum-ui-font-family, 'Inter', -apple-system, sans-serif);
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-state-error-primary);
+  line-height: 1.6;
+}
+
+.accountOk {
+  font-family: var(--corum-ui-font-family, 'Inter', -apple-system, sans-serif);
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-state-success-primary, var(--dsw-alias-label-secondary));
+  line-height: 1.6;
+}
+
+/* 「我的发布」/ 设备列表（两级：插件 → 版本）。 */
+.accountList {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px * var(--corum-density-scale, 1));
+  list-style: none;
+  margin: 0;
+  padding: calc(4px * var(--corum-density-scale, 1)) 2px calc(8px * var(--corum-density-scale, 1));
+}
+
+.accountListItem {
+  display: flex;
+  flex-direction: column;
+  gap: calc(4px * var(--corum-density-scale, 1));
+  padding: calc(8px * var(--corum-density-scale, 1)) calc(12px * var(--corum-density-scale, 1));
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 12px;
+  background: var(--corum-glass-2);
+}
+
+.accountListName {
+  font-family: var(--corum-ui-font-family, 'Inter', -apple-system, sans-serif);
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+/* 单个版本行（版本号 + 审核态 + 驳回理由）。 */
+.accountVersion {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  padding-left: calc(8px * var(--corum-density-scale, 1));
+  border-left: 1px solid var(--corum-glass-border);
+}
