@@ -682,12 +682,49 @@ function SecurityGroup({ account }: { account: AccountFace }) {
   )
 }
 
+/* ── 我的发布（DT‑10）──────────────────────────────────────────────── */
+
 /**
- * 「我的发布」（M‑d `GET /plugins/mine` 的桌面入口）。
+ * 发布文档地址（DT‑10④ 空态里的「指向发布文档的链接」）。
  *
- * 入口按 G‑15 定在账户分区；列表内容由 DT‑10 填。这里已把**数据面接通**：点按钮就调
- * `account/listMyPlugins`，拿到就渲染「插件 + 各版本审核态 + 驳回理由原文」，拿不到就
- * 把原因原文显示出来（不伪装成空列表、不给禁用态的假按钮）。
+ * 文档正文是仓库里的 `docs/user-management/PUBLISH-TO-REGISTRY.md`（VF‑4 交付），
+ * 对外可达地址由 Step 9 部署的站点提供；桌面端只认这一个常量——**不要在组件里再写第二份**。
+ */
+const PUBLISH_DOC_URL = 'https://www.corum-harness.com/docs/publish-plugin'
+
+/**
+ * 审核态 → 徽标样式类。
+ *
+ * 六态各给一个可辨识样式（DT‑10②：颜色与文案同时变）；**未知态回落草稿档**——
+ * 云端将来加状态时徽标仍然带色块（不会退化成英文原文的无声渲染）。
+ *
+ * @param status - 云端 `auditStatus`。
+ * @returns 徽标类名。
+ */
+function auditBadgeClass(status: string): string {
+  if (status === 'submitted') return css.auditSubmitted
+  if (status === 'reviewing') return css.auditReviewing
+  if (status === 'approved') return css.auditApproved
+  if (status === 'rejected') return css.auditRejected
+  if (status === 'yanked') return css.auditYanked
+  return css.auditDraft
+}
+
+/** 插件级状态 → 中文（`pluginStatusSchema`：active / yanked）。 */
+function pluginStatusLabel(status: string): string {
+  return status === 'yanked' ? '已下架' : status === 'active' ? '上架中' : status
+}
+
+/**
+ * 「我的发布」（M‑d `GET /plugins/mine` 的桌面入口，G‑15 定在账户分区）。
+ *
+ * 渲染三层：**插件**（名称 + 插件级状态）→ **版本**（版本号 + 审核态徽标 + 「最新」标记）
+ * → **驳回理由原文**（仅 `rejected` 版本，逐字保留换行）。空列表给一句实话 + 一条
+ * 指向发布文档的出口，不给假按钮。
+ *
+ * 数据面**零新增**：全程只调 `account.listMyPlugins()`（host `corumAccount/listMyPlugins`
+ * → 云端 `GET /api/v1/plugins/mine`）。挂载即读一次，按钮是「刷新」而不是唯一入口——
+ * 否则进这一页看到的永远是空白（作者会以为没发布成功）。
  *
  * @param props - 账户面。
  * @returns 我的发布组。
@@ -696,9 +733,10 @@ function MyPublishGroup({ account }: { account: AccountFace }) {
   const [plugins, setPlugins] = useState<readonly MyPluginFace[] | null>(null)
   const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
+  const [docOpened, setDocOpened] = useState<'idle' | 'failed'>('idle')
 
-  /** 拉「我的发布」。 */
-  const load = (): void => {
+  /** 拉「我的发布」（失败只进 notice，不抛、不写 console）。 */
+  const load = useCallback((): void => {
     setBusy(true)
     setNotice(null)
     void (async () => {
@@ -710,29 +748,64 @@ function MyPublishGroup({ account }: { account: AccountFace }) {
         setBusy(false)
       }
     })()
+  }, [account])
+
+  // 挂载即读（进账户页就能看见自己的发布；刷新按钮用于手动重读）。
+  useEffect(() => {
+    load()
+  }, [load])
+
+  /** 打开发布文档；系统浏览器不可用时把地址原文露出来（不静默失败）。 */
+  const openDoc = (): void => {
+    void (async () => {
+      const opened = await account.openBrowser(PUBLISH_DOC_URL)
+      setDocOpened(opened ? 'idle' : 'failed')
+    })()
   }
 
   return (
     <SettingGroup title="我的发布">
       <SettingRow label="我提交的插件" desc="各版本审核态与驳回理由原文（提交、上传走 API 与 PUBLISH-TO-REGISTRY 文档）" divider={plugins !== null}>
-        <GlassButton onClick={load}>{busy ? '读取中…' : '查看我的发布'}</GlassButton>
+        <GlassButton onClick={load}>{busy ? '读取中…' : '刷新'}</GlassButton>
       </SettingRow>
-      {plugins !== null && plugins.length === 0 && <div className={css.accountNotice}>你还没有提交过插件。</div>}
+
+      {plugins === null && busy && <div className={css.accountNotice}>正在读取我的发布…</div>}
+
+      {plugins !== null && plugins.length === 0 && (
+        <div className={css.accountEmpty}>
+          <span className={css.accountNotice}>还没有发布过插件</span>
+          <button type="button" className={css.accountDocLink} onClick={openDoc}>查看发布文档</button>
+          {docOpened === 'failed' && <span className={css.accountDocUrl}>{PUBLISH_DOC_URL}</span>}
+        </div>
+      )}
+
       {plugins !== null && plugins.length > 0 && (
         <ul className={css.accountList}>
           {plugins.map(plugin => (
             <li key={plugin.name} className={css.accountListItem}>
-              <span className={css.accountListName}>{plugin.displayName}（{plugin.name}）</span>
-              <span className={css.accountNotice}>插件状态：{plugin.status}{plugin.latestApprovedVersion != null ? ` · 最新已上架版本 ${plugin.latestApprovedVersion}` : ''}</span>
+              <span className={css.accountListName}>
+                {plugin.displayName !== '' ? plugin.displayName : plugin.name}（{plugin.name}）
+              </span>
+              <span className={css.accountNotice}>
+                插件状态：{pluginStatusLabel(plugin.status)}
+                {plugin.latestApprovedVersion != null ? ` · 最新已上架版本 ${plugin.latestApprovedVersion}` : ' · 还没有已上架版本'}
+              </span>
+              {plugin.versions.length === 0 && <span className={css.accountNotice}>该插件还没有上传任何版本。</span>}
               <ul className={css.accountList}>
-                {plugin.versions.map(version => (
+                {plugin.versions.map((version, index) => (
                   <li key={`${plugin.name}@${version.version}`} className={css.accountVersion}>
                     <span className={css.accountMono}>{version.version}</span>
-                    <span className={version.auditStatus === 'rejected' ? css.accountError : css.accountNotice}>
+                    {/* 最新 = 服务端 `createdAt DESC` 排出的第一条（不在此处再排一次序）。 */}
+                    {index === 0 && <span className={css.accountBadgeLatest}>最新</span>}
+                    <span className={auditBadgeClass(version.auditStatus)}>
                       {AUDIT_LABELS[version.auditStatus] ?? version.auditStatus}
                     </span>
-                    {typeof version.rejectReason === 'string' && version.rejectReason !== '' && (
-                      <span className={css.accountError}>驳回理由：{version.rejectReason}</span>
+                    {version.auditStatus === 'rejected' && typeof version.rejectReason === 'string' && version.rejectReason.trim() !== '' && (
+                      <p className={css.accountRejectReason}>
+                        <span className={css.accountRejectLabel}>驳回理由</span>
+                        {'\n'}
+                        {version.rejectReason}
+                      </p>
                     )}
                   </li>
                 ))}
@@ -741,6 +814,7 @@ function MyPublishGroup({ account }: { account: AccountFace }) {
           ))}
         </ul>
       )}
+
       {notice !== null && <div className={notice.kind === 'ok' ? css.accountOk : css.accountError}>{notice.text}</div>}
     </SettingGroup>
   )
