@@ -581,17 +581,57 @@ export const MANIFEST_KEY_FIELDS = ['dsh.client', 'dsh.bundle.patch', 'corum.plu
  *
  * 为什么 `dsh.bundle.patch` 也列：它是白名单里的另一条路径（第三方 bundle 形态），
  * 只看 `dsh.client` 会漏掉「走 bundle 的包」这一族（`reference/data-model.md` §6.1）。
+ *
+ * ## 三个键是**点分路径**，不是扁平键名（D‑1）
+ *
+ * `manifest` 落库的是 tarball 内 `package.json` 的**嵌套对象**（`{dsh:{client},corum:{plugin}}`），
+ * 所以 `dsh.client` 必须按 `.` **下钻**（`manifest.dsh?.client`），不能拿整串当扁平键名去
+ * `hasOwnProperty` —— 那样每个键都恒不命中，详情页的「manifest 关键字段」会恒显示
+ * 「（包里没有这个字段）」，审核员看到的是假信息。
+ *
+ * 两种形态都认，且**扁平带点键优先**：历史上确有上传物把 `'dsh.client'` 写成一整个键名，
+ * 而 `manifest` 是「原样落库」的（MK‑2 ⑩）⇒ 读侧必须同时兼容，否则修好嵌套反而打断老数据。
  */
 export function manifestKeyViews(manifest: Record<string, unknown>): ManifestKeyView[] {
   return MANIFEST_KEY_FIELDS.map((key) => {
-    const present = Object.prototype.hasOwnProperty.call(manifest, key)
-    const value = manifest[key]
+    const { present, value } = readManifestField(manifest, key)
     return {
       key,
       present,
       valueText: present ? safeJson(value) : '',
     }
   })
+}
+
+/**
+ * 读一个点分路径（`'dsh.bundle.patch'`）——扁平带点键优先，否则逐段下钻。
+ *
+ * `present` 的判据是**取到的值 `!== undefined`**：`null` 也算存在（审核员要能看出
+ * 「声明了但是 null」，那与「压根没这个字段」是两种不同的包），
+ * 而路径在某一层断掉（不是对象 / 没有该键）⇒ 不存在。
+ */
+function readManifestField(
+  manifest: Record<string, unknown>,
+  key: string,
+): { present: boolean; value: unknown } {
+  if (Object.prototype.hasOwnProperty.call(manifest, key)) {
+    const flat = manifest[key]
+    return { present: flat !== undefined, value: flat }
+  }
+
+  let cursor: unknown = manifest
+  for (const segment of key.split('.')) {
+    // 数组 / 标量都不能再下钻（`dsh: ['client']` 不是 `dsh.client`）
+    if (cursor === null || typeof cursor !== 'object' || Array.isArray(cursor)) {
+      return { present: false, value: undefined }
+    }
+    const record = cursor as Record<string, unknown>
+    if (!Object.prototype.hasOwnProperty.call(record, segment)) {
+      return { present: false, value: undefined }
+    }
+    cursor = record[segment]
+  }
+  return { present: cursor !== undefined, value: cursor }
 }
 
 /** `JSON.stringify` 的兜底（循环引用 / BigInt 不该让整页 500）。 */
