@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest, preHandlerHookHandl
 import {
   installEventRequestSchema,
   marketSearchQuerySchema,
+  myPluginsQuerySchema,
   pluginNameParamSchema,
   pluginStatsQuerySchema,
 } from '@corum/corum-cloud-contract'
@@ -22,6 +23,7 @@ import type { TokenService } from '../auth/jwt.js'
 import { recordInstallEvent } from '../stats/events.js'
 import { queryPluginStats } from '../stats/query.js'
 import { listCategoriesWithCounts } from './categories.js'
+import { listMyPlugins } from './mine.js'
 import { getPluginByName } from './plugins.js'
 import {
   findPluginIconKey,
@@ -45,6 +47,7 @@ import {
  * | M‑g `GET /market/plugins/*` | `search.ts` 的 `loadPluginDetail()` |
  * | M‑g 图标 `GET /market/icons/:pluginId` | `search.ts` 的 `findPluginIconKey()`（先过可见性再取键） |
  * | M‑j `POST /market/install-events` | `stats/events.ts` 的 `recordInstallEvent()`（去重键 + `ip_hash` 口径） |
+ * | M‑d `GET /plugins/mine` | `mine.ts` 的 `listMyPlugins()`（我的插件 + 各版本审核态/拒因原文） |
  * | S‑a `GET /plugins/:name/stats` | `stats/query.ts` 的 `queryPluginStats()`（三个数字的数法） |
  *
  * ## 接线（`src/app.ts` 一行）
@@ -74,6 +77,9 @@ import {
  * · S‑a（Bearer 面）⇒ `auth`（`20/5min`，ip + account）。它是一块**看板**（作者/管理员拉
  *   一个插件的统计），与其它认证面同档；**必须排在 bearer 守卫之后**才能按账户计 ——
  *   顺序是判据，理由见 `requireBearerActor()` 的注释。
+ * · M‑d（Bearer 面）⇒ **同一个 `auth` 桶**（ip + account），同样排在 bearer 守卫之后。
+ *   它读的是「我自己名下插件的审核态与驳回理由原文」，与 S‑a 同一档敏感度；
+ *   `auth` 桶的 `dimensions` 声明了 `ip + account`，而这两条路由都先验签再计数 ⇒ 两维都给得出。
  *
  * 三个桶都挂在 `auth.rateLimiter` 那**一个**实例上（SEC‑1①：桶之间独立、端点之间共享），
  * 本文件不新建限流器。
@@ -91,7 +97,7 @@ import {
  *    `image/svg+xml` 在同源下是脚本面）+ `nosniff`；
  *  · 版本不可变 ⇒ 键的内容不可变，`immutable` 长缓存安全。
  *
- * ## 三条鉴权/不可枚举口径（别重排状态码）
+ * ## 各端点的鉴权/不可枚举口径（别重排状态码）
  *
  * S‑a：`401`（无/坏 token）⇒ `403 not_owner`（不是 owner 且不是 admin）⇒ `404`（插件不存在）。
  * owner 判在「插件存在性」**之后**是必须的（先按名字取行才知道 owner），而 403 与 404 的
@@ -99,6 +105,9 @@ import {
  * 「这个包存在吗」不是秘密，「谁能看它的统计」才是。
  *
  * M‑g：`404` 同时覆盖「不存在」与「不可见」（不泄露包名是否存在过，与 M‑h/M‑i 同一口径）。
+ *
+ * M‑d：只有 `401`（无/坏 token）与 `400`（`?status=` 非枚举值）。它**没有** 403/404 分支 ——
+ * 查询条件里只有 `actor.userId` 一个 owner，不存在「别人的插件」这种可枚举形态。
  *
  * M‑j：**公开**（匿名可达）。它不返回任何插件信息，只回 `202`；`404` 只用于「包名/版本
  * 根本不存在」这种客户端 bug（静默吞掉会让「桌面装完却统计不到」变成查不出的黑洞）。
@@ -309,10 +318,10 @@ export async function registerMarketRoutes(
   const bearerGuard = createBearerGuard(tokens)
 
   /**
-   * S‑a 的限流闸门（`auth` 桶：ip + account）。必须排在 `bearerGuard` **之后** ——
-   * 该桶声明了 `account` 维，而 account 就是 `actor.userId`。
+   * Bearer 面的限流闸门（`auth` 桶：ip + account）。必须排在 `bearerGuard` **之后** ——
+   * 该桶声明了 `account` 维，而 account 就是 `actor.userId`。S‑a / M‑d 共用这一份。
    */
-  const statsRateLimitGuard = async (
+  const authRateLimitGuard = async (
     request: FastifyRequest,
     reply: FastifyReply,
   ): Promise<void> => {
@@ -322,6 +331,32 @@ export async function registerMarketRoutes(
       keys: { ip: clientIpOf(request), account: actor.userId },
     })
   }
+
+  /**
+   * M‑d `GET /plugins/mine`（「我的发布」）。
+   *
+   * Bearer，**只看自己**：`ownerUserId` 直接取 `actor.userId`，路由与查询都**没有**「按别人
+   * 的 id 查」的入口（不接受 `?owner=` 之类的入参）⇒ owner 隔离是结构性的，不靠一次 if。
+   *
+   * `?status=` 按**版本**审核态过滤（`myPluginsQuerySchema`；返回含该态版本的插件，见
+   * `mine.ts` 的模块注释），非法值 ⇒ `400` 统一信封。出参是裸数组
+   * （api.md M‑d：与 A‑g / B‑d 同形态），已在 `listMyPlugins()` 里过契约。
+   *
+   * 它是桌面 DT‑10「我的发布」与 MK‑14⑤（驳回理由**原文**可见）的 P0 数据源：
+   * `versions[].rejectReason` 就是 `plugin_versions.reject_reason` 的原文。
+   */
+  app.get(
+    '/plugins/mine',
+    { preHandler: [bearerGuard, authRateLimitGuard] as preHandlerHookHandler[] },
+    async (request) => {
+      const actor = requireBearerActor(request)
+      const query = validateQuery(request, myPluginsQuerySchema)
+      return listMyPlugins(db, {
+        ownerUserId: actor.userId,
+        ...(query.status === undefined ? {} : { status: query.status }),
+      })
+    },
+  )
 
   /**
    * S‑a `GET /plugins/:name/stats`（MK‑10 ①②③）。
@@ -335,7 +370,7 @@ export async function registerMarketRoutes(
    */
   app.get(
     '/plugins/:name/stats',
-    { preHandler: [bearerGuard, statsRateLimitGuard] as preHandlerHookHandler[] },
+    { preHandler: [bearerGuard, authRateLimitGuard] as preHandlerHookHandler[] },
     async (request) => {
       const actor = requireBearerActor(request)
       const params = validateParams(request, pluginNameParamSchema)
