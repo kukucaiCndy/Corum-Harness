@@ -11,7 +11,7 @@ import {
   adminReviewQueuePath,
   adminReviewResubmitPath,
 } from '../../src/web/admin/paths.js'
-import { formatAdminTime, formatWaiting } from '../../src/web/admin/pages.js'
+import { formatAdminTime, formatWaiting, manifestKeyViews } from '../../src/web/admin/pages.js'
 import {
   createAdminAccount,
   fetchCsrf,
@@ -866,5 +866,115 @@ describe('ADM‑4④ yanked → submitted：「重开审核」的可用面', () 
     })
     expect(res.statusCode, res.body).toBe(200)
     expect(res.json<{ auditStatus: string }>().auditStatus).toBe('submitted')
+  })
+})
+/**
+ * **D‑1 · manifest 关键字段按点分路径下钻**（Step 5 终验发现的两个问题之一）。
+ *
+ * 症状：详情页的「manifest 关键字段」三行**恒**显示「（包里没有这个字段）」。
+ * 真因：`plugin_versions.manifest` 落库的是 tarball 内 `package.json` 的**嵌套对象**
+ * （`{dsh:{client,bundle:{patch}},corum:{plugin}}`），而读侧用
+ * `hasOwnProperty(manifest, 'dsh.client')` 探**扁平带点键** ⇒ 三个键全都不命中。
+ *
+ * 判据用两把尺子，缺一不可：
+ * · **单元**：`manifestKeyViews()` 的 `present` / `valueText` 逐值钉死（嵌套、扁平兼容、
+ *   缺字段、值为 `null` 四种形态）—— 「页面里出现了键名」不足以证明取值对，因为表头
+ *   本来就印着键名；
+ * · **页面**：详情页三行值单元格必须是 `<code>`（= 有值），而不是占位文案 `<span>`；
+ *   再拿一个**只缺 `corum.plugin`** 的 manifest 反证「占位文案仍会出现」——
+ *   否则「去掉占位文案」这个修法也能让上一条断言假绿。
+ */
+describe('D‑1 详情页 manifest 关键字段：点分路径下钻 + 扁平带点键兼容', () => {
+  const PLACEHOLDER = '（包里没有这个字段）'
+
+  /** 一行「键 → 值单元格」的形态：`<td><code>键</code></td>` 后面紧跟 `<td><code>值`。 */
+  function hasValueCell(body: string, key: string): boolean {
+    const escaped = key.replaceAll('.', '\\.')
+    return new RegExp(`<td><code>${escaped}</code></td>\\s*<td><code>`, 'u').test(body)
+  }
+
+  const NESTED_MANIFEST = {
+    name: '@corum-test/nested',
+    version: '1.2.0',
+    dsh: {
+      client: { version: '0.2.1', entry: './lib/ui.js' },
+      bundle: { patch: { patch: true } },
+    },
+    corum: { plugin: { name: '@corum-test/nested', kind: 'bundle' } },
+  }
+
+  it('单元：嵌套 manifest ⇒ 三个键都 present 且 valueText 是真实值', () => {
+    const views = manifestKeyViews(NESTED_MANIFEST)
+    expect(views.map((row) => row.key)).toEqual(['dsh.client', 'dsh.bundle.patch', 'corum.plugin'])
+    expect(views[0]?.present).toBe(true)
+    expect(views[0]?.valueText).toBe('{"version":"0.2.1","entry":"./lib/ui.js"}')
+    expect(views[1]?.present).toBe(true)
+    expect(views[1]?.valueText).toBe('{"patch":true}')
+    expect(views[2]?.present).toBe(true)
+    expect(views[2]?.valueText).toBe('{"name":"@corum-test/nested","kind":"bundle"}')
+  })
+
+  it('单元：扁平带点键仍认（历史落库形态）；缺字段 ⇒ present=false；null 字段算「有」', () => {
+    // 兼容面：`'dsh.client'` 是一整个键名（旧上传物），修好嵌套不能把它打断
+    const flat = manifestKeyViews({
+      'dsh.client': { version: '0.1.0' },
+      'dsh.bundle.patch': { patch: false },
+      'corum.plugin': { kind: 'ui' },
+    })
+    expect(flat.map((row) => row.present)).toEqual([true, true, true])
+    expect(flat[0]?.valueText).toBe('{"version":"0.1.0"}')
+
+    // 缺字段：路径在某一层断掉 ⇒ present=false、valueText 空串
+    const empty = manifestKeyViews({})
+    expect(empty.map((row) => row.present)).toEqual([false, false, false])
+    expect(empty.map((row) => row.valueText)).toEqual(['', '', ''])
+    // 半条路径（有 `dsh` 没有 `client`）
+    expect(manifestKeyViews({ dsh: { bundle: {} } }).map((row) => row.present)).toEqual([
+      false,
+      false,
+      false,
+    ])
+    // 中途是标量/数组 ⇒ 不当作存在（`dsh: ['client']` 不是 `dsh.client`）
+    expect(manifestKeyViews({ dsh: ['client'] })[0]?.present).toBe(false)
+    expect(manifestKeyViews({ dsh: 'client' })[0]?.present).toBe(false)
+
+    // `null` 是**声明了但为空**，与「压根没这个字段」是两种包 ⇒ present=true
+    const nulled = manifestKeyViews({ dsh: { client: null } })
+    expect(nulled[0]?.present).toBe(true)
+    expect(nulled[0]?.valueText).toBe('null')
+  })
+
+  it('页面：嵌套 manifest ⇒ 三行都是真实值，占位文案一次都不出现', async () => {
+    const admin = await createAdminAccount(harness)
+    // 不必 submit：详情页对所有审核态都渲染（ADM‑3② 的 submit 只是为了后续决策）
+    const draft = await draftVersion({ manifest: NESTED_MANIFEST })
+
+    const res = await getWithSession(harness, detailPath(draft.pluginId, draft.version), admin.session)
+    expect(res.statusCode, res.body.slice(0, 300)).toBe(200)
+
+    expect(res.body).not.toContain(PLACEHOLDER)
+    expect(hasValueCell(res.body, 'dsh.client'), 'dsh.client 的值单元格必须是真值').toBe(true)
+    expect(hasValueCell(res.body, 'dsh.bundle.patch')).toBe(true)
+    expect(hasValueCell(res.body, 'corum.plugin')).toBe(true)
+  })
+
+  it('页面：只缺 corum.plugin ⇒ 恰好一行是占位文案（反证占位逻辑没被删掉）', async () => {
+    const admin = await createAdminAccount(harness)
+    const draft = await draftVersion({
+      manifest: {
+        dsh: {
+          client: { version: '0.2.1' },
+          bundle: { patch: { patch: true } },
+        },
+      },
+    })
+
+    const res = await getWithSession(harness, detailPath(draft.pluginId, draft.version), admin.session)
+    expect(res.statusCode).toBe(200)
+
+    expect(res.body.split(PLACEHOLDER)).toHaveLength(2) // 出现且仅出现一次
+    expect(hasValueCell(res.body, 'dsh.client')).toBe(true)
+    expect(hasValueCell(res.body, 'dsh.bundle.patch')).toBe(true)
+    expect(hasValueCell(res.body, 'corum.plugin'), '缺的那个字段不该有值单元格').toBe(false)
   })
 })
