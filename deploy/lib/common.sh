@@ -532,4 +532,21 @@ deploy_release() {
    下一步    nginx vhost 指向 127.0.0.1:${CORUM_SERVER_PORT}（见 reference/cert-deploy.md）
 ────────────────────────────────────────────────────────────
 EOF
+
+  # ⑧ 发布验收 —— healthz+readyz 只证明「进程活着且依赖可用」，**不证明镜像内容对不对**。
+  # 2026-11-28 真踩过：staging 跑着旧镜像（供应链越权规则 0 处），包照样被接受，而部署脚本
+  # 一路报成功。所以部署收尾必须核对镜像内容。
+  # 跳过开关：CORUM_SKIP_VERIFY=1（仅用于「先上再验」的特殊场合，默认**不开**）。
+  if [ "${CORUM_SKIP_VERIFY:-0}" = 1 ]; then
+    warn "CORUM_SKIP_VERIFY=1 ⇒ 跳过发布验收（镜像内容未核对，这次「部署完成」不代表判据全绿）"
+    return 0
+  fi
+  log "发布验收（十条判据；跳过请设 CORUM_SKIP_VERIFY=1）"
+  local verify_arg=""
+  [ "$COMPOSE_PROJECT_NAME" = "${CORUM_PROJECT:-corum-cloud-staging}" ] && verify_arg="--staging"
+  if ! "$DEPLOY_DIR/verify-release.sh" $verify_arg; then
+    die "部署已经切到 corum-cloud:$tag 且 healthz+readyz 都绿，但**发布验收有 FAIL**（见上面的表）。
+  这通常意味着镜像内容与预期不符（拿错 tag / 某个修复没进镜像）。
+  处置：看上面 FAIL 的具体条目；要回退：deploy/rollback.sh$([ -n "$verify_arg" ] && echo ' --staging') --to ${PREVIOUS_TAG:-<上一个 tag>}"
+  fi
 }
