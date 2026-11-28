@@ -149,6 +149,17 @@ if ! wait_healthz "${CORUM_HEALTHZ_TIMEOUT:-120}"; then
   还想回到坏掉的那版：deploy/rollback.sh --to ${CURRENT_TAG:?（当前版本未知）}"
 fi
 
+# ③ readyz 才算「真的可用」：healthz 只看进程活着，依赖（DB/存储）挂掉时它仍是 200。
+#    这种「回滚报绿但服务不可用」正是回滚预案最不该有的假绿（2026-11-28 跨版本演练发现）。
+log "③ 等 readyz 绿（依赖就绪）"
+if ! wait_readyz "${CORUM_HEALTHZ_TIMEOUT:-120}"; then
+  ELAPSED=$((SECONDS - STARTED))
+  deploy_log_write rollback-failed "$TARGET" "$ELAPSED" failed
+  die "回滚后 readyz 仍未绿（耗时 ${ELAPSED}s）：进程活着但依赖不可用，**不能算回滚成功**。
+  看日志：docker compose -p $COMPOSE_PROJECT_NAME -f $COMPOSE_FILE logs --tail=120 server
+  查依赖：deploy/config.sh --check + curl -sS 127.0.0.1:$CORUM_SERVER_PORT/readyz"
+fi
+
 ELAPSED=$((SECONDS - STARTED))
 PREVIOUS_TAG="${CURRENT_TAG:-}"
 record_state "$TARGET"
@@ -157,14 +168,14 @@ deploy_log_write rollback "$TARGET" "$ELAPSED" ok
 cat <<EOF
 
 ────────────────────────────────────────────────────────────
- 回滚完成（耗时 ${ELAPSED}s，healthz 绿）
+ 回滚完成（耗时 ${ELAPSED}s，healthz + readyz 均绿）
    项目    $COMPOSE_PROJECT_NAME
    从       corum-cloud:${CURRENT_TAG:-<无>}
    回到     corum-cloud:$TARGET（现在也记成了回滚点：可以再 rollback 回去）
    探活     http://127.0.0.1:$CORUM_SERVER_PORT/healthz ✔
-   注意     迁移没回退。若新版带了改写数据的迁移，按 RUNBOOK §7：
-            先停服留证，再 deploy/restore.sh --file <那份 dump> --stop-server --force
-   再验一遍 deploy/rollback.sh --list / curl -sS -o /dev/null -w '%{http_code}\n' \\
-             http://127.0.0.1:$CORUM_SERVER_PORT/readyz
+            http://127.0.0.1:$CORUM_SERVER_PORT/readyz ✔（依赖就绪）
+   注意     迁移没回退。先 diff 新版与回滚目标的迁移集：只加表/列通常可直接回滚；
+            改写/删除数据必须停服留证后 deploy/restore.sh --file <dump> --stop-server --force
+            （2026-11-28 step9↔step11 实测两者迁移集相同，无需 restore）
 ────────────────────────────────────────────────────────────
 EOF

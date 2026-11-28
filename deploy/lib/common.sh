@@ -367,6 +367,29 @@ wait_healthz() {
   done
 }
 
+# 等 `readyz` 绿（依赖探针：DB + 对象存储）。
+#
+# 为什么回滚/发布要额外等它：`healthz` 只证明**进程活着**，`readyz` 才证明**依赖可用**
+# （`/readyz` 在 DB 或存储挂掉时是 503，而 healthz 仍 200）。只等 healthz 会出现
+# 「回滚报绿、但服务实际不可用」——那正是回滚预案最不该有的假绿。
+# 2026-11-28 staging 跨版本回滚演练发现的轻微缺陷（rollback.sh 只探 healthz）。
+wait_readyz() {
+  local timeout="${1:-120}" waited=0 url
+  url="http://127.0.0.1:${CORUM_SERVER_PORT}/readyz"
+  while :; do
+    if http_ok "$url"; then
+      log "readyz 绿：$url"
+      return 0
+    fi
+    waited=$((waited + 1))
+    if [ "$waited" -ge "$timeout" ]; then
+      warn "${timeout}s 内 $url 仍未绿（依赖未就绪：看 docker compose -p $COMPOSE_PROJECT_NAME -f $COMPOSE_FILE logs --tail=80 server 与 postgres/minio 健康）"
+      return 1
+    fi
+    sleep 1
+  done
+}
+
 run_migrations() {
   log "执行数据库迁移（空库即建表；已跑过的跳过 ⇒ 幂等）"
   compose_cmd run --rm --no-deps -T server \
