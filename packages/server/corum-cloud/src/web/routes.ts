@@ -31,6 +31,7 @@ import {
   type RateLimitKeys,
 } from '../http/rate-limit.js'
 import { appendSetCookie } from '../http/set-cookie.js'
+import { readFormField, readFormQuery, readPathParam } from '../http/validate.js'
 import {
   buildSessionClearCookie,
   issueWebSessionCookie,
@@ -151,21 +152,6 @@ export function parseUrlEncodedForm(raw: string): Record<string, string> {
     if (!(key in out)) out[key] = value
   }
   return out
-}
-
-/** 表单字段读取（只认字符串；数组/对象/数字一律当空 —— 表单不该出现这些形态）。 */
-function formValue(body: unknown, key: string): string {
-  if (body === null || typeof body !== 'object') return ''
-  const value = (body as Record<string, unknown>)[key]
-  return typeof value === 'string' ? value : ''
-}
-
-/** query 参数读取（同上：只认字符串）。 */
-function queryValue(request: FastifyRequest, key: string): string {
-  const query: unknown = request.query
-  if (query === null || typeof query !== 'object') return ''
-  const value = (query as Record<string, unknown>)[key]
-  return typeof value === 'string' ? value : ''
 }
 
 /** 发一页 HTML（**唯一的页面出站口**）。 */
@@ -354,10 +340,10 @@ export async function registerWebRoutes(
 
   // ── 1. 登录 ────────────────────────────────────────────────────────────────
   app.get(WEB_PATHS.login, async (request, reply) => {
-    const notice = loginNotice(queryValue(request, LOGIN_NOTICE_PARAM))
+    const notice = loginNotice(readFormQuery(request, LOGIN_NOTICE_PARAM))
     // `?next=` 只回填**已校验的站内路径**（`safeNextPath`）：`//evil.com` / `https://…` /
     // `javascript:` 一律变成「没有回跳目标」，回落到默认落地页（防 open redirect）
-    const next = safeNextPath(queryValue(request, NEXT_QUERY_PARAM))
+    const next = safeNextPath(readFormQuery(request, NEXT_QUERY_PARAM))
     return sendPage(
       reply,
       200,
@@ -371,8 +357,8 @@ export async function registerWebRoutes(
   })
 
   app.post(WEB_PATHS.login, { preHandler: csrfGuard }, async (request, reply) => {
-    const email = formValue(request.body, 'email').trim()
-    const password = formValue(request.body, 'password')
+    const email = readFormField(request, 'email').trim()
+    const password = readFormField(request, 'password')
     const parsed = loginRequestSchema.safeParse({ email, password })
     if (!parsed.success) {
       return sendPage(
@@ -444,7 +430,7 @@ export async function registerWebRoutes(
     // 有合法 `next`（例如 `/device` 的批准页）就回到那里；否则走默认落地页。
     // 校验发生在**这里**（而不是信 hidden 字段）：hidden 字段是客户端可以改的，
     // 唯一可信的判据是每次都重新过白名单。
-    return redirectTo(reply, safeNextPath(formValue(request.body, NEXT_QUERY_PARAM)) ?? AFTER_LOGIN_PATH)
+    return redirectTo(reply, safeNextPath(readFormField(request, NEXT_QUERY_PARAM)) ?? AFTER_LOGIN_PATH)
   })
 
   // ── 2. 注册 ────────────────────────────────────────────────────────────────
@@ -460,9 +446,9 @@ export async function registerWebRoutes(
   )
 
   app.post(WEB_PATHS.register, { preHandler: csrfGuard }, async (request, reply) => {
-    const email = formValue(request.body, 'email').trim()
-    const password = formValue(request.body, 'password')
-    const displayName = formValue(request.body, 'displayName').trim()
+    const email = readFormField(request, 'email').trim()
+    const password = readFormField(request, 'password')
+    const displayName = readFormField(request, 'displayName').trim()
     const parsed = registerRequestSchema.safeParse({
       email,
       password,
@@ -532,7 +518,7 @@ export async function registerWebRoutes(
 
   // ── 3. 邮箱验证落地（GET：邮件里的链接**就是**这个页面）─────────────────────
   app.get(WEB_PATHS.verifyEmail, async (request, reply) => {
-    const token = queryValue(request, AUTH_TOKEN_QUERY_PARAM)
+    const token = readFormQuery(request, AUTH_TOKEN_QUERY_PARAM)
     const csrfToken = getCsrfToken(request)
     if (token === '') {
       return sendPage(
@@ -592,7 +578,7 @@ export async function registerWebRoutes(
   )
 
   app.post(WEB_PATHS.forgot, { preHandler: csrfGuard }, async (request, reply) => {
-    const email = formValue(request.body, 'email').trim()
+    const email = readFormField(request, 'email').trim()
     const parsed = passwordForgotRequestSchema.safeParse({ email })
     if (!parsed.success) {
       return sendPage(
@@ -615,7 +601,7 @@ export async function registerWebRoutes(
 
   // ── 5. 重置密码（主路径 = 邮件里的链接；`/reset` 是文档路径的别名）──────────
   const sendResetForm = async (request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> => {
-    const token = queryValue(request, AUTH_TOKEN_QUERY_PARAM)
+    const token = readFormQuery(request, AUTH_TOKEN_QUERY_PARAM)
     const csrfToken = getCsrfToken(request)
     if (token === '') {
       // 没有 token 就是「直接打开了这个地址」：给一条出路（回找回页），不要 500
@@ -638,8 +624,8 @@ export async function registerWebRoutes(
   }
 
   const submitReset = async (request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> => {
-    const token = formValue(request.body, 'token')
-    const newPassword = formValue(request.body, 'newPassword')
+    const token = readFormField(request, 'token')
+    const newPassword = readFormField(request, 'newPassword')
     const parsed = passwordResetRequestSchema.safeParse({ token, newPassword })
     if (!parsed.success) {
       return sendPage(
@@ -690,12 +676,7 @@ export async function registerWebRoutes(
 
   // ── 6. 错误页（未知 code 也 200，绝不 500）─────────────────────────────────
   app.get(`${WEB_PATHS.error}/:code`, async (request, reply) => {
-    const params: unknown = request.params
-    const raw =
-      params !== null && typeof params === 'object'
-        ? (params as Record<string, unknown>).code
-        : undefined
-    const code = typeof raw === 'string' ? raw : ''
+    const code = readPathParam(request, 'code')
     const copy = errorCopyFor(code)
     return sendPage(
       reply,

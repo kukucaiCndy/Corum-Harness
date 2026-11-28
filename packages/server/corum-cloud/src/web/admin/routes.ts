@@ -26,6 +26,7 @@ import { getCsrfToken } from '../../http/csrf.js'
 import { createApiError, toErrorEnvelope } from '../../http/errors.js'
 import { hashIp } from '../../domains/auth/tokens.js'
 import { clientIpOf } from '../../http/rate-limit.js'
+import { readFormField, readFormQuery, readPathParam } from '../../http/validate.js'
 import type { ObjectStorage } from '../../storage/index.js'
 import { WEB_FORM_BODY_LIMIT_BYTES, WEB_FORM_CONTENT_TYPE, parseUrlEncodedForm } from '../routes.js'
 import { errorCopyFor, errorPage, markup, type NavActor, type Page } from '../templates.js'
@@ -119,21 +120,6 @@ export interface RegisterAdminWebRoutesOptions {
   readonly ipHashSalt?: string | undefined
 }
 
-/** 表单字段读取（只认字符串；数组/对象一律当空 —— 表单不该出现这些形态）。 */
-function formValue(body: unknown, key: string): string {
-  if (body === null || typeof body !== 'object') return ''
-  const value = (body as Record<string, unknown>)[key]
-  return typeof value === 'string' ? value : ''
-}
-
-/** query 参数读取（同上：只认字符串）。 */
-function queryValue(request: FastifyRequest, key: string): string {
-  const query: unknown = request.query
-  if (query === null || typeof query !== 'object') return ''
-  const value = (query as Record<string, unknown>)[key]
-  return typeof value === 'string' ? value : ''
-}
-
 /** 发一页 HTML（本上下文唯一的页面出站口，与 `web/routes.ts` 同形）。 */
 function sendPage(reply: FastifyReply, status: number, page: Page): FastifyReply {
   return reply.code(status).type('text/html; charset=utf-8').send(markup(page))
@@ -160,10 +146,8 @@ function isJsonRequest(request: FastifyRequest): boolean {
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 function readParams(request: FastifyRequest): { pluginId: string; version: string } {
-  const params: unknown = request.params
-  const record = params !== null && typeof params === 'object' ? (params as Record<string, unknown>) : {}
-  const pluginId = typeof record['pluginId'] === 'string' ? record['pluginId'].trim() : ''
-  const version = typeof record['version'] === 'string' ? record['version'].trim() : ''
+  const pluginId = readPathParam(request, 'pluginId').trim()
+  const version = readPathParam(request, 'version').trim()
   if (!UUID_PATTERN.test(pluginId)) {
     throw createApiError(400, 'validation_failed', '插件 id 不是合法的 uuid', { field: 'pluginId' })
   }
@@ -328,9 +312,9 @@ export async function registerAdminWebRoutes(
     guard.require(request)
     const { operator, actor } = await loadOperator(db, request)
 
-    const statusRaw = queryValue(request, ADMIN_QUEUE_STATUS_PARAM)
+    const statusRaw = readFormQuery(request, ADMIN_QUEUE_STATUS_PARAM)
     const statusFilter = isReviewQueueStatus(statusRaw) ? statusRaw : null
-    const cursorRaw = queryValue(request, ADMIN_QUEUE_CURSOR_PARAM)
+    const cursorRaw = readFormQuery(request, ADMIN_QUEUE_CURSOR_PARAM)
     const cursor = cursorRaw === '' ? null : decodeReviewCursor(cursorRaw)
     const now = clock.nowDate()
 
@@ -389,7 +373,7 @@ export async function registerAdminWebRoutes(
       })
     }
     const readmeText = await readReadme(options.storage, detail.version.readmeKey)
-    const notice = noticeOf(queryValue(request, ADMIN_NOTICE_PARAM))
+    const notice = noticeOf(readFormQuery(request, ADMIN_NOTICE_PARAM))
 
     return sendPage(
       reply,
@@ -420,8 +404,8 @@ export async function registerAdminWebRoutes(
       })
     }
 
-    const rawDecision = formValue(request.body, ADMIN_DECISION_FIELD).trim()
-    const rawReason = formValue(request.body, ADMIN_REASON_FIELD)
+    const rawDecision = readFormField(request, ADMIN_DECISION_FIELD).trim()
+    const rawReason = readFormField(request, ADMIN_REASON_FIELD)
     const { operator, actor } = await loadOperator(db, request)
     const detailHref = adminReviewDetailPath(detail.plugin.id, detail.version.version)
     const readmeText = await readReadme(options.storage, detail.version.readmeKey)

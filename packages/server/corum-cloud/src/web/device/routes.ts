@@ -12,6 +12,7 @@ import { getActor } from '../../http/context.js'
 import { csrfGuard, getCsrfToken } from '../../http/csrf.js'
 import { apiErrors } from '../../http/errors.js'
 import { clientIpOf, enforceRateLimit, RETRY_AFTER_HEADER } from '../../http/rate-limit.js'
+import { readFormField, readFormQuery } from '../../http/validate.js'
 import type { WebSessionLog } from '../../domains/auth/web-session.js'
 import { markup, type NavActor, type Page } from '../templates.js'
 import {
@@ -85,21 +86,6 @@ export interface RegisterDeviceWebRoutesOptions {
   /** 顶栏身份：由 `registerWebRoutes` 传入它自己的 `loadNavActor`（同一份实现，不复制）。 */
   readonly loadNavActor: (request: FastifyRequest) => Promise<NavActor | null>
   readonly log?: WebSessionLog | undefined
-}
-
-/** 表单字段读取（只认字符串；数组/对象/数字一律当空 —— 表单不该出现这些形态）。 */
-function formValue(body: unknown, key: string): string {
-  if (body === null || typeof body !== 'object') return ''
-  const value = (body as Record<string, unknown>)[key]
-  return typeof value === 'string' ? value : ''
-}
-
-/** query 参数读取（同上：只认字符串）。 */
-function queryValue(request: FastifyRequest, key: string): string {
-  const query: unknown = request.query
-  if (query === null || typeof query !== 'object') return ''
-  const value = (query as Record<string, unknown>)[key]
-  return typeof value === 'string' ? value : ''
 }
 
 /** 发一页 HTML（本文件唯一的页面出站口，与 `web/routes.ts` 同形）。 */
@@ -177,7 +163,7 @@ export async function registerDeviceWebRoutes(
 
   // ── GET /device：输码表单 / 待批票展示 ────────────────────────────────────
   app.get(DEVICE_WEB_PATHS.approve, async (request, reply) => {
-    const rawCode = queryValue(request, USER_CODE_QUERY_PARAM)
+    const rawCode = readFormQuery(request, USER_CODE_QUERY_PARAM)
     const csrfToken = getCsrfToken(request)
     const actor = await loadNavActor(request)
 
@@ -242,8 +228,8 @@ export async function registerDeviceWebRoutes(
 
   // ── POST /device/approve：批准 / 拒绝（同一 action，靠 `decision` 字段分流）──
   app.post(DEVICE_WEB_PATHS.decisionSubmit, { preHandler: csrfGuard }, async (request, reply) => {
-    const rawCode = formValue(request.body, USER_CODE_FIELD)
-    const rawDecision = formValue(request.body, DECISION_FIELD)
+    const rawCode = readFormField(request, USER_CODE_FIELD)
+    const rawDecision = readFormField(request, DECISION_FIELD)
 
     const session = webSessionActor(request)
     if (session === null) {
@@ -308,7 +294,7 @@ export async function registerDeviceWebRoutes(
   app.get(DEVICE_WEB_PATHS.done, async (request, reply) => {
     const session = webSessionActor(request)
     if (session === null) return redirectToLogin(request, reply, DEVICE_WEB_PATHS.approve)
-    const raw = queryValue(request, DEVICE_STATE_QUERY_PARAM)
+    const raw = readFormQuery(request, DEVICE_STATE_QUERY_PARAM)
     // 只认两个已知值；其它值（含手改的）一律按「未完成/已拒绝」之外的缺省形态展示
     const state = raw === DEVICE_STATES.approved ? DEVICE_STATES.approved : DEVICE_STATES.denied
     return sendPage(

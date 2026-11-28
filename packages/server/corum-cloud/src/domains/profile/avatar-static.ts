@@ -8,6 +8,7 @@ import {
   StorageObjectNotFoundError,
   type ObjectStorage,
 } from '../../storage/index.js'
+import { readWildcardSegment } from '../../http/validate.js'
 import { AVATAR_OBJECT_PREFIX, AVATAR_STATIC_PREFIX } from './avatar.js'
 
 /**
@@ -111,9 +112,7 @@ async function sendAvatar(
   reply: FastifyReply,
   storage: ObjectStorage,
 ): Promise<FastifyReply> {
-  const params = request.params as Record<string, unknown> | undefined
-  const wildcard = params === undefined ? undefined : params['*']
-  const key = avatarKeyFromPath(typeof wildcard === 'string' ? wildcard : undefined)
+  const key = avatarKeyFromPath(readWildcardSegment(request))
   if (key === null) throw apiErrors.notFound('头像不存在')
 
   const mime = avatarMimeFromKey(key)

@@ -31,7 +31,7 @@ import {
 import { apiErrors, createApiError } from '../../http/errors.js'
 import { getActor } from '../../http/context.js'
 import { clientIpOf, enforceRateLimit, type RateLimitBucket, type RateLimitKeys } from '../../http/rate-limit.js'
-import { validateBody, validateParams, validateQuery } from '../../http/validate.js'
+import { validateBody, validateOptionalBody, validateParams, validateQuery } from '../../http/validate.js'
 import { PLATFORM_HEADER, REFRESH_TOKEN_HEADER, createBearerGuard, readHeaderString } from './bearer.js'
 import { changePassword } from './change-password.js'
 import { AUTH_ERROR_CODES } from './codes.js'
@@ -248,11 +248,7 @@ export const registerAuthRoutes: FastifyPluginAsync<RegisterAuthRoutesOptions> =
     const actor = getActor(request)
     if (actor === null) throw apiErrors.unauthorized('缺少访问令牌')
     limitOrThrow(request, reply, 'auth', actor.userId)
-    const rawBody = request.body
-    const body =
-      rawBody === undefined || rawBody === null || typeof rawBody !== 'object'
-        ? {}
-        : validateBody(request, logoutRequestSchema)
+    const body = validateOptionalBody(request, logoutRequestSchema)
     await logout(services, actor, body)
     return reply.code(204).send()
   })
@@ -395,11 +391,7 @@ export const registerAuthRoutes: FastifyPluginAsync<RegisterAuthRoutesOptions> =
     const actor = getActor(request)
     if (actor === null) throw apiErrors.unauthorized('缺少访问令牌')
     limitOrThrow(request, reply, 'auth', actor.userId)
-    const rawBody = request.body
-    const body =
-      rawBody === undefined || rawBody === null || typeof rawBody !== 'object'
-        ? {}
-        : validateBody(request, deleteAccountRequestSchema)
+    const body = validateOptionalBody(request, deleteAccountRequestSchema)
     const result = await requestAccountDeletion(services, {
       userId: actor.userId,
       password: body.password,

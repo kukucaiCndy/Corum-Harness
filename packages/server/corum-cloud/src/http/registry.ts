@@ -4,6 +4,7 @@ import type { CorumCloudDb } from '../db/client.js'
 import { buildPackument, findPublicTarball, type PublicTarball } from '../domains/market/registry.js'
 import { recordTarballDownload } from '../domains/stats/events.js'
 import { clientIpOf, enforceRateLimit, type RateLimiter } from './rate-limit.js'
+import { readWildcardSegment } from './validate.js'
 import {
   normalizeByteRange,
   StorageObjectNotFoundError,
@@ -207,10 +208,9 @@ export function parseRegistryPath(rawWildcard: string): RegistryPath {
   return { kind: 'packument', name: segments.join('/') }
 }
 
-/** 取 `/*` 的捕获值（Fastify 把它放在 `request.params['*']`）。 */
+/** 取 `/*` 的捕获值（Fastify 把它放在 params 的 `*` 键上；读点收在 `validate.ts`）。 */
 function wildcardOf(request: FastifyRequest): string {
-  const params = request.params as Record<string, string | undefined>
-  return params['*'] ?? ''
+  return readWildcardSegment(request) ?? ''
 }
 
 /** 装 registry 路由（Fastify 插件形态：**导出、不自己挂 app**）。 */

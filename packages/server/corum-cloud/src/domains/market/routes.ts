@@ -11,7 +11,13 @@ import {
 import type { CorumCloudDb } from '../../db/client.js'
 import { apiErrors, createApiError } from '../../http/errors.js'
 import { clientIpOf, enforceRateLimit, type RateLimiter } from '../../http/rate-limit.js'
-import { parseInput, validateBody, validateParams, validateQuery } from '../../http/validate.js'
+import {
+  parseInput,
+  readWildcardSegment,
+  validateBody,
+  validateParams,
+  validateQuery,
+} from '../../http/validate.js'
 import { requireBearerActor } from '../../http/web-session.js'
 import {
   StorageKeyError,
@@ -168,8 +174,7 @@ function decodeSegment(segment: string): string {
  * 的「不存在」应当是 404）。
  */
 function pluginNameOf(request: FastifyRequest): string | null {
-  const params = request.params as Record<string, string | undefined>
-  const raw = params['*'] ?? ''
+  const raw = readWildcardSegment(request) ?? ''
   const name = raw
     .split('/')
     .filter((segment) => segment !== '')

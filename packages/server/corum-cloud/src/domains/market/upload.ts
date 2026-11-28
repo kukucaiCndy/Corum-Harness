@@ -38,7 +38,7 @@ import {
   type MultipartPart,
 } from '../../http/multipart.js'
 import { clientIpOf, enforceRateLimit, type RateLimiter } from '../../http/rate-limit.js'
-import { parseInput } from '../../http/validate.js'
+import { parseInput, readMultipartBody, validateParams } from '../../http/validate.js'
 import { requireBearerActor } from '../../http/web-session.js'
 import {
   pluginIconKey,
@@ -480,10 +480,7 @@ interface UploadBody {
 
 /** ④：收 multipart、挑 `tarball`、判体积（`413` 在**落盘之前**给出）。 */
 async function readUploadBody(request: FastifyRequest, maxBytes: number): Promise<UploadBody> {
-  const body = request.body
-  if (!Buffer.isBuffer(body)) {
-    throw apiErrors.badRequest(`需要 multipart/form-data 请求体（字段名 ${PLUGIN_TARBALL_FIELD}）`)
-  }
+  const body = readMultipartBody(request, PLUGIN_TARBALL_FIELD)
   const boundary = extractBoundary(request.headers['content-type'])
   if (boundary === null) throw apiErrors.badRequest('multipart/form-data 缺少 boundary')
 
@@ -529,7 +526,7 @@ function unpackOrThrow(tarball: Buffer): UnpackResult {
 
 /** M‑b 的 `:name`（zod 校验；`params` 的路径前缀由 `parseInput` 补上）。 */
 function readRouteName(request: FastifyRequest): string {
-  return parseInput(pluginNameParamSchema, request.params, 'params').name
+  return validateParams(request, pluginNameParamSchema).name
 }
 
 /** ③：F‑9 —— 上传要求邮箱已验证（`403 email_unverified`）。 */

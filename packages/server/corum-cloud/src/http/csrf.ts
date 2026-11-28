@@ -4,6 +4,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 
 import { createApiError } from './errors.js'
 import { appendSetCookie } from './set-cookie.js'
+import { readRawBody } from './validate.js'
 
 /**
  * CSRF 双提交令牌（AUTH‑10③ / api.md §5.5 的「WebSession + CSRF」约定）。
@@ -158,7 +159,7 @@ function readCsrfCookie(request: FastifyRequest): string | undefined {
 export function readSubmittedCsrf(request: FastifyRequest): string | undefined {
   const header = request.headers[CSRF_HEADER_NAME]
   if (typeof header === 'string' && header.trim() !== '') return header.trim()
-  const body: unknown = request.body
+  const body = readRawBody(request)
   if (body !== null && typeof body === 'object') {
     const record = body as Record<string, unknown>
     const fromField = record[CSRF_FIELD_NAME] ?? record.csrfToken

@@ -23,6 +23,7 @@ import { installErrorHandling } from './http/errors.js'
 import { buildHttpLoggerOptions } from './http/logger.js'
 import { registerRegistryRoutes } from './http/registry.js'
 import { installSecurityHeaders } from './http/security-headers.js'
+import { installResponseSerializationGuard } from './http/serialize.js'
 import { installWebSession } from './http/web-session.js'
 import { createStorage, type ObjectStorage } from './storage/index.js'
 import { registerAdminWebRoutes } from './web/admin/routes.js'
@@ -185,6 +186,12 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   // （根实例钩子只继承给之后注册的上下文，与下面两枚 cookie 插件同理）；
   // 也刻意放在 `installRequestContext` 之后 —— 308 那条日志要带 requestId。
   installSecurityHeaders(app, config.security)
+
+  // 出参序列化兜底（SEC‑5④）：`password_hash` / `token_hash` / `inner` 键永不出站。
+  // 逐端点的正向白名单在契约层（zod `.parse()`）与 `GET /me` 的投影里，这一层只是
+  // **反向兜底**（`return row` 之类的手滑），细节与「为什么只动 JSON」见
+  // `src/http/serialize.ts` 的文件头。同样必须早于所有 `register`。
+  installResponseSerializationGuard(app)
 
   app.get('/healthz', async (): Promise<HealthPayload> => ({
     ok: true,

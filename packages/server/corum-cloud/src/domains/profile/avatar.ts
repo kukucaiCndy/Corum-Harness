@@ -21,6 +21,7 @@ import {
 } from '../../http/multipart.js'
 import { clientIpOf, enforceRateLimit, type RateLimiter } from '../../http/rate-limit.js'
 import { requireBearerActor } from '../../http/web-session.js'
+import { readMultipartBody } from '../../http/validate.js'
 
 /**
  * B‑c `POST /me/avatar`（PROF‑2）：头像上传 + 替换。
@@ -225,10 +226,7 @@ export async function registerAvatarUploadRoutes(
     async (request) => {
       const actor = requireBearerActor(request)
 
-      const body = request.body
-      if (!Buffer.isBuffer(body)) {
-        throw apiErrors.badRequest('需要 multipart/form-data 请求体（字段名 avatar 或 file）')
-      }
+      const body = readMultipartBody(request, 'avatar 或 file')
       const boundary = extractBoundary(request.headers['content-type'])
       if (boundary === null) {
         throw apiErrors.badRequest('multipart/form-data 缺少 boundary')
