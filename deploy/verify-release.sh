@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# deploy/verify-release.sh —— 一次跑完「这次发布到底成不成」的全部判据
+#
+#   deploy/verify-release.sh                # 验 prod
+#   deploy/verify-release.sh --staging      # 验 staging
+#   deploy/verify-release.sh --prod         # 显式（等价于不带参数）
+#
+# 退出码：0 = 全绿；1 = 有 FAIL（逐条打印，**不跳过任何一条**）
+#
+# ## 为什么需要它
+#
+# 发布/回滚脚本已经会等 `healthz + readyz`（2026-11-28 收口），但**镜像内容对不对**、
+# **新门禁规则在不在**、**备份链路还活着吗**，这三类问题只有当班的人手工逐条查 ——
+# 而漏查的后果是「部署报成功、运行时才发现某个修复没上线」（本工作线真踩过：
+# staging 跑着旧镜像，供应链越权规则 0 处，包照样被接受）。
+#
+# 本脚本把这些判据固定成一套，**发布后跑一次就是证据**：每条给 PASS/FAIL + 实测值。
+#
+# ## 判据从哪来（都对应一条已登记的修复）
+#
+# | 判据 | 凭什么 |
+# |---|---|
+# | healthz / readyz | 进程活着 + 依赖可用（healthz 单独不算成功） |
+# | readyz 的 storage 部分 | 必须是**写探针**（`storage.put`），只 `head` 是旧的假绿形态 |
+# | registry 读面 `@corum/plugin-sdk` | 新代码 200、旧代码 404 —— 最省事的「新旧镜像」指纹 |
+# | 门禁三条规则在镜像里 | 越权/幽灵安装/host range；缺则说明镜像过期 |
+# | 启动日志 `gateHostVersion` | 门禁的宿主版本基准真的读到了（不是降级跳过） |
+# | 备份新鲜度 | 备份链路还活着（`--check-freshness`） |
+
+set -uo pipefail
+
+# shellcheck source=lib/common.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
+
+# common.sh 带 `set -euo pipefail`。本脚本是**验证器**：每条判据的失败都要被记录成 FAIL
+# 并继续跑下一条，而不是让脚本在第一个非零退出的命令上静默死掉（那会把「某条判据 fail」
+# 伪装成「脚本没输出」——第一版就踩了这个坑：`grep -c` 无命中返回 1 ⇒ 静默退出、零输出）。
+# 所以这里显式关掉 errexit；`set -u` 保留（未定义变量还是要炸，那是真 bug）。
+set +e +o pipefail
+
+STAGING=0
+for arg in "$@"; do
+  case "$arg" in
+    -h | --help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --staging) STAGING=1 ;;
+    --prod) STAGING=0 ;;
+    *) die "不认识的参数：$arg（--staging / --prod / 无参数=prod）" ;;
+  esac
+done
+
+apply_profile "$([ "$STAGING" = 1 ] && echo staging || echo prod)"
+# **必须用 preflight 而不是 require_docker**：`COMPOSE` 数组（`docker compose` vs 独立
+# `docker-compose`）是在 `detect_compose()` 里建立的，而 `require_docker` 只查 docker 可用性
+# ⇒ 只调后者会让 `compose_cmd` 展开成 `-p ...` 直接报 `-p: command not found`，且我原先
+# 用 `2>/dev/null` 把这条错误吞了，表现成「所有镜像内判据凭空 FAIL」。
+# preflight 一并做 detect_compose + resolve_env_file + assert_env_keys，正是本脚本需要的。
+preflight
+
+BASE="http://127.0.0.1:${CORUM_SERVER_PORT}"
+PASS=0
+FAIL=0
+declare -a ROWS=()
+
+row() { # row <判定> <项> <实测>
+  if [ "$1" = PASS ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
+  ROWS+=("$(printf '%-4s | %-46s | %s' "$1" "$2" "$3")")
+}
+
+code_of() { curl -s -m 8 -o /dev/null -w '%{http_code}' "$1" 2>/dev/null || echo 000; }
+
+# ① healthz（**不算成功**，只是前提）
+h="$(code_of "$BASE/healthz")"
+[ "$h" = 200 ] && row PASS 'healthz 200（进程活着）' "$h" || row FAIL 'healthz 200（进程活着）' "$h"
+
+# ② readyz + storage 部分必须是写探针
+r_body="$(curl -s -m 8 "$BASE/readyz" 2>/dev/null || true)"
+r_code="$(printf '%s' "$r_body" | grep -q '"ok":true' && echo 200 || echo "$(code_of "$BASE/readyz")")"
+[ "$r_code" = 200 ] && row PASS 'readyz 200（依赖可用）' 200 || row FAIL 'readyz 200（依赖可用）' "$r_code"
+
+# 镜像里 ready.js 用的是 put/delete 还是只有 head —— 直接看产物（比看响应可靠）
+READY_JS='/app/packages/server/corum-cloud/dist/src/http/ready.js'
+if compose_cmd exec -T server sh -c "test -f $READY_JS" >/dev/null 2>&1; then
+  n_put="$(compose_cmd exec -T server sh -c "grep -c 'storage.put' $READY_JS" 2>/dev/null | tr -d '\r')"
+  n_del="$(compose_cmd exec -T server sh -c "grep -c 'storage.delete' $READY_JS" 2>/dev/null | tr -d '\r')"
+  if [ "${n_put:-0}" -ge 1 ] && [ "${n_del:-0}" -ge 1 ]; then
+    row PASS 'readyz 存储探针是**写删**（非只读 head）' "put=${n_put} delete=${n_del}"
+  else
+    row FAIL 'readyz 存储探针是**写删**（非只读 head）' "put=${n_put:-0} delete=${n_del:-0}（旧形态，写满/只读时假绿）"
+  fi
+else
+  row FAIL "镜像内 ready.js 可读（$READY_JS）" '找不到文件'
+fi
+
+# ③ 新旧镜像指纹：registry 读面
+fp="$(code_of "$BASE/api/v1/registry/@corum%2Fplugin-sdk")"
+[ "$fp" = 200 ] && row PASS 'registry 读面 @corum/plugin-sdk = 200（新代码）' "$fp" ||
+  row FAIL 'registry 读面 @corum/plugin-sdk = 200（新代码）' "$fp（404 = 旧镜像，第三方插件装不上）"
+
+# ④ 门禁三条规则在镜像里
+SPEC='/app/scripts/verify-plugin-spec.mjs'
+for rule in C.1-BUNDLE-PATCH-OVERRIDE-DENIED C.1-BUNDLE-PATCH-NO-INSERT C.1-HOST-UNSATISFIED; do
+  n="$(compose_cmd exec -T server sh -c "grep -c '$rule' $SPEC" 2>/dev/null | tr -d '\r')"
+  [ "${n:-0}" -ge 1 ] && row PASS "门禁规则在镜像里：$rule" "${n} 处" ||
+    row FAIL "门禁规则在镜像里：$rule" "0 处（镜像过期）"
+done
+
+# ⑤ 启动日志里的 gateHostVersion（门禁宿主版本基准真读到了）
+if compose_cmd logs --tail=400 server 2>/dev/null | grep -q '"gateHostVersion":"[0-9]'; then
+  gv="$(compose_cmd logs --tail=400 server 2>/dev/null | grep -o '"gateHostVersion":"[^"]*"' | tail -1)"
+  row PASS '启动日志 gateHostVersion 已生效' "$gv"
+else
+  row FAIL '启动日志 gateHostVersion 已生效' '未在日志里找到（PLUGIN_HOST_VERSION 可能未设 ⇒ 门禁降级跳过）'
+fi
+
+# ⑥ runtime uid（非 root 镜像）
+uid="$(compose_cmd exec -T server sh -c 'id -u' 2>/dev/null | tr -d '\r')"
+[ -n "$uid" ] && [ "$uid" != 0 ] && row PASS '运行期 uid ≠ 0' "uid=$uid" ||
+  row FAIL '运行期 uid ≠ 0' "uid=${uid:-?}"
+
+# ⑦ 备份新鲜度（同一 profile 的备份目录）
+if deploy/backup.sh $([ "$STAGING" = 1 ] && echo --staging) --check-freshness >/dev/null 2>&1; then
+  row PASS '备份新鲜度（--check-freshness）' '在阈值内'
+else
+  row FAIL '备份新鲜度（--check-freshness）' '超阈值或从未成功备份（备份链路可能已断）'
+fi
+
+cat <<EOF
+
+════════════════════════════════════════════════════════════
+ 发布验证 · 项目 $COMPOSE_PROJECT_NAME · 镜像 $(compose_cmd ps -q server 2>/dev/null | head -1 | xargs -r docker inspect --format '{{.Config.Image}}' 2>/dev/null || echo '?')
+════════════════════════════════════════════════════════════
+ 结果 | 判据                                           | 实测
+------+------------------------------------------------+------
+$(printf '%s\n' "${ROWS[@]}")
+════════════════════════════════════════════════════════════
+ PASS $PASS / FAIL $FAIL
+════════════════════════════════════════════════════════════
+EOF
+
+[ "$FAIL" = 0 ] || exit 1
