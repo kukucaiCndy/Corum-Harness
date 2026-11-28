@@ -609,10 +609,11 @@ export function verifyPackage(dir, opts = {}) {
       record(
         'warn', name, 'C.1-CORUM-DEP-SHOULD-BE-PEER',
         `dependencies 里有 ${corumInDeps.length} 个宿主提供的 @corum/*（${listed}${corumInDeps.length > 3 ? ' …' : ''}）：` +
-          '这些包已在宿主安装闭包里，声明在 dependencies 会「装了又被每次启动的 prune 删掉」，' +
+          '宿主安装闭包里通常已有这些包，声明在 dependencies 会被每次启动的 prune 删掉，' +
           '删后插件回落到闭包那一份——闭包版本不满足你写的 range 时会被**静默替换**（零诊断）。' +
-          '应移到 peerDependencies（range 照写，宿主版本不满足时包管理器会当场报错）；' +
-          'dependencies 只放你自己的第三方依赖。',
+          '**两种正确写法**：① 确认闭包已提供该版本 ⇒ 移到 peerDependencies（range 照写，' +
+          '版本不满足时包管理器会当场报错）；② 闭包未提供 ⇒ 必须留在 dependencies。' +
+          '拿不准就先用 dependencies（现状可用），并在发布说明里写清依赖的 SDK 版本。',
       )
     }
   }
