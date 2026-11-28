@@ -42,6 +42,11 @@ SAMPLE_TABLES='users plugins plugin_versions'
 DUMP_FILE=''
 TARGET_DB=''
 FORCE=0
+# 对象本体是否**放回** bucket。默认 0（只对账、不写）—— 演练不该动生产桶，且对象
+# 一旦被旧版本覆盖就回不去（对象存储没有事务）。真灾难恢复时显式 --restore-objects。
+# 与 `--force` 同族纪律：**破坏性动作必须显式要求**。
+# ⚠️ 必须在 while 解析**之前**初始化 —— 放后面会把解析结果覆盖掉（本项目踩过）。
+RESTORE_OBJECTS=0
 KEEP=0
 DROP_AFTER=0
 STOP_SERVER=0
@@ -69,6 +74,7 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     --force) FORCE=1 ;;
+    --restore-objects) RESTORE_OBJECTS=1 ;;
     --keep) KEEP=1 ;;
     --drop) DROP_AFTER=1 ;;
     --stop-server) STOP_SERVER=1 ;;
@@ -249,6 +255,31 @@ else
   warn "④b 同批次**没有**对象快照（objects-$STAMP 不存在）：
   本次只恢复了数据库 ⇒ 恢复后 plugin_versions 行都在、但 tarball/图标全丢，市场每个插件都会 404。
   要么用带 --with-objects 的备份重来，要么手工把对象放回 MinIO 的对应 bucket。"
+fi
+
+# ── ④c 对象本体**放回** bucket（显式 --restore-objects 才做）─────────────────
+# 为什么默认不做：对象存储没有事务，旧版本被覆盖就回不去；演练不该动线上桶。
+# 真灾难恢复时才需要它 —— 那时「DB 回来了但 tarball 没有」等于市场全 404。
+if [ "$RESTORE_OBJECTS" = 1 ]; then
+  [ -d "$OBJ_SNAPSHOT" ] ||
+    die "--restore-objects 要求同批次对象快照 objects-$STAMP（不存在 ⇒ 这份备份不含对象）"
+  net="$(compose_network minio || true)"
+  [ -n "$net" ] || die "拿不到 minio 网络 ⇒ 无法放回对象"
+  log "④c 把对象快照放回 bucket（mc mirror → local/\$S3_BUCKET）"
+  if docker run --rm --network "$net" --env-file "$ENV_FILE" --entrypoint sh \
+    -v "$OBJ_SNAPSHOT":/in:ro "$CORUM_MC_IMAGE" -c '
+      ep="${S3_ENDPOINT:-http://minio:9000}"
+      case "$ep" in *127.0.0.1*|*localhost*) ep="http://minio:9000" ;; esac
+      mc alias set local "$ep" "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >/dev/null 2>&1 || exit 3
+      mc mirror --overwrite --quiet /in "local/$S3_BUCKET" || exit 4
+    ' >/dev/null 2>&1; then
+    log "④c 对象已放回 bucket（$obj_files 个文件）"
+  else
+    die "对象放回失败（mc mirror）—— DB 已恢复但对象没回去：市场插件会 404。
+  手工补：mc mirror <快照目录> local/<bucket>（用同样的 endpoint / 凭据）"
+  fi
+else
+  [ -d "$OBJ_SNAPSHOT" ] && log "④c 未放回对象（默认只对账；真灾难恢复加 --restore-objects）"
 fi
 
 # ── ⑤ 收尾 / 记录 ──────────────────────────────────────────────────────────
