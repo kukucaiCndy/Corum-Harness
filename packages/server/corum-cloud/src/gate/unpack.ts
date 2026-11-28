@@ -878,13 +878,13 @@ function declaredIconPath(manifest: Readonly<Record<string, unknown>>): string |
  * patch 是 `dsh.bundle` 形态插件的**装载入口**（`profile-precheck` 关 2 只认它），却是
  * 包根的源级文件、既不在 `lib/**` 也不叫 README —— 白名单原本把它丢掉，于是 MK‑3 的门禁
  * 在临时目录里**永远看不到 patch**，「声明 kind=bundle 就必须真有 patch」
- * （`C.1-BUNDLE-NEEDS-PATCH` / `C.1-BUNDLE-PATCH-MISSING`，Step 11 缺陷 B）这条判据
+ * （门禁 C.1 的 BUNDLE 两条规则，Step 11 缺陷 B）这条判据
  * 就没法判（判了会把所有合法包误杀）。所以：**让门禁看得见它**，是这条判据成立的前提。
  *
  * 返回值只是**待提取的路径集合**，不是判据：
  *  - 非法形态（空串 / 数字 / 数组混非字符串 / 绝对路径 / `..` 段 / 反斜杠）**直接丢弃**，
- *    不在这里拒收 —— 判据归门禁（`C.1-BUNDLE-NEEDS-PATCH`），解包层保持「只解包不判决」；
- *  - 包内根本没有这个文件时什么都不会被提取，同样交给门禁判 `C.1-BUNDLE-PATCH-MISSING`。
+ *    不在这里拒收 —— 判据归门禁（C.1 的 BUNDLE-NEEDS 规则），解包层保持「只解包不判决」；
+ *  - 包内根本没有这个文件时什么都不会被提取，同样交给门禁判「声明了但文件缺失」。
  */
 function declaredBundlePatchPaths(manifest: Readonly<Record<string, unknown>>): Set<string> {
   const dsh = manifest['dsh']
