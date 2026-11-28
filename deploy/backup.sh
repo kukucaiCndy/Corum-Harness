@@ -7,8 +7,14 @@
 #   deploy/backup.sh --keep-daily 3 --keep-weekly 2   # 磁盘特别紧时的降档（见下）
 #   deploy/backup.sh --staging             # 备**准生产**项目（corum-cloud-staging / .env.staging）
 #
-# cron（每日 03:30 UTC，避开整点；RUNBOOK §5.2 同一行）：
+# cron（每日 **03:30 本地时间**，避开整点；RUNBOOK §5.2 同一行）：
 #   30 3 * * *  cd /opt/corum && deploy/backup.sh >> /var/log/corum-backup.log 2>&1
+#
+# ⚠️ 时区口径（2026-11-28 修）：Debian 的 cron **按系统本地时区**解释这五个字段，
+#   不是 UTC。这台机器是 +08:00 ⇒ `30 3` 实际是 **03:30 +0800 = 19:30 UTC（北京夜里）**。
+#   原注释写「03:30 UTC」是错的：真按 UTC 排的话，换算成北京时间是 **11:30 中午** ——
+#   恰恰是白天最不该备份的时候。**要保持夜里备份，就不要加 CRON_TZ，也不要改成 UTC 数字。**
+#   要确认到底几点跑：`date` 看本地时区 + `grep CRON /var/log/syslog | grep backup.sh`。
 #
 # ## 保留份数为什么是 7 日 + 4 周（**磁盘只有约 25 G 可用**，X-10）
 #
@@ -43,6 +49,11 @@ set -euo pipefail
 DRY_RUN=0
 NO_ROTATE=0
 STAGING=0
+# 「新鲜度」自检：夜间 cron 静默失败 = 又一种假绿（备份目录还在、看起来一切正常，
+# 实际最新一份是几天前的）。本模式只看**最新 dump 的年龄**，不做备份，退出码即判据，
+# 可以塞进任何监控/cron：非 0 就告警。
+CHECK_FRESHNESS=0
+MAX_AGE_HOURS=30
 usage() {
   sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
@@ -65,8 +76,13 @@ while [ $# -gt 0 ]; do
     --no-rotate) NO_ROTATE=1 ;;
     --staging) STAGING=1 ;;
     --dry-run) DRY_RUN=1 ;;
+    --check-freshness) CHECK_FRESHNESS=1 ;;
+    --max-age-hours)
+      MAX_AGE_HOURS="${2:?--max-age-hours 需要一个数字}"
+      shift
+      ;;
     -h | --help) usage 0 ;;
-    *) die "不认识的参数：$1（--dir / --keep-daily / --keep-weekly / --no-rotate / --dry-run / --staging）" ;;
+    *) die "不认识的参数：$1（--dir / --keep-daily / --keep-weekly / --no-rotate / --dry-run / --staging / --check-freshness / --max-age-hours）" ;;
   esac
   shift
 done
@@ -76,6 +92,34 @@ case "$KEEP_DAILY$KEEP_WEEKLY" in
 esac
 
 [ "$STAGING" = 1 ] && apply_profile staging
+
+# ── 新鲜度自检（不备份，只判「最新一份有多旧」）─────────────────────────────
+# 为什么需要它：夜间 cron 失败是**无声**的 —— 备份目录里旧文件还在，`ls` 看着正常，
+# 直到要恢复那天才发现最新一份是三天前的。本模式把这件事变成可判定的退出码。
+if [ "$CHECK_FRESHNESS" = 1 ]; then
+  case "$MAX_AGE_HOURS" in
+    *[!0-9]*) die "--max-age-hours 必须是整数（收到 $MAX_AGE_HOURS）" ;;
+  esac
+  [ -d "$BACKUP_DIR" ] || die "备份目录不存在：$BACKUP_DIR
+  ⇒ 从没成功备份过（或路径不对）。先手动跑一次：deploy/backup.sh${STAGING:+ --staging}"
+  newest="$(ls -t "$BACKUP_DIR"/pg-*.dump 2>/dev/null | head -1 || true)"
+  [ -n "$newest" ] || die "备份目录里没有任何 pg-*.dump：$BACKUP_DIR
+  ⇒ 从没成功备份过。先手动跑一次：deploy/backup.sh${STAGING:+ --staging}"
+  # 用文件 mtime（= pg_dump 写完的时刻），不依赖文件名里的时间戳格式
+  now_s="$(date +%s)"
+  if mtime_s="$(stat -c %Y "$newest" 2>/dev/null || stat -f %m "$newest" 2>/dev/null)"; then :; else
+    die "读不到 $(basename "$newest") 的 mtime"
+  fi
+  age_h=$(( (now_s - mtime_s) / 3600 ))
+  if [ "$age_h" -gt "$MAX_AGE_HOURS" ]; then
+    die "最新备份太旧：$(basename "$newest") 已 ${age_h}h（阈值 ${MAX_AGE_HOURS}h）⇒ 备份链路可能已经断了。
+  看 cron 有没有跑：grep CRON /var/log/syslog | grep backup.sh
+  看 cron 日志：/var/log/corum-backup.log
+  手动补一次：deploy/backup.sh${STAGING:+ --staging}"
+  fi
+  log "备份新鲜度 OK：$(basename "$newest") 距今 ${age_h}h（阈值 ${MAX_AGE_HOURS}h）"
+  exit 0
+fi
 
 require_docker
 
