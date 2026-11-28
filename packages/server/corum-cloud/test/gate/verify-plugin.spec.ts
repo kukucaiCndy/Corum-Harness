@@ -1,9 +1,11 @@
-import { readdirSync } from 'node:fs'
+import { generateKeyPairSync } from 'node:crypto'
+import { readFileSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
+import { loadConfig } from '../../src/config.js'
 import { unpackPluginTarball } from '../../src/gate/unpack.js'
 import type { UnpackedFile } from '../../src/gate/unpack.js'
 import {
@@ -39,6 +41,21 @@ function gateTempDirs(): string[] {
 /** 一个包 ⇒ SEC‑4 的解包结果 ⇒ 适配层的入参 `files` 表（走真实管线，不手搓）。 */
 function unpackedFilesOf(tarball: Buffer): readonly UnpackedFile[] {
   return unpackPluginTarball(tarball).files
+}
+
+/**
+ * 本仓宿主版本（`packages/desktop/package.json` 的 `version`）—— 门禁脚本 `hostVersion()`
+ * 的事实源。用例拿它区分「我们注入的值」与「脚本自己读到的值」：这是两条路径在报错消息里
+ * 唯一可观测的差别（也是「适配层到底有没有注入」的判据）。
+ */
+function repoHostVersion(): string {
+  const manifest = JSON.parse(
+    readFileSync(new URL('../../../../desktop/package.json', import.meta.url), 'utf8'),
+  ) as { version?: unknown }
+  if (typeof manifest.version !== 'string') {
+    throw new Error('packages/desktop/package.json 缺 version —— 门禁的宿主版本基准无从取值')
+  }
+  return manifest.version
 }
 
 describe('MK‑3 · 门禁适配层（仓内脚本透传）', () => {
@@ -137,5 +154,135 @@ describe('MK‑3 · 门禁适配层（仓内脚本透传）', () => {
     await expect(verifyPluginFiles(escape, 'third-party')).rejects.toThrow(/逃出临时目录|非法/)
 
     expect(gateTempDirs()).toEqual(before)
+  })
+})
+
+/**
+ * `C.1-HOST-UNSATISFIED` 在**服务端**也必须生效（缺陷 B/C 的同构漏洞）。
+ *
+ * 漏洞事实（`docs/user-management/server/EVIDENCE/host-version-server-gate.md`）：
+ * 脚本的 `hostVersion()` 读本仓 `packages/desktop/package.json`，而服务端容器里没有那个文件
+ * ⇒ 返回 `null` ⇒ 该判据**恒跳过** ⇒ 作者上传 `host: ">=0.6.0 <0.7.0"`（应用 0.8.3）
+ * 照样过门禁、被 approve，用户装上后 `checkCompat()` 判 incompatible、永不加载且零诊断。
+ *
+ * 四条判据（缺一不可）：
+ *  · 注入宿主版本 ⇒ 覆盖不到的 range **必须**命中该规则（判据真的跑起来了）；
+ *  · 同一个包、换一个覆盖它的宿主版本（0.6.5）⇒ 通过（是**版本判定**，不是一律拒）；
+ *  · 注入 + 覆盖得到的 range ⇒ 0 error；
+ *  · **不注入**（`null` / 省略）⇒ 适配层**不传**该 opts，脚本按自己的基准判（`null` 与省略
+ *    必须等价）；未配 env 时的现有行为因此逐字不变。仓内跑用例时脚本读得到
+ *    `packages/desktop/package.json` ⇒ 这条路径在仓内是「按仓内宿主版本判」，只有在服务端
+ *    容器（没有该文件）才是降级跳过 —— 降级面的实测见
+ *    `docs/user-management/server/EVIDENCE/host-version-server-gate.md` §3。
+ */
+describe('C.1-HOST-UNSATISFIED · 服务端透传宿主版本', () => {
+  /** 一个 `corum.plugin.host` 由用例指定的完整合成包（其余字段与 hello-plugin 一致）。 */
+  function pkgWithHost(host: string) {
+    return buildHelloPlugin({
+      name: 'host-range-probe',
+      version: '1.0.0',
+      manifestPatch: { corum: { plugin: { api: 1, host, kind: 'bundle' } } },
+    })
+  }
+
+  it('注入宿主版本 0.8.3 + host ">=0.6.0 <0.7.0" ⇒ 命中 C.1-HOST-UNSATISFIED', async () => {
+    const pkg = pkgWithHost('>=0.6.0 <0.7.0')
+    const report = await verifyPluginFiles(
+      unpackedFilesOf(pkg.tarball),
+      'third-party',
+      '0.8.3',
+    )
+
+    const rule = 'C.1-HOST-UNSATISFIED'
+    expect(report.errors.map((issue) => issue.rule)).toContain(rule)
+    // 报错要能直接指导作者：range 原文与目标宿主版本都在消息里
+    const issue = report.errors.find((candidate) => candidate.rule === rule)
+    expect(issue?.pkg).toBe('host-range-probe')
+    expect(issue?.message).toContain('0.8.3')
+  })
+
+  it('不注入宿主版本 ⇒ 适配层不传该 opts（脚本按自己的基准判，行为与加本键之前一致）', async () => {
+    // 仓内跑用例时脚本的 `hostVersion()` **读得到** `packages/desktop/package.json`（0.8.3）
+    // ⇒ 这条路径在仓内是「按仓内宿主版本判」，只有服务端容器（没有那个文件）才降级跳过。
+    // 本条钉的是：`null`（未配 env）**不许**被当成一个宿主版本传下去 —— 它必须等价于「不传」。
+    const pkg = pkgWithHost('>=0.6.0 <0.7.0')
+    const files = unpackedFilesOf(pkg.tarball)
+
+    const omitted = await verifyPluginFiles(files, 'third-party')
+    const explicitNull = await verifyPluginFiles(files, 'third-party', null)
+    expect(omitted).toEqual(explicitNull)
+
+    const issue = omitted.errors.find((candidate) => candidate.rule === 'C.1-HOST-UNSATISFIED')
+    expect(issue).toBeDefined()
+    // 消息里出现的是**脚本自己读到的**宿主版本（= 本仓 desktop 包，不是注入值）
+    // —— 这就是「适配层没有注入」的可观测证据。
+    expect(issue?.message).toContain(repoHostVersion())
+  })
+
+  it('注入另一个宿主版本 0.6.5 ⇒ 同一个包通过（判据真的按版本判，不是一律拒）', async () => {
+    const pkg = pkgWithHost('>=0.6.0 <0.7.0')
+    const report = await verifyPluginFiles(
+      unpackedFilesOf(pkg.tarball),
+      'third-party',
+      '0.6.5',
+    )
+
+    expect(report.errors).toEqual([])
+  })
+
+  it('注入宿主版本 0.8.3 + host ">=0.6.0 <0.9.0"（覆盖 0.8.3）⇒ 0 error', async () => {
+    const pkg = pkgWithHost('>=0.6.0 <0.9.0')
+    const report = await verifyPluginFiles(
+      unpackedFilesOf(pkg.tarball),
+      'third-party',
+      '0.8.3',
+    )
+
+    expect(report.errors).toEqual([])
+  })
+})
+
+/**
+ * 配置键 `PLUGIN_HOST_VERSION`（`AppConfig.gate.hostVersion`）：可选，设了必须合法。
+ *
+ * 「未设 ⇒ `null`」是**设计**而不是遗漏：没有目标宿主版本时拿未知量做 `satisfies()` 只会假红
+ * （见 `src/config.ts` 同名键的注释）。「设了但拼错」则是运维事故 —— 启动即炸比让所有作者
+ * 收到 422 便宜得多，故与其它键同口径（`ConfigError`，只报键名）。
+ */
+describe('配置：PLUGIN_HOST_VERSION（门禁的宿主版本基准）', () => {
+  /** 一套合法的环境（Ed25519 密钥对现场生成，与 test/http.spec.ts 同一口径）。 */
+  function baseEnv(): NodeJS.ProcessEnv {
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+    return {
+      DATABASE_URL: 'postgresql://test@127.0.0.1:5432/test',
+      JWT_KEY_ID: 'test-kid',
+      JWT_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+      JWT_PUBLIC_KEY: publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+      JWT_ISSUER: 'test-iss',
+      JWT_AUDIENCE: 'test-aud',
+      IP_HASH_SALT: 'z'.repeat(32),
+    }
+  }
+
+  it('未设 ⇒ null（降级：C.1-HOST-UNSATISFIED 跳过，行为与加本键之前一致）', () => {
+    expect(loadConfig(baseEnv()).gate.hostVersion).toBeNull()
+  })
+
+  it('设了合法 semver ⇒ 原样收进 config.gate.hostVersion（两端空白归一）', () => {
+    const config = loadConfig({ ...baseEnv(), PLUGIN_HOST_VERSION: ' 0.8.3 ' })
+    expect(config.gate.hostVersion).toBe('0.8.3')
+    // prerelease 也是合法 semver（门禁脚本用 `satisfies()` 判，`0.9.0-rc.1` 必须能配上，
+    // 否则「按预发布宿主验收」会连启动都做不到）
+    expect(loadConfig({ ...baseEnv(), PLUGIN_HOST_VERSION: '0.9.0-rc.1' }).gate.hostVersion).toBe(
+      '0.9.0-rc.1',
+    )
+  })
+
+  it('非法值 ⇒ ConfigError，且只报键名（不打印值）', () => {
+    for (const bad of ['0.8', 'v0.8.3', '08.3.1', 'latest', '0.8.3-']) {
+      expect(() => loadConfig({ ...baseEnv(), PLUGIN_HOST_VERSION: bad })).toThrow(
+        /PLUGIN_HOST_VERSION/,
+      )
+    }
   })
 })

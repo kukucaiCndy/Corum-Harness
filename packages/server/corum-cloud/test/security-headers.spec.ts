@@ -103,7 +103,8 @@ function makeConfig(security: Partial<SecurityHeadersConfig> = {}): AppConfig {
     },
     jobs: { tickIntervalMs: 30_000 },
     rateLimits: DEFAULT_RATE_LIMITS,
-    gate: { profile: DEFAULT_GATE_PROFILE },
+    // C.1 的宿主版本基准：本文件不测门禁 ⇒ 不给（null = 该判据降级跳过，与生产未配 env 时一致）
+    gate: { profile: DEFAULT_GATE_PROFILE, hostVersion: null },
     retention: {
       deletionGraceDays: 14,
       auditRetentionDays: 365,

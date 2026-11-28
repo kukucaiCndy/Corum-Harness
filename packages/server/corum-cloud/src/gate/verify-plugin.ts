@@ -36,6 +36,12 @@ import type { UnpackedFile } from './unpack.js'
  *    `try/finally` 保证删掉，并在删除后**断言目录确实不存在**（泄漏要当场知道，不是攒到磁盘满）。
  * ④ **第三方档**：`profile='third-party'`（`src/config.ts` 的 `gate.profile`，默认即这一档）。
  *    lifecycle 脚本规则（脚本里的 `SEC-9` 那一条）两档都判，适配层**不另加判据**，只透传。
+ * ⑤ **宿主版本要显式透传**（`config.gate.hostVersion` → `opts.hostVersion`）：脚本的
+ *    `hostVersion()` 读本仓 `packages/desktop/package.json`，服务端容器里没有它 ⇒ 返回 `null`
+ *    ⇒ `C.1-HOST-UNSATISFIED` **恒跳过** ⇒ 作者上传不覆盖当前宿主的 range 也能过门禁、
+ *    被 approve，用户装上后 `checkCompat()` 判 incompatible、永不加载（缺陷 B/C 的同构漏洞）。
+ *    服务端必须把「市场目标宿主版本」传进来，判据才在两边同时生效。未配 ⇒ 不传 ⇒ 保持
+ *    原有降级（见 `verifyPluginDirectory()` 的 `hostVersion` 参数说明）。
  *
  * ## 本文件的一条纪律：规则码只透传，不出现字面量
  *
@@ -95,7 +101,10 @@ export interface ScriptVerifyResult {
 
 /** 门禁模块的**窄接口**（只声明真的用到的符号）。 */
 export interface VerifierModule {
-  verifyPackage(dir: string, opts?: { profile?: string; rel?: string }): ScriptVerifyResult
+  verifyPackage(
+    dir: string,
+    opts?: { profile?: string; rel?: string; hostVersion?: string },
+  ): ScriptVerifyResult
 }
 
 /** 对外（wire）的门禁记录 —— 与契约 `gateIssueSchema` 逐字段一致。 */
@@ -174,13 +183,24 @@ function toGateIssue(source: unknown): GateIssue {
  * 验**一个已落盘的包目录**（解包后的临时目录 / 将来的 dist 目录）。
  *
  * `rel` 不传：脚本会自己按「是否在仓内」决定报告里的路径（临时目录在仓外 ⇒ 给绝对路径）。
+ *
+ * `hostVersion` 是 `C.1-HOST-UNSATISFIED` 的比对基准（`config.gate.hostVersion`，
+ * env `PLUGIN_HOST_VERSION`）。**`null`/省略 ⇒ 不传该 opts**，脚本回落到自己的
+ * `hostVersion()`（读本仓 `packages/desktop/package.json`）——在服务端容器里读不到 ⇒ 该判据
+ * 降级跳过（不假红，与加这个参数之前逐字一致）。**有值才传**是刻意的：
+ * `exactOptionalPropertyTypes` 下 `{ hostVersion: undefined }` 与「没有这个键」不是一回事，
+ * 而脚本正是用 `=== undefined` 区分「没传」与「显式给了 null」。
  */
 export async function verifyPluginDirectory(
   dir: string,
   profile: GateProfile,
+  hostVersion: string | null = null,
 ): Promise<PluginGateReport> {
   const verifier = await loadVerifier()
-  const result = verifier.verifyPackage(dir, { profile })
+  const result = verifier.verifyPackage(dir, {
+    profile,
+    ...(hostVersion === null ? {} : { hostVersion }),
+  })
   return {
     errors: result.errors.map(toGateIssue),
     warnings: result.warns.map(toGateIssue),
@@ -196,10 +216,11 @@ export async function verifyPluginDirectory(
 export async function verifyPluginFiles(
   files: readonly UnpackedFile[],
   profile: GateProfile,
+  hostVersion: string | null = null,
 ): Promise<PluginGateReport> {
   const dir = await materializePackage(files)
   try {
-    return await verifyPluginDirectory(dir, profile)
+    return await verifyPluginDirectory(dir, profile, hostVersion)
   } finally {
     await removeTempDir(dir)
   }

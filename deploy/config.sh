@@ -86,6 +86,16 @@ hex32() { openssl rand -hex 24; }
 # PEM 折成单行（字面量 \n），dotenv 会还原成真换行；env 值要过 dotenv/shell 两道
 fold_pem() { awk '{ printf "%s\\n", $0 }'; }
 
+# 门禁的宿主版本基准（`PLUGIN_HOST_VERSION` ⇒ C.1-HOST-UNSATISFIED 的比对基准）。
+# 取值 = 本仓 `packages/desktop/package.json` 的 version —— 与门禁脚本 `hostVersion()`
+# **同一个事实源**（手填必然漂移，而漂移的方向刚好是假绿：值落后于真实宿主 ⇒ 新宿主装不了的
+# 旧 range 包会被放行）。读不到 ⇒ 输出空串，由调用方留空并 warn（= 该判据降级跳过，不假红）。
+repo_desktop_version() {
+  local manifest="$REPO_ROOT/packages/desktop/package.json"
+  [ -f "$manifest" ] || return 0
+  sed -n 's/^  "version": "\([^"]*\)".*$/\1/p' "$manifest" | head -n1
+}
+
 generate_env() {
   command -v openssl >/dev/null 2>&1 || die "找不到 openssl（生成口令/密钥对必须用它）"
 
@@ -179,6 +189,19 @@ generate_env() {
 
   # ── 门禁档位（市场收外部作者包）──
   set_kv "$staging_file" GATE_PROFILE third-party
+
+  # ── 门禁的宿主版本基准（C.1-HOST-UNSATISFIED）──
+  # **每次发版抬这个值**：它落后于真实宿主时，新宿主装不了的旧 range 包会在市场侧被放行
+  # （服务端容器里没有 packages/desktop，门禁脚本自己读不到宿主版本 ⇒ 该判据恒跳过）。
+  # 取值不手填：从 packages/desktop/package.json 读（与脚本 hostVersion() 同一事实源）。
+  local host_version
+  host_version="$(repo_desktop_version)"
+  if [ -z "$host_version" ]; then
+    warn "读不到 packages/desktop/package.json 的 version ⇒ PLUGIN_HOST_VERSION 留空：
+  C.1-HOST-UNSATISFIED 在服务端会**降级跳过**（不覆盖当前宿主的包将被放行）。
+  若这就是目标宿主版本未知的状态，可接受；否则手工把它填成当前应用版本（形如 0.8.3）。"
+  fi
+  set_kv "$staging_file" PLUGIN_HOST_VERSION "$host_version"
 
   # ── TLS 由反代强制（OPS-1⑩：nginx 侧 301/308 + X-Forwarded-Proto） ──
   set_kv "$staging_file" SECURITY_ENFORCE_HTTPS true
@@ -338,6 +361,20 @@ check_config() {
   [ -z "$leaks" ] || die "compose 源文件里找到密钥：$leaks
   ⇒ 密钥只走 env_file（`env_file: [${CORUM_ENV_FILE:+$}...]`），不要在 compose 里插值或写明文"
   log "断言通过：compose 源文件不含任何口令/私钥（只引用 env 文件）"
+
+  # ⑦ C.1 的宿主版本基准（**可选键**，未设不算失败，但必须说出来）：没配 ⇒ 服务端门禁的
+  #    `C.1-HOST-UNSATISFIED` 降级跳过（服务端容器里没有 packages/desktop，脚本自己读不到
+  #    宿主版本）⇒ 不覆盖当前宿主的包会被放行、approve 后永不加载。这是**沉默的假绿**，
+  #    所以宁可每次校验都打一行，而不是等用户报「插件装了不生效」才去查。
+  local gate_host
+  gate_host="$(env_value PLUGIN_HOST_VERSION || true)"
+  if [ -z "$gate_host" ]; then
+    warn "PLUGIN_HOST_VERSION 未设 ⇒ 服务端门禁 C.1-HOST-UNSATISFIED **降级跳过**：
+  不覆盖当前宿主版本的包会被放行、approve 后永不加载（宿主 checkCompat() 判 incompatible）。
+  没有「目标宿主版本」时这是可接受的；有就填成当前应用版本（形如 0.8.3，每次发版跟着抬）。"
+  else
+    log "门禁宿主版本基准 PLUGIN_HOST_VERSION = $gate_host（C.1-HOST-UNSATISFIED 生效）"
+  fi
 
   # 汇总（只报结构，不报值）
   local total

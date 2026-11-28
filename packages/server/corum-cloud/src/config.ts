@@ -274,6 +274,28 @@ export interface AppConfig {
    */
   gate: {
     profile: GateProfile
+    /**
+     * 市场服务的**目标宿主版本**（`PLUGIN_HOST_VERSION`；可选，未设 ⇒ `null`）。
+     *
+     * 它是门禁里那条「`corum.plugin.host` 必须覆盖宿主版本」判据的比对基准（规则码在
+     * 脚本侧，正文见 `docs/PLUGIN-SPEC.md` §11）：覆盖不到 ⇒ 宿主启动时 `checkCompat()`
+     * 判 incompatible ⇒ 该包进 `skipped[]`、**永不加载且零诊断**。
+     *
+     * **为什么必须由配置注入（缺陷 B/C 的同构漏洞）**：脚本自己的 `hostVersion()` 读的是
+     * 本仓 `packages/desktop/package.json` —— 服务端容器里没有那个文件 ⇒ 返回 `null` ⇒
+     * 该判据**恒跳过**。于是作者上传 `host: ">=0.6.0 <0.7.0"`（应用 0.8.3）仍能过门禁、
+     * 被 approve，用户装上后永不加载 —— 上传门禁与真机装载判据脱节。
+     * 配了这个键，服务端就按**市场目标宿主版本**判，判据在两边同时生效。
+     *
+     * **`null` 是刻意的降级而不是假红**：没有「目标宿主版本」这个概念时（单测 / 本地
+     * dev / 还没定发版目标），拿未知量做 `satisfies()` 只会把正常包误判成不兼容。
+     * 未设 ⇒ 行为与本键上线**完全一致**。
+     *
+     * **发版纪律**：每次发版必须把这个值抬到新宿主版本（`deploy/config.sh --gen` 从
+     * `packages/desktop/package.json` 取值，见模板注释）。落后于真实宿主时，新宿主装不
+     * 了的旧 range 包会在市场侧被放行。
+     */
+    hostVersion: string | null
   }
   /** npm 上游透传（MK‑UP；解析点唯一在 `resolveUpstreamConfig()`）。 */
   upstream: UpstreamRegistryConfig
@@ -334,6 +356,38 @@ function readEnum<T extends string>(
 function readString(env: NodeJS.ProcessEnv, key: string, fallback: string): string {
   const raw = env[key]
   return isPresent(raw) ? raw.trim() : fallback
+}
+
+/**
+ * 完整 semver 的形态判据（SemVer 2.0.0 官方正则：core + 可选 `-prerelease` + 可选 `+build`）。
+ *
+ * **只用于校验一个「版本号」配置值**（`PLUGIN_HOST_VERSION`），不解析、不比较 ——
+ * 比较（`satisfies()`）仍然是门禁脚本里 `semver` 包的事，这里不造第二套语义。
+ *
+ * 为什么不复用 `domains/market/versions.ts` 的 `parseSemver()`：本文件是**底层**
+ * （`domains/*` 反过来 `import` 它），跨层引用会绕出一条运行期循环依赖。故口径对齐、
+ * 代码自持 —— 与市场域**接受 prerelease / build metadata**这一点也一致（那是合法 semver；
+ * 「市场不收预发布版」是另一条判据，管的是**插件版本号**，不是宿主版本基准）。
+ */
+const SEMVER_PATTERN =
+  /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(?:(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
+
+/**
+ * 读一个**可选**的 semver 值（`PLUGIN_HOST_VERSION`）。
+ *
+ * 未设 / 空白 ⇒ `null`（**降级，不是报错**：没有目标宿主版本时该判据跳过，见
+ * `AppConfig.gate.hostVersion`）。设了就必须合法 —— 与其它键同口径，非法值**启动即炸**：
+ * 一个拼错的版本号会让 `satisfies()` 静默给出「不满足」，于是所有包都被判成不兼容，
+ * 而报错现场（作者收到 422）离真因（运维把 env 写错了）很远。
+ */
+function readOptionalSemver(env: NodeJS.ProcessEnv, key: string): string | null {
+  const raw = env[key]
+  if (!isPresent(raw)) return null
+  const value = raw.trim()
+  if (!SEMVER_PATTERN.test(value)) {
+    throw new ConfigError(`${key} 必须是合法 semver（形如 0.8.3；值不打印）`)
+  }
+  return value
 }
 
 function parsePrivateKey(pem: string): KeyObject {
@@ -583,6 +637,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     // （`readEnum` 抛 ConfigError）—— 静默回落成默认档等于把门禁的判据集换掉而不留痕。
     gate: {
       profile: readEnum<GateProfile>(env, 'GATE_PROFILE', GATE_PROFILES, DEFAULT_GATE_PROFILE),
+      // 「host range 必须覆盖宿主版本」那条判据的比对基准（可选；规则码在脚本侧）。
+      // 未设 ⇒ null ⇒ 门禁脚本按「宿主版本未知」降级跳过该判据（服务端容器里没有
+      // packages/desktop，读不到就是常态）。语义与降级理由见 AppConfig.gate.hostVersion。
+      hostVersion: readOptionalSemver(env, 'PLUGIN_HOST_VERSION'),
     },
     // MK-UP：npm 上游透传（默认启用、指向公网 npmjs）。解析点唯一在 resolveUpstreamConfig()。
     upstream: resolveUpstreamConfig(env),
@@ -734,6 +792,9 @@ export function describeConfigSafely(config: AppConfig): Record<string, unknown>
     jobsTickIntervalMs: config.jobs.tickIntervalMs,
     // MK-3：档位影响「同一个包判不判得过」，排障时必须一眼看到
     gateProfile: config.gate.profile,
+    // C.1：宿主版本基准决定「host range 必须覆盖宿主版本」那条判据判不判得了（null = 跳过）；
+    // 版本号不是秘密，直接报值 —— 「市场按哪个宿主版本验收」正是排障第一问
+    gateHostVersion: config.gate.hostVersion,
     // MK-UP：「上游是谁、开没开、缓存多久」是排障第二问（都不是秘密）
     upstreamEnabled: config.upstream.enabled,
     upstreamBaseUrl: config.upstream.baseUrl,

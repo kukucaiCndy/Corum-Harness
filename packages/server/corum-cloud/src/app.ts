@@ -370,7 +370,8 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   // （M‑b 已有插件加版本）。与资料域同一套装配口径：
   //  · `tokens` ⇒ 本插件自己挂 `createBearerGuard()`（auth 的 preHandler 不继承到这里）；
   //  · `rateLimiter` ⇒ **同一个实例**（`upload` 桶与头像/认证共享计数，SEC‑1①）；
-  //  · `config` ⇒ 只用 `gate.profile`（MK‑3 的判据档位，默认 `third-party`）。
+  //  · `config` ⇒ 只用 `gate` 段：判据档位（默认 `third-party`）+ 宿主版本基准
+  //    （`PLUGIN_HOST_VERSION`，未配 ⇒ `null` ⇒ 该判据降级跳过）。
   // 装配期会 `assertVerifierScriptPresent()`：门禁脚本缺失 ⇒ **启动即炸**
   // （漏带 `scripts/verify-plugin-spec.mjs` 的部署不该跑起来）。
   void app.register(registerMarketUploadRoutes, {

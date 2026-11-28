@@ -83,7 +83,8 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     // SEC-1 的阈值：HTTP/jobs 用例不测限流，给默认表即可（深度用例在 test/rate-limit.spec.ts）
     rateLimits: DEFAULT_RATE_LIMITS,
     // MK-3 门禁档位：本文件不测门禁，给默认档（深度用例在 test/gate/*.spec.ts）
-    gate: { profile: DEFAULT_GATE_PROFILE },
+    // C.1 的宿主版本基准：本文件不测门禁 ⇒ 不给（null = 该判据降级跳过，与生产未配 env 时一致）
+    gate: { profile: DEFAULT_GATE_PROFILE, hostVersion: null },
     retention: {
       deletionGraceDays: 14,
       auditRetentionDays: 365,

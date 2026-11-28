@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { eq } from 'drizzle-orm'
 
-import { afterAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import type { PluginUploadResponse } from '@corum/corum-cloud-contract'
 
@@ -17,7 +17,7 @@ import {
 } from '../../src/domains/market/upload.js'
 import { pluginIconKey, pluginReadmeKey, pluginTarballKey, LocalStorage } from '../../src/storage/index.js'
 import { API, bearer } from '../auth/support.js'
-import { useTestApp } from '../helpers/app.js'
+import { createTestApp, useTestApp, type InjectResponse, type TestApp } from '../helpers/app.js'
 import { useTestDatabase } from '../helpers/db.js'
 import { createFactory, uniqueName } from '../helpers/factory.js'
 import {
@@ -71,6 +71,20 @@ function gateOf(body: UploadErrorBody): {
   const gate = body.error.details?.['gate']
   if (gate === undefined || gate === null || typeof gate !== 'object') return null
   return gate as { errors: GateIssueShape[]; warnings: GateIssueShape[] }
+}
+
+/**
+ * 本仓宿主版本（`packages/desktop/package.json` 的 `version`）—— 门禁脚本 `hostVersion()`
+ * 的事实源。用来判「报错里的宿主版本是**注入值**还是脚本自己读到的值」。
+ */
+function repoHostVersion(): string {
+  const manifest = JSON.parse(
+    readFileSync(new URL('../../../../desktop/package.json', import.meta.url), 'utf8'),
+  ) as { version?: unknown }
+  if (typeof manifest.version !== 'string') {
+    throw new Error('packages/desktop/package.json 缺 version —— 门禁的宿主版本基准无从取值')
+  }
+  return manifest.version
 }
 
 describe('MK‑2/MK‑3 · 插件上传与门禁（M‑a / M‑b，真库 + 真存储 + 真门禁）', () => {
@@ -332,6 +346,34 @@ describe('MK‑2/MK‑3 · 插件上传与门禁（M‑a / M‑b，真库 + 真�
     }
   })
 
+  it('③′ 未配 PLUGIN_HOST_VERSION：适配层不注入，判据仍由脚本自己的基准决定', async () => {
+    // 「未设 env ⇒ 现有行为逐字不变」的可观测形态：`config.gate.hostVersion` 是 `null`
+    // ⇒ 上传链把「没有值」交给适配层 ⇒ 适配层**不传** `opts.hostVersion` ⇒ 脚本回落到自己的
+    // `hostVersion()`（读本仓 `packages/desktop/package.json`）。
+    // 仓内跑用例时那个文件在 ⇒ 这一条在仓内是按**仓内宿主版本**判（覆盖不到 ⇒ 422）；
+    // 到了服务端容器（没有该文件）同一个包会被放行 —— 两种分支都由脚本自己决定，
+    // 服务端那条分支的实测见 `docs/user-management/server/EVIDENCE/host-version-server-gate.md` §3。
+    expect(api.config.gate.hostVersion).toBeNull()
+
+    const { headers } = await userWithToken()
+    const name = uniqueName('host-fallback')
+    const pkg = buildHelloPlugin({
+      name,
+      version: '1.0.0',
+      manifestPatch: { corum: { plugin: { api: 1, host: '>=0.6.0 <0.7.0', kind: 'bundle' } } },
+    })
+
+    const res = await uploadCreate(headers, pkg.tarball)
+    expect(res.statusCode).toBe(422)
+    const body = res.json<UploadErrorBody>()
+    expect(body.error.code).toBe(UPLOAD_ERROR_CODES.gateFailed)
+    const gate = gateOf(body)
+    expect(gate?.errors.map((issue) => issue.rule)).toContain('C.1-HOST-UNSATISFIED')
+    // 消息里的宿主版本 = 脚本自己读到的那个（不是任何注入值）⇒ 证明走的是回落分支
+    const issue = gate?.errors.find((candidate) => candidate.rule === 'C.1-HOST-UNSATISFIED')
+    expect(issue?.message).toContain(repoHostVersion())
+  })
+
   it('④ 路径逃逸条目（`..` 段）⇒ 422 path_traversal，且没有写出临时目录', async () => {
     const { headers } = await userWithToken()
     const name = uniqueName('traversal')
@@ -545,5 +587,86 @@ describe('MK‑2/MK‑3 · 插件上传与门禁（M‑a / M‑b，真库 + 真�
     expect(body.error.code).toBe('rate_limited')
     expect(body.error.details?.['bucket']).toBe('upload')
     expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(0)
+  })
+
+  /**
+   * 服务端门禁的**宿主版本基准**（`C.1-HOST-UNSATISFIED` 的服务端生效面）。
+   *
+   * 漏洞事实（`docs/user-management/server/EVIDENCE/host-version-server-gate.md`）：适配层
+   * 原先只传 `{ profile }`，而脚本的 `hostVersion()` 读本仓 `packages/desktop/package.json` ——
+   * 服务端容器里没有那个文件 ⇒ 判据**恒跳过** ⇒ `host: ">=0.6.0 <0.7.0"` 的包（应用 0.8.3）
+   * 照样过门禁、被 approve，用户装上后被 `checkCompat()` 判 incompatible ⇒ 永不加载、零诊断。
+   *
+   * 为什么另装一个 app：`PLUGIN_HOST_VERSION` 是**启动期配置**（`config.gate.hostVersion`），
+   * 与 `src/config.ts`「运行期唯一 env 读点」同一纪律 —— 不能按请求改。这里用
+   * `createTestApp()` 拿**同一个隔离测试库**的 config 注入 `hostVersion`，上传链一条不改。
+   */
+  describe('C.1-HOST-UNSATISFIED · 配了 PLUGIN_HOST_VERSION=0.8.3', () => {
+    /** 市场目标宿主版本（当前应用版本）。 */
+    const HOST_VERSION = '0.8.3'
+    let gated: TestApp
+
+    beforeAll(async () => {
+      const ready = await database.ready
+      gated = await createTestApp({
+        config: {
+          ...ready.config,
+          gate: { ...ready.config.gate, hostVersion: HOST_VERSION },
+        },
+        db: ready.db,
+        storage,
+      })
+    })
+
+    afterAll(async () => {
+      await gated?.close()
+    })
+
+    /** 上传一个 `corum.plugin.host` 由用例指定的包（同一个 multipart 形态，换 app 实例）。 */
+    function uploadWithHost(headers: Record<string, string>, tarball: Buffer): Promise<InjectResponse> {
+      return gated.post(`${API}/plugins`, multipartBody(tarball), {
+        headers: { ...headers, 'content-type': `multipart/form-data; boundary=${BOUNDARY}` },
+      })
+    }
+
+    /** 一个 host range 由用例指定的合成包。 */
+    function pkgWithHost(name: string, host: string) {
+      return buildHelloPlugin({
+        name,
+        version: '1.0.0',
+        manifestPatch: { corum: { plugin: { api: 1, host, kind: 'bundle' } } },
+      })
+    }
+
+    it('host ">=0.6.0 <0.7.0" ⇒ 422 gate_failed，errors 含 C.1-HOST-UNSATISFIED，库里无新插件', async () => {
+      const { headers } = await userWithToken()
+      const name = uniqueName('host-unsatisfied')
+      const keysBefore = objectKeys()
+
+      const res = await uploadWithHost(headers, pkgWithHost(name, '>=0.6.0 <0.7.0').tarball)
+      expect(res.statusCode).toBe(422)
+
+      const body = res.json<UploadErrorBody>()
+      expect(body.error.code).toBe(UPLOAD_ERROR_CODES.gateFailed)
+      const gate = gateOf(body)
+      const issue = gate?.errors.find((candidate) => candidate.rule === 'C.1-HOST-UNSATISFIED')
+      expect(issue).toBeDefined()
+      // 报错要能自己说清「为什么不收」：range 原文 + 目标宿主版本都在消息里
+      expect(issue?.pkg).toBe(name)
+      expect(issue?.message).toContain(HOST_VERSION)
+
+      // 门禁在 put 之前 ⇒ 对象存储一个字节都没多、库里没有插件行
+      expect(objectKeys()).toEqual(keysBefore)
+      expect(await pluginRowsNamed(name)).toHaveLength(0)
+    })
+
+    it('host ">=0.6.0 <0.9.0"（覆盖 0.8.3）⇒ 200 draft（不是「一律拒」）', async () => {
+      const { headers } = await userWithToken()
+      const name = uniqueName('host-satisfied')
+
+      const res = await uploadWithHost(headers, pkgWithHost(name, '>=0.6.0 <0.9.0').tarball)
+      expect(res.statusCode, res.body).toBe(200)
+      expect(res.json<PluginUploadResponse>().gate.errors).toEqual([])
+    })
   })
 })

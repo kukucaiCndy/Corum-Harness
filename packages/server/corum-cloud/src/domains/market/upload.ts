@@ -161,7 +161,7 @@ export interface MarketUploadOptions {
    * （20MiB 体 + 解包 + 门禁 + 多次对象写 + DB 写）。新建一份计数等于把配额拆成两份。
    */
   rateLimiter: RateLimiter
-  /** 配置（只用 `gate.profile`：MK‑3 的档位）。 */
+  /** 配置（只用 `gate` 段：MK‑3 的档位 + 门禁的宿主版本基准）。 */
   config: AppConfig
   /** 覆盖 tarball 字节上限（缺省 `PLUGIN_TARBALL_MAX_BYTES`；用例用它造「刚好超限」）。 */
   maxBytes?: number | undefined
@@ -303,7 +303,14 @@ async function handleUpload(
   }
 
   // ⑨ 门禁（MK‑3）：error 非空 ⇒ 422，且此时**对象存储一个字节都没写**
-  const gate = await verifyPluginFiles(unpacked.files, deps.config.gate.profile)
+  // `gate.hostVersion` 一并传：服务端容器里没有 `packages/desktop`，脚本自己读不到宿主版本
+  // ⇒「host range 必须覆盖宿主版本」那条判据会恒跳过。配了 `PLUGIN_HOST_VERSION` 就按市场目标宿主版本判
+  // （未配 ⇒ `null` ⇒ 适配层不传该 opts，保持原有降级行为）。见 `src/config.ts` 同名键的注释。
+  const gate = await verifyPluginFiles(
+    unpacked.files,
+    deps.config.gate.profile,
+    deps.config.gate.hostVersion,
+  )
   if (gate.errors.length > 0) {
     throw createApiError(
       422,
