@@ -35,6 +35,7 @@ import {
 } from 'lucide-react'
 import { getAllRegisteredSlots, getSlotMeta } from '@corum/corum-ui-base/client'
 import css from './PluginManagerPanel.module.css'
+import { installSuccessNotice } from './install-notice.ts'
 
 /**
  * 检索结果行（Host 侧 `pluginManager.search` 的 wire 形状 = 契约 `searchResultSchema` 的 12 字段）。
@@ -405,7 +406,8 @@ export function PluginManagerPanel({
     }
     // 措辞按实测（EVIDENCE/install-effect-wording.md）：装完约 2.2 s 内 host 半与 client 半
     // 就自动热生效、**不需要重启**；唯一真的要重启的只有静态启动表（`__DSH_BOOT__.entries`）。
-    setNotice(`已安装 ${row.name}。重启后出现在启动列表。`)
+    // 走同一个纯函数：市场卡装的是 registry 包，文案与手填栏一致（两处措辞漂移过）。
+    setNotice(installSuccessNotice(row.name))
     setResults(prev => prev?.map(r => (r.name === row.name ? { ...r, installed: true } : r)) ?? prev)
     await refreshCount()
   }), [withBusy, refreshCount, callRemote])
@@ -452,9 +454,7 @@ export function PluginManagerPanel({
       // 这一栏手填 spec 可能是 registry 包（`pnpm add`，实测约 2.2 s 内自动热生效）也可能是
       // `file:` 目录（`linkInstallLocalPlugin` 只建符号链接、**不碰 loader**，确实要重启）。
       // 两种情况分开说，避免对 `file:` 也承诺「不用重启」。
-      setNotice(spec.startsWith('file:')
-        ? `已安装 ${spec}（本地目录），重启后生效`
-        : `已安装 ${spec}。重启后出现在启动列表。`)
+      setNotice(installSuccessNotice(spec))
       setAddSpec('')
       setAddSource(null)
       await refreshCount()

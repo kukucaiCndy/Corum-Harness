@@ -50,8 +50,19 @@ describe('安装/卸载/更新结果提示 ⇄ 实测时序', () => {
     })
   }
 
-  it('安装提示改成「重启后出现在启动列表」（启动表是唯一真的要重启的那一层）', () => {
-    for (const rel of [files.pluginsPage, files.marketPage, files.panel]) {
+  it('安装提示由**一个纯函数**产出（措辞不再各处内联，改口径只改一处）', () => {
+    // 2026-11-29：原先这三处各自内联模板字符串，措辞漂移过。现在统一走
+    // `corum-ide-plugin-manager-ui/src/client/install-notice.ts` 的 installSuccessNotice()，
+    // 并由该包自己的 tests/install-notice.spec.ts 钉住行为（8 条）。
+    const notice = read('corum-ide-plugin-manager-ui/src/client/install-notice.ts')
+    expect(notice).toContain('重启后出现在启动列表')
+    expect(notice).toContain('（本地目录），重启后生效')
+    expect(notice).toContain('startsWith(\'file:\')')
+    // 面板的两个安装入口都必须调它，不许再内联同一句
+    const panel = read(files.panel)
+    expect(panel.match(/installSuccessNotice\(/g)?.length).toBeGreaterThanOrEqual(2)
+    // 另外两个页面仍是内联（它们只装 registry 包，不需要分叉）—— 保持现状断言
+    for (const rel of [files.pluginsPage, files.marketPage]) {
       expect(read(rel)).toContain('重启后出现在启动列表')
     }
   })
@@ -75,13 +86,12 @@ describe('安装/卸载/更新结果提示 ⇄ 实测时序', () => {
     expect(plugins.match(/data-pending-removal="true"/g)?.length).toBe(3)
   })
 
-  it('面板里剩下的「重启后生效」只有本地目录选择器那一支（file: 安装，确实要重启）', () => {
+  it('「重启后生效」只出现在两处：本地目录（file:）与目录选择器那一支', () => {
+    const notice = read('corum-ide-plugin-manager-ui/src/client/install-notice.ts')
+    // ① 纯函数里 `file:` 那一支仍说重启（linkInstallLocalPlugin 只建符号链接、不碰 loader）
+    expect(notice).toContain('`已安装 ${trimmed}（本地目录），重启后生效`')
+    // ② 面板里不带「（本地目录）」的通用说法只剩目录选择器那一处
     const panel = read(files.panel)
-    // ① 手填 spec 那一栏按来源分两支，`file:` 支仍说重启。
-    expect(panel).toContain("setNotice(spec.startsWith('file:')")
-    expect(panel).toContain('`已安装 ${spec}（本地目录），重启后生效`')
-    // ② 全文件里不带「（本地目录）」的通用说法只剩本地目录选择器那一处
-    //    （`linkInstallLocalPlugin` 只建符号链接、不碰 loader ⇒ 那条路径确实要重启）。
     expect(panel.match(/已安装 \$\{[^}]+\}，重启后生效/g)?.length).toBe(1)
     expect(panel.indexOf('已安装 ${spec}，重启后生效')).toBeGreaterThan(panel.indexOf('pickDirectory'))
   })
