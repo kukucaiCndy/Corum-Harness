@@ -15,6 +15,7 @@ import {
 } from '../src/jobs/index.js'
 import { acquireJobLock, jobLockKey } from '../src/jobs/lock.js'
 import { DEFAULT_RATE_LIMITS } from '../src/http/rate-limit.js'
+import { DEFAULT_SECURITY_HEADERS } from '../src/http/security-headers.js'
 
 /**
  * BE-7（进程内 job 调度）的正式回归用例。
@@ -62,6 +63,8 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
       accessTtlSeconds: 900,
       privateKey: '',
       publicKey: '',
+      // SEC-7②：本文件不测轮换 ⇒ 无保留旧钥（与生产缺省一致）
+      verifyKeys: [],
     },
     ipHashSalt: 'z'.repeat(32),
     storage: { driver: 'local', localRoot: 'var/storage', s3: null },
@@ -82,6 +85,8 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
       auditRetentionDays: 365,
       downloadEventsRetentionDays: 90,
     },
+    // SEC-3：安全头（本文件不测，给生产缺省）
+    security: DEFAULT_SECURITY_HEADERS,
     ...overrides,
   }
 }

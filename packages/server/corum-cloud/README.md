@@ -85,17 +85,99 @@ MinIO **9000**（S3 API）/ **9001**（控制台）、Mailhog **1025**（SMTP）
   console.log("JWT_PUBLIC_KEY=\"" + one(publicKey.export({type:"spki",format:"pem"})) + "\"");'
   ```
 
-### 2.1 轮换（**预告**：多钥 `kid` 选集随 Step 2 / SEC-7 落地）
+### 2.1 轮换（SEC-7② / SEC-7④，**已实现**）
 
-当前只有**一对**密钥，`kid` 单值。轮换的完整形态（在 Step 2 的 `src/domains/auth/jwt.ts`
-里做，本阶段**不要**提前实现）：
+**已落地的形态**：签发只认当前一对钥（`JWT_KEY_ID` + `JWT_PRIVATE_KEY` + `JWT_PUBLIC_KEY`），
+验签按 token 头里的 `kid` 在「**当前公钥** ∪ `JWT_VERIFY_KEYS` 里的**旧公钥**」中选钥
+（`src/domains/auth/jwt.ts`）。于是轮换期**新旧 token 都有效**；`kid` 不在集合里 / 头里没有
+`kid` ⇒ `token_invalid`（不回落"用当前钥再试一次"——那会让密钥退役变成静默失效）。
 
-1. 生成新密钥对，`kid` 取新值（如 `local-2026q1`），**旧钥继续保留**在签验集合里；
-2. 签发侧切到新钥（`JWT_KEY_ID` 改新值）⇒ 新 token 头里 `kid` 变新；
-3. 验签侧按 token 头的 `kid` 选钥 ⇒ **旧 token 在 15min 内仍能验**（access 短命，这是免运维轮换的关键）；
-4. 至少 15min（建议 24h）后下线旧钥；
-5. 轮换会打断**长期**凭证吗？不会 —— refresh 是不透明串（DB 只存 SHA-256），与 JWT 密钥无关；
-   WebSession cookie 同理。**唯一不可逆动作是把旧钥从集合里删掉**，删早了 = 所有未过期 access 失效。
+| env | 作用 | 轮换时怎么变 |
+|---|---|---|
+| `JWT_KEY_ID` | 当前签名钥的 `kid` | 改成新值（如 `local-2027q1`） |
+| `JWT_PRIVATE_KEY` / `JWT_PUBLIC_KEY` | 当前签名/验签钥（Ed25519） | 换成新密钥对 |
+| `JWT_VERIFY_KEYS` | **仅验签**的旧公钥集合（JSON 对象 `{"<旧 kid>":"<base64 SPKI DER 或 PEM>"}`） | 追加旧 `kid`；收口时删掉 |
+
+步骤（脚本把 ①③④ 做掉，②⑤ 由人决定时机）：
+
+```bash
+cd packages/server/corum-cloud
+
+# ① 看现状（不生成任何东西）：现在谁的 kid 在签、哪些旧 kid 还认
+node scripts/rotate-jwt-key.mjs --dry-run
+
+# ②③④ 生成新钥 + 把旧公钥搬进 JWT_VERIFY_KEYS（输出到 600 权限文件，stdout 只留摘要）
+node scripts/rotate-jwt-key.mjs --key-id local-2027q1 --out rotate.env
+#   → 合并进 .env.local（或 secret 管理器）后重启服务
+#   → 此时：旧 access（旧 kid）仍 200；新登录签出的是新 kid
+
+# ⑤ 至少一个 access TTL（JWT_ACCESS_TTL_SECONDS，缺省 900s）——建议 24h——之后收口：
+#      从 JWT_VERIFY_KEYS 里删掉旧 kid 那一条，重启。
+node scripts/rotate-jwt-key.mjs --key-id local-2027q2 --dry-run   # 确认集合里只剩该删的那个
+```
+
+五条要记住的事实：
+
+1. **旧私钥不需要进运行期配置**。旧 token 只需要旧**公钥**来验；旧私钥留运维备份即可
+   （泄了也只能伪造"旧 kid"的 token，而删掉旧 kid 立刻全部失效）。
+2. **不做"验签时用当前钥再试一次"**：那会让『旧钥已退役』与『旧 token 还活着』同时为真，
+   轮换的收口点消失。
+3. **`kid` 唯一性在启动期强制**（`src/config.ts` 的 `parseJwtVerifyKeys`）：旧 kid 与当前
+   `JWT_KEY_ID` 重名、或条目重复 ⇒ 启动失败（同一个 kid 两个公钥会让验签结果取决于查表顺序）。
+4. **轮换不会打断长期凭证**：refresh 是不透明串（库里只有 SHA-256），WebSession cookie 同理，
+   两者与 JWT 密钥无关。**唯一不可逆动作是把旧钥从集合里删掉**，删早了 = 所有未过期 access 失效。
+5. 用例（`test/auth/jwt-rotation.spec.ts`，17 条）：轮换期旧 kid 仍验签通过、新 kid 也通过、
+   未知 kid 拒、无 kid 拒、`alg: HS256` / `alg: none` 不被绕过、过期仍是 `expired`、
+   收口后旧 token 立即失效、脚本端到端（含"更老的 kid 原样保留"）。
+
+### 2.2 传输与浏览器面安全头（SEC-3，**已实现**）
+
+实现：`src/http/security-headers.ts`，在 `src/app.ts` 里装**根实例**（早于所有路由），
+所以 `/api/v1/**`、`/admin/**`、网页面、`/avatars/**`、registry 全部继承同一份钩子。
+
+| 头 | 何时下发 | 说明 |
+|---|---|---|
+| `Location` + **308** | 请求带 `x-forwarded-proto: http`（或 `ws`） | 跳 `https://<Host><原 path?query>`；**没有该头 ⇒ 不跳** |
+| `Strict-Transport-Security` | 请求在 https 上（`x-forwarded-proto: https`，或 TLS 直连） | `max-age=31536000`（`HSTS_MAX_AGE_SECONDS` 可调；`HSTS_INCLUDE_SUBDOMAINS` 默认关） |
+| `Content-Security-Policy` | **所有 `text/html` 响应**（页面 + HTML 错误页） | `default-src 'self'` 起头；`script-src 'self'`（**没有** `unsafe-inline`）；`style-src 'self' 'unsafe-inline'`（D-1 无构建链，样式内联在 `<style>`） |
+| `X-Content-Type-Options` / `Referrer-Policy` | 所有响应 | `nosniff` / `no-referrer` |
+| `Access-Control-Allow-Origin` | **默认一枚都不发** | 白名单见 `CORS_ALLOWED_ORIGINS`（逗号分隔，**禁 `*`**，解析期就炸）；桌面出网在 host 进程，不需要浏览器 CORS |
+
+**反代口径（OPS-1 的 nginx，TLS 终止在最外层）**——这是判据的一部分，配错就是静默缺口：
+
+```nginx
+location / {
+  proxy_pass http://corum_cloud;              # 内网 http
+  proxy_set_header Host $host;                # 必须是**对外** authority（拼 308 的 Location 用它）
+  proxy_set_header X-Forwarded-Proto $scheme; # 覆盖（不是追加）：http 请求才会被判成 http
+  proxy_set_header X-Forwarded-For $remote_addr;
+}
+```
+
+- **为什么读 `x-forwarded-proto` 不违反 `trustProxy: false`**：那个开关管的是 `request.ip`
+  的来源（XFF 可伪造 ⇒ 伪造限流维度）。本安全头只用"协议"这一个信息做跳转/下发决策，
+  不参与身份、限流、审计的任何判定。`request.ip` 仍是 TCP 对端地址，`SEC-1` 的口径不变。
+- **必须覆盖而不是追加**：追加会把头写成 `https, http`，服务端取**左值**（最靠近客户端），
+  于是"https 请求被判成 http"→ 死循环。覆盖后只有一个值，左右都一样。
+- **健康检查**：`/healthz` 同样服从 308。编排器的探活要**内网直连**容器（不经过 nginx），
+  或带上 `x-forwarded-proto: https`。
+- **https 由反代强制**（想关掉服务端那 308）：`SECURITY_ENFORCE_HTTPS=false`。这时
+  "http → https"这一半必须真的由 nginx 的 `return 308 https://$host$request_uri;` 承担。
+
+取证（dev 服务 + 模拟反代头，真域名复验归 Step 9/11）：
+
+```bash
+# 308：模拟"反代说客户端走的是 http"
+curl -sI -H 'x-forwarded-proto: http' -H 'Host: localhost:8787' http://127.0.0.1:8787/login | head -3
+#   HTTP/1.1 308 Permanent Redirect / location: https://localhost:8787/login
+
+# HSTS + CSP：模拟"反代说客户端走的是 https"
+curl -sI -H 'x-forwarded-proto: https' http://127.0.0.1:8787/login \
+  | grep -Ei 'strict-transport-security|content-security-policy|x-content-type-options'
+```
+
+用例：`test/security-headers.spec.ts`（32 条：308/取左值/端口处理/Host 注入面/HSTS 开关/
+CORS 白名单与禁 `*`/CSP 逐页断言/**页面原文零 `<script>`、零内联事件、零外域资源**）。
 
 ## 3. 数据层
 

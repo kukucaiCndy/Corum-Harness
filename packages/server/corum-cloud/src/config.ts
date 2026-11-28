@@ -6,6 +6,10 @@ import { fileURLToPath } from 'node:url'
 import { config as loadDotenv } from 'dotenv'
 
 import { resolveRateLimits, type RateLimits } from './http/rate-limit.js'
+import {
+  resolveSecurityHeadersConfig,
+  type SecurityHeadersConfig,
+} from './http/security-headers.js'
 
 /**
  * 配置加载（fail-loud，只报键名不打印值）。
@@ -147,7 +151,19 @@ export interface AppConfig {
     accessTtlSeconds: number
     privateKey: string
     publicKey: string
+    /**
+     * **保留的旧验签钥**（`JWT_VERIFY_KEYS`；SEC‑7② 轮换用）。
+     *
+     * 语义：签发只认 `privateKey`（当前钥），验签认 `{当前 publicKey} ∪ 本集合`，
+     * 于是轮换期间「旧 kid 的 token」与「新 kid 的 token」都验得过。
+     * 集合里**不含**当前钥（由 `keyId` 那一条隐含）—— 两处都写等于给"同一个 kid 两个
+     * 公钥"留了口子（谁赢取决于查表顺序），所以解析期就拒绝 `keyId` 重名。
+     * 至少保留一个 access TTL（900s），建议 24h；删早了 = 所有未过期 access 全废。
+     */
+    verifyKeys: readonly JwtVerifyKey[]
   }
+  /** 传输与浏览器面安全头（SEC‑3）：解析点唯一在 `http/security-headers.ts`。 */
+  security: SecurityHeadersConfig
   /** HMAC-SHA256 的盐（F-12c）：`ip_hash = HMAC(key=IP_HASH_SALT, msg=ip)`。 */
   ipHashSalt: string
   storage: {
@@ -296,6 +312,86 @@ export function assertEd25519KeyPair(privatePem: string, publicPem: string): voi
   }
 }
 
+/**
+ * 一枚**保留的旧验签钥**（SEC‑7② 轮换期用）。
+ *
+ * `publicKey` 在本模块里已被归一化成 **SPKI PEM**（无论 env 里给的是 base64‑DER 还是
+ * PEM），于是 `domains/auth/jwt.ts` 只有一条导入路径（`importSPKI`），不必关心 env 形态。
+ */
+export interface JwtVerifyKey {
+  readonly keyId: string
+  readonly publicKey: string
+}
+
+/**
+ * `JWT_VERIFY_KEYS` 的唯一解析点（**JSON 对象**：`{"<kid>": "<密钥>"}`）。
+ *
+ * 为什么是「JSON 对象 + base64‑DER」而不是「PEM 直接拼」：env 值要经 dotenv / shell /
+ * systemd 三道路径，PEM 的多行与 `\n` 折行会在每一道路径上各有花样（双引号 vs 单引号、
+ * 是否反转义），而 base64 里**没有**引号与反斜杠 —— 值原样搬来搬去都不会变。
+ * 为了照顾"手上只有 PEM"的人，条目里出现 `BEGIN PUBLIC KEY` 时按 PEM 解析（真 env 注入
+ * 时 PEM 完全可用）；两条路最终都归一化成同一个 PEM。
+ *
+ * 拒绝的四类（都是启动期炸，只报 kid 与原因，**不打印密钥值**）：
+ *  · 不是 JSON 对象 / 值不是字符串；
+ *  · kid 为空、或与本进程的 `JWT_KEY_ID` 重名（同一 kid 两个公钥 = 验签结果取决于查表，
+ *    轮换期正是最容易撞上它的时刻）；
+ *  · kid 重复；
+ *  · 密钥不是 Ed25519 SPKI（RSA 塞进来会在这里就被指出来）。
+ */
+export function parseJwtVerifyKeys(raw: string | undefined, currentKeyId: string): JwtVerifyKey[] {
+  if (raw === undefined || raw.trim() === '') return []
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw new ConfigError(
+      'JWT_VERIFY_KEYS 不是合法 JSON（形状 {"<kid>":"<base64 SPKI DER 或 PEM>"}；值不打印）',
+    )
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new ConfigError('JWT_VERIFY_KEYS 必须是 JSON **对象**（{"<kid>":"<密钥>"}；值不打印）')
+  }
+
+  const keys: JwtVerifyKey[] = []
+  const seen = new Set<string>([currentKeyId])
+  for (const [rawKid, value] of Object.entries(parsed as Record<string, unknown>)) {
+    const keyId = rawKid.trim()
+    if (keyId === '') throw new ConfigError('JWT_VERIFY_KEYS 里有空的 kid（值不打印）')
+    if (seen.has(keyId)) {
+      throw new ConfigError(
+        `JWT_VERIFY_KEYS 的 kid=${keyId} 重复（或与 JWT_KEY_ID 相同）—— 同一个 kid 只能对应一个公钥`,
+      )
+    }
+    if (typeof value !== 'string' || value.trim() === '') {
+      throw new ConfigError(`JWT_VERIFY_KEYS 里 kid=${keyId} 的值不是非空字符串`)
+    }
+    seen.add(keyId)
+    keys.push({ keyId, publicKey: normalizeVerifyKey(keyId, value.trim()) })
+  }
+  return keys
+}
+
+/** 把一枚旧验签钥归一化成 SPKI PEM，并断言它是 Ed25519。 */
+function normalizeVerifyKey(keyId: string, raw: string): string {
+  let key: KeyObject
+  try {
+    key = raw.includes('BEGIN PUBLIC KEY')
+      ? createPublicKey(raw)
+      : createPublicKey({ key: Buffer.from(raw, 'base64'), format: 'der', type: 'spki' })
+  } catch {
+    throw new ConfigError(
+      `JWT_VERIFY_KEYS 里 kid=${keyId} 的密钥解析失败（Ed25519 SPKI：base64-DER 或 PEM；值不打印）`,
+    )
+  }
+  if (key.asymmetricKeyType !== 'ed25519') {
+    throw new ConfigError(
+      `JWT_VERIFY_KEYS 里 kid=${keyId} 的密钥类型是 ${key.asymmetricKeyType ?? 'unknown'}，必须是 ed25519`,
+    )
+  }
+  return key.export({ type: 'spki', format: 'pem' }).toString()
+}
+
 const envFilesLoaded = new Set<string>()
 
 /**
@@ -331,6 +427,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const privateKey = env.JWT_PRIVATE_KEY as string
   const publicKey = env.JWT_PUBLIC_KEY as string
   assertEd25519KeyPair(privateKey, publicKey)
+  // SEC-7②：轮换期并存的旧验签钥（缺省空 ⇒ 行为与轮换前完全一致）
+  const jwtVerifyKeys = parseJwtVerifyKeys(env.JWT_VERIFY_KEYS, jwtKeyId)
 
   const ipHashSalt = env.IP_HASH_SALT as string
   if (ipHashSalt.length < 32) {
@@ -382,7 +480,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       accessTtlSeconds: readInt(env, 'JWT_ACCESS_TTL_SECONDS', 900),
       privateKey,
       publicKey,
+      verifyKeys: jwtVerifyKeys,
     },
+    // SEC-3：传输与浏览器面安全头（解析点唯一在 `http/security-headers.ts`）
+    security: resolveSecurityHeadersConfig(env),
     ipHashSalt,
     storage: {
       driver: storageDriver,
@@ -455,8 +556,15 @@ export function describeConfigSafely(config: AppConfig): Record<string, unknown>
     logLevel: config.logLevel,
     jwtAlgorithm: config.jwt.algorithm,
     jwtKeyId: config.jwt.keyId,
+    // SEC-7②：轮换期「还认哪些旧 kid」是排障第一问（kid 不是秘密，公钥也不是）
+    jwtVerifyKeyIds: config.jwt.verifyKeys.map((key) => key.keyId),
     jwtIssuer: config.jwt.issuer,
     jwtAudience: config.jwt.audience,
+    // SEC-3：308 / HSTS / CORS 白名单的生效值（都是非敏感项）
+    securityEnforceHttps: config.security.enforceHttps,
+    hstsMaxAgeSeconds: config.security.hstsMaxAgeSeconds,
+    hstsIncludeSubDomains: config.security.hstsIncludeSubDomains,
+    corsAllowedOrigins: [...config.security.corsAllowedOrigins],
     storageDriver: config.storage.driver,
     mailDriver: config.mail.driver,
     jobsTickIntervalMs: config.jobs.tickIntervalMs,

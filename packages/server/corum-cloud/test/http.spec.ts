@@ -10,6 +10,7 @@ import { buildApp, REQUEST_ID_LOG_LABEL } from '../src/app.js'
 import { DEFAULT_GATE_PROFILE, loadConfig, type AppConfig } from '../src/config.js'
 import { apiErrors, createApiError, installErrorHandling } from '../src/http/errors.js'
 import { DEFAULT_RATE_LIMITS } from '../src/http/rate-limit.js'
+import { DEFAULT_SECURITY_HEADERS } from '../src/http/security-headers.js'
 import { buildHttpLoggerOptions, serializeError } from '../src/http/logger.js'
 import { getRequestContext, requireActor } from '../src/http/context.js'
 import { validateBody, validateQuery } from '../src/http/validate.js'
@@ -65,6 +66,8 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
       // 现场生成而不是固定密钥进仓（与文件末尾 `baseEnv()` 同一口径）。
       privateKey: keyPair.privateKey,
       publicKey: keyPair.publicKey,
+      // SEC-7②：BE-4 用例不测轮换 ⇒ 无保留旧钥
+      verifyKeys: [],
     },
     ipHashSalt: 'x'.repeat(32),
     storage: { driver: 'local', localRoot: 'var/storage', s3: null },
@@ -85,6 +88,8 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
       auditRetentionDays: 365,
       downloadEventsRetentionDays: 90,
     },
+    // SEC-3：安全头（深度用例在 test/security-headers.spec.ts）
+    security: DEFAULT_SECURITY_HEADERS,
     ...overrides,
   }
 }

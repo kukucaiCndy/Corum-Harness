@@ -22,6 +22,7 @@ import { installCsrf } from './http/csrf.js'
 import { installErrorHandling } from './http/errors.js'
 import { buildHttpLoggerOptions } from './http/logger.js'
 import { registerRegistryRoutes } from './http/registry.js'
+import { installSecurityHeaders } from './http/security-headers.js'
 import { installWebSession } from './http/web-session.js'
 import { createStorage, type ObjectStorage } from './storage/index.js'
 import { registerAdminWebRoutes } from './web/admin/routes.js'
@@ -39,6 +40,8 @@ import { registerWebRoutes } from './web/routes.js'
  *   请求上下文：`requestId`（响应头 `x-request-id`）+ `actor` + 请求级 logger（`src/http/context.ts`）
  *   统一错误层：4xx/5xx **一律** `{ error: { code, message, details? } }`，404 也是信封
  *     （`src/http/errors.ts`）；入参校验 `src/http/validate.ts`（zod）。
+ *   传输与浏览器面安全头（SEC‑3）：http→https 308 + HSTS + CORS 白名单 + 页面 CSP，
+ *     由 `src/http/security-headers.ts` 装根实例（见下方「传输与浏览器面安全头」段）。
  *   **认证域（Step 2）**：`/api/v1/auth/**` + `/api/v1/me/password`
  *     （`registerAuthRoutes`，挂 `CLOUD_API_PREFIX` 前缀）。
  *   **资料域（Step 2）**：`/api/v1/me`（GET/PATCH）+ `/api/v1/me/avatar`（POST，
@@ -166,6 +169,22 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   // `app.register(routes, { prefix })` 的子上下文自动继承。
   installRequestContext(app)
   installErrorHandling(app)
+
+  // ── 传输与浏览器面安全头（SEC‑3）───────────────────────────────────────────
+  // 装**根实例** ⇒ 之后注册的所有封装上下文（`/api/v1/**`、`/admin/**`、网页面、
+  // `/avatars/**`、registry）都继承同一份钩子。钩子内容与逐条理由见
+  // `src/http/security-headers.ts` 的文件头，要点：
+  //  · `onRequest`：`x-forwarded-proto: http|ws` ⇒ 308 到 https（反代口径写在 README）；
+  //  · `onSend`：https 有效的响应带 HSTS；所有响应带 nosniff/referrer-policy；
+  //    `text/html` 的响应**额外**带 CSP（`default-src 'self'` 起头）——
+  //    判据是响应的 content-type，所以页面之外没有第二条需要维护的清单；
+  //  · CORS：默认一枚头都不发（= 全拒；桌面出网在 host 进程，不需要浏览器 CORS），
+  //    白名单由 `CORS_ALLOWED_ORIGINS` 显式列出，`*` 在配置解析期就被拒。
+  //
+  // **顺序要求**：必须在所有 `app.register(…, { prefix })` / `app.get(...)` **之前**
+  // （根实例钩子只继承给之后注册的上下文，与下面两枚 cookie 插件同理）；
+  // 也刻意放在 `installRequestContext` 之后 —— 308 那条日志要带 requestId。
+  installSecurityHeaders(app, config.security)
 
   app.get('/healthz', async (): Promise<HealthPayload> => ({
     ok: true,
