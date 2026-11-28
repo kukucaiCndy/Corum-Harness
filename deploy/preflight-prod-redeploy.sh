@@ -160,7 +160,12 @@ if [ "$BLOCK" = 0 ]; then
   echo " 结论：**可以部署**（BLOCKER 0 / WARN $WARNS）"
   echo
   echo " 部署命令："
-  echo "   cd /opt/corum && ./deploy/prod.sh --tag $TAG"
+  # **必须带 --no-build**（2026-11-29 修正）：不带它时 `prod.sh` 会走 build 步骤，
+  # 用**同一个 tag 重新构建** ⇒ 覆盖掉 staging 刚验过的那个镜像（新 image ID，
+  # 「已在 staging 验过」的保证随之作废），而命令行看起来完全正常。
+  # 本脚本此前打印的是不带 --no-build 的版本 —— 那是个会在关键时刻咬人的错误建议。
+  echo "   cd /opt/corum && ./deploy/prod.sh --no-build --tag $TAG"
+  echo "   （**别去掉 --no-build**：去掉会用同一 tag 重新构建，覆盖已在 staging 验过的镜像）"
   echo " 它会：切镜像 → 等 healthz+readyz → **自动跑 verify-release.sh**（镜像内容不对就判失败）"
   echo " 回滚命令（若中途反悔）："
   echo "   cd /opt/corum && ./deploy/rollback.sh --to ${CURRENT_TAG:-<上一个 tag>}"

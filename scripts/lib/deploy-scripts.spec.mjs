@@ -655,3 +655,17 @@ test('③ --dir + --staging 真的生效（derive_backup_dir 尊重显式落点�
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('preflight 打印的部署命令必须带 --no-build（否则会覆盖已验镜像）', () => {
+  // 2026-11-29 真踩过：preflight 打印的是 `prod.sh --tag <tag>`，不带 --no-build。
+  // 而 prod.sh 在无 --no-build 时会 `build_image "$tag"` —— 用**同一 tag 重新构建**，
+  // 覆盖掉 staging 刚验过的那个镜像（新 image ID ⇒「已在 staging 验过」的保证作废），
+  // 而命令行看起来完全正常。这条守卫生在源码层，谁把 --no-build 去掉立刻红。
+  const src = readFileSync(new URL('../../deploy/preflight-prod-redeploy.sh', import.meta.url), 'utf8')
+  const suggestions = [...src.matchAll(/echo "\s+cd \/opt\/corum && \.\/deploy\/prod\.sh([^"]*)"/g)]
+    .map(m => m[1])
+  assert.ok(suggestions.length >= 1, 'preflight 里应当至少打印一条部署命令建议')
+  for (const args of suggestions) {
+    assert.match(args, /--no-build/, `部署命令建议必须带 --no-build，实际是：${args.trim()}`)
+  }
+})
