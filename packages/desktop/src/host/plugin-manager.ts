@@ -1137,14 +1137,15 @@ export class CorumPluginManager extends TypertRemoteService {
     // 已经先报过了）。这里再报一次只会给出错误的原因（「没有 insert」而不是「没有 patch」）。
     if (patchFiles.length === 0) return undefined
     let insertRows = 0
+    let overrideRows = 0
     let readableFiles = 0
     for (const file of patchFiles) {
       if (file.includes('..') || file.startsWith('/')) continue
       const abs = join(packageDir, file)
       if (!existsSync(abs)) continue
-      let patches: ReadonlyArray<{ insert?: readonly unknown[] }>
+      let patches: ReadonlyArray<{ insert?: readonly unknown[]; id?: unknown }>
       try {
-        patches = loadOverlayPatches('corum-desktop', abs) as ReadonlyArray<{ insert?: readonly unknown[] }>
+        patches = loadOverlayPatches('corum-desktop', abs) as ReadonlyArray<{ insert?: readonly unknown[]; id?: unknown }>
       } catch {
         // 解析不了不是「没有 insert」，是「坏 patch」⇒ 交给预检的 bad-patch。
         return undefined
@@ -1152,9 +1153,26 @@ export class CorumPluginManager extends TypertRemoteService {
       readableFiles += 1
       for (const patch of patches) {
         if (Array.isArray(patch.insert)) insertRows += patch.insert.length
+        // 非 insert 的行是 **id 定向覆盖**（`- id: <宿主 row>` [+ disabled/config]）。
+        else if (patch.id !== undefined) overrideRows += 1
       }
     }
     if (readableFiles === 0) return undefined
+    // **覆盖行越权**（2026-11-28 实机坐实）：composition 顺序是
+    // `[bundlePatches, profile.patches, homePatches, overlayRows, …]`，第三方安装的 bundle
+    // 追加在 `bundles[]` 末尾 ⇒ 它的 patch 是 bundle 层里**最后应用**的一份，**高于**宿主行定义。
+    // 实测：一条 `- id: corum-ui-account` + `disabled: true` 就让 entries 78→77、
+    // 17 个壳层组件 pending、主界面「Failed to load plugins」。
+    // 所以安装器必须**不依赖门禁**地拒掉：门禁只拦新上传，存量/直接安装仍是入口。
+    // 判据面只覆盖「第三方」——`@deepseek-ai/*` 与仓内包不走这条（它们由 cordis.patch.yml 挂载）。
+    if (overrideRows > 0 && !packageName.startsWith('@deepseek-ai/') && !packageName.startsWith('@corum/')) {
+      return `该包的 patch 里有 ${overrideRows} 条 id 定向覆盖行（不是 insert）：第三方的 patch`
+        + '在组合顺序里**高于**宿主行定义 ⇒ 它可以禁掉或改掉宿主自己的插件'
+        + '（实测一条 `- id: corum-ui-account, disabled: true` 就能让主界面直接 Failed to load plugins）'
+        + '；第三方插件只允许 insert 行'
+        // 覆盖行-only 的包同时也有幽灵问题：作者要一次看到两件事，否则删完覆盖行还是装不上。
+        + (insertRows === 0 ? '；而且它没有任何 insert 行 —— 即使删掉覆盖行也仍然进不了 composition（装不上、卸不掉）' : '')
+    }
     if (insertRows > 0) return undefined
     return '该包的 patch 里没有任何 insert 行（只有 id 定向 override，匹配不到即丢弃）'
       + '——装了也永远不会进 composition：插件列表里看不到它，也没有可点的「卸载」'
@@ -1250,7 +1268,12 @@ export class CorumPluginManager extends TypertRemoteService {
     }
     // 修法提示按命中的判据给（三条判据要改的是完全不同的东西，给错提示等于没提示）。
     let advice: string
-    if (ghostReason !== undefined) {
+    // 幽灵安装这条判据有两种形态，改法完全不同（补挂载行 vs 删覆盖行），提示必须分开给。
+    // 用消息内容判别而不是再加一个返回值：两者的唯一分叉就在这里，改判据时这段必然一起改。
+    if (ghostReason !== undefined && ghostReason.includes('覆盖行')) {
+      advice = '请作者删掉这些 id 定向覆盖行，只保留挂载用的 `- insert:` 行后重新发布'
+        + '（第三方插件不能改宿主的行：它在组合顺序里高于宿主定义，能禁掉/改掉宿主自己的插件）。'
+    } else if (ghostReason !== undefined) {
       advice = '请作者在 patch 里补一条挂载行（`- insert:` + `    - id: <插件 id>` + `      name: \'<包名>\'`；'
         + '不带 id 的 insert 追加到组件树根，不需要知道宿主任何 row id）后重新发布。'
     } else if (clientReason !== undefined) {

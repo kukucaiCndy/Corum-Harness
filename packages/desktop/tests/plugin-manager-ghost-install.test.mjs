@@ -116,9 +116,9 @@ test('幽灵安装①：patch 只有 id 定向覆盖行 ⇒ 判据命中，措�
   const reason = manager.patchWithoutInsertReason('@acme/ghost', profileDir)
   assert.equal(typeof reason, 'string', '没有 insert 的 patch 必须被判据拦下')
   assert.match(reason, /没有任何 insert 行/, '要说清判据是什么')
-  assert.match(reason, /永远不会进 composition/, '要说清后果（不是「样式丢了」级别）')
-  assert.match(reason, /看不到/, '要点名用户侧症状：已装列表里看不到它')
-  assert.match(reason, /卸载/, '要点名用户侧症状：没有可点的卸载')
+  // 覆盖行-only 的包现在先命中越权判据；后果要说清（不是「样式丢了」级别）
+  assert.match(reason, /进不了 composition/, '要说清后果（不是「样式丢了」级别）')
+  assert.match(reason, /装不上、卸不掉/, '要点名用户侧症状：装不上也卸不掉')
 })
 
 test('幽灵安装②：`insert: []` 同样命中（空 insert 一行也进不了组件树）', async (t) => {
@@ -134,8 +134,9 @@ test('幽灵安装③：正对照 —— 块式 insert / 流式 insert / 多 pat
   installFake(profileDir, '@acme/flow-insert', {
     patch: "- insert: [{ id: my-plugin, name: '@acme/flow-insert' }]\n",
   })
+  // 两个 patch 文件都只放 insert（覆盖行属越权，已不能当「正对照」用）
   installFake(profileDir, '@acme/multi-patch', {
-    patch: '- id: acme-multi\n  disabled: false\n',
+    patch: "- insert:\n    - id: extra-row\n      name: '@acme/multi-patch'\n",
     patchName: 'extra.patch.yml',
   })
   // 第二个文件带 insert ⇒ 合计有 insert（与门禁「逐文件累加」同口径）
@@ -181,7 +182,7 @@ test('幽灵安装⑤：install 拒装 + best-effort 回滚，且给的是「补
   const result = await manager.install('@acme/ghost@1.0.0')
   assert.equal(result.ok, false, '幽灵安装形态必须拒装')
   assert.equal(result.restartRequired, false, '拒装后不该让用户去重启')
-  assert.match(result.log, /永远不会进 composition/)
+  assert.match(result.log, /进不了 composition/)
   assert.match(result.log, /已回滚本次安装/, 'install 必须回滚（别把半装状态留在盘上）')
   assert.match(result.log, /- insert:/, '修法提示必须是「补 insert 行」（作者据此改）')
   // 不许复用缺陷 B / 缺陷 C 的修法提示（三条判据要改的是完全不同的东西）
@@ -192,14 +193,35 @@ test('幽灵安装⑤：install 拒装 + best-effort 回滚，且给的是「补
   assert.equal(calls[0][0], 'add', '必须先真的 add 过（判据判的是装好之后的盘上形态）')
 })
 
-test('幽灵安装⑥：越权形态（id 定向覆盖到宿主行）在安装期只判「有 insert」——拦它靠门禁', async (t) => {
+test('幽灵安装⑥：越权形态（id 定向覆盖到宿主行）**安装期也拒**（不再只靠门禁）', async (t) => {
   const { profileDir } = makeHome(t)
   installFake(profileDir, '@acme/privilege', { patch: PRIVILEGE_PATCH })
   const { manager } = makeManager()
-  // 安装器这条只管「能不能进 composition」：有 insert 就放行。
-  // 「第三方只许 insert」是门禁（C.1-BUNDLE-PATCH-OVERRIDE-DENIED）的职责 ——
-  // 存量包在这里被放行是**已知残留风险**，记在证据文件里。
-  assert.equal(manager.patchWithoutInsertReason('@acme/privilege', profileDir), undefined)
+  // 为什么安装期也要拦：composition 顺序是
+  //   [bundlePatches, profile.patches, homePatches, overlayRows, …]
+  // 第三方安装的 bundle 追加在 bundles[] 末尾 ⇒ 它的 patch 是 bundle 层里最后应用的一份，
+  // **高于**宿主行定义。2026-11-28 实机坐实：一条 `- id: corum-ui-account, disabled: true`
+  // 就让 entries 78→77、17 个壳层组件 pending、主界面「Failed to load plugins」。
+  // 门禁只拦新上传；存量包 / 直接安装仍会进来 ⇒ 安装器必须独立拒（纵深防御）。
+  const reason = manager.patchWithoutInsertReason('@acme/privilege', profileDir)
+  assert.ok(reason !== undefined, '带 id 定向覆盖行的第三方包必须被拒装')
+  assert.match(reason, /覆盖行/, '措辞要点明「覆盖行」而不是「没有 insert」')
+  assert.match(reason, /Failed to load plugins|高于/, '要说明后果（越权改宿主行）')
+})
+
+test('幽灵安装⑥b：正对照 —— 纯 insert 与 @corum/@deepseek-ai 的覆盖行不误拒', async (t) => {
+  const { profileDir } = makeHome(t)
+  // 纯 insert：正常第三方包，必须放行
+  installFake(profileDir, '@acme/plain', { patch: INSERT_PATCH })
+  // @corum/* 与 @deepseek-ai/* 不走这条判据（它们由 cordis.patch.yml 挂载，覆盖行是正当用法）
+  installFake(profileDir, '@corum/framework-thing', { patch: PRIVILEGE_PATCH })
+  const { manager } = makeManager()
+  assert.equal(manager.patchWithoutInsertReason('@acme/plain', profileDir), undefined, '纯 insert 不得误拒')
+  assert.equal(
+    manager.patchWithoutInsertReason('@corum/framework-thing', profileDir),
+    undefined,
+    '@corum/* 不是第三方，覆盖行判据不适用于它',
+  )
 })
 
 test('幽灵安装⑦：宿主侧判据与门禁同源（门禁里的两条规则名与形态判据都还在）', () => {
