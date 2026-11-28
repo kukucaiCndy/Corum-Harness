@@ -49,6 +49,7 @@ import { readRegistry, type ExtensionPackRecord } from '@corum/corum-extension-r
 import { removeBundleFromManifest } from './profile-precheck.ts'
 import { linkInstallLocalPlugin, linkUninstallLocalPlugin, localDirFromSpec } from './plugin-link-install.ts'
 import { resolveDesktopHome } from './home.ts'
+import { childResolverEnv } from './host-map.ts'
 
 /** 禁用清单文件名（$CORUM_HOME/plugins.disabled.json），boot 时作 patch 层叠加。 */
 export const DISABLED_FILENAME = 'plugins.disabled.json'
@@ -1379,7 +1380,11 @@ export class CorumPluginManager extends TypertRemoteService {
         cwd,
         shell: process.platform === 'win32',
         windowsHide: true,
-        env: pnpmEnv(),
+        // `CORUM_HOST_MAP` 内测覆盖：pnpm 是**独立进程**（tarball 下载在它里面出网），
+        // host 进程的 `dns.lookup` 覆盖管不到它 ⇒ 这里把同一条映射以
+        // `NODE_OPTIONS=--require <shim>` 注入**只这一个 spawn**（见 host-map.ts 的
+        // `childResolverEnv`）。未设置该 env 时原样返回 `pnpmEnv()`，行为零变化。
+        env: childResolverEnv(pnpmEnv()),
       })
       let log = ''
       child.stdout.on('data', (chunk: Buffer) => { log += chunk.toString() })
