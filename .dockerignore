@@ -1,0 +1,87 @@
+# 仓库根的 .dockerignore —— 只服务于 `packages/server/corum-cloud/Dockerfile`
+# （该镜像的构建上下文是**仓库根**：corum-cloud 依赖工作区包 corum-cloud-contract，
+# 锁文件与工作区声明都在根上）。
+#
+#   docker build -f packages/server/corum-cloud/Dockerfile -t corum-cloud:<tag> .
+#
+# 判据：**构建与运行需要的留下，其余全排除**。留下的是
+#   · 根清单：package.json / pnpm-lock.yaml / pnpm-workspace.yaml
+#   · 各工作区成员的 package.json（pnpm 要用它们对锁文件做校验；缺了会报 not up to date）
+#   · packages/server/**（源码 + drizzle 迁移 + roles.sql）
+# 排除的是 node_modules、构建产物、文档、证据、测试夹具、本机状态与密钥文件。
+
+# ── 版本库与编辑器 ──────────────────────────────────────────────────────────
+.git
+.git/**
+.gitignore
+.gitattributes
+.github
+.vscode
+.idea
+.editorconfig
+
+# ── 依赖与构建产物（镜像里重新装 / 重新编译）────────────────────────────────
+**/node_modules
+node_modules
+**/dist
+dist
+**/lib
+lib
+**/*.tsbuildinfo
+**/coverage
+**/.turbo
+**/.vite
+**/out
+**/release
+**/build
+!packages/server/corum-cloud/drizzle
+
+# 注意：**不要**排除 `packages/server/corum-cloud/test` 与 `scripts` —— 该包的
+# `tsc -p tsconfig.json` 的 include 覆盖到它们（test-sweep.ts 引 `../test/helpers/db.js`），
+# 排除后镜像构建会在编译期报 TS2307。它们在镜像里只是一个中间层，最后不会进 runtime。
+
+# ── 文档 / 证据 / 归档（不参与构建）──────────────────────────────────────────
+docs
+.dbg
+*.md
+!packages/server/corum-cloud/README.md
+
+# ── 本机状态与密钥（**绝不进镜像**）─────────────────────────────────────────
+**/.env.local
+**/.env.production
+**/.env.staging
+**/.env
+**/*.pem
+**/*.key
+**/var
+run
+*.log
+*.pid
+
+# ── 其它非构建输入 ─────────────────────────────────────────────────────────
+# `scripts/` 整体不进上下文，**只放行上传门禁的验收脚本**：MK-3 的门禁在**运行期**
+# 读 `<repo>/scripts/verify-plugin-spec.mjs`（缺了就是 `GateVerifierMissingError`，
+# 服务直接起不来 —— 2026-11-28 在 staging 首次部署实测撞到）。
+# 这个 .mjs 是自足的（只有 node 内置 + semver），不会牵出整棵 scripts/。
+scripts/*
+!scripts/verify-plugin-spec.mjs
+release
+tmp
+.DS_Store
+
+# ── 仓库根的**本机开发态**目录（都不是构建输入，且体积巨大）──────────────
+# 判据来自实测：不加这一段，构建上下文是 **3.4 GB**（`.pnpm-store` 2.1 G +
+# `.corum-worktrees` 1.6 G），CI/小盘机器直接 `no space left on device`。
+# 另外 `.corum-worktrees/` 里是**另几个 checkout**，混进上下文会让镜像里出现
+# 第二份 package.json / pnpm-workspace.yaml，pnpm 解析工作区时会看到重复成员。
+.pnpm-store
+.npm-cache-mcp
+.corum-worktrees
+.corum-dev-home
+.corum-visual-home
+.corum-target-home
+.corum-verify-home
+.dbg-evidence
+.dbg
+.electron-cache
+doc

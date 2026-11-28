@@ -1,2 +1,7 @@
 # 本地对象存储（local 驱动上传样本/运行时产物），不入库
 var/
+
+# 生产 / 准生产 env（`deploy/config.sh --gen` 生成：PG 与 MinIO 口令、Ed25519 私钥、IP 盐）。
+# **永不入库**，也不要进备份包（RUNBOOK §5.4：单独加密渠道）。
+.env.production
+.env.staging

@@ -31,7 +31,15 @@ async function main(): Promise<void> {
   // fail-loud：缺键/密钥对不合法在这里就炸（错误信息只有键名，无值）
   const config = bootstrapConfig()
 
-  const app = buildApp({ config })
+  const app = buildApp({
+    config,
+    // 对外基址（`PUBLIC_BASE_URL`）。**不传** = 回落到 `http://<HOST>:<PORT>`，而生产
+    // 环境下 device-code 的 `verificationUri` 必须是 https ⇒ 装配期直接判死、进程起不来。
+    // 传了就把三处同源钉住：device-code 的 verificationUri / 邮件链接 / `avatarUrl`。
+    ...(config.publicBaseUrl === undefined
+      ? {}
+      : { publicBaseUrl: config.publicBaseUrl, webBaseUrl: config.publicBaseUrl }),
+  })
 
   // 业务连接（corum_app 角色）：HTTP 与 job 共用同一个池，只建一次
   const db = createAppDb(config)

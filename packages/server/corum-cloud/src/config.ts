@@ -182,6 +182,20 @@ export interface AppConfig {
   host: string
   port: number
   logLevel: string
+  /**
+   * 对外基址（`PUBLIC_BASE_URL`，形如 `https://www.corum-harness.com`；**生产必须给**）。
+   *
+   * 三处同源，避免「邮件指向 A、头像指向 B」那种静默分叉：
+   *   · device-code 的 `verificationUri`（`user_code` 在 URL 上 ⇒ 生产判死明文 http，
+   *     见 `resolveDeviceVerificationBaseUrl()`；漏配的结果是**进程起不来**）；
+   *   · 认证邮件里的链接；
+   *   · `avatarUrl`。
+   *
+   * 未设 ⇒ 回落到 `defaultWebBaseUrl()`（`http://<HOST>:<PORT>`），只对 dev/test 成立。
+   * 可选字段（不是必填）是刻意的：单测与本地 dev 不需要它，而 `exactOptionalPropertyTypes`
+   * 下「absent」与「undefined」是两件事，parse 处用条件展开来保持 absent。
+   */
+  publicBaseUrl?: string
   /** owner 连接串：迁移 / seed / 运维。 */
   databaseUrl: string
   /** 业务连接串（corum_app 角色）；缺省回落到 owner。 */
@@ -518,6 +532,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     host: readString(env, 'HOST', '127.0.0.1'),
     port: readInt(env, 'PORT', 8787),
     logLevel: readString(env, 'LOG_LEVEL', 'info'),
+    // 只有**真的配了**才出现这个键（`exactOptionalPropertyTypes`：absent ≠ undefined）
+    ...(isBlank(env.PUBLIC_BASE_URL) ? {} : { publicBaseUrl: (env.PUBLIC_BASE_URL as string).trim() }),
     databaseUrl,
     databaseUrlApp,
     jwt: {

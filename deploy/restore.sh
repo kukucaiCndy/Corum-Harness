@@ -1,0 +1,246 @@
+#!/usr/bin/env bash
+# deploy/restore.sh —— **空库还原**演练 / 真恢复（OPS-1⑥）
+#
+#   deploy/restore.sh --latest                  # 用最新一份 dump，还原到 <库名>_restore
+#   deploy/restore.sh --file /var/backups/corum/pg-20261201T033000Z.dump
+#   deploy/restore.sh --latest --target-db corum_prod_drill --keep
+#   deploy/restore.sh --staging --latest        # 对**准生产**项目演练（推荐：别在生产上练）
+#
+# 判据（RUNBOOK §6.1，冻结，不要自己放宽）：
+#   ① 在**空库**上还原成功；
+#   ② `\dt` 出 **15 张表**，一张不少（清单写死在 EXPECTED_TABLES 里，缺/多都算失败）；
+#   ③ 抽查 3 张表（users / plugins / plugin_versions）行数**可读**，且源库还在时**逐表相等**；
+#   ④ 记录时间 / 命令 / 结果 ⇒ 追加到 `$BACKUP_DIR/restore-drills.log`（演练表就填这里的数据）。
+#
+# 为什么还原到**独立库**而不是覆盖原库：演练是证明「备份可用」，不是把线上弄坏。
+# 真出事时把 `DATABASE_URL` 指向还原出来的库，比覆盖更安全（原库留着取证）。
+#
+# ## 两种用法
+#
+#   **演练（默认）**：`--target-db <源库名>_restore`，结束后**保留**临时库（`--drop` 才删），
+#                    谁都能复查；源库**一动不动**（这一步只 CREATE/DROP 临时库）。
+#   **真恢复**：`--target-db <源库名>` + `--stop-server`（先停 server，再还原，再起）。
+#                ⚠️ 这会覆盖线上库，必须显式写 `--force`。
+#
+# ## 本机冒烟（dev 栈，不需要生产 env）
+#
+#   CORUM_COMPOSE_FILE=$PWD/packages/server/corum-cloud/docker-compose.yml \
+#   CORUM_ENV_FILE=$PWD/packages/server/corum-cloud/.env.local \
+#   CORUM_ENV_PROFILE=dev CORUM_PROJECT=corum-cloud-dev CORUM_BACKUP_DIR=/tmp/corum-bak \
+#     deploy/restore.sh --latest --keep
+
+set -euo pipefail
+
+# shellcheck source=lib/common.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
+
+# 15 张表（RUNBOOK §6.1；与 drizzle/ 的迁移产物对齐）
+EXPECTED_TABLES='audit_logs categories device_codes devices download_events email_verifications oauth_states password_resets plugin_reviews plugin_versions plugins refresh_tokens user_identities users web_sessions'
+EXPECTED_COUNT=15
+SAMPLE_TABLES='users plugins plugin_versions'
+
+DUMP_FILE=''
+TARGET_DB=''
+FORCE=0
+KEEP=0
+DROP_AFTER=0
+STOP_SERVER=0
+SKIP_CHECKSUM=0
+STAGING=0
+
+usage() {
+  sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'
+  exit "${1:-0}"
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --file)
+      DUMP_FILE="${2:?--file 需要一个路径}"
+      shift
+      ;;
+    --latest) DUMP_FILE='' ;;
+    --target-db)
+      TARGET_DB="${2:?--target-db 需要一个库名}"
+      shift
+      ;;
+    --dir)
+      BACKUP_DIR="${2:?--dir 需要一个路径}"
+      shift
+      ;;
+    --force) FORCE=1 ;;
+    --keep) KEEP=1 ;;
+    --drop) DROP_AFTER=1 ;;
+    --stop-server) STOP_SERVER=1 ;;
+    --staging) STAGING=1 ;;
+    --skip-checksum) SKIP_CHECKSUM=1 ;;
+    -h | --help) usage 0 ;;
+    *) die "不认识的参数：$1（见 --help）" ;;
+  esac
+  shift
+done
+
+[ "$STAGING" = 1 ] && apply_profile staging
+
+require_docker
+preflight
+wait_healthy postgres 120
+
+PG_USER="$(env_value POSTGRES_USER)" || die "env 文件里读不到 POSTGRES_USER"
+PG_DB="$(env_value POSTGRES_DB)" || die "env 文件里读不到 POSTGRES_DB"
+TARGET_DB="${TARGET_DB:-${PG_DB}_restore}"
+
+psql_in() { # psql_in <db> <args...>
+  local db="$1"
+  shift
+  compose_cmd exec -T postgres psql -U "$PG_USER" -d "$db" -v ON_ERROR_STOP=1 -t -A "$@"
+}
+
+# ── ① 选 dump ───────────────────────────────────────────────────────────────
+if [ -z "$DUMP_FILE" ]; then
+  [ -d "$BACKUP_DIR" ] || die "备份目录不存在：$BACKUP_DIR（先 deploy/backup.sh，或用 --file 指定）"
+  DUMP_FILE="$(ls -1t "$BACKUP_DIR"/pg-*.dump 2>/dev/null | head -1 || true)"
+  [ -n "$DUMP_FILE" ] || die "$BACKUP_DIR 里没有 pg-*.dump（先 deploy/backup.sh）"
+fi
+[ -f "$DUMP_FILE" ] || die "找不到备份文件：$DUMP_FILE"
+STAMP="$(basename "$DUMP_FILE" .dump)"
+STAMP="${STAMP#pg-}"
+SIZE=$(wc -c <"$DUMP_FILE" | tr -d ' ')
+[ "$SIZE" -gt 1024 ] || die "$DUMP_FILE 只有 ${SIZE}B，不像有效 dump"
+
+log "备份文件：$DUMP_FILE（$((SIZE / 1024)) KiB，STAMP $STAMP）"
+
+# 校验和（有同名 .sha256 就必查；缺了只提示）
+if [ "$SKIP_CHECKSUM" = 0 ] && [ -f "$DUMP_FILE.sha256" ]; then
+  want="$(awk '{print $1}' "$DUMP_FILE.sha256")"
+  if command -v shasum >/dev/null 2>&1; then
+    got="$(shasum -a 256 "$DUMP_FILE" | awk '{print $1}')"
+  else
+    got="$(sha256sum "$DUMP_FILE" | awk '{print $1}')"
+  fi
+  [ "$want" = "$got" ] || die "sha256 不匹配（备份文件可能被截断/改动）：
+  期望 $want
+  实际 $got
+  确认文件来源可信时用 --skip-checksum 跳过。"
+  log "sha256 校验通过（${got:0:12}…）"
+elif [ ! -f "$DUMP_FILE.sha256" ]; then
+  warn "同目录没有 $(basename "$DUMP_FILE").sha256 —— 跳过完整性校验"
+fi
+
+# 真恢复（覆盖源库）必须先停应用：DROP DATABASE ... WITH (FORCE) 会强杀连接，
+# 但先停 server 才能保证「不再有新连接进来、也不会在还原中途重新连上」。
+RESTORING_LIVE=0
+if [ "$STOP_SERVER" = 1 ] && [ "$TARGET_DB" = "$PG_DB" ]; then
+  RESTORING_LIVE=1
+  log "真恢复路径：先停 server（PG 不动）"
+  compose_cmd stop server >/dev/null 2>&1 || true
+fi
+
+# ── ② 目标库：存在就判空，非空必须 --force ──────────────────────────────────
+exists="$(psql_in postgres -c "SELECT 1 FROM pg_database WHERE datname = '$TARGET_DB'")"
+if [ "$exists" = 1 ]; then
+  tables_now="$(psql_in "$TARGET_DB" -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE'")"
+  if [ "${tables_now:-0}" != 0 ] && [ "$FORCE" != 1 ]; then
+    die "目标库 $TARGET_DB 已存在且非空（$tables_now 张表）。
+  演练：换个空的库名  deploy/restore.sh --latest --target-db ${PG_DB}_restore2
+  覆盖：显式加 --force（**会丢掉这个库里现有的全部数据**）"
+  fi
+  log "目标库 $TARGET_DB 存在（$tables_now 张表），按 --force 重建"
+  psql_in postgres -c "DROP DATABASE IF EXISTS \"$TARGET_DB\" WITH (FORCE)" >/dev/null
+else
+  log "目标库 $TARGET_DB 不存在（干净起点）"
+fi
+
+STARTED=$SECONDS
+
+# ── ③ 空库 + 还原 ──────────────────────────────────────────────────────────
+log "① 建空库 $TARGET_DB（OWNER $PG_USER）"
+psql_in postgres -c "CREATE DATABASE \"$TARGET_DB\" OWNER \"$PG_USER\"" >/dev/null
+
+log "② pg_restore --no-owner → $TARGET_DB（自定义格式，全过程在同一容器内）"
+if ! compose_cmd exec -T postgres pg_restore -U "$PG_USER" -d "$TARGET_DB" --no-owner <"$DUMP_FILE"; then
+  die "pg_restore 失败（见上面的报错行）。库 $TARGET_DB 保留原样供排查。"
+fi
+
+# ── ④ 判据 ②③ ─────────────────────────────────────────────────────────────
+actual_tables="$(psql_in "$TARGET_DB" -c "SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' ORDER BY table_name" | tr '\n' ' ')"
+actual_count="$(printf '%s\n' $actual_tables | grep -c . || true)"
+
+missing=''
+for t in $EXPECTED_TABLES; do
+  case " $actual_tables " in *" $t "*) : ;; *) missing="$missing $t" ;; esac
+done
+extra=''
+for t in $actual_tables; do
+  case " $EXPECTED_TABLES " in *" $t "*) : ;; *) extra="$extra $t" ;; esac
+done
+
+[ -z "$missing" ] || die "判据②失败：还原后的库缺少表：$missing（实际 $actual_count 张）"
+[ -z "$extra" ] || warn "还原后的库多出未在清单里的表：$extra（迁移新增？确认后补进 EXPECTED_TABLES）"
+[ "$actual_count" = "$EXPECTED_COUNT" ] ||
+  die "判据②失败：表数是 $actual_count，要求 $EXPECTED_COUNT（RUNBOOK §6.1 冻结判据）"
+log "② \\dt = $actual_count 张表，与清单一致"
+
+# 源库还在时逐表对行数（这是「与备份时一致」的**可执行**判据）
+src_ok=0
+src_tables="$(psql_in "$PG_DB" -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE'" 2>/dev/null || true)"
+[ "${src_tables:-0}" = "$EXPECTED_COUNT" ] && src_ok=1
+
+record_lines=''
+for t in $SAMPLE_TABLES; do
+  got="$(psql_in "$TARGET_DB" -c "SELECT count(*) FROM \"$t\"")"
+  if [ "$src_ok" = 1 ]; then
+    want_n="$(psql_in "$PG_DB" -c "SELECT count(*) FROM \"$t\"")"
+    if [ "$got" = "$want_n" ]; then
+      log "③ 抽查 $t：$got 行（= 源库 $want_n，一致）"
+    else
+      die "判据③失败：$t 还原后 $got 行，源库 $want_n 行（不一致 ⇒ 备份或还原有问题）"
+    fi
+  else
+    log "③ 抽查 $t：$got 行（源库不可比较：库 $PG_DB 表数 = ${src_tables:-?}）"
+    want_n='n/a'
+  fi
+  record_lines="$record_lines\t$t=$got(src=$want_n)"
+done
+
+# ── ⑤ 收尾 / 记录 ──────────────────────────────────────────────────────────
+if [ "$RESTORING_LIVE" = 1 ]; then
+  log "起 server（真恢复路径收尾）"
+  compose_cmd up -d --no-deps server >/dev/null 2>&1 || true
+  wait_healthz 120 || warn "server 起来了但 healthz 未绿 —— 检查 DATABASE_URL 是否指向 $TARGET_DB"
+fi
+
+if [ "$DROP_AFTER" = 1 ] && [ "$TARGET_DB" != "$PG_DB" ]; then
+  log "删除演练库 $TARGET_DB（--drop）"
+  psql_in postgres -c "DROP DATABASE IF EXISTS \"$TARGET_DB\" WITH (FORCE)" >/dev/null
+fi
+
+ELAPSED=$((SECONDS - STARTED))
+if [ "$TARGET_DB" = "$PG_DB" ]; then
+  CLOSING="真恢复完成（DATABASE_URL 已指向 $TARGET_DB）"
+elif [ "$DROP_AFTER" = 1 ]; then
+  CLOSING='演练库已删（--drop）'
+else
+  CLOSING="演练库保留，复查后手动删：docker compose ... exec postgres psql -U $PG_USER -c 'DROP DATABASE \"$TARGET_DB\"'"
+fi
+mkdir -p "$BACKUP_DIR" 2>/dev/null || true
+DRILL_LOG="$BACKUP_DIR/restore-drills.log"
+[ -f "$DRILL_LOG" ] ||
+  printf '# ts_utc\tproject\tdump_stamp\ttarget_db\ttables\tsample_counts\telapsed_s\tresult\n' >"$DRILL_LOG" 2>/dev/null || true
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+  "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$COMPOSE_PROJECT_NAME" "$STAMP" "$TARGET_DB" \
+  "$actual_count" "$(printf '%b' "$record_lines" | tr '\t\n' ' ;')" "$ELAPSED" ok \
+  >>"$DRILL_LOG" 2>/dev/null || warn "写不进 $DRILL_LOG（目录只读？）"
+
+cat <<EOF
+
+────────────────────────────────────────────────────────────
+ 恢复完成（耗时 ${ELAPSED}s）—— 判据全绿
+   备份     $(basename "$DUMP_FILE")（STAMP $STAMP）
+   还原到   $TARGET_DB（项目 $COMPOSE_PROJECT_NAME）
+   表数     $actual_count / $EXPECTED_COUNT（15 张齐）
+   抽查     $(printf '%b' "$record_lines" | tr '\t' ' ' | sed 's/^ //')
+   记录     $DRILL_LOG
+   收尾     $CLOSING
+────────────────────────────────────────────────────────────
+EOF
