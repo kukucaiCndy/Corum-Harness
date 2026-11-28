@@ -519,7 +519,7 @@ overrides:
   # 这里**区间限定**：只把命中漏洞区间的实例顶到修复版，不动 6.x/7.x 的 undici
   # （那些没有被这些 advisory 覆盖，无差别顶版本会破坏它们的 API 兼容）。
   'undici@>=8.0.0 <8.12.2': '8.12.4'
-  # ⚠️ `zod` 没能做成：官方 `dsh-session-projection-cache` 把 zod **精确钉成 `4.4.3`**，
-  # 我试过 `zod@<4.6.6` / `zod@4.4.3` / `@deepseek-ai/dsh-session-projection-cache>zod`
-  # 三种键，**都没命中**（pnpm 11：`pnpm why zod` 里 4.4.3 一直在）。
-  # 所以产物里仍带 zod 4.4.3 ⇒ 只能等上游把那个精确钉改成范围，或改 vendored 副本。
+  # ⚠️ `zod` **故意不在这里升**：本文件下方那条全局 `'zod': '4.4.3'` 是有意为之
+  # （官方基线全量钉 4.4.3；升一侧会让两边的 `$ZodCheck` 内部类型在
+  #  exactOptionalPropertyTypes 下不兼容 ⇒ TS2379）。所以 zod 的修复属**基座升级项**，
+  # 局部 override 会把编译搞坏，不要试。
