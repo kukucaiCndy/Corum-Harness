@@ -95,15 +95,24 @@ function repoSafeManifest(overrides = {}) {
  * 合成一个包目录（目录名默认 `corum-fixture`，repo 档需要它等于包名后缀）。
  * `artifacts: false` 时**不**造 `lib/`（模拟未构建的树 / 缺产物的 tarball）。
  * `files` = 额外要造的相对路径（如 `src/style.css`，用来触发 CSS 内联判据）。
+ * `bundlePatchFile` = 是否按 manifest 的 `dsh.bundle.patch` 造出 patch 文件（默认造）。
+ * 一个**合规的**第三方 bundle 包本就该带着它的 patch（`C.1-BUNDLE-PATCH-MISSING` 判据），
+ * 所以默认形态是「声明了就有文件」；要造「忘了把 patch 打进 files」的形态传 `false`。
  * 返回目录的绝对路径（调用方一律用 join 拼，跨平台）。
  */
-function makePackage(manifest, { artifacts = true, dirName = 'corum-fixture', files = [] } = {}) {
+function makePackage(manifest, { artifacts = true, dirName = 'corum-fixture', files = [], bundlePatchFile = true } = {}) {
   const parent = mkdtempSync(join(tmpdir(), 'corum-spec-'))
   created.push(parent)
   const dir = join(parent, dirName)
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`)
-  for (const rel of files) {
+  const rawPatch = manifest?.dsh?.bundle?.patch
+  const declaredPatches = (typeof rawPatch === 'string'
+    ? [rawPatch]
+    : Array.isArray(rawPatch) ? rawPatch.filter(entry => typeof entry === 'string') : [])
+    .filter(entry => entry !== '')
+  const extra = [...files, ...(bundlePatchFile ? declaredPatches : [])]
+  for (const rel of extra) {
     const abs = join(dir, rel)
     mkdirSync(dirname(abs), { recursive: true })
     writeFileSync(abs, '/* 夹具附加文件 */\n')
@@ -387,6 +396,83 @@ test('C.1：合法但**面向未来**的 range 一律放行（门禁不判「当
       )
     }
   }
+})
+
+// ── 5b. kind=bundle ⇒ 必须真有 dsh.bundle.patch（Step 11 缺陷 B） ──────────
+// 现象（2026-11-28 修）：第三方包只声明 `corum.plugin.kind="bundle"`、不写
+// `dsh.bundle.patch` ⇒ 市场安装成功、进 profile `dependencies`，但 `reconcilePlugins()`
+// 只看 `dsh.bundle` 键、boot 的预检只遍历 `dsh.profile.bundles` ⇒ **永不加载且零诊断**。
+// 这条判据是权威拦截（同一份脚本也是服务端上传门禁的判据源）。
+test('C.1-BUNDLE-NEEDS-PATCH：kind=bundle 但没有合法 dsh.bundle.patch ⇒ error（两档同判）', () => {
+  // 缺失 + 各种「形似而实非」的声明：空串 / 空数组 / 非字符串 / 数组含坏项 /
+  // 绝对路径 / `..` 逃逸 —— 宿主侧 `precheckProfileBundles()` 关 2 与官方
+  // `bundlePatchFiles` 都解析不出可装载的 patch，一律按「没有合法声明」判。
+  const illegal = [
+    undefined,
+    '',
+    [],
+    42,
+    { patch: 'cordis.patch.yml' },
+    ['cordis.patch.yml', ''],
+    ['/etc/passwd.patch.yml'],
+    ['../outside.patch.yml'],
+    ['sub\\..\\evil.yml'],
+  ]
+  for (const patch of illegal) {
+    const manifest = baselineManifest()
+    manifest.dsh = patch === undefined ? { client: { platform: 'web' } } : { bundle: { patch } }
+    const dir = makePackage(manifest)
+    for (const profile of PROFILES) {
+      const rules = rulesOf(verifyPackage(dir, { profile }))
+      assert.ok(
+        rules.includes('C.1-BUNDLE-NEEDS-PATCH'),
+        `${profile} 档应判 C.1-BUNDLE-NEEDS-PATCH（patch=${JSON.stringify(patch)}），实际 ${JSON.stringify(rules)}`,
+      )
+    }
+  }
+  // 正对照①：合规形态（baselineManifest：kind=bundle + dsh.bundle.patch + 文件在）不命中
+  assert.equal(
+    rulesOf(verifyPackage(makePackage(baselineManifest()), { profile: 'third-party' })).includes('C.1-BUNDLE-NEEDS-PATCH'),
+    false,
+  )
+  // 正对照②：`string[]` 形态合法（官方 bundlePatchFiles 两种形态都收）
+  const multi = baselineManifest()
+  multi.dsh = { client: { platform: 'web' }, bundle: { patch: ['cordis.patch.yml', 'extra.patch.yml'] } }
+  assert.equal(
+    rulesOf(verifyPackage(makePackage(multi), { profile: 'third-party' })).includes('C.1-BUNDLE-NEEDS-PATCH'),
+    false,
+  )
+  // 正对照③：kind=builtin 不适用这条（corum 自带包由 desktop patch 挂载）
+  const builtin = makePackage(repoSafeManifest())
+  assert.equal(
+    rulesOf(verifyPackage(builtin, { profile: 'repo' })).includes('C.1-BUNDLE-NEEDS-PATCH'),
+    false,
+  )
+})
+
+test('C.1-BUNDLE-PATCH-MISSING：声明了 patch 但文件不在包里 ⇒ error（随包分发的源级文件）', () => {
+  const dir = makePackage(baselineManifest(), { bundlePatchFile: false })
+  for (const profile of PROFILES) {
+    const rules = rulesOf(verifyPackage(dir, { profile }))
+    assert.ok(
+      rules.includes('C.1-BUNDLE-PATCH-MISSING'),
+      `${profile} 档应判 C.1-BUNDLE-PATCH-MISSING，实际 ${JSON.stringify(rules)}`,
+    )
+    // 「声明缺失」与「文件缺失」是两条不同诊断，不许互相顶替
+    assert.equal(rules.includes('C.1-BUNDLE-NEEDS-PATCH'), false, '声明是合法的，不该判 NEEDS-PATCH')
+  }
+  // 正对照：文件在（makePackage 默认造出来）⇒ 不命中
+  assert.equal(
+    rulesOf(verifyPackage(makePackage(baselineManifest()), { profile: 'third-party' })).includes('C.1-BUNDLE-PATCH-MISSING'),
+    false,
+  )
+})
+
+test('真实样例：examples/hello-plugin 形态在 third-party 档全绿（同一判据不误伤可装载的包）', () => {
+  const hello = join(ROOT, 'examples', 'hello-plugin')
+  const result = verifyPackage(hello, { profile: 'third-party' })
+  assert.deepEqual(result.errors, [], `hello-plugin 不该有 error：${JSON.stringify(result.errors)}`)
+  assert.deepEqual(result.warns, [], `hello-plugin 不该有 warn：${JSON.stringify(result.warns)}`)
 })
 
 // ── 6. 版本禁令（D-5） ──────────────────────────────────────────────────

@@ -223,6 +223,44 @@ describe('SEC-4 解包：正常形态', () => {
     expect(paths).not.toContain('tsconfig.json')
   })
 
+  it('manifest 声明的 dsh.bundle.patch 进白名单（否则服务端门禁看不见 patch）', () => {
+    // Step 11 缺陷 B：`kind=bundle` 必须有 `dsh.bundle.patch`，而 patch 是包根源级文件、
+    // 既不在 lib/** 也不是 README —— 白名单不放行它，MK‑3 的临时目录里就永远没有 patch，
+    // 「声明了就必须真有」这条判据在服务端只能误杀合法包。这里钉住「声明的 patch 一定被提取」。
+    const manifest = { ...MANIFEST, dsh: { bundle: { patch: ['cordis.patch.yml', './extra/patch.yml'] } } }
+    const result = unpackPluginTarball(
+      buildTgz([
+        { name: 'package/package.json', data: JSON.stringify(manifest) },
+        { name: 'package/lib/index.js', data: 'export {}\n' },
+        { name: 'package/cordis.patch.yml', data: '- insert: []\n' },
+        { name: 'package/extra/patch.yml', data: '- insert: []\n' },
+        { name: 'package/other/not-declared.yml', data: '- insert: []\n' },
+      ]),
+    )
+    const paths = pathsOf(result.files)
+    expect(paths).toContain('cordis.patch.yml')
+    expect(paths).toContain('extra/patch.yml')
+    // 只放行**声明过**的那几个，白名单不被放宽成「非 lib 的 .yml 全收」
+    expect(paths.filter((path) => path.endsWith('.yml')).sort()).toEqual([
+      'cordis.patch.yml',
+      'extra/patch.yml',
+    ])
+  })
+
+  it('dsh.bundle.patch 的非法形态不参与提取（判据归门禁，解包层只解包）', () => {
+    for (const patch of [42, '', [], ['/etc/passwd'], ['../escape.yml'], ['a\\b.yml']]) {
+      const manifest = { ...MANIFEST, dsh: { bundle: { patch } } }
+      const result = unpackPluginTarball(
+        buildTgz([
+          { name: 'package/package.json', data: JSON.stringify(manifest) },
+          { name: 'package/lib/index.js', data: 'export {}\n' },
+          { name: 'package/escape.yml', data: '- insert: []\n' },
+        ]),
+      )
+      expect(pathsOf(result.files), `patch=${JSON.stringify(patch)}`).toEqual(['lib/index.js', 'package.json'])
+    }
+  })
+
   it('包根之外的条目被忽略（不是 `package/` 前缀）', () => {
     const result = unpackPluginTarball(
       buildTgz([

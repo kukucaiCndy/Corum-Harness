@@ -466,8 +466,13 @@ export class CorumPluginManager extends TypertRemoteService {
     // 继承到的是用户默认 registry ⇒ 不带这个参数就会去 npmjs 找自建源的包，必然 404）。
     // 包名后面的 `dist.tarball` 由后端 packument 给绝对 URL，所以 registry 只需指到前缀。
     const result = await this.runPnpm(['add', spec, marketRegistryFlag()])
+    if (!result.ok) return result
+    // 装了也永不加载的形态 ⇒ 拒装 + best-effort 回滚（缺陷 B 的安装期兜底；权威拦截在门禁，
+    // 见 unloadableBundleReason 的头注释）。
+    const rejected = await this.rejectUnloadableBundle(spec, { rollback: true })
+    if (rejected !== undefined) return rejected
     // MK‑9：安装成功后 best‑effort 上报（**不 await、不抛**——上报绝不能让安装失败）。
-    if (result.ok) this.reportInstallEvent(spec)
+    this.reportInstallEvent(spec)
     return result
   }
 
@@ -618,7 +623,12 @@ export class CorumPluginManager extends TypertRemoteService {
   /** 更新一个插件包：pnpm update（+ reconcile），重启后生效。 */
   @Remote('update')
   async update(spec: string): Promise<PluginManagerMutationResult> {
-    return this.runPnpm(['update', spec])
+    const result = await this.runPnpm(['update', spec])
+    if (!result.ok) return result
+    // 与 install 同判（缺陷 B）：更新成「声明 bundle 但没有 patch」的版本同样永不加载。
+    // **不回滚**：更新前那个版本是用户已经在用的，把它删掉比「装坏了但还在盘上」更糟；
+    // 用户要的是明确的失败说明，而不是插件无声消失。
+    return (await this.rejectUnloadableBundle(spec, { rollback: false })) ?? result
   }
 
   /**
@@ -930,6 +940,87 @@ export class CorumPluginManager extends TypertRemoteService {
         && (dsh as Record<string, unknown>).bundle !== undefined
     } catch {
       return false
+    }
+  }
+
+  /**
+   * 装了也**永远不会被加载**的形态：`corum.plugin.kind === 'bundle'` 却没有可装载的
+   * `dsh.bundle.patch`（缺陷 B，2026-11-28 修）。
+   *
+   * ## 为什么这必须由安装器判
+   *
+   * 装载通道只认 `dsh.profile.bundles`：boot 的 `precheckProfileBundles()`
+   * （`profile-precheck.ts`）**只遍历这个数组**——不在数组里的包连「被跳过」的资格都没有
+   * （不进 `skipped[]`，启动页零提示）；而数组由 `reconcilePlugins()` 维护，它的准入判据
+   * {@link exportsPatch} 又**只看 `dsh.bundle` 键是否存在**。
+   *
+   * `corum.plugin.kind = "bundle"` 只是一张「声明卡」，与 `dsh.bundle.patch` 之间此前
+   * 没有任何一处强制配对。于是这种包：`pnpm add` 成功 → 进 profile 的 `dependencies` →
+   * reconcile 视而不见 → 不进 `bundles` ⇒ **永远不加载，且插件列表/启动页都没有诊断**
+   * （用户看到的是「装成功了，但插件不见了」）。
+   *
+   * 权威拦截在门禁（`scripts/verify-plugin-spec.mjs` 的 `C.1-BUNDLE-NEEDS-PATCH` /
+   * `C.1-BUNDLE-PATCH-MISSING`，作者本地预检与服务端上传拒收同源）；这里兜的是
+   * **已上架的存量包**与绕过门禁的安装源（换 registry / 私有源 / 手工 tar）。
+   *
+   * 判据与门禁同口径：`patch` 是非空字符串或非空的非空字符串数组，且那些文件**真的在包里**。
+   *
+   * @returns 命中即返回给用户看的说明；`undefined` = 这个包可以装载。
+   */
+  private unloadableBundleReason(packageName: string, profileDir: string): string | undefined {
+    let packageDir: string
+    let pkg: Record<string, unknown>
+    try {
+      const require = createRequire(join(profileDir, 'package.json'))
+      const pkgPath = require.resolve(`${packageName}/package.json`)
+      packageDir = dirname(pkgPath)
+      pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as Record<string, unknown>
+    } catch {
+      // 解析不到（没装上 / exports 没给 package.json）⇒ 与 exportsPatch 同口径：不在这里判。
+      return undefined
+    }
+    const kind = (pkg.corum as { plugin?: { kind?: unknown } } | undefined)?.plugin?.kind
+    if (kind !== 'bundle') return undefined
+    const rawPatch = (pkg.dsh as { bundle?: { patch?: unknown } } | undefined)?.bundle?.patch
+    const declared = typeof rawPatch === 'string'
+      ? [rawPatch]
+      : Array.isArray(rawPatch) ? rawPatch : []
+    const patchFiles = declared.filter((entry): entry is string => typeof entry === 'string' && entry !== '')
+    const loadable = patchFiles.length > 0
+      && patchFiles.every((file) => !file.includes('..') && !file.startsWith('/') && existsSync(join(packageDir, file)))
+    if (loadable) return undefined
+    return patchFiles.length === 0
+      ? '该包声明 corum.plugin.kind=bundle，但 package.json 里没有 dsh.bundle.patch，宿主无法装载它'
+      : `该包声明 corum.plugin.kind=bundle，但 dsh.bundle.patch 声明的 ${patchFiles.join(' / ')} 不在包里，宿主无法装载它`
+  }
+
+  /**
+   * install/update 共用：装后发现「永不加载」⇒ 返回失败结果（install 另做 best-effort 回滚）。
+   *
+   * 只判 registry spec（`parseRegistrySpec` 能解析出包名的形态）：`file:` 本地目录走
+   * `linkInstallLocalPlugin` 的符号链接路径，扩展包自带装/卸载台账，不在这条判据面内。
+   */
+  private async rejectUnloadableBundle(
+    spec: string,
+    options: { rollback: boolean },
+  ): Promise<PluginManagerMutationResult | undefined> {
+    const parsed = this.parseRegistrySpec(spec)
+    if (parsed === undefined) return undefined
+    const profileDir = join(resolveDesktopHome(), PROFILES_DIR, process.env.CORUM_DESKTOP_PROFILE ?? 'web')
+    const reason = this.unloadableBundleReason(parsed.name, profileDir)
+    if (reason === undefined) return undefined
+    if (options.rollback) {
+      // 回滚失败不改结论：用户要的是「为什么装不上」，而不是把半装状态留在盘上。
+      const removed = await this.runPnpm(['remove', parsed.name])
+      if (!removed.ok) {
+        this.ctx.logger?.warn?.(`plugin-manager: 拒装回滚 ${parsed.name} 失败：${removed.log ?? '（无输出）'}`)
+      }
+    }
+    return {
+      ok: false,
+      restartRequired: false,
+      log: `${reason}。${options.rollback ? '已回滚本次安装。' : ''}` +
+        '请作者在 package.json 里补 dsh.bundle.patch（并把 patch 文件放进 files）后重新发布。',
     }
   }
 

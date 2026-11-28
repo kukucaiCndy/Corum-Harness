@@ -31,7 +31,7 @@
  * | `A.3-NO-FILES`（缺 `files`，会把 src 一起发出去） | 判（warn） | 判（warn，第三方同样适用） |
  * | `D.5-VERSION-METADATA`（禁 prerelease / build metadata） | 判（error） | 判（error） |
  * | `B.4-*` exports 形状 / `B.1-*` 双半配对 / `B.7-*` 构建链路 | 判 | **判**（包结构、exports、构建产物是安装成立的前提） |
- * | `C.1-*` `corum.plugin` 兼容声明 | 判 | **判**（第三方插件必须声明 api/host/kind） |
+ * | `C.1-*` `corum.plugin` 兼容声明 | 判 | **判**（第三方插件必须声明 api/host/kind；`kind=bundle` 还必须真有 `dsh.bundle.patch`） |
  * | `B.5-*` 依赖分层债（warn） | 判（warn） | 判（warn） |
  * | `SEC-9-LIFECYCLE`（preinstall/install/postinstall/prepare） | 判（error） | **判（error）** |
  *
@@ -59,6 +59,15 @@
  * **合法 semver range**（`semver.validRange` 返回 null 即 error）。门禁**只判语法**，不判
  * 「当前宿主是否满足」——`>=999.0.0` 是合法 range（给未来宿主写的插件），拒它是误杀；
  * 是否满足留给插件中心按宿主版本选装时判。
+ *
+ * **`C.1-BUNDLE-NEEDS-PATCH` / `C.1-BUNDLE-PATCH-MISSING`（2026-11-28，Step 11 缺陷 B）**：
+ * `kind: "bundle"` 只是**声明卡**，真正让宿主装载一个包的是 `dsh.bundle.patch`——host 侧
+ * `precheckProfileBundles()` 的关 2 直接判「声明了 `dsh.bundle.patch` 吗」，而
+ * `reconcilePlugins()` 只把声明 `dsh.bundle` 的依赖塞进 `dsh.profile.bundles`。两者之间
+ * 原本没有任何一处强制配对，于是「声明 kind=bundle、不写 patch」的包**安装成功却永不加载、
+ * 且零诊断**。所以这里强制配对（两档同判）：没有合法 `dsh.bundle.patch` ⇒ error；
+ * 声明了但包目录里没有那个文件 ⇒ error（patch 是**随包分发的源级文件**，不是构建产物，
+ * 缺它等于忘了写进 `files`）。形态口径见 {@link bundlePatchPaths}。
  *
  * ## 本模块是**可 import 的**（同文件同时是库和 CLI）
  *
@@ -229,6 +238,37 @@ function countCss(dir) {
     /* 无 src 目录 = 0 个 CSS */
   }
   return count
+}
+
+/**
+ * `dsh.bundle.patch` 的**合法形态**（与官方 `bundlePatchFiles` / host 侧预检同口径）：
+ * 非空字符串，或**非空**的非空字符串数组。其余一律不合法（缺失 / `''` / `[]` / 数字 /
+ * 数组里混非字符串）。
+ *
+ * 每条路径还必须是**包内相对路径**：去掉 `./` 前缀后不得是绝对路径、不得含 `..` 段或
+ * 反斜杠（那只能是错写或攻击形态，宿主也解析不出来）。
+ *
+ * @param {unknown} rawPatch `pkg.dsh.bundle.patch` 原值
+ * @returns {string[]|null} 规范化后的包内路径；不合法 ⇒ `null`
+ */
+export function bundlePatchPaths(rawPatch) {
+  const list = typeof rawPatch === 'string' ? [rawPatch] : Array.isArray(rawPatch) ? rawPatch : null
+  if (list === null || list.length === 0) return null
+  const paths = []
+  for (const entry of list) {
+    if (typeof entry !== 'string' || entry === '') return null
+    const normalized = entry.replace(/^\.\//, '')
+    if (
+      normalized === '' ||
+      normalized.startsWith('/') ||
+      normalized.includes('\\') ||
+      normalized.split('/').includes('..')
+    ) {
+      return null
+    }
+    paths.push(normalized)
+  }
+  return paths
 }
 
 /** `exports` 里所有字符串目标（含条件分支）。 */
@@ -434,6 +474,36 @@ export function verifyPackage(dir, opts = {}) {
     // corum 自己的包由 desktop 的 patch 统一挂载，不该声明成第三方 bundle 形态。
     if (compat.kind === 'bundle' && name.startsWith('@corum/')) {
       record('warn', name, 'C.1-KIND-BUNDLE', 'corum 自带包统一由 desktop patch 挂载，kind 应为 builtin（方案 §A.4）')
+    }
+    // `kind: "bundle"` 是**声明卡**，真正让宿主装载它的是 `dsh.bundle.patch`
+    // （host 侧：`precheckProfileBundles()` 关 2「声明了 dsh.bundle.patch 吗」+
+    // `reconcilePlugins()` 只把声明 `dsh.bundle` 的依赖塞进 `dsh.profile.bundles`）。
+    // 两者之间原本**没有任何一处强制配对** ⇒ 包声明 kind=bundle 却不写 patch 时：
+    // 安装成功、进 dependencies、reconcile 视而不见、不进 bundles ⇒ **永不加载且零诊断**
+    // （Step 11 缺陷 B，2026-11-28）。所以这条配对必须由门禁强制，两档同判：
+    // repo 档里 kind=bundle 的包必须真有 patch（上面那条 warn 说的是「不该这么写」，
+    // 这条说的是「既然写了就必须自洽」），third-party 档则是唯一正确的形态。
+    if (compat.kind === 'bundle') {
+      const patchPaths = bundlePatchPaths(pkg.dsh?.bundle?.patch)
+      if (patchPaths === null) {
+        record(
+          'error', name, 'C.1-BUNDLE-NEEDS-PATCH',
+          `corum.plugin.kind=bundle 但没有合法的 dsh.bundle.patch（实际 ${JSON.stringify(pkg.dsh?.bundle?.patch)}）` +
+            '——宿主只认 patch，装了也永远不会加载',
+        )
+      } else {
+        // patch 是**随包分发的源级文件**（不是 `lib/**` 构建产物）⇒ 缺文件判 error
+        // （对照 B.4-EXPORTS-NO-ARTIFACT 的产物只判 warn：那是「还没构建」，
+        // 这里是「忘了把 patch 打进 files」，装上去必然 not-a-bundle 跳过）。
+        for (const patchPath of patchPaths) {
+          if (!existsSync(join(dir, patchPath))) {
+            record(
+              'error', name, 'C.1-BUNDLE-PATCH-MISSING',
+              `dsh.bundle.patch 声明的 ${patchPath} 在包目录里不存在（patch 随包分发，别漏进 files）`,
+            )
+          }
+        }
+      }
     }
   }
 
