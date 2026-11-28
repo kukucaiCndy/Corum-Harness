@@ -54,6 +54,11 @@ STAGING=0
 # 可以塞进任何监控/cron：非 0 就告警。
 CHECK_FRESHNESS=0
 MAX_AGE_HOURS=30
+# 对象本体是否一起备份。**默认 1（备）**：只备 DB 的备份是**不完整**的 —— 恢复后
+# `plugin_versions` 行都在、但 `plugins/<id>/<ver>/*.tgz` 全丢 ⇒ 市场里每个插件都 404，
+# 而恢复演练（只判 15 张表）照样判绿。2026-11-28 实测对象总量 236K（内测规模），
+# 备份成本可忽略；插件多了再考虑 `--no-objects`（那时要显式接受 RPO = ∞）。
+WITH_OBJECTS=1
 usage() {
   sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
@@ -77,6 +82,8 @@ while [ $# -gt 0 ]; do
     --no-rotate) NO_ROTATE=1 ;;
     --staging) STAGING=1 ;;
     --dry-run) DRY_RUN=1 ;;
+    --with-objects) WITH_OBJECTS=1 ;;
+    --no-objects) WITH_OBJECTS=0 ;;
     --check-freshness) CHECK_FRESHNESS=1 ;;
     --max-age-hours)
       MAX_AGE_HOURS="${2:?--max-age-hours 需要一个数字}"
@@ -201,6 +208,9 @@ rotate() {
       log "轮转(dry-run)：会删 $(basename "${paths[$i]}") + objects-$stamp.json"
     else
       rm -f "${paths[$i]}" "$BACKUP_DIR/objects-$stamp.json" "$BACKUP_DIR/pg-$stamp.dump.sha256"
+      # 对象本体目录（--with-objects 的产物）必须与 dump 同生共死：漏掉它就会只删 DB、
+      # 留下无主的对象快照把磁盘吃光。
+      rm -rf "${BACKUP_DIR:?}/objects-$stamp"
       log "轮转：删除 $(basename "${paths[$i]}")"
     fi
     deleted=$((deleted + 1))
@@ -217,6 +227,7 @@ rotate() {
       log "轮转(dry-run)：会删孤儿清单 $(basename "$manifest")"
     else
       rm -f "$manifest" "$BACKUP_DIR/pg-$mstamp.dump.sha256"
+      rm -rf "${BACKUP_DIR:?}/objects-$mstamp"
       log "轮转：删除孤儿清单 $(basename "$manifest")"
     fi
     deleted=$((deleted + 1))
@@ -321,9 +332,38 @@ else
   rm -f "$BACKUP_DIR/.mc-$STAMP.err"
   if [ "$MANIFEST_OK" = 1 ]; then
     OBJECTS=$(wc -l <"$MANIFEST" | tr -d ' ')
-    log "对象清单就绪：$(basename "$MANIFEST")（$OBJECTS 个对象；**只有清单，不含对象本体**）"
+    log "对象清单就绪：$(basename "$MANIFEST")（$OBJECTS 个对象）"
   else
     warn "对象清单失败（dump 仍然有效；退出码 4 = 降级）"
+  fi
+
+  # ②b **对象本体**（默认拷）。只备 DB 的备份不完整：恢复后行都在、tarball 全丢，
+  #     市场每个插件都 404，而恢复演练只判 15 张表照样判绿（2026-11-28 修的假绿）。
+  OBJECT_DIR="$BACKUP_DIR/objects-$STAMP"
+  if [ "$WITH_OBJECTS" = 1 ] && [ "$MANIFEST_OK" = 1 ] && [ "$DRY_RUN" = 0 ]; then
+    log "②b 拷贝对象本体（mc mirror → $(basename "$OBJECT_DIR")）"
+    mkdir -p "$OBJECT_DIR"
+    if docker run --rm --network "$NET" --env-file "$ENV_FILE" --entrypoint sh \
+      -v "$OBJECT_DIR":/out "$CORUM_MC_IMAGE" -c '
+        ep="${S3_ENDPOINT:-http://minio:9000}"
+        case "$ep" in *127.0.0.1*|*localhost*) ep="http://minio:9000" ;; esac
+        mc alias set local "$ep" "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >/dev/null 2>&1 || exit 3
+        mc mirror --overwrite --quiet "local/$S3_BUCKET" /out || exit 4
+      ' >/dev/null 2>"$BACKUP_DIR/.mc-mirror-$STAMP.err"; then
+      copied="$(find "$OBJECT_DIR" -type f 2>/dev/null | wc -l | tr -d ' ')"
+      copied_kb="$(du -sk "$OBJECT_DIR" 2>/dev/null | awk "{print \$1}")"
+      log "对象本体就绪：$copied 个文件 / ${copied_kb:-?} KiB（与清单 $OBJECTS 条对照）"
+      [ "${copied:-0}" -ge "$OBJECTS" ] ||
+        die "对象本体只拷到 $copied 个文件，少于清单的 $OBJECTS 条 —— 备份不完整，不当成成功备份"
+    else
+      sed -n "1,10p" "$BACKUP_DIR/.mc-mirror-$STAMP.err" >&2 || true
+      rm -rf "$OBJECT_DIR"
+      die "对象本体拷贝失败（mc mirror）—— 只有 DB 的备份不完整（恢复后 tarball 全丢）。
+  修网络/凭据后重跑；若确实只想要 DB，显式加 --no-objects（等于接受「对象不可恢复」）。"
+    fi
+    rm -f "$BACKUP_DIR/.mc-mirror-$STAMP.err"
+  elif [ "$WITH_OBJECTS" = 0 ]; then
+    log "②b 跳过对象本体（--no-objects）⇒ 本次备份**不含对象**，恢复后 tarball 会丢"
   fi
 fi
 

@@ -215,6 +215,22 @@ for t in $SAMPLE_TABLES; do
   record_lines="$record_lines\t$t=$got(src=$want_n)"
 done
 
+# ── ④b 对象快照：恢复 DB 不会恢复对象存储 ────────────────────────────────
+# 这是恢复链上最容易漏的一环：`pg_restore` 让 `plugin_versions` 行都回来了，
+# 但 `plugins/<id>/<ver>/*.tgz` 在 MinIO 里 ——**备份若不含对象本体，恢复后市场每个插件都 404**，
+# 而演练只判 15 张表，照样判绿（2026-11-28 修的假绿）。
+# 这里只做**如实报告**（不判失败）：对象快照存在 ⇒ 一并说明份数与体积，恢复时要一起放回去。
+OBJ_SNAPSHOT="$BACKUP_DIR/objects-$STAMP"
+if [ -d "$OBJ_SNAPSHOT" ]; then
+  obj_files="$(find "$OBJ_SNAPSHOT" -type f 2>/dev/null | wc -l | tr -d ' ')"
+  obj_kb="$(du -sk "$OBJ_SNAPSHOT" 2>/dev/null | awk '{print $1}')"
+  log "④b 同批次对象快照存在：objects-$STAMP（$obj_files 个文件 / ${obj_kb:-?} KiB）"
+else
+  warn "④b 同批次**没有**对象快照（objects-$STAMP 不存在）：
+  本次只恢复了数据库 ⇒ 恢复后 plugin_versions 行都在、但 tarball/图标全丢，市场每个插件都会 404。
+  要么用带 --with-objects 的备份重来，要么手工把对象放回 MinIO 的对应 bucket。"
+fi
+
 # ── ⑤ 收尾 / 记录 ──────────────────────────────────────────────────────────
 RESTORE_HEALTH=skipped
 if [ "$RESTORING_LIVE" = 1 ]; then
