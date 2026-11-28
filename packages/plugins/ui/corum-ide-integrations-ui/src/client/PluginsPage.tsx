@@ -19,9 +19,11 @@
  *     在市场「个人」范围，本地/开发中插件直达安装）。
  *   - 磁贴底色 = 四档语义 tint（紫/深紫/灰蓝/堇），直接消费 --corum-tile-* token；
  *     热度角标（火焰 + 周下载量）只出现在市场态；已装态角标位 = 启停开关。
- *   - 磁贴自身没有任何操作按钮（点磁贴只做选中）；安装 / 卸载 / 启停统一只在
+ *   - 磁贴自身没有任何操作按钮（点磁贴只做选中）；安装 / 卸载 / 启停 / 更新统一只在
  *     右侧详情面板底部，按「类型 × 状态」分派：未安装 = 单个「安装」（品牌实色）；
- *     已安装 =「卸载」（error 描边）+ 启停开关。
+ *     已安装 =「卸载」（error 描边）+ 启停开关；**市场有更高版本**时在「卸载」前多一颗
+ *     主按钮「更新至 {latest}」（调 `pluginManager/update`，成功记 `pendingUpdate`
+ *     转「待重启生效」，失败原样显示 host 的 `log`）—— 与 `pendingRemoval` 互斥。
  *   - 详情面板 510 固定宽 = hero(150) + body(padding[16,18], space-between)；
  *     三个视图（市场未装 / 市场已装 / 已装 tab）共用同一套字段顺序 —— 名称（大标题）
  *     / id / 版本 / 发布日期 / 作者 / 日志（更新日志）；其余有真值的字段（描述 /
@@ -52,6 +54,7 @@ import {
 } from 'lucide-react'
 import {
   buildMosaic, MosaicTileBody, mosaicStyles, mosaicTileClass, MosaicWall, useMosaicColumns, tintForName,
+  isNewerVersion,
   type MosaicItemHint, type MosaicSize,
 } from '@corum/corum-ui-base/client'
 import type { CorumRpcCall } from '@corum/corum-rpc-client/client'
@@ -269,7 +272,7 @@ interface PluginDetail {
   readonly keywords?: readonly string[]
 }
 
-/** install / uninstall 的结果（restartRequired = 需重启 host 生效）。 */
+/** install / uninstall / update 的结果（restartRequired = 需重启 host 生效）。 */
 interface MutationResult {
   readonly ok: boolean
   readonly restartRequired: boolean
@@ -368,9 +371,6 @@ const SECTION_LIMIT = 6
 
 /** 「最热门」热排的张数（design.pen：196×120 ×4）。 */
 const HOT_ROW_LIMIT = 4
-
-/** 检索词（挂载即检索一次；分类归类在本页做，不额外打 registry）。 */
-const INITIAL_QUERY = 'corum plugin'
 
 /** 输入防抖时长（毫秒）。 */
 const SEARCH_DEBOUNCE_MS = 300
@@ -615,11 +615,10 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
   const ownership = useExtensionOwnership(rpc)
   const [tab, setTab] = useState<Tab>('installed')
   const [scope, setScope] = useState<MarketScope>('public')
-  /* 搜索词：**输入框初始为空**（用户没搜过就不该显示搜索词）。
-     `INITIAL_QUERY` 只用于挂载时预取一次市场数据（见下方 useEffect），
-     不作为输入框初值 —— 早先二者共用同一个 state，于是打开页面就看到搜索框里
-     预填着 `corum plugin`；而「已装」tab 的本地过滤也复用这个 `query`，
-     导致已装列表被该词过滤成空（实测：「已装」打开即空态）。 */
+  /* 搜索词：**输入框初始为空**（用户没搜过就不该显示搜索词），也不预填任何默认词
+     —— 早先输入框被预填成 `corum plugin`，而「已装」tab 的本地过滤复用同一个
+     `query`，导致已装列表被该词过滤成空（实测：「已装」打开即空态）。
+     市场目录的挂载预取走 `prefetchCatalog()`（空词 = 目录首页），与输入框解耦。 */
   const [query, setQuery] = useState('')
   /** 分类筛选（'all' = 全部分类）。 */
   const [filter, setFilter] = useState<string>('all')
@@ -658,6 +657,16 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
    * 不持久化：重启后条目本就不在 loader 里，这个集合自然用不到。
    */
   const [pendingRemoval, setPendingRemoval] = useState<ReadonlySet<string>>(() => new Set())
+  /**
+   * 本次会话里**更新成功但还没重启**的条目（按 entryId）。
+   *
+   * 与 `pendingRemoval` 同一个根因：`list` RPC 读的是内存 loader，而更新只改
+   * node_modules + profile manifest ⇒ 重启前 `refreshList()` 拿回来的 `version`
+   * 仍是**旧的**。不记下来的话卡片会继续显示旧版本、继续给「更新」按钮，用户
+   * 会以为刚才那一下没生效而反复点。记上来 ⇒ 按钮换成「待重启生效」，且不再
+   * 提供更新入口（`pendingUpdate` 与更新按钮互斥）。不持久化：重启后版本自然变新。
+   */
+  const [pendingUpdate, setPendingUpdate] = useState<ReadonlySet<string>>(() => new Set())
   // 已装详情投影（pluginManager/detail，选中条目变化时拉取）。
   const [detail, setDetail] = useState<PluginDetail | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
@@ -691,7 +700,31 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
     }
   }, [callRemote])
 
-  // 挂载：拉已装清单（市场磁贴要标已装、个人范围要用）+ 检索一次默认词。
+  /**
+   * 市场目录预取（挂载一次）。
+   *
+   * **为什么不是 `runSearch(INITIAL_QUERY)`**：`INITIAL_QUERY`（`'corum plugin'`）是
+   * **子串检索词**，而 npm 包名里不可能出现空格 ⇒ 它在自建源上**恒空**（实测
+   * `GET /api/v1/market/search?q=corum%20plugin` ⇒ `{"results":[],"total":0}`）。
+   * 空结果的后果不止「市场态没货」：本页「已装」tab 的**更新入口**复用的正是这份
+   * 检索结果里的最新版本（见 `latestByName`），恒空 ⇒ 更新入口永远不会出现。
+   *
+   * 空词 = 「目录首页」：host 的 `search` 已明确「空 q 也打后端」（按后端默认排序
+   * 返回目录），这才是「市场里这批插件有没有更新」的真数据源。**请求数仍是挂载时
+   * 一次** —— 不为更新检查另开一路请求（brief 约束：不要为了更新多发一次网络请求）。
+   */
+  const prefetchCatalog = useCallback(async () => {
+    setSearchError(null)
+    try {
+      const { results: rows } = await callRemote<{ results: SearchResult[] }>('search', { query: '' })
+      setResults(rows)
+    } catch (e) {
+      setSearchError(e instanceof Error ? e.message : String(e))
+      setResults(null)
+    }
+  }, [callRemote])
+
+  // 挂载：拉已装清单（市场磁贴要标已装、个人范围要用）+ 预取一次市场目录。
   useEffect(() => { void refreshList() }, [refreshList])
 
   // 挂载：读启动诊断。非桌面壳 / 老 preload 下静默降级（没有这段也不影响插件管理本身）。
@@ -726,7 +759,7 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
       setBusy(prev => { const next = new Set(prev); next.delete(packageName); return next })
     }
   }, [callRemote])
-  useEffect(() => { void runSearch(INITIAL_QUERY) }, [runSearch])
+  useEffect(() => { void prefetchCatalog() }, [prefetchCatalog])
 
   // 挂载：取应用版本（「Corum 内置」卡的版本行）。非桌面壳 / 老 preload 下静默降级
   // ——取不到就按「版本未知」展示，不显示假版本号。
@@ -805,6 +838,27 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
     if (installedSel?.kind === 'plugin' && installedSel.entryId === entry.entryId) setInstalledSel(null)
     await refreshList()
   }), [withBusy, callRemote, refreshList, installedSel])
+
+  /**
+   * 更新（市场/已装详情的主按钮）：已装版本 → 市场最新版本。
+   *
+   * host 侧 `pluginManager/update` 的形参是**单标量 spec**（`<name>@<version>`），
+   * 与 `install` 同形；返回 `{ ok, restartRequired, log? }`。
+   * 失败**不静默**：把 host 的 `log`（pnpm 的真实原因 / 「产物不可加载」的判据）
+   * 原样给出来 —— 「更新失败但什么都不说」比不给这个入口更糟（不说 = 用户以为生效了）。
+   * 成功**不伪造已生效**：记 `pendingUpdate`，卡片转「待重启生效」（loader 里的版本
+   * 要重启才换）。
+   */
+  const onUpdate = useCallback((entry: InstalledEntry, latest: string) => withBusy(`update:${entry.entryId}`, async () => {
+    const result = await callRemote<MutationResult>('update', { spec: `${entry.moduleName}@${latest}` })
+    if (!result.ok) {
+      setNotice(`更新失败：${result.log ?? '未知错误'}`)
+      return
+    }
+    setNotice(`已更新到 ${latest}，重启后生效`)
+    setPendingUpdate(prev => new Set(prev).add(entry.entryId))
+    await refreshList()
+  }), [withBusy, callRemote, refreshList])
 
   /**
    * 「配置」入口：host 的 pluginManager **没有**配置端点，插件的可配置项由各自的
@@ -946,6 +1000,21 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
     () => new Set((entries ?? []).map(entry => entry.moduleName)),
     [entries],
   )
+
+  /**
+   * 市场目录里的「最新版本」索引（按包名）—— 更新入口的**唯一**版本来源。
+   *
+   * 数据就是挂载时那**一次**目录检索（`prefetchCatalog`）的结果，**不逐条另发请求**：
+   * 检索结果里已经有该包 ⇒ 用它的 `version`；没有 ⇒ 索引里没有 ⇒ 详情面板不显示
+   * 「有新版本」（不猜、不伪造「大概有新版」）。
+   */
+  const latestByName = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const row of results ?? []) {
+      if (row.version.trim() !== '') map.set(row.name, row.version)
+    }
+    return map
+  }, [results])
 
   /**
    * 磁贴群列数：`ref` 挂在下面 `css.tiles` 那个容器上，窄窗（单位宽撑不住长名字）
@@ -1257,11 +1326,21 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
 
   /* ── 详情面板 ── */
 
-  /** 已安装态的底部操作（市场 tab 的已装卡片用）：居中的「卸载」+ 启停开关。
-      pack-owned 插件禁用卸载（只能整包卸载），停用开关保持可用。
-      **已卸载待重启**的条目：不给任何操作，只留一句说明（它已不在 profile 里，
-      再点一次卸载没有意义；启停也改不了即将消失的条目）。 */
-  const renderInstalledActions = (entry: InstalledEntry): ReactNode => {
+  /**
+   * 已安装态的底部操作（市场 tab 的已装卡片 / 已装 tab 详情共用）：
+   * 「卸载」+ 启停开关，**有更新时**前面多一颗主按钮「更新至 {latest}」。
+   *
+   * pack-owned 插件禁用卸载（只能整包卸载），停用开关保持可用。
+   * **已卸载待重启**的条目：不给任何操作，只留一句说明（它已不在 profile 里，
+   * 再点一次卸载没有意义；启停也改不了即将消失的条目）。更新按钮同理互斥 ——
+   * 一个正在被卸载的条目没有「更新」的意义（`pendingRemoval` 优先，先返回）。
+   * **已更新待重启**的条目：不再给更新按钮，改为「待重启生效」（否则用户会重复点）。
+   *
+   * @param entry - 已装条目。
+   * @param latest - 该包在市场上的最新版本（市场行的 `version` / 目录索引命中值）；
+   *   缺省或不高过已装版本 ⇒ 不渲染更新按钮。
+   */
+  const renderInstalledActions = (entry: InstalledEntry, latest?: string): ReactNode => {
     if (pendingRemoval.has(entry.entryId)) {
       return (
         <div className={css.detailActions}>
@@ -1271,9 +1350,28 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
         </div>
       )
     }
+    /* 更新入口的两个闸门：① 市场版本确实更高（`isNewerVersion` 比对不清时恒 false，
+       宁可不给按钮）；② 本会话没有已经点过更新（`pendingUpdate`）。 */
+    const updateTarget = latest !== undefined && !pendingUpdate.has(entry.entryId)
+      && isNewerVersion(latest, entry.version)
+      ? latest
+      : null
+    const updatePending = pendingUpdate.has(entry.entryId)
     const packOwner = ownership.ownerOf('plugins', entry.moduleName)
     return (
       <div className={css.detailActions}>
+        {updateTarget !== null && (
+          <button
+            type="button"
+            className={`${css.actionBtn} ${css.actionPrimary}`}
+            data-action="update"
+            disabled={busy.has(`update:${entry.entryId}`)}
+            onClick={() => { void onUpdate(entry, updateTarget) }}
+          >
+            {busy.has(`update:${entry.entryId}`) ? <LoaderCircle size={14} className={css.spin} /> : <RefreshCw size={14} />}
+            更新至 {updateTarget}
+          </button>
+        )}
         <button
           type="button"
           className={`${css.actionBtn} ${css.actionDanger}`}
@@ -1294,6 +1392,9 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
           disabled={busy.has(`toggle:${entry.entryId}`)}
           onClick={() => { void onToggleEnabled(entry) }}
         ><span className={css.detailSwitchKnob} /></button>
+        {updatePending && (
+          <span className={css.detailHint} data-pending-update="true">待重启生效</span>
+        )}
       </div>
     )
   }
@@ -1402,7 +1503,9 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
           ['分类', SECTIONS.find(s => s.id === sectionOf(row.name, row.description))?.label ?? '热门'],
         ],
       }, installedEntry !== null
-        ? renderInstalledActions(installedEntry)
+        /* 最新版本 = 这一行自己的 `version`（市场详情的前提就是「这条检索结果」），
+           比已装版本高 ⇒ renderInstalledActions 在前面加「更新至 {latest}」主按钮。 */
+        ? renderInstalledActions(installedEntry, row.version)
         /* 已装但已装清单尚未就绪（对不回条目）时不给按钮：不再画禁用态的假「已安装」。 */
         : installed ? null : renderInstallAction(row.name))
     } else {
@@ -1416,7 +1519,8 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
         extras: [['来源', '本地/开发中'], ['状态', pendingRemoval.has(entry.entryId)
           ? '已卸载，重启后移除（当前仍在运行）'
           : (entry.enabled ? '已启用' : '已停用')]],
-      }, renderInstalledActions(entry))
+        /* 个人范围是本机包，最新版本只能来自**已拿到的**目录检索结果（没有就不给）。 */
+      }, renderInstalledActions(entry, latestByName.get(entry.moduleName)))
     }
   }
 
@@ -1476,19 +1580,39 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
     <span className={css.detailPill} key={key}>{content}</span>
   )
 
-  /** 普通已装插件的详情：标题行 + 作者 + 简介 + meta + foot（配置 / 卸载）。 */
+  /**
+   * 普通已装插件的详情：标题行 + 作者 + 简介 + meta + foot（更新 / 配置 / 卸载）。
+   *
+   * 更新入口的**数据源 = 挂载时那一次市场目录检索**（`latestByName`，不为它另发请求）：
+   * 目录里有该包且版本更高 ⇒ 作者行下面多一行「有新版本 vX」+ foot 多一颗主按钮
+   * 「更新至 X」；目录里没有 ⇒ 这一行与按钮都不出现（不猜「大概有新版」）。
+   * 与 `pendingRemoval`（正在卸载）/ `pendingUpdate`（已更新待重启）互斥。
+   */
   const renderPluginDetail = (entry: InstalledEntry): ReactNode => {
     const d = detail
     const origin = d?.origin === 'official' ? '官方插件' : d?.origin === 'corum' ? '本项目内置' : '第三方插件'
     const packOwner = ownership.ownerOf('plugins', entry.moduleName)
+    const latest = latestByName.get(entry.moduleName)
+    const updateTarget = latest !== undefined
+      && !pendingRemoval.has(entry.entryId)
+      && !pendingUpdate.has(entry.entryId)
+      && isNewerVersion(latest, entry.version)
+      ? latest
+      : null
     return (
       <div className={css.detailBody}>
         <div className={css.detailMain}>
           <div className={css.detailTitleRow}>
             <span className={css.detailName}>{shortName(entry.moduleName)}</span>
             {renderPill(entry.version !== undefined && entry.version !== '' ? `v${entry.version}` : '版本未知')}
+            {updateTarget !== null && renderPill(`有新版本 v${updateTarget}`)}
           </div>
           <span className={css.detailAuthor}>{`@${authorOf(entry.moduleName, d?.publisher)} · ${origin}`}</span>
+          {updateTarget !== null && (
+            <span className={css.detailUpdateHint} data-update-available="true">
+              市场已有新版本 v{updateTarget}（当前 v{entry.version ?? '未知'}）
+            </span>
+          )}
           <p className={css.detailDesc}>{entry.description ?? d?.description ?? '—'}</p>
           <div className={css.detailMeta}>
             {metaRow('状态', (
@@ -1515,9 +1639,23 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
             {detailLoading && metaRow('信息', '加载中…')}
           </div>
         </div>
-        {/* foot：配置（$glass-2 底 + 描边）+ 卸载（$state-error 字，无底）。
+        {/* foot：更新（品牌实色，仅有新版时）+ 配置（$glass-2 底 + 描边）+ 卸载（$state-error 字，无底）。
             pack-owned 插件禁用卸载（只能整包卸载），停用开关保持可用。 */}
         <div className={css.detailFoot}>
+          {updateTarget !== null && (
+            <button
+              type="button"
+              className={css.detailBtnUpdate}
+              data-action="update"
+              disabled={busy.has(`update:${entry.entryId}`)}
+              onClick={() => { void onUpdate(entry, updateTarget) }}
+            >
+              {busy.has(`update:${entry.entryId}`) ? '更新中…' : `更新至 ${updateTarget}`}
+            </button>
+          )}
+          {pendingUpdate.has(entry.entryId) && (
+            <span className={css.detailHint} data-pending-update="true">已更新，待重启生效</span>
+          )}
           <button type="button" className={css.detailBtnPrimary} onClick={() => { onConfigure(entry) }}>配置</button>
           <button
             type="button"

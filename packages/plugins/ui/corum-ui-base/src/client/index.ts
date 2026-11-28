@@ -37,4 +37,7 @@ export { pathSep, joinPath, basenameOf, shortenPath } from './platform-paths.ts'
 // web 搜索 provider 的凭据引用规则（唯一家；两个 surface 共用，见文件头注释）。
 export { webSearchCredentialRef, DEFAULT_WEB_SEARCH_API_KEY_REF } from './web-search-credential.ts'
 export type { WebSearchCredentialSection } from './web-search-credential.ts'
+// 版本号比较（插件「更新」入口的判定）：市场页与插件页是两个独立 bundle，
+// 跨包 value-import 会让判定各内联一份 ⇒ 唯一家放在共享层。
+export { compareSemver, isNewerVersion } from './version.ts'
 import './base-theme.css'
