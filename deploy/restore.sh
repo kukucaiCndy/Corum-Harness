@@ -194,7 +194,18 @@ for t in $SAMPLE_TABLES; do
     if [ "$got" = "$want_n" ]; then
       log "③ 抽查 $t：$got 行（= 源库 $want_n，一致）"
     else
-      die "判据③失败：$t 还原后 $got 行，源库 $want_n 行（不一致 ⇒ 备份或还原有问题）"
+      # 两种截然不同的原因，别混成一句话：
+      #   ① 还原后**更少** ⇒ 这个 dump 比源库旧（源库在备份之后又写入了数据）——
+      #      演练口径要求「与**当前**源库逐表相等」，所以演练必须用**刚生成的备份**；
+      #   ② 还原后**更多** ⇒ 真异常（备份内容比源库还新，或还原把数据弄多了）。
+      if [ "$got" -lt "$want_n" ]; then
+        die "判据③失败：$t 还原后 $got 行，源库 $want_n 行 —— **这个 dump 比源库旧**。
+  dump 时间 $STAMP，源库在那之后又写入了数据；而判据③要求「与**当前**源库逐表相等」。
+  演练用法：先 deploy/backup.sh 立刻生成一份，再用 --latest 还原它（两者同一时刻才有可比性）。
+  真想用旧 dump 验证「备份可还原」，只看判据①②（表数）即可，判据③本就不可比。"
+      fi
+      die "判据③失败：$t 还原后 $got 行，比源库 $want_n 行**还多** —— 真异常（备份内容异常或还原重复写入）。
+  dump 时间 $STAMP；查 pg_restore 日志与目标库 $TARGET_DB 是否有重复数据。"
     fi
   else
     log "③ 抽查 $t：$got 行（源库不可比较：库 $PG_DB 表数 = ${src_tables:-?}）"
@@ -204,10 +215,22 @@ for t in $SAMPLE_TABLES; do
 done
 
 # ── ⑤ 收尾 / 记录 ──────────────────────────────────────────────────────────
+RESTORE_HEALTH=skipped
 if [ "$RESTORING_LIVE" = 1 ]; then
   log "起 server（真恢复路径收尾）"
   compose_cmd up -d --no-deps server >/dev/null 2>&1 || true
-  wait_healthz 120 || warn "server 起来了但 healthz 未绿 —— 检查 DATABASE_URL 是否指向 $TARGET_DB"
+  # healthz 只证明进程活着；**恢复演练恰恰最容易让依赖失配**（DATABASE_URL 指错库、
+  # 还原后 corum_app 角色/授权没跟着回来）——那时 healthz 仍是 200、readyz 才是 503。
+  # 只等 healthz 会把「恢复演练判绿」变成假绿，而恢复演练本身是最后的安全网。
+  if ! wait_healthz 120; then
+    warn "server 起来了但 healthz 未绿 —— 检查 DATABASE_URL 是否指向 $TARGET_DB"
+    RESTORE_HEALTH=healthz-failed
+  elif ! wait_readyz 120; then
+    warn "healthz 绿但 readyz 未绿 —— 进程活着、依赖不可用：查 DATABASE_URL 指向（$TARGET_DB）与 corum_app 角色授权"
+    RESTORE_HEALTH=readyz-failed
+  else
+    RESTORE_HEALTH=ok
+  fi
 fi
 
 if [ "$DROP_AFTER" = 1 ] && [ "$TARGET_DB" != "$PG_DB" ]; then
@@ -223,23 +246,32 @@ elif [ "$DROP_AFTER" = 1 ]; then
 else
   CLOSING="演练库保留，复查后手动删：docker compose ... exec postgres psql -U $PG_USER -c 'DROP DATABASE \"$TARGET_DB\"'"
 fi
+# 数据判据（表数/抽查）全绿 ≠ 服务可用：真恢复路径若健康检查没过，标题必须点出来，
+# 否则「恢复完成 —— 判据全绿」会盖住「恢复后服务连不上库」这件事。
+if [ "$RESTORE_HEALTH" = ok ] || [ "$RESTORE_HEALTH" = skipped ]; then
+  RESTORE_HEALTH_HINT=''
+else
+  RESTORE_HEALTH_HINT="　⚠️ 但服务探活失败（${RESTORE_HEALTH}）：数据回来了、服务不可用 —— 别把这当成恢复成功"
+fi
+
 mkdir -p "$BACKUP_DIR" 2>/dev/null || true
 DRILL_LOG="$BACKUP_DIR/restore-drills.log"
 [ -f "$DRILL_LOG" ] ||
   printf '# ts_utc\tproject\tdump_stamp\ttarget_db\ttables\tsample_counts\telapsed_s\tresult\n' >"$DRILL_LOG" 2>/dev/null || true
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
   "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$COMPOSE_PROJECT_NAME" "$STAMP" "$TARGET_DB" \
-  "$actual_count" "$(printf '%b' "$record_lines" | tr '\t\n' ' ;')" "$ELAPSED" ok \
+  "$actual_count" "$(printf '%b' "$record_lines" | tr '\t\n' ' ;')" "$ELAPSED" "$RESTORE_HEALTH" \
   >>"$DRILL_LOG" 2>/dev/null || warn "写不进 $DRILL_LOG（目录只读？）"
 
 cat <<EOF
 
 ────────────────────────────────────────────────────────────
- 恢复完成（耗时 ${ELAPSED}s）—— 判据全绿
+ 恢复完成（耗时 ${ELAPSED}s）—— 数据判据全绿${RESTORE_HEALTH_HINT:-}
    备份     $(basename "$DUMP_FILE")（STAMP $STAMP）
    还原到   $TARGET_DB（项目 $COMPOSE_PROJECT_NAME）
    表数     $actual_count / $EXPECTED_COUNT（15 张齐）
    抽查     $(printf '%b' "$record_lines" | tr '\t' ' ' | sed 's/^ //')
+   服务     ${RESTORE_HEALTH}（真恢复路径才探；skipped = 未起 server 的演练库路径）
    记录     $DRILL_LOG
    收尾     $CLOSING
 ────────────────────────────────────────────────────────────
