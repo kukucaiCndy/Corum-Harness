@@ -33,9 +33,9 @@ import { uniqueName } from '../helpers/factory.js'
  * | 端点 | schema | 生产侧 |
  * |---|---|---|
  * | `GET /api/v1/market/search`（M‑e） | `marketSearchResponseSchema` | `src/domains/market/search.ts` |
- * | `GET /api/v1/me`（B‑a） | `meSchema` | `src/domains/profile/me.ts`（**无运行时 parse**，缺口 ①） |
+ * | `GET /api/v1/me`（B‑a） | `meSchema` | `src/domains/profile/me.ts` 的 `toMe()`（**出参 parse**，缺口① 已收口） |
  * | `GET /api/v1/market/plugins/:name`（M‑g） | `marketPluginDetailSchema` | `search.ts` |
- * | `GET /api/v1/registry/:name`（M‑h） | `packumentSchema` | `src/domains/market/registry.ts`（**无 parse**，缺口 ②） |
+ * | `GET /api/v1/registry/:name`（M‑h） | `packumentSchema` | `src/domains/market/registry.ts` 的 `buildPackument()`（**出参 parse**，缺口② 已收口） |
  *
  * 装置纪律（照 `test/helpers/app.ts` 的口径）：
  *  · `useAuthHarness()` ⇒ `useTestApp({ database })` ⇒ **生产** `buildApp()` + 隔离真库；
@@ -128,6 +128,14 @@ describe('VF‑2① 契约 parse · B‑a GET /me（真 token）', () => {
     // 可空列按契约是 `nullable`（不是 optional）：未设置时必须是显式 null
     expect(me.avatarUrl).toBeNull()
     expect(me.publisherName).toBeNull()
+    // **出参收窄**（缺口①：「防 password_hash 等泄露」的机器判据）：wire 上的键集**逐字等于**
+    // 契约视图的键集。生产侧 `toMe()` 现在自己做 `meSchema.parse()` ⇒ 任何多余字段（含
+    // 误改成全表 `select()` 后带出来的哈希列）都在出边被 strip，本断言会红在「多了哪个键」。
+    // 拿 `me`（parse 后的契约视图）当期望值，而不是手抄一份键名清单：契约加字段时这份期望
+    // 自动跟着变，红点只剩「生产侧多发了什么」这一种。
+    expect(Object.keys(res.json() as Record<string, unknown>).sort()).toEqual(
+      Object.keys(me).sort(),
+    )
   })
 })
 
@@ -148,5 +156,12 @@ describe('VF‑2① 契约 parse · M‑h GET /registry/:name', () => {
     expect(version.dist.tarball).toContain(`${REGISTRY_BASE_PATH}/${name}/-/`)
     expect(version.dist.integrity.startsWith('sha512-')).toBe(true)
     expect(version.dist.shasum).toMatch(/^[0-9a-f]{40}$/)
+    // `time` 段（缺口② 的根因就在它身上：契约此前没声明，域里只能自带第二套 interface）。
+    // 现在它进了 `packumentSchema` ⇒ 出参 `buildPackument()` 的 parse 既不会把它抹掉，
+    // 也保证键集逐字等于契约视图（多了就 strip、少了就 parse 失败）。
+    expect(packument.time['2.1.0']).toBeDefined()
+    expect(Object.keys(res.json() as Record<string, unknown>).sort()).toEqual(
+      Object.keys(packument).sort(),
+    )
   })
 })
