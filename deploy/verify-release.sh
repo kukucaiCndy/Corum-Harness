@@ -144,6 +144,26 @@ uid="$(compose_cmd exec -T server sh -c 'id -u' 2>/dev/null | tr -d '\r')"
   row FAIL '运行期 uid ≠ 0' "uid=${uid:-?}"
 
 # ⑦ 备份新鲜度（同一 profile 的备份目录）
+# ⑥b TLS 入口证书到期 —— 2026-11-29 加。理由：这台机的证书**没有自动续期**，
+# 而且我们**没有巡检** —— 顺带发现同机另一个项目的证书已经过期约 6 周都没人发现
+# （`server/EVIDENCE/cross-project-expired-cert-observed.md`）。这类失效只有靠判据盯。
+# 分级：>90 天 PASS；30–90 天 WARN（该续了）；<=30 天 FAIL（快断）；握手不通 ⇒ WARN（入口未必处处启用，不误挡发布）。
+TLS_PORT=8443; [ "$STAGING" = 1 ] || TLS_PORT=8444
+cert_end="$(echo | timeout 8 openssl s_client -connect "127.0.0.1:${TLS_PORT}" \
+  -servername www.corum-harness.com 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2)"
+if [ -z "$cert_end" ]; then
+  warn_row "TLS 入口(:$TLS_PORT) 证书可读" '握手不通或入口未跑（内测/正式入口未必处处启用）'
+else
+  days_left=$(( ( $(date -d "$cert_end" +%s 2>/dev/null || echo 0) - $(date +%s) ) / 86400 ))
+  if [ "$days_left" -le 30 ]; then
+    row FAIL "TLS 证书剩余天数(:$TLS_PORT)" "${days_left} 天（notAfter=$cert_end）—— 立刻续期，且只能用 DNS-01（HTTP-01 被 SNI 拦截挡住）"
+  elif [ "$days_left" -le 90 ]; then
+    warn_row "TLS 证书剩余天数(:$TLS_PORT)· 该续了" "${days_left} 天（notAfter=$cert_end）"
+  else
+    row PASS "TLS 证书剩余天数(:$TLS_PORT)" "${days_left} 天（notAfter=$cert_end）"
+  fi
+fi
+
 # ⑦ 备份新鲜度 —— **只告警，不阻塞发布**（理由见 warn_row 的注释）
 if deploy/backup.sh $([ "$STAGING" = 1 ] && echo --staging) --check-freshness >/dev/null 2>&1; then
   row PASS '备份新鲜度（--check-freshness）' '在阈值内'
