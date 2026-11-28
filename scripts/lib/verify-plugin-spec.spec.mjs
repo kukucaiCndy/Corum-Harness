@@ -98,9 +98,15 @@ function repoSafeManifest(overrides = {}) {
  * `bundlePatchFile` = 是否按 manifest 的 `dsh.bundle.patch` 造出 patch 文件（默认造）。
  * 一个**合规的**第三方 bundle 包本就该带着它的 patch（`C.1-BUNDLE-PATCH-MISSING` 判据），
  * 所以默认形态是「声明了就有文件」；要造「忘了把 patch 打进 files」的形态传 `false`。
+ * `clientSource` = `lib/client.js` 的内容（默认造**正确形态**：`window.__ModuleLoader__.load(...)`，
+ * 否则每个夹具都会命中 `C.2-CLIENT-NOT-MODULE-LOADER`）；传 `null` = 不造这个产物
+ * （模拟「还没构建」/ `files` 里没带 lib）。
  * 返回目录的绝对路径（调用方一律用 join 拼，跨平台）。
  */
-function makePackage(manifest, { artifacts = true, dirName = 'corum-fixture', files = [], bundlePatchFile = true } = {}) {
+function makePackage(
+  manifest,
+  { artifacts = true, dirName = 'corum-fixture', files = [], bundlePatchFile = true, clientSource } = {},
+) {
   const parent = mkdtempSync(join(tmpdir(), 'corum-spec-'))
   created.push(parent)
   const dir = join(parent, dirName)
@@ -118,15 +124,19 @@ function makePackage(manifest, { artifacts = true, dirName = 'corum-fixture', fi
     writeFileSync(abs, '/* 夹具附加文件 */\n')
   }
   if (artifacts) {
+    const client = clientSource === undefined
+      ? `window.__ModuleLoader__.load({\n\tid: ${JSON.stringify(manifest.name ?? '@acme/fixture')},\n\tfactory: (require) => {}\n})\n`
+      : clientSource
+    const produced = { 'lib/index.js': '// 夹具产物\n' }
+    if (client !== null) produced['lib/client.js'] = client
     for (const rel of [
-      'lib/index.js',
-      'lib/client.js',
+      ...Object.keys(produced),
       'lib/types/index.d.ts',
       'lib/types/client/index.d.ts',
     ]) {
       const abs = join(dir, rel)
       mkdirSync(dirname(abs), { recursive: true })
-      writeFileSync(abs, '// 夹具产物\n')
+      writeFileSync(abs, produced[rel] ?? '// 夹具产物\n')
     }
   }
   return dir
@@ -473,6 +483,84 @@ test('真实样例：examples/hello-plugin 形态在 third-party 档全绿（同
   const result = verifyPackage(hello, { profile: 'third-party' })
   assert.deepEqual(result.errors, [], `hello-plugin 不该有 error：${JSON.stringify(result.errors)}`)
   assert.deepEqual(result.warns, [], `hello-plugin 不该有 warn：${JSON.stringify(result.warns)}`)
+})
+
+// ── 5c. client 半必须是宿主可装载的模块形态（Step 11 缺陷 C） ──────────────
+// 现象（2026-11-28 修，真机复现）：`lib/client.js` 写成裸 ESM（全文 `export function apply() {}`）
+// ⇒ 装完重启后 renderer `Uncaught SyntaxError: Unexpected token 'export'` +
+// `web boot: 1 entry did not activate` ⇒ 官方 `assertEntriesActive` 是**全有或全无**
+// ⇒ **整个主界面加载超时、应用打不开**（用户无恢复路径）。宿主基座不 fork，所以由门禁拦。
+test('C.2-CLIENT-NOT-MODULE-LOADER：client 产物不是 __ModuleLoader__.load 形态 ⇒ error（两档同判）', () => {
+  // 各种「写坏的 client 半」：裸 ESM（真机夹具的形态）/ IIFE / CJS / 只有全局赋值没有调用。
+  const broken = {
+    裸ESM: 'export function apply() {}\n',
+    IIFE: ';(function(){ window.__myPlugin = {} })()\n',
+    CJS: "'use strict'\nmodule.exports = { apply() {} }\n",
+    只赋值不调用: 'window.__ModuleLoader__ = { load: () => {} }\nexport const x = 1\n',
+  }
+  for (const [label, clientSource] of Object.entries(broken)) {
+    const dir = makePackage(baselineManifest(), { clientSource })
+    for (const profile of PROFILES) {
+      const result = verifyPackage(dir, { profile })
+      assert.ok(
+        rulesOf(result).includes('C.2-CLIENT-NOT-MODULE-LOADER'),
+        `${profile} 档应判 C.2（${label}），实际 ${JSON.stringify(rulesOf(result))}`,
+      )
+      // 消息必须给出正确形态（作者据此改），不能只说「不对」。
+      const message = result.errors.find(entry => entry.rule === 'C.2-CLIENT-NOT-MODULE-LOADER').message
+      assert.match(message, /window\.__ModuleLoader__\.load\(\{ id, factory \}\)/, `${label} 的消息要点名正确形态`)
+    }
+  }
+})
+
+test('C.2 正对照：正确形态 / inline-css 前缀形态 / 无 client 半 / 产物未构建 都不命中', () => {
+  // ① 默认夹具就是正确形态（`window.__ModuleLoader__.load({ id, factory })`）
+  assert.equal(
+    rulesOf(verifyPackage(makePackage(baselineManifest()), { profile: 'third-party' }))
+      .includes('C.2-CLIENT-NOT-MODULE-LOADER'),
+    false,
+  )
+  // ② 仓内 34 个 K2 包的真实形态：inline-css 的 IIFE 前缀在**前**、loader 调用在后
+  //    ⇒ 判据必须是「包含」而不是「以它开头」，否则正确包全被判死。
+  const prefixed = ";(function(){/* inline css */})();\n"
+    + 'window.__ModuleLoader__.load({ id: "@acme/hello-plugin", factory: () => {} })\n'
+  assert.equal(
+    rulesOf(verifyPackage(makePackage(baselineManifest(), { clientSource: prefixed }), { profile: 'third-party' }))
+      .includes('C.2-CLIENT-NOT-MODULE-LOADER'),
+    false,
+  )
+  // ③ 没有 client 半（不声明 dsh.client / 不导出 ./client）⇒ 这条不适用
+  const hostOnly = baselineManifest()
+  hostOnly.dsh = { bundle: { patch: 'cordis.patch.yml' } }
+  hostOnly.exports = {
+    '.': { types: './lib/types/index.d.ts', default: './lib/index.js' },
+    './package.json': './package.json',
+  }
+  const hostOnlyResult = verifyPackage(makePackage(hostOnly), { profile: 'third-party' })
+  assert.equal(rulesOf(hostOnlyResult).includes('C.2-CLIENT-NOT-MODULE-LOADER'), false)
+  assert.equal(rulesOf(hostOnlyResult).includes('B.1-CLIENT-ORPHAN'), false, '不导出 ./client 就没有孤儿入口')
+  // ④ 产物不在包里（未构建 / files 没带 lib）⇒ 只有 B.4-EXPORTS-NO-ARTIFACT 的 warn，
+  //    不该多一条 error（「本机没构建」不是「发出去的包写坏了」）。
+  const unbuilt = verifyPackage(makePackage(baselineManifest(), { clientSource: null }), { profile: 'third-party' })
+  assert.equal(rulesOf(unbuilt).includes('C.2-CLIENT-NOT-MODULE-LOADER'), false)
+  assert.ok(
+    rulesOf(unbuilt, 'warn').includes('B.4-EXPORTS-NO-ARTIFACT'),
+    '产物缺失仍应由 B.4 的 warn 报出来（不许因此变哑）',
+  )
+})
+
+test('C.2 真实仓内包不误伤（闭包产物 + inline-css 前缀两种形态都在这条判据之外）', () => {
+  for (const rel of ['packages/plugins/ui/corum-ui-account', 'packages/plugins/ui/corum-ui-titlebar']) {
+    const dir = join(ROOT, rel)
+    // 未构建的检出（缺 lib/）时跳过：这条判据只在「产物真的在包里」时判。
+    if (!existsSync(join(dir, 'lib', 'client.js'))) continue
+    const result = verifyPackage(dir, { profile: 'repo' })
+    assert.equal(
+      rulesOf(result).includes('C.2-CLIENT-NOT-MODULE-LOADER'),
+      false,
+      `${rel} 是正确形态，不该被判 C.2：${JSON.stringify(result.errors)}`,
+    )
+  }
 })
 
 // ── 6. 版本禁令（D-5） ──────────────────────────────────────────────────

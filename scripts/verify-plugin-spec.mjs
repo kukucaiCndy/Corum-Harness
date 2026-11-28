@@ -32,6 +32,7 @@
  * | `D.5-VERSION-METADATA`（禁 prerelease / build metadata） | 判（error） | 判（error） |
  * | `B.4-*` exports 形状 / `B.1-*` 双半配对 / `B.7-*` 构建链路 | 判 | **判**（包结构、exports、构建产物是安装成立的前提） |
  * | `C.1-*` `corum.plugin` 兼容声明 | 判 | **判**（第三方插件必须声明 api/host/kind；`kind=bundle` 还必须真有 `dsh.bundle.patch`） |
+ * | `C.2-CLIENT-NOT-MODULE-LOADER`（`./client` 产物不是 `__ModuleLoader__.load` 形态） | 判（error） | **判（error）**（装进宿主就是「应用打不开」） |
  * | `B.5-*` 依赖分层债（warn） | 判（warn） | 判（warn） |
  * | `SEC-9-LIFECYCLE`（preinstall/install/postinstall/prepare） | 判（error） | **判（error）** |
  *
@@ -68,6 +69,22 @@
  * 且零诊断**。所以这里强制配对（两档同判）：没有合法 `dsh.bundle.patch` ⇒ error；
  * 声明了但包目录里没有那个文件 ⇒ error（patch 是**随包分发的源级文件**，不是构建产物，
  * 缺它等于忘了写进 `files`）。形态口径见 {@link bundlePatchPaths}。
+ *
+ * **`C.2-CLIENT-NOT-MODULE-LOADER`（2026-11-28，Step 11 缺陷 C）**：client 半的**产物形态**。
+ * 宿主浏览器侧的装载器只认一种形态 —— 产物里必须有
+ * `window.__ModuleLoader__.load({ id: "<包名>", factory: (require) => { … } })`
+ * 这次调用（官方 `packages/client/web/src/boot-client.ts` 的 renderer 侧装载协议；CSS 已内联
+ * 进同一个文件）。**裸 ESM**（顶层 `export function apply() {}`）、IIFE、CJS 都不行：那是
+ * **语法级**不可装载 —— renderer 直接 `Uncaught SyntaxError: Unexpected token 'export'`，
+ * 该 entry 就永远不 active，而官方 `assertEntriesActive` 是**全有或全无**（任一 entry 未
+ * active 就抛）⇒ **整个主界面加载超时、应用打不开**（用户无恢复路径，只能手工删目录）。
+ * 我们不 fork 那个基座函数，所以必须在门禁就把包拦下（与缺陷 B 对称）。
+ *
+ * 判定面 = 「声明了 `dsh.client`（有 client 半）」+「`exports["./client"]` 的产物**真的在包里**」：
+ * 产物不在 ⇒ 那是 `B.4-EXPORTS-NO-ARTIFACT` 的 warn（「还没构建」），这里不重复判
+ * （未构建的树不该多一条 error）。产物在 ⇒ 必须命中 {@link MODULE_LOADER_CALL}。
+ * 判据取「**包含**该调用」而不是「**以**它开头」：仓内 K2 包的闭包产物多数以 inline-css 的
+ * `(function(){…})()` 前缀开头，loader 调用在后面。
  *
  * ## 本模块是**可 import 的**（同文件同时是库和 CLI）
  *
@@ -127,6 +144,30 @@ export const NOT_PUBLISHED = new Set([
   '@corum/corum-ide-test-sidebar-ui',
   '@corum/corum-ide-test-statusbar-ui',
 ])
+
+/**
+ * 宿主浏览器侧模块装载协议：`window.__ModuleLoader__.load({ id, factory })`（缺陷 C）。
+ *
+ * 不带 `g` 标志（`test()` 带 `g` 会持有 `lastIndex` 状态，同一字符串连判两次会失真）；
+ * 允许点号两侧空白 —— 产物经过 tsdown 压缩时可能写成 `window.__ModuleLoader__.load(` 之外的
+ * 等价间距形态（`window . __ModuleLoader__ . load(`），判据不该因此漏判。
+ */
+export const MODULE_LOADER_CALL = /window\s*\.\s*__ModuleLoader__\s*\.\s*load\s*\(/
+
+/**
+ * 一段 client 产物源码是不是宿主可装载的形态（缺陷 C 的唯一判据）。
+ *
+ * 供门禁（{@link verifyPackage}）与测试共用；桌面侧安装兜底
+ * （`plugin-manager.ts` 的 `unhostableClientReason`）是**同一判据的第二份实现**——
+ * 那边是 TypeScript、且不能 import 本脚本，所以两边必须同时改（与 `bundlePatchPaths`
+ * ↔ `unloadableBundleReason` 的配对同一纪律）。
+ *
+ * @param {unknown} source client 产物全文
+ * @returns {boolean} 含 `window.__ModuleLoader__.load(` 调用即 `true`
+ */
+export function isModuleLoaderClient(source) {
+  return typeof source === 'string' && MODULE_LOADER_CALL.test(source)
+}
 
 /**
  * `exports` 子路径词典（规范 §B.4 + 本场登记）。`null` = 只允许出现在登记过的包里。
@@ -503,6 +544,40 @@ export function verifyPackage(dir, opts = {}) {
             )
           }
         }
+      }
+    }
+  }
+
+  // ── C.2：client 半必须是宿主可装载的模块形态（缺陷 C，2026-11-28） ──────
+  // 与缺陷 B 对称：那一条管「host 半永远不加载」（静默无效果），这一条管「client 半装上
+  // **把整个应用弄坏**」——比 B 更狠，用户连界面都进不去。判据与理由见文件头 `C.2` 段。
+  //
+  // 判定面刻意只取「产物真的在包里」这一种形态：产物不在时 `B.4-EXPORTS-NO-ARTIFACT`
+  // 已经 warn 过「还没构建」，再判一条 error 会让**未构建的仓内树**变成红灯（判据要判
+  // 「发出去的包里写了什么」，不是「本机 build 了没有」）。
+  if (hasDshClient) {
+    const rawClientTarget = hasClientExport ? exportsField['./client'] : undefined
+    const clientTarget = (typeof rawClientTarget === 'string'
+      ? rawClientTarget
+      : rawClientTarget?.default) ?? ''
+    const clientFile = clientTarget === '' ? '' : join(dir, clientTarget.replace(/^\.\//, ''))
+    if (clientFile !== '' && existsSync(clientFile)) {
+      let clientSource = ''
+      try {
+        clientSource = readFileSync(clientFile, 'utf8')
+      } catch {
+        // 读不出来（权限 / 编码）不是「形态错」，交给宿主运行期报错：这里不误判。
+        clientSource = ''
+      }
+      if (clientSource !== '' && !isModuleLoaderClient(clientSource)) {
+        record(
+          'error', name, 'C.2-CLIENT-NOT-MODULE-LOADER',
+          `client 产物 ${clientTarget} 不是宿主可加载的形态（没有 window.__ModuleLoader__.load({ id, factory }) 调用）` +
+            '——裸 ESM（顶层 export/import）/IIFE/CJS 在这里都是语法级不可装载：renderer 会 SyntaxError，' +
+            '该 entry 永不 active，而宿主装载是「全有或全无」⇒ 装上后整个应用打不开。' +
+            '正确形态见 packages/plugins/ui/corum-ui-account/lib/client.js 头部：' +
+            'window.__ModuleLoader__.load({ id: "<包名>", factory: (require) => { … } })',
+        )
       }
     }
   }

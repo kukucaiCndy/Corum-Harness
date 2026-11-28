@@ -199,7 +199,13 @@ export function buildHelloPlugin(options: {
         : { path: 'icon.png', data: pngBytes(`${options.name}-${options.version}`) },
     files: [
       { path: 'lib/index.js', data: 'export const hello = (): string => "hello"\n' },
-      { path: 'lib/client.js', data: 'export const mount = (): string => "client"\n' },
+      // client 半必须是宿主可装载的模块形态（门禁 `C.2-CLIENT-NOT-MODULE-LOADER`）：
+      // 这里照抄真实构建产物的形态（`window.__ModuleLoader__.load({ id, factory })`），
+      // 不要图省事写成裸 ESM —— 裸 ESM 的包在真机上会让整个应用打不开，门禁会（正确地）拒收它。
+      {
+        path: 'lib/client.js',
+        data: 'window.__ModuleLoader__.load({\n\tid: "hello-plugin",\n\tfactory: () => ({ mount: () => "client" })\n})\n',
+      },
       { path: 'cordis.patch.yml', data: '- id: hello-plugin\n' },
     ],
   })

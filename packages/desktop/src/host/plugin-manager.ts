@@ -512,8 +512,8 @@ export class CorumPluginManager extends TypertRemoteService {
     // 包名后面的 `dist.tarball` 由后端 packument 给绝对 URL，所以 registry 只需指到前缀。
     const result = await this.runPnpm(['add', spec, marketRegistryFlag()])
     if (!result.ok) return result
-    // 装了也永不加载的形态 ⇒ 拒装 + best-effort 回滚（缺陷 B 的安装期兜底；权威拦截在门禁，
-    // 见 unloadableBundleReason 的头注释）。
+    // 装了也永不加载（缺陷 B）/ 装了砖掉整个应用（缺陷 C）的形态 ⇒ 拒装 + best-effort 回滚
+    // （两条都是安装期兜底；权威拦截在门禁，见 unloadableBundleReason / unhostableClientReason）。
     const rejected = await this.rejectUnloadableBundle(spec, { rollback: true })
     if (rejected !== undefined) return rejected
     // MK‑9：安装成功后 best‑effort 上报（**不 await、不抛**——上报绝不能让安装失败）。
@@ -670,7 +670,8 @@ export class CorumPluginManager extends TypertRemoteService {
   async update(spec: string): Promise<PluginManagerMutationResult> {
     const result = await this.runPnpm(['update', spec])
     if (!result.ok) return result
-    // 与 install 同判（缺陷 B）：更新成「声明 bundle 但没有 patch」的版本同样永不加载。
+    // 与 install 同判（缺陷 B + 缺陷 C）：更新成「声明 bundle 但没有 patch」的版本同样永不加载，
+    // 更新成「client 半不是宿主形态」的版本则会把整个应用砖掉。
     // **不回滚**：更新前那个版本是用户已经在用的，把它删掉比「装坏了但还在盘上」更糟；
     // 用户要的是明确的失败说明，而不是插件无声消失。
     return (await this.rejectUnloadableBundle(spec, { rollback: false })) ?? result
@@ -1048,7 +1049,63 @@ export class CorumPluginManager extends TypertRemoteService {
   }
 
   /**
-   * install/update 共用：装后发现「永不加载」⇒ 返回失败结果（install 另做 best-effort 回滚）。
+   * 装了会**把整个应用弄坏**的形态：有 client 半，但 `./client` 产物不是宿主可装载的
+   * 模块形态（缺陷 C，2026-11-28 修）。
+   *
+   * ## 为什么这条比缺陷 B 更急、必须由安装器兜
+   *
+   * renderer 侧的装载器只认 `window.__ModuleLoader__.load({ id, factory })` 形态。写坏的
+   * client 半（裸 ESM 的顶层 `export` / IIFE / CJS）在浏览器里是**语法级**不可装载：
+   * `Uncaught SyntaxError: Unexpected token 'export'` ⇒ 该 entry 永不 active ⇒ 官方
+   * `boot-client.ts` 的 `assertEntriesActive` 是**全有或全无**（任一 entry 未 active 就抛）
+   * ⇒ **整个主界面加载超时、应用打不开**。用户侧没有恢复路径（插件中心也进不去）。
+   *
+   * 权威拦截在门禁（`scripts/verify-plugin-spec.mjs` 的 `C.2-CLIENT-NOT-MODULE-LOADER`，
+   * 作者本地预检与服务端上传拒收同源）；这里兜的是**已上架的存量包**与绕过门禁的安装源
+   * （换 registry / 私有源 / 手工 tar）——与 {@link unloadableBundleReason} 同一分工。
+   *
+   * 判据是**门禁那条的第二份实现**（那边是 .mjs、本包是 TS，不能 import 脚本；与
+   * `bundlePatchPaths` ↔ `unloadableBundleReason` 同一纪律）：产物里必须出现
+   * `__ModuleLoader__.load(` 调用。
+   * 产物**不在包里**时不判（那是「没构建」/ `files` 没带 lib，门禁侧同样只 warn）。
+   *
+   * @returns 命中即返回给用户看的说明；`undefined` = 这个包的 client 半不构成砖机风险。
+   */
+  private unhostableClientReason(packageName: string, profileDir: string): string | undefined {
+    let packageDir: string
+    let pkg: Record<string, unknown>
+    try {
+      const require = createRequire(join(profileDir, 'package.json'))
+      const pkgPath = require.resolve(`${packageName}/package.json`)
+      packageDir = dirname(pkgPath)
+      pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as Record<string, unknown>
+    } catch {
+      // 解析不到 ⇒ 与本模块其它判据同口径：不在这里判（不是「形态错」）。
+      return undefined
+    }
+    if ((pkg.dsh as { client?: unknown } | undefined)?.client === undefined) return undefined
+    const exportsField = pkg.exports as Record<string, unknown> | undefined
+    const rawTarget = exportsField?.['./client']
+    const target = typeof rawTarget === 'string'
+      ? rawTarget
+      : (rawTarget as { default?: unknown } | undefined)?.default
+    if (typeof target !== 'string' || target === '') return undefined
+    const clientFile = join(packageDir, target.replace(/^\.\//, ''))
+    if (!existsSync(clientFile)) return undefined
+    let source: string
+    try {
+      source = readFileSync(clientFile, 'utf8')
+    } catch {
+      // 读不出来不是「形态错」（权限/编码）⇒ 交给运行期报错，不误拒。
+      return undefined
+    }
+    if (/__ModuleLoader__\s*\.\s*load\s*\(/.test(source)) return undefined
+    return `该插件的 client 半不是宿主可加载的形态（${target} 里没有 window.__ModuleLoader__.load({ id, factory }) 调用），装上会导致应用无法启动`
+  }
+
+  /**
+   * install/update 共用：装后发现「永不加载」（缺陷 B）或「装上砖掉应用」（缺陷 C）
+   * ⇒ 返回失败结果（install 另做 best-effort 回滚）。
    *
    * 只判 registry spec（`parseRegistrySpec` 能解析出包名的形态）：`file:` 本地目录走
    * `linkInstallLocalPlugin` 的符号链接路径，扩展包自带装/卸载台账，不在这条判据面内。
@@ -1060,7 +1117,12 @@ export class CorumPluginManager extends TypertRemoteService {
     const parsed = this.parseRegistrySpec(spec)
     if (parsed === undefined) return undefined
     const profileDir = join(resolveDesktopHome(), PROFILES_DIR, process.env.CORUM_DESKTOP_PROFILE ?? 'web')
-    const reason = this.unloadableBundleReason(parsed.name, profileDir)
+    // 两条拒装判据互斥地取第一条命中：先说「装了也白装」（B），再说「装了会砖」（C）。
+    const bundleReason = this.unloadableBundleReason(parsed.name, profileDir)
+    const clientReason = bundleReason === undefined
+      ? this.unhostableClientReason(parsed.name, profileDir)
+      : undefined
+    const reason = bundleReason ?? clientReason
     if (reason === undefined) return undefined
     if (options.rollback) {
       // 回滚失败不改结论：用户要的是「为什么装不上」，而不是把半装状态留在盘上。
@@ -1069,11 +1131,14 @@ export class CorumPluginManager extends TypertRemoteService {
         this.ctx.logger?.warn?.(`plugin-manager: 拒装回滚 ${parsed.name} 失败：${removed.log ?? '（无输出）'}`)
       }
     }
+    // 修法提示按命中的判据给（两条判据要改的是完全不同的东西，给错提示等于没提示）。
+    const advice = clientReason === undefined
+      ? '请作者在 package.json 里补 dsh.bundle.patch（并把 patch 文件放进 files）后重新发布。'
+      : '请作者把 client 半构建成宿主形态（window.__ModuleLoader__.load({ id: "<包名>", factory: (require) => { … } })）后重新发布。'
     return {
       ok: false,
       restartRequired: false,
-      log: `${reason}。${options.rollback ? '已回滚本次安装。' : ''}` +
-        '请作者在 package.json 里补 dsh.bundle.patch（并把 patch 文件放进 files）后重新发布。',
+      log: `${reason}。${options.rollback ? '已回滚本次安装。' : ''}${advice}`,
     }
   }
 
