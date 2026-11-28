@@ -15,7 +15,8 @@
  * 2. 指南提到的每个 API 在 SDK/契约包的产物 d.ts 里**真的导出**；
  * 3. 区域白名单（指南里写的三个区域）与 `@corum/plugin-ui-contract` 的实现**一致**；
  * 4. 脚手架 `corum-plugin-init` 生成物满足指南承诺的形状：
- *    `files` 含 `cordis.patch.yml`、依赖分层正确、build 是三步、有 `corum.plugin` 声明；
+ *    `files` 含 `cordis.patch.yml`、依赖分层正确（`@corum/*` 与官方基座一律 peer + dev 镜像，
+ *    `dependencies` 里不得有任何 `@corum/*`）、build 是三步、有 `corum.plugin` 声明；
  *    失败即说明「照指南做出来的东西装不上」。
  *
  * 用法：`node scripts/verify-plugin-guide.mjs [--json]`；退出码 0 = 全绿。
@@ -87,14 +88,26 @@ try {
     const out = join(work, `probe-${kind}`)
     execFileSync(process.execPath, [join(SDK, 'bin/corum-plugin-init.mjs'), '--name', `@probe/p-${kind}`, '--dir', out, '--kind', kind], { cwd: work, stdio: 'ignore' })
     const manifest = JSON.parse(readFileSync(join(out, 'package.json'), 'utf8'))
+    const deps = manifest.dependencies ?? {}
+    const peer = manifest.peerDependencies ?? {}
+    const dev = manifest.devDependencies ?? {}
     if (!(manifest.files ?? []).includes('cordis.patch.yml')) fail(`${kind}: files 缺 cordis.patch.yml（装不上）`)
-    if (manifest.dependencies?.['@corum/plugin-sdk'] === undefined) fail(`${kind}: @corum/plugin-sdk 不在 dependencies`)
-    if (manifest.dependencies?.['@deepseek-ai/cordis'] !== undefined) fail(`${kind}: 官方基座被写进 dependencies（会双实例）`)
-    if (manifest.peerDependencies?.['@deepseek-ai/cordis'] === undefined) fail(`${kind}: 官方基座不在 peerDependencies`)
+    // 依赖分层（GUIDE §1）：`@corum/*` 必须 peer + dev 镜像、且**不得**出现在 dependencies。
+    // peer 的理由分两种（别笼统说「@corum/* 都在闭包里」）：SDK 由安装闭包供给、运行期要能解析；
+    // ui-contract 被内联进 client 产物，写 peer 是为「不复制副本 + 版本当场报错」。
+    const hostProvided = ['@corum/plugin-sdk', ...(kind === 'k2' ? ['@corum/plugin-ui-contract'] : [])]
+    for (const dep of hostProvided) {
+      if (peer[dep] === undefined) fail(`${kind}: ${dep} 不在 peerDependencies（宿主提供的包写 dependencies 会被启动期剪掉且版本静默替换）`)
+      if (dev[dep] === undefined) fail(`${kind}: ${dep} 在 devDependencies 缺镜像（本包 typecheck/build 解析不到）`)
+      else if (peer[dep] !== undefined && dev[dep] !== peer[dep]) fail(`${kind}: ${dep} 的 dev 镜像 range 与 peer 不一致（${dev[dep]} ≠ ${peer[dep]}）`)
+    }
+    const corumInDeps = Object.keys(deps).filter(d => d.startsWith('@corum/'))
+    if (corumInDeps.length > 0) fail(`${kind}: dependencies 里出现 @corum/*（${corumInDeps.join(', ')}）—— 必须是 peer + dev 镜像`)
+    if (deps['@deepseek-ai/cordis'] !== undefined) fail(`${kind}: 官方基座被写进 dependencies（会双实例）`)
+    if (peer['@deepseek-ai/cordis'] === undefined) fail(`${kind}: 官方基座不在 peerDependencies`)
     if (manifest.corum?.plugin?.api !== 1) fail(`${kind}: 缺 corum.plugin 兼容声明`)
     const expectedBuild = kind === 'k2' ? 'tsc -b && tsdown && corum-inline-css' : 'tsc -b && tsdown'
     if (manifest.scripts?.build !== expectedBuild) fail(`${kind}: build 不是约定的三步/两步（实际 ${manifest.scripts?.build}）`)
-    if (kind === 'k2' && manifest.dependencies?.['@corum/plugin-ui-contract'] === undefined) fail('k2: 缺 @corum/plugin-ui-contract 依赖')
     if (!existsSync(join(out, 'cordis.patch.yml'))) fail(`${kind}: 没生成 cordis.patch.yml`)
     ok(`${kind} 骨架形状正确`)
   }

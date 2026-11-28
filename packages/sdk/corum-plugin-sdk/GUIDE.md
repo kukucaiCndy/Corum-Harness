@@ -49,10 +49,12 @@ bundle（`lib/client.js` 里是 `//#region …/corum-plugin-ui-contract/lib/inde
 当「遮住闭包的实体副本」删掉（两份模块实例会切断跨 bundle 单例），删后插件回落到闭包那一份 ——
 你写的 range 不被满足时版本被**静默替换**（零诊断）。
 
-> ⚠️ **已知偏差（脚手架）**：`corum-plugin-init` 的 standalone 模式目前仍把 `@corum/plugin-sdk` /
-> `@corum/plugin-ui-contract` 写进 `dependencies`（为了让独立工程的 `tsc` 不依赖 peer 自动安装）。
-> 那是**构建期便利**（SDK 运行期仍由闭包供给，契约包则被内联进 client 产物），新工程建议按本节改成 peer + dev 镜像
-> （`examples/hello-plugin/package.json` 就是这个形态）。偏差已登记，待脚手架改造，不改变本节判据。
+> ✅ **已收口（2026-11-28，脚手架对齐）**：`corum-plugin-init` 两种形态（standalone / `--repo`）生成的
+> 骨架现在都按本节写 —— `@corum/plugin-sdk`（k2 还有 `@corum/plugin-ui-contract`）在 `peerDependencies`
+> 声明、`devDependencies` 放**同 range 镜像**，`dependencies` 里不再有任何 `@corum/*`
+> （`scripts/verify-plugin-guide.mjs` 会真跑脚手架生成 k1/k2 并断言这三条，含一条「`@corum/*`
+> 不得出现在 `dependencies`」的通用断言）。`examples/hello-plugin` / `examples/region-replacement-plugin`
+> 本来就是该形态，现已与脚手架输出一致，偏差登记撤销。
 
 ✅ 判据：`cordis` / `dsh-client-ui-*` / `@corum/*` **只出现在 peer + dev 镜像**，不出现于 `dependencies`
 （`node -e "const p=require('./package.json');console.log(p.dependencies)"` 一眼可查）。
