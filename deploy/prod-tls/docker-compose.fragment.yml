@@ -1,0 +1,31 @@
+# corum-cloud prod TLS 入口 —— 独立 compose 片段（Step 11 prod 侧 ①）
+#
+# 与 corum-cloud-prod 主栈**互不依赖**：这是单独一个 project（name: corum-prod-tls），
+# 只是用 external network 接进 prod 栈的 compose 网络，从而能用服务名解析上游。
+# 因此 `docker compose -f this up -d` 随时可单独起停 —— **不会**动 prod 三容器
+# （不 restart / 不改 env / 不 down/up），也不会碰 name-helper。
+#
+# 端口铁律：只发布 **127.0.0.1**:8444（回环），绝不 0.0.0.0 —— 外网不暴露。
+#   （8443 是 staging 的 corum-staging-tls，故这里用 8444。）
+#
+# 启动 / 重建：
+#   cd /opt/corum/deploy/prod-tls && docker compose -f docker-compose.fragment.yml up -d
+name: corum-prod-tls
+
+services:
+  prod-tls:
+    image: nginx:1.27-alpine
+    container_name: corum-prod-tls
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8444:8444"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - /etc/corum/certs:/etc/corum/certs:ro
+    networks:
+      - prod
+
+networks:
+  prod:
+    external: true
+    name: corum-cloud-prod_default
