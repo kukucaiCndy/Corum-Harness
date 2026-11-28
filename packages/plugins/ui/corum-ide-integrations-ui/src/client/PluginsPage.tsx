@@ -210,22 +210,36 @@ interface DetailFields {
 }
 
 
-/** pluginManager.search 的一条结果（npm registry 候选）。 */
+/**
+ * pluginManager.search 的一条结果（npm registry 候选）—— **契约 `searchResultSchema` 的 12 字段**。
+ *
+ * **VF‑2②（X‑3 的收口）**：本 interface 与 `@corum/corum-cloud-contract` 的 `SearchResult`
+ * 必须是**双向可赋值**的同一形状，判据在本包 `tests/search-result.contract.spec.ts`
+ * （两条 `expectTypeOf(...).toExtend(...)`）。两处细节是那条断言能成立的前提，别「顺手」改回去：
+ *
+ *  · 可空字段写成 `?: T | undefined` —— 与 `z.infer<typeof searchResultSchema>` 的产物逐字一致。
+ *    `exactOptionalPropertyTypes` 下「缺键」与「显式 undefined」是**两个**形状，
+ *    少了 `| undefined` 时「契约 → 本页」这个方向类型不兼容（TS2375）；
+ *  · `changelog` 用**可变**数组 —— `readonly T[]` 不能赋给契约的 `T[]`，
+ *    少了这一点时「本页 → 契约」这个方向类型不兼容（TS2322）。
+ *
+ * 字段名一个都不许改：三处 UI 各有一份同名 interface（X‑3），改名会让其中一处静默失真。
+ */
 interface SearchResult {
   readonly name: string
   readonly version: string
-  readonly description?: string
+  readonly description?: string | undefined
   readonly installed: boolean
   /** 最后更新日期（ISO），详情面板的「发布日期」。 */
-  readonly date?: string
+  readonly date?: string | undefined
   /** 周下载量。 */
-  readonly weeklyDownloads?: number
+  readonly weeklyDownloads?: number | undefined
   /** 综合评分 0-1。 */
-  readonly score?: number
+  readonly score?: number | undefined
   /** 发布者（详情面板「作者」；缺省时按包域反推）。 */
-  readonly publisher?: string
+  readonly publisher?: string | undefined
   /** 许可证（详情面板可选行）。 */
-  readonly license?: string
+  readonly license?: string | undefined
   /**
    * 更新日志：该插件自己的版本变更记录。
    *
@@ -233,11 +247,11 @@ interface SearchResult {
    * 检索结果通常缺省、详情才有），命中时优先用真值；本页仍保留假数据作演示态的兜底，
    * 真值接入后只需把兜底分支删掉。
    */
-  readonly changelog?: readonly ChangelogEntry[]
+  readonly changelog?: ChangelogEntry[] | undefined
   /** 星级均值 0-5（自建源真值；`score` 是 0-1 的另一口径，两者不是同一个东西）。 */
-  readonly rating?: number
+  readonly rating?: number | undefined
   /** 可见评论数（自建源真值）。 */
-  readonly reviewCount?: number
+  readonly reviewCount?: number | undefined
 }
 
 /** pluginManager.detail 的详情投影（详情面板「配置」用）。 */

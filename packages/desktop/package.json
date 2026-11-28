@@ -47,7 +47,7 @@
     "build": "npm run build:lib && npm run bundle",
     "build:lib": "tsc -b tsconfig.host.json && tsc -b tsconfig.client.json",
     "bundle": "tsdown --config tsdown.config.ts && node scripts/inline-monaco-css.mjs",
-    "typecheck": "tsc -b tsconfig.host.json --pretty false && tsc -b tsconfig.client.json --pretty false",
+    "typecheck": "tsc -b tsconfig.host.json --pretty false && tsc -b tsconfig.client.json --pretty false && tsc -p tsconfig.spec.json --noEmit --pretty false",
     "start": "node lib/cli.js",
     "smoke": "node lib/cli.js --smoke",
     "test": "node --test tests/*.test.mjs",
@@ -306,6 +306,7 @@
     "react-dom": "^18.2.0"
   },
   "devDependencies": {
+    "@corum/corum-cloud-contract": "workspace:*",
     "@deepseek-ai/dsh-session-format": "^0.2.1-rc.3",
     "@tsdown/css": "^0.22.14",
     "@types/node": "^22.20.0",
@@ -316,6 +317,7 @@
     "electron-builder": "^25.1.8",
     "tsdown": "^0.22.2",
     "typescript": "^6.0.3",
+    "vitest": "^5.0.0",
     "ws": "^8.18.0"
   }
 }

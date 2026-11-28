@@ -243,28 +243,35 @@ export interface PluginManagerMutationResult {
  * 改名会让其中一处静默失真（X‑3 红线）。
  *
  * `installed` 是**唯一由 host 覆盖**的字段（服务端恒 false，它不知道本机装了什么）。
+ *
+ * **VF‑2②（X‑3 的收口）**：本 interface 与 `@corum/corum-cloud-contract` 的 `SearchResult`
+ * 必须**双向可赋值**，判据在 `tests/search-result.contract.spec.ts`（两条
+ * `expectTypeOf(...).toExtend(...)`）。两处细节是那条断言能成立的前提：
+ *  · 可空字段写 `?: T | undefined`（与 `z.infer` 的产物逐字一致；`exactOptionalPropertyTypes`
+ *    下少了 `| undefined` 时「契约 → 本 interface」不可赋值，TS2375）；
+ *  · `changelog` 用**可变**数组（`readonly T[]` 不能赋给契约的 `T[]`，TS2322）。
  */
 export interface PluginSearchResult {
   readonly name: string
   readonly version: string
-  readonly description?: string
+  readonly description?: string | undefined
   readonly installed: boolean
   /** 发布/最后更新日期（ISO 字符串；自建源取自 `plugin_versions.created_at`）。 */
-  readonly date?: string
+  readonly date?: string | undefined
   /** 周下载量（自建源：近 7 天 `kind='download'` 事件的周化值）。 */
-  readonly weeklyDownloads?: number
+  readonly weeklyDownloads?: number | undefined
   /** 综合评分 0-1（自建源：`0.7 × rating/5 + 0.3 × min(downloads,1000)/1000`）。 */
-  readonly score?: number
+  readonly score?: number | undefined
   /** 发布者（自建源 `users.publisher_name` 真值；注销用户带后缀仍是真值）。 */
-  readonly publisher?: string
+  readonly publisher?: string | undefined
   /** 许可证（`plugin_versions.license` 的原文）。 */
-  readonly license?: string
+  readonly license?: string | undefined
   /** 更新日志（版本变更记录；自建源详情才有，检索结果可能缺省）。 */
-  readonly changelog?: ReadonlyArray<{ readonly version: string; readonly date: string; readonly note: string }>
+  readonly changelog?: Array<{ readonly version: string; readonly date: string; readonly note: string }> | undefined
   /** 星级均值 0-5（与详情页 `rating.average` 同一语义；无评价时 0）。 */
-  readonly rating?: number
+  readonly rating?: number | undefined
   /** 可见评论数。 */
-  readonly reviewCount?: number
+  readonly reviewCount?: number | undefined
 }
 
 /** Runtime mirror: FiberState is a cross-package const enum. */
@@ -286,22 +293,34 @@ const FIBER_PHASE = {
   [FIBER_STATE.UNLOADING]: 'unloading',
 } as const
 
-/** 自建市场 M‑e `GET /market/search` 响应里我们关心的最小形状（`searchResultSchema` 的子集）。 */
-interface MarketSearchResponse {
+/**
+ * 自建市场 M‑e `GET /market/search` 响应里我们关心的最小形状（`searchResultSchema` 的子集）。
+ *
+ * 与 {@link PluginSearchResult} 的区别是**故意的**：这里描述的是 **wire 上不可信的 JSON**，
+ * 所以每个字段都是 `?:` 且在 `search()` 里逐个 `typeof` 守卫 —— 服务端多给/少给字段都不该
+ * 让 host 崩。于是它与契约的 `MarketSearchResponse` 只有**一个方向**可赋值：
+ * 契约的产物（必填字段全在）能赋给本 interface，反过来不行（少了必填性）。
+ * 判据在 `tests/search-result.contract.spec.ts`：`toExtend`（契约 → 本 interface）+ 行字段
+ * **键集相等**（`toEqualTypeOf`，双向「不许多、不许少」）。
+ *
+ * 可空字段写 `?: T | undefined`：与契约 `z.infer` 的产物一致（`exactOptionalPropertyTypes`
+ * 下「缺键」与「显式 undefined」是两个形状，少了 `| undefined` 时上面那条 `toExtend` 会红）。
+ */
+export interface MarketSearchResponse {
   results?: Array<{
-    name?: string
-    version?: string
-    description?: string
-    date?: string
-    weeklyDownloads?: number
-    score?: number
-    publisher?: string
-    license?: string
-    changelog?: Array<{ version?: string; date?: string; note?: string }>
-    rating?: number
-    reviewCount?: number
-  }>
-  total?: number
+    name?: string | undefined
+    version?: string | undefined
+    description?: string | undefined
+    date?: string | undefined
+    weeklyDownloads?: number | undefined
+    score?: number | undefined
+    publisher?: string | undefined
+    license?: string | undefined
+    changelog?: Array<{ version?: string | undefined; date?: string | undefined; note?: string | undefined }> | undefined
+    rating?: number | undefined
+    reviewCount?: number | undefined
+  }> | undefined
+  total?: number | undefined
 }
 
 /**

@@ -43,23 +43,30 @@ import css from './MarketPage.module.css'
  *
  * 前 7 个字段自 npm search 时代就有，后 5 个是 DT‑8 换源后**只追加**的。
  * 字段名一个都不许改：三处 UI 各有一份同名 interface（X‑3）。
+ *
+ * **VF‑2②（X‑3 的收口）**：本 interface 与 `@corum/corum-cloud-contract` 的 `SearchResult`
+ * 必须**双向可赋值**，判据在本包 `tests/search-result.contract.spec.ts`（两条
+ * `expectTypeOf(...).toExtend(...)`）。两处细节是那条断言能成立的前提：
+ *  · 可空字段写 `?: T | undefined`（与 `z.infer` 的产物逐字一致；`exactOptionalPropertyTypes`
+ *    下少了 `| undefined` 时「契约 → 本页」不可赋值，TS2375）；
+ *  · `changelog` 用**可变**数组（`readonly T[]` 不能赋给契约的 `T[]`，TS2322）。
  */
-interface SearchResult {
+export interface SearchResult {
   readonly name: string
   readonly version: string
-  readonly description?: string
+  readonly description?: string | undefined
   readonly installed: boolean
-  readonly date?: string
-  readonly weeklyDownloads?: number
-  readonly score?: number
+  readonly date?: string | undefined
+  readonly weeklyDownloads?: number | undefined
+  readonly score?: number | undefined
   /** 发布者真值（自建源 `users.publisher_name`；缺省时按包域反推）。 */
-  readonly publisher?: string
-  readonly license?: string
-  readonly changelog?: ReadonlyArray<{ readonly version: string; readonly date: string; readonly note: string }>
+  readonly publisher?: string | undefined
+  readonly license?: string | undefined
+  readonly changelog?: Array<{ readonly version: string; readonly date: string; readonly note: string }> | undefined
   /** 星级均值 0-5。 */
-  readonly rating?: number
+  readonly rating?: number | undefined
   /** 可见评论数。 */
-  readonly reviewCount?: number
+  readonly reviewCount?: number | undefined
 }
 
 /** pluginManager.install 的结果（restartRequired = 需重启 host 生效）。 */
