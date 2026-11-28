@@ -464,10 +464,19 @@ deploy_release() {
   if ! wait_healthz "${CORUM_HEALTHZ_TIMEOUT:-120}"; then
     healthz=failed
   fi
+  # healthz 只证明进程活着；依赖（DB/对象存储）挂掉时它仍是 200 而 readyz 是 503。
+  # 不等 readyz 就会「部署报完成、服务实际不可用」（2026-11-28 演练发现的假绿，回滚路径已修，
+  # 这里补上同一条）。台账里用 readyz-failed 区分「进程没起来」与「起来了但依赖不可用」。
+  if [ "$healthz" = ok ] && ! wait_readyz "${CORUM_HEALTHZ_TIMEOUT:-120}"; then
+    healthz=readyz-failed
+  fi
 
   local elapsed=$((SECONDS - started))
   deploy_log_write deploy "$tag" "$elapsed" "$healthz"
-  [ "$healthz" = ok ] || die "server 起来了但 healthz 未绿 —— 不要继续后续步骤，先看日志再决定是否回滚（deploy/rollback.sh）"
+  [ "$healthz" = ok ] ||
+    die "server 起来了但 ${healthz} —— 不要继续后续步骤，先看日志再决定是否回滚（deploy/rollback.sh）。
+  healthz=failed        ⇒ 进程没起来，看 docker compose logs --tail=120 server
+  healthz=readyz-failed ⇒ 进程活着但依赖不可用（DB/存储），看 postgres/minio 健康与 /readyz"
 
   cat <<EOF
 
@@ -477,7 +486,8 @@ deploy_release() {
    env       $ENV_FILE
    镜像      corum-cloud:$tag（回滚点：${PREVIOUS_TAG:-无}）
    server    127.0.0.1:${CORUM_SERVER_PORT} → 容器内 :8787（对外只经反代 443）
-   探活      http://127.0.0.1:${CORUM_SERVER_PORT}/healthz
+   探活      http://127.0.0.1:${CORUM_SERVER_PORT}/healthz ✔
+             http://127.0.0.1:${CORUM_SERVER_PORT}/readyz ✔（依赖就绪）
    下一步    nginx vhost 指向 127.0.0.1:${CORUM_SERVER_PORT}（见 reference/cert-deploy.md）
 ────────────────────────────────────────────────────────────
 EOF
