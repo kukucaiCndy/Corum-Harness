@@ -247,7 +247,14 @@ export interface AppConfig {
      */
     tickIntervalMs: number
   }
-  /** Q-7 定值，env 可调（BE-7 / Step 3 消费）。 */
+  /**
+   * Q-7 定值，env 可调。
+   *
+   * ⚠️ `auditRetentionDays` **只是声明/归档建议窗口，没有任何 job 消费它** ——
+   * 审计日志按 data-model §6.5 只增不改，实际保留期无限；要真清理需另立 job +
+   * 合规评审（不推荐）。`deletionGraceDays` 与 `downloadEventsRetentionDays`
+   * 才是真参与逻辑的值（见 auth-purge-due / stats-purge-events）。
+   */
   retention: {
     deletionGraceDays: number
     auditRetentionDays: number
