@@ -49,7 +49,46 @@ KEEP_DAILY="${KEEP_DAILY:-${BACKUP_KEEP:-7}}"
 KEEP_WEEKLY="${KEEP_WEEKLY:-4}"
 BACKUP_KEEP="$KEEP_DAILY" # 旧名兼容（只被外部调用者读）
 # 备份落点：宿主本地目录（不放进仓库；也不要把 env / 证书塞进来，RUNBOOK §5.4）
-BACKUP_DIR="${CORUM_BACKUP_DIR:-/var/backups/corum}"
+#
+# ⚠️ **按项目分目录**（2026-11-28 修）：原来 prod 与 staging 共用 `/var/backups/corum`，
+#    而 dump 文件名 `pg-<stamp>.dump` 里**没有项目标识**。后果是两条真实的危险：
+#      ① 轮转按目录计数（保 7 日 + 4 周）⇒ staging 的备份会把 **prod 的备份挤掉**；
+#      ② `restore.sh --latest` 不分项目 ⇒ 拿「最新一份」可能拿到**另一个项目**的库
+#         ⇒ staging 数据被恢复进 prod（或反之），这是数据安全级的错。
+#    所以默认落点改成 `<父目录>/<compose 项目名>`，轮转与 `--latest` 自然按项目隔离。
+#    兼容：`CORUM_BACKUP_DIR` 仍可整体覆盖（显式指定时以调用者为准，不再拼项目名）。
+#
+# 注意：必须在 `apply_profile` **之后**算 —— `--staging` 会把 COMPOSE_PROJECT_NAME 改掉，
+# 早算就会把 staging 的备份写进 prod 的目录（正是本修复要防的那件事）。
+# 所以这里导出一个函数，`apply_profile` 末尾调一次，脚本入口也调一次（兜底）。
+_backup_root="${CORUM_BACKUP_DIR:-/var/backups/corum}"
+derive_backup_dir() {
+  if [ -n "${CORUM_BACKUP_DIR:-}" ]; then
+    BACKUP_DIR="$_backup_root"
+  else
+    BACKUP_DIR="$_backup_root/$COMPOSE_PROJECT_NAME"
+  fi
+  # 老布局（两项目混放）只有存在于父目录时才需要提示迁移；由 backup/restore 的启动检查打印。
+  BACKUP_LEGACY_DIR="$_backup_root"
+}
+derive_backup_dir
+
+# 老布局迁移提示（只提示、不自动搬）：2026-11-28 之前 prod 与 staging 共用
+# `/var/backups/corum`，dump 里**没有项目标识**。自动搬会把「属于哪个项目」这件事
+# 交给猜（文件名看不出），所以只打印可执行的判断方法，由运维按库名归位。
+warn_legacy_backup_layout() {
+  [ -d "${BACKUP_LEGACY_DIR:-}" ] || return 0
+  [ -n "${CORUM_BACKUP_DIR:-}" ] && return 0   # 显式指定了落点 ⇒ 不按新布局判
+  local legacy
+  legacy="$(find "$BACKUP_LEGACY_DIR" -maxdepth 1 -name 'pg-*.dump' 2>/dev/null | head -1)"
+  [ -n "$legacy" ] || return 0
+  warn "备份目录还是**老布局**（多项目混放在 $BACKUP_LEGACY_DIR）：
+  从现在起本项目的备份写到 $BACKUP_DIR（按项目分目录，轮转与 --latest 也按项目隔离）。
+  老文件请按库名手工归位（脚本不替你猜「这份属于哪个项目」）：
+    docker compose -p <项目> exec -T postgres pg_restore --list < <dump> | grep dbname
+    mkdir -p $BACKUP_LEGACY_DIR/<项目名> && mv <dump>* $BACKUP_LEGACY_DIR/<项目名>/
+  为什么必须分：混放时 staging 备份会挤掉 prod 备份，而 restore --latest 可能拿错项目。"
+}
 
 log() { printf '[deploy] %s\n' "$*"; }
 warn() { printf '[deploy] WARN: %s\n' "$*" >&2; }
@@ -103,6 +142,8 @@ apply_profile() {
     *) die "apply_profile 只认 prod / staging（收到：$1）" ;;
   esac
   export COMPOSE_PROJECT_NAME CORUM_SERVER_PORT
+  # 项目名可能刚被改（--staging）⇒ 备份落点必须跟着重算（见 derive_backup_dir 的注释）
+  derive_backup_dir
 }
 
 # ── 密钥文件准入 ────────────────────────────────────────────────────────────

@@ -81,6 +81,7 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$STAGING" = 1 ] && apply_profile staging
+warn_legacy_backup_layout
 
 require_docker
 preflight

@@ -63,6 +63,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --dir)
       BACKUP_DIR="${2:?--dir 需要一个路径}"
+      CORUM_BACKUP_DIR="$BACKUP_DIR"   # 显式落点 ⇒ 按「整体覆盖」处理（derive_backup_dir 不再拼项目名）
       shift
       ;;
     --keep-daily)
@@ -92,6 +93,7 @@ case "$KEEP_DAILY$KEEP_WEEKLY" in
 esac
 
 [ "$STAGING" = 1 ] && apply_profile staging
+warn_legacy_backup_layout
 
 # ── 新鲜度自检（不备份，只判「最新一份有多旧」）─────────────────────────────
 # 为什么需要它：夜间 cron 失败是**无声**的 —— 备份目录里旧文件还在，`ls` 看着正常，
