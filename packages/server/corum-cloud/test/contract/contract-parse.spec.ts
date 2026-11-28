@@ -5,6 +5,7 @@ import type { ZodType } from 'zod'
 import {
   marketPluginDetailSchema,
   marketSearchResponseSchema,
+  searchResultSchema,
   meSchema,
   packumentSchema,
 } from '@corum/corum-cloud-contract'
@@ -62,6 +63,47 @@ function parseContract<T>(schema: ZodType<T>, body: unknown, label: string): T {
   return parsed.data
 }
 
+/**
+ * 冻结一层对象的**键集**：不许有多余键、必需键必须齐（`.optional()` 的可以缺）。
+ *
+ * ## 它守的是什么（**不是**「zod 会放过多余字段」）
+ *
+ * 我先写下「响应多出契约没有的字段不会被发现，因为 zod 默认 strip」——**那是错的**：
+ * 这三个端点在**生产侧自己 parse 出参**（`me.ts:117` / `search.ts:324` / `registry.ts` 的
+ * `buildPackument()`），未知键在到达 wire 之前就被 strip 掉了。所以「后端多字段而契约没跟上」
+ * **结构上不可能出现在响应里**。
+ *
+ * 这组断言因此**今天一条都不会抓到**。它真正的价值是**冻结不变式**：
+ * 如果将来有人把生产侧的 `schema.parse()` 换成 `safeParse`、或者干脆删掉那一步
+ * （那才会真的把漂移放过来），这里会红。低成本的回归网，不是补救措施。
+ *
+ * 语义（第一版写错过、当场被 `changelog` 等可选字段打红）：
+ *  · 实际键 ⊆ 契约声明键（**多一个就红**）
+ *  · 契约里**非 optional** 的键必须全部出现（少一个就红）
+ *  · `.optional()` 的键缺席**合法**（市场行的 publisher/license/changelog/rating/reviewCount
+ *    都是「已声明未填」的可选规划字段）
+ */
+function expectKeySet(
+  value: unknown,
+  schema: { shape?: Record<string, { isOptional?: () => boolean }> },
+  label: string,
+): void {
+  if (schema.shape === undefined) throw new Error(`${label}：schema 不是 object，无法冻结键集`)
+  const actual = Object.keys(value as Record<string, unknown>)
+  const declared = Object.keys(schema.shape)
+  // ① **不许有多余键**：这一条才是本守卫的目的（zod 默认 strip，parse 不会报）
+  const extra = actual.filter(k => !declared.includes(k)).sort()
+  expect(extra, `${label} 出现契约里没有的键（后端/桌面漂移，zod 默认 strip 不会报）`).toEqual([])
+  // ② **必需键必须齐**（`.optional()` 的可以缺 —— 市场行的 publisher/license/changelog/
+  //    rating/reviewCount 都是可选的规划字段，缺了是合法状态，不算漂移）
+  const missing = declared.filter(k => {
+    const field = schema.shape?.[k]
+    const optional = typeof field?.isOptional === 'function' && field.isOptional()
+    return !optional && !actual.includes(k)
+  }).sort()
+  expect(missing, `${label} 缺少契约要求的必需键`).toEqual([])
+}
+
 /** 每个用例前清限流桶（`registry` 走 `search` 桶、注册走 `register` 桶，跨用例累计）。 */
 function resetBuckets(): void {
   resetRateLimits(harness)
@@ -81,6 +123,11 @@ describe('VF‑2① 契约 parse · M‑e GET /market/search', () => {
     expect(res.statusCode).toBe(200)
 
     const parsed = parseContract(marketSearchResponseSchema, res.json(), 'M‑e /market/search')
+    // 键集冻结：顶层 + 每行一层（拦「后端多出契约没有的字段」——zod 默认 strip，parse 不会报）
+    expectKeySet(res.json(), marketSearchResponseSchema, 'M‑e 响应顶层')
+    for (const row of (res.json() as { results: unknown[] }).results) {
+      expectKeySet(row, searchResultSchema, 'M‑e 结果行')
+    }
     expect(parsed.total).toBe(1)
     expect(parsed.results).toHaveLength(1)
     const row = parsed.results[0]
@@ -102,6 +149,7 @@ describe('VF‑2① 契约 parse · M‑g GET /market/plugins/:name', () => {
     expect(res.statusCode).toBe(200)
 
     const detail = parseContract(marketPluginDetailSchema, res.json(), 'M‑g /market/plugins/:name')
+    expectKeySet(res.json(), marketPluginDetailSchema, 'M‑g 响应顶层')
     expect(detail.name).toBe(name)
     expect(detail.versions.map((version) => version.version)).toEqual(['1.0.0'])
     expect(detail.rating.count).toBe(0)
@@ -122,6 +170,7 @@ describe('VF‑2① 契约 parse · B‑a GET /me（真 token）', () => {
     expect(res.statusCode).toBe(200)
 
     const me = parseContract(meSchema, res.json(), 'B‑a /me')
+    expectKeySet(res.json(), meSchema, 'B‑a 响应顶层')
     expect(me.id).toBe(account.userId)
     expect(me.email).toBe(account.email)
     expect(me.emailVerified).toBe(true)
@@ -149,6 +198,7 @@ describe('VF‑2① 契约 parse · M‑h GET /registry/:name', () => {
     expect(res.statusCode).toBe(200)
 
     const packument = parseContract(packumentSchema, res.json(), 'M‑h /registry/:name')
+    expectKeySet(res.json(), packumentSchema, 'M‑h 响应顶层')
     expect(packument.name).toBe(name)
     expect(packument['dist-tags'].latest).toBe('2.1.0')
     const version = packument.versions['2.1.0']
