@@ -72,7 +72,8 @@ export interface SearchResult {
   readonly reviewCount?: number | undefined
 }
 
-/** pluginManager.install / update 的结果（restartRequired = 需重启 host 生效）。 */
+/** pluginManager.install / update 的结果。`restartRequired` 见 PluginsPage 同名注释：
+ * 它是「建议重启以刷新静态启动表」，不是「不重启就不生效」。 */
 interface InstallResult {
   readonly ok: boolean
   readonly restartRequired: boolean

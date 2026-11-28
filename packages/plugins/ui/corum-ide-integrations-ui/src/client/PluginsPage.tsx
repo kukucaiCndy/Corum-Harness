@@ -272,7 +272,9 @@ interface PluginDetail {
   readonly keywords?: readonly string[]
 }
 
-/** install / uninstall / update 的结果（restartRequired = 需重启 host 生效）。 */
+/** install / uninstall / update 的结果。`restartRequired` 的含义是「**建议重启**」——
+ * host 半与 client 半都在约 2 秒内自动热生效（实测 file-vs-registry-timing.md），
+ * 重启只为刷新渲染层的**静态启动表**（`__DSH_BOOT__.entries`），不是「让它生效」。 */
 interface MutationResult {
   readonly ok: boolean
   readonly restartRequired: boolean

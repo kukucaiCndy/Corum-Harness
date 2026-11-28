@@ -50,18 +50,25 @@ describe('安装/卸载/更新结果提示 ⇄ 实测时序', () => {
     })
   }
 
-  it('安装提示由**一个纯函数**产出（措辞不再各处内联，改口径只改一处）', () => {
-    // 2026-11-29：原先这三处各自内联模板字符串，措辞漂移过。现在统一走
-    // `corum-ide-plugin-manager-ui/src/client/install-notice.ts` 的 installSuccessNotice()，
-    // 并由该包自己的 tests/install-notice.spec.ts 钉住行为（8 条）。
+  it('安装提示统一成一句，**不许再按 spec 形态分叉**', () => {
+    // 2026-11-29：曾经 `file:` 走「（本地目录），重启后生效」这一支。两条路径的并列实测
+    // （docs/user-management/desktop/EVIDENCE/file-vs-registry-timing.md）证明它们**行为同构**：
+    // host 半 ≈2.10s(file:) / ≈2.25s(registry) 变 active、client 半同时刻热生效、
+    // 启动表两条都只在重启后 +1。所以那一支是假话，已删。
     const notice = read('corum-ide-plugin-manager-ui/src/client/install-notice.ts')
-    expect(notice).toContain('重启后出现在启动列表')
-    expect(notice).toContain('（本地目录），重启后生效')
-    expect(notice).toContain('startsWith(\'file:\')')
-    // 面板的两个安装入口都必须调它，不许再内联同一句
+    // **只对代码断言**：文件头注释里会（也应该）提到历史口径「（本地目录）…重启后生效」来解释
+    // 为什么删掉它。把注释剥掉，否则守卫会因为「解释性的历史说明」自己红（第一版就这么红的）。
+    const noticeCode = notice
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '')
+    expect(noticeCode).toContain('重启后出现在启动列表')
+    // 反向守卫：代码里不许再出现「（本地目录）」或「重启后生效」这种分叉
+    expect(noticeCode).not.toMatch(/（本地目录）/)
+    expect(noticeCode).not.toMatch(/重启后生效/)
+    // 面板的三个安装入口都必须调它，不许内联
     const panel = read(files.panel)
-    expect(panel.match(/installSuccessNotice\(/g)?.length).toBeGreaterThanOrEqual(2)
-    // 另外两个页面仍是内联（它们只装 registry 包，不需要分叉）—— 保持现状断言
+    expect(panel.match(/installSuccessNotice\(/g)?.length).toBeGreaterThanOrEqual(3)
+    // 另外两个页面仍是内联（它们只装 registry 包）
     for (const rel of [files.pluginsPage, files.marketPage]) {
       expect(read(rel)).toContain('重启后出现在启动列表')
     }

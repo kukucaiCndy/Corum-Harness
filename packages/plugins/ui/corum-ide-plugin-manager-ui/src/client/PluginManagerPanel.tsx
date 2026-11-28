@@ -72,7 +72,8 @@ interface PluginListSnapshot {
   readonly entries: readonly unknown[]
 }
 
-/** 变更类操作的结果（restartRequired = 需重启 host 生效）。 */
+/** 变更类操作的结果。`restartRequired` 是「建议重启刷新静态启动表」；
+ * host/client 半约 2 秒内自动热生效（实测见 install-notice.ts 的文件头）。 */
 interface MutationResult {
   readonly ok: boolean
   readonly restartRequired: boolean
