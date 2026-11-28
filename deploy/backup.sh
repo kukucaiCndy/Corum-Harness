@@ -209,6 +209,32 @@ rm -f "$BACKUP_DIR/.pg-$STAMP.err"
 SIZE=$(wc -c <"$DUMP" | tr -d ' ')
 [ "$SIZE" -gt 1024 ] || die "dump 只有 ${SIZE}B（空库或参数错），不当成一次成功备份"
 
+# ①b **可还原性验证**（不是可选步骤）：`pg_dump` 退出 0 + 文件够大 + 算了 sha256，
+#     这三件事都**不证明**这份 dump 能还原 —— 截断、写到一半磁盘满、流里混了错误输出，
+#     都可能是「一个体积正常的坏文件」。而 sha256 只证明「文件此后没变过」，
+#     不证明它当初就是合法归档。
+#     所以这里让 postgres 自己读一遍归档目录（`pg_restore --list` 只读 TOC，几毫秒，
+#     不落任何数据）：解析失败 ⇒ 当场判失败，别让它躺在备份目录里冒充安全网。
+#     2026-11-28：同一「只验表面、把没验的东西记成 ok」的假绿模式在部署件里已是第五处。
+log "①b 验证 dump 可被解析（pg_restore --list，只读 TOC）"
+toc="$(compose_cmd exec -T postgres pg_restore --list <"$DUMP" 2>&1)" || {
+  printf '%s\n' "$toc" | sed -n '1,10p' >&2
+  rm -f "$DUMP"
+  die "dump 无法被 pg_restore 解析（备份文件是坏的）—— 这不是一次成功备份，已删除该文件。
+  常见原因：pg_dump 中途失败/磁盘写满/输出被混入错误信息。"
+}
+toc_entries="$(printf '%s\n' "$toc" | grep -c '^[0-9]' || true)"
+[ "${toc_entries:-0}" -ge 15 ] ||
+  die "dump 的目录项只有 ${toc_entries:-0} 条（少于 15 张表的最小规模）—— 不像一次有效备份"
+# 再点两个核心表名：证明这不是「某个空库的合法归档」
+missing_core=''
+for core in users plugins plugin_versions; do
+  printf '%s\n' "$toc" | grep -q "TABLE DATA.* $core\b" || missing_core="$missing_core $core"
+done
+[ -z "$missing_core" ] ||
+  die "dump 里找不到核心表：$missing_core（备份了错误的库？）"
+log "dump 可解析：目录项 $toc_entries 条，核心表 users/plugins/plugin_versions 均在"
+
 # 校验和：恢复前用来确认「这份文件没被截断/改动」
 sha_of_dump() {
   if command -v shasum >/dev/null 2>&1; then
