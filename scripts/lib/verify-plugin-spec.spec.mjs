@@ -28,7 +28,7 @@
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -562,10 +562,34 @@ test('C.1-BUNDLE-PATCH-MISSING：声明了 patch 但文件不在包里 ⇒ error
 })
 
 test('真实样例：examples/hello-plugin 形态在 third-party 档全绿（同一判据不误伤可装载的包）', () => {
-  const hello = join(ROOT, 'examples', 'hello-plugin')
-  const result = verifyPackage(hello, { profile: 'third-party' })
-  assert.deepEqual(result.errors, [], `hello-plugin 不该有 error：${JSON.stringify(result.errors)}`)
-  assert.deepEqual(result.warns, [], `hello-plugin 不该有 warn：${JSON.stringify(result.warns)}`)
+  // **必须 hermetic**：原版直接验 `examples/hello-plugin` 真目录，而它的 `lib/` 是构建产物
+  // （gitignore）。于是这条用例只在「本机已经 build 过 examples」时通过 —— 干净 clone 上
+  // `B.4-EXPORTS-NO-ARTIFACT` 会告警 ⇒ 用例红（2026-11-29 用全新 clone 复现）。
+  // 那种「works on my machine」的测试比没有测试更糟：它让 CI/新人以为坏了。
+  // 做法：拷到临时目录；产物缺失时才补**正确形态**的占位（`__ModuleLoader__.load({id,factory})`），
+  // 这样既保住「不误伤可装载的包」这个意图，又不依赖本机构建状态。
+  const source = join(ROOT, 'examples', 'hello-plugin')
+  const target = mkdtempSync(join(tmpdir(), 'hello-plugin-'))
+  cpSync(source, target, { recursive: true })
+  const manifest = JSON.parse(readFileSync(join(target, 'package.json'), 'utf8'))
+  const ensureArtifact = (rel, content) => {
+    const abs = join(target, rel)
+    if (existsSync(abs)) return
+    mkdirSync(dirname(abs), { recursive: true })
+    writeFileSync(abs, content)
+  }
+  ensureArtifact('lib/index.js', 'export function apply() {}\n')
+  ensureArtifact(
+    'lib/client.js',
+    `window.__ModuleLoader__.load({\n\tid: ${JSON.stringify(manifest.name)},\n\tfactory: (require) => {}\n})\n`,
+  )
+  try {
+    const result = verifyPackage(target, { profile: 'third-party' })
+    assert.deepEqual(result.errors, [], `hello-plugin 不该有 error：${JSON.stringify(result.errors)}`)
+    assert.deepEqual(result.warns, [], `hello-plugin 不该有 warn：${JSON.stringify(result.warns)}`)
+  } finally {
+    rmSync(target, { recursive: true, force: true })
+  }
 })
 
 // ── 5c-2. patch 的**行形态**（幽灵安装 C.1-BUNDLE-PATCH-NO-INSERT / 越权
