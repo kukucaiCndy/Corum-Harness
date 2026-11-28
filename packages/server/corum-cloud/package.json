@@ -24,7 +24,7 @@
     "seed": "tsx scripts/seed.ts",
     "dev-approve": "tsx scripts/dev-approve.ts",
     "job:run": "tsx src/jobs/cli.ts",
-    "test": "vitest run",
+    "test": "vitest run --reporter=default --reporter=json --outputFile.json=${CORUM_TEST_JSON:-${TMPDIR:-/tmp}/corum-cloud-test.json}",
     "posttest": "tsx scripts/test-sweep.ts --posttest",
     "test:watch": "vitest",
     "test:sweep": "tsx scripts/test-sweep.ts",
