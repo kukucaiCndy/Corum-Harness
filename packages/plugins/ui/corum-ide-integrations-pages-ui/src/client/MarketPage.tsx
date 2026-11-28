@@ -325,9 +325,10 @@ function MarketView({ rpc, onOpenAccount }: { rpc: CorumRpcCall; onOpenAccount?:
         // 两句分开说，避免把「界面已换新」说成矛盾的两头。
         setNotice(`已更新到 ${tile.version}。界面已换新，宿主侧重启后生效。`)
         setPendingUpdate(prev => new Set(prev).add(tile.name))
-        // host 侧 `list` 的 `version` 来自 host 进程内的 package.json 缓存（plugin-manager.ts
-        // 的 pkgCache，进程内不过期），刷新后读到的仍是旧值；`pendingUpdate` 挡住「再点一次」
-        // 的入口，两处不矛盾。
+        // 刷新读到的**是**新版本：host 侧 `update` 成功后会清掉 `pkgCache`（plugin-manager.ts
+        // 的 `invalidatePkgCache`，2026-11-28 修）⇒ `list.version` 即刻变成新值，这一行不再
+        // 读到旧版本。`pendingUpdate` 与它不冲突：它挡的是「同一会话里再点一次更新」，
+        // 因为宿主半要重启才换代码，重复点没有意义。
         await refreshInstalled()
       } catch (e) {
         setNotice(`更新失败：${e instanceof Error ? e.message : String(e)}`)

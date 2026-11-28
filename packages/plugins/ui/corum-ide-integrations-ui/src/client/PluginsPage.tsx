@@ -1603,8 +1603,14 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
     const origin = d?.origin === 'official' ? '官方插件' : d?.origin === 'corum' ? '本项目内置' : '第三方插件'
     const packOwner = ownership.ownerOf('plugins', entry.moduleName)
     const latest = latestByName.get(entry.moduleName)
+    /* **已卸载待重启**的条目（`pendingRemoval`）：这个面与 `renderInstalledActions` 同口径 ——
+       一条即将消失的条目不再给任何操作（「配置」「卸载」都失去意义，启停开关也改不了什么），
+       只在「状态」行与底行各留一句说明（与市场详情 :1509 的「状态」行同一句话，避免两个面
+       自相矛盾）。**这个面原先没有接 `pendingRemoval`**（只抑制了更新按钮）⇒ 卸载后仍给一颗
+       可点的「卸载」，见 `EVIDENCE/install-effect-wording.md` §7.1 ②。 */
+    const pendingRemovalNow = pendingRemoval.has(entry.entryId)
     const updateTarget = latest !== undefined
-      && !pendingRemoval.has(entry.entryId)
+      && !pendingRemovalNow
       && !pendingUpdate.has(entry.entryId)
       && isNewerVersion(latest, entry.version)
       ? latest
@@ -1625,7 +1631,12 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
           )}
           <p className={css.detailDesc}>{entry.description ?? d?.description ?? '—'}</p>
           <div className={css.detailMeta}>
-            {metaRow('状态', (
+            {metaRow('状态', pendingRemovalNow ? (
+              /* 待移除：开关是「操作」，换一句说明（与市场详情的「状态」行同口径）。 */
+              <span className={css.detailHint} data-pending-removal="true">
+                已卸载，已停用（重启后从启动列表移除）
+              </span>
+            ) : (
               <span className={css.detailStatus}>
                 {/* 启停开关放在详情面板（磁贴上不再放开关）。 */}
                 <button
@@ -1650,30 +1661,39 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
           </div>
         </div>
         {/* foot：更新（品牌实色，仅有新版时）+ 配置（$glass-2 底 + 描边）+ 卸载（$state-error 字，无底）。
-            pack-owned 插件禁用卸载（只能整包卸载），停用开关保持可用。 */}
+            pack-owned 插件禁用卸载（只能整包卸载），停用开关保持可用。
+            **已卸载待重启**的条目：一颗按钮都不给，只留一句说明（同 `renderInstalledActions`）。 */}
         <div className={css.detailFoot}>
-          {updateTarget !== null && (
-            <button
-              type="button"
-              className={css.detailBtnUpdate}
-              data-action="update"
-              disabled={busy.has(`update:${entry.entryId}`)}
-              onClick={() => { void onUpdate(entry, updateTarget) }}
-            >
-              {busy.has(`update:${entry.entryId}`) ? '更新中…' : `更新至 ${updateTarget}`}
-            </button>
+          {pendingRemovalNow ? (
+            <span className={css.detailHint} data-pending-removal="true">
+              已卸载，已停用（重启后从启动列表移除）
+            </span>
+          ) : (
+            <>
+              {updateTarget !== null && (
+                <button
+                  type="button"
+                  className={css.detailBtnUpdate}
+                  data-action="update"
+                  disabled={busy.has(`update:${entry.entryId}`)}
+                  onClick={() => { void onUpdate(entry, updateTarget) }}
+                >
+                  {busy.has(`update:${entry.entryId}`) ? '更新中…' : `更新至 ${updateTarget}`}
+                </button>
+              )}
+              {pendingUpdate.has(entry.entryId) && (
+                <span className={css.detailHint} data-pending-update="true">已更新，待重启生效</span>
+              )}
+              <button type="button" className={css.detailBtnPrimary} onClick={() => { onConfigure(entry) }}>配置</button>
+              <button
+                type="button"
+                className={css.detailBtnDanger}
+                disabled={busy.has(`uninstall:${entry.entryId}`) || packOwner !== null}
+                title={packOwner !== null ? packOwnedTitle(packOwner) : undefined}
+                onClick={() => { void onUninstall(entry) }}
+              >卸载</button>
+            </>
           )}
-          {pendingUpdate.has(entry.entryId) && (
-            <span className={css.detailHint} data-pending-update="true">已更新，待重启生效</span>
-          )}
-          <button type="button" className={css.detailBtnPrimary} onClick={() => { onConfigure(entry) }}>配置</button>
-          <button
-            type="button"
-            className={css.detailBtnDanger}
-            disabled={busy.has(`uninstall:${entry.entryId}`) || packOwner !== null}
-            title={packOwner !== null ? packOwnedTitle(packOwner) : undefined}
-            onClick={() => { void onUninstall(entry) }}
-          >卸载</button>
         </div>
       </div>
     )

@@ -471,6 +471,9 @@ export class CorumPluginManager extends TypertRemoteService {
     const result = removeBundleFromManifest(manifest, packageName)
     if (!result.removed) return { ok: true, removed: false }
     writeProfileManifest(profileDir, result.manifest as Parameters<typeof writeProfileManifest>[1])
+    // 只改 manifest 的 dsh.profile.bundles（不动 node_modules 里的包内容），这里清缓存是
+    // **保守**做法：保持「凡是改过 profile 状态的路径都不留旧读数」这一条不变式。
+    this.invalidatePkgCache()
     return { ok: true, removed: true }
   }
 
@@ -505,6 +508,9 @@ export class CorumPluginManager extends TypertRemoteService {
     const localDir = localDirFromSpec(spec)
     if (localDir !== undefined) {
       const result = linkInstallLocalPlugin({ home: resolveDesktopHome(), dir: localDir })
+      // 链接建立后 `resolvePkgJson` 才能解析到（或解析到新目录）⇒ 之前缓存下来的
+      // undefined 必须丢掉，否则 list() 会一直当它「没有 package.json」。
+      if (result.ok) this.invalidatePkgCache()
       return { ok: result.ok, restartRequired: result.ok, log: result.log }
     }
     // DT‑8：`--registry` **逐次显式给**（SP‑3 §4.2 实测：profile 目录没有自己的 `.npmrc`，
@@ -601,6 +607,8 @@ export class CorumPluginManager extends TypertRemoteService {
       ? { ok: unlinked.ok, restartRequired: true, log: unlinked.log }
       : await this.runPnpm(['remove', packageName])
     if (!result.ok) return result
+    // 符号链接那条支没走 runPnpm（没有它自己的失效点），这里补一次；pnpm 支重复清空无副作用。
+    this.invalidatePkgCache()
     // 清禁用清单里按包名能找到的条目（entryId 未知，按 name 匹配）。
     this.persistDisabledByPackageName(packageName, false)
     // 停掉活 fiber（如果能按 name 找到 entry 的话）。
@@ -742,8 +750,37 @@ export class CorumPluginManager extends TypertRemoteService {
       && (dsh as Record<string, unknown>).client !== undefined
   }
 
-  /** 读包的 package.json（解析不到返回 undefined）。结果缓存（包内容运行期不变）。 */
+  /**
+   * 读包的 package.json（解析不到返回 undefined）。解析锚是**当前** profile 的
+   * node_modules（{@link resolvePkgJson}），结果按包名缓存——`list()` 每次要遍历全部条目、
+   * 每条都要读一次 `package.json`（有 IO），没有缓存就是把每次列表请求变成 N 次磁盘读。
+   *
+   * ## 缓存假设：只在「包内容没变」期间成立
+   *
+   * 早先这里写着「包内容运行期不变」，那是**错的**：install / update / uninstall 恰恰是在
+   * 运行期改包内容（改 `node_modules` + profile manifest），而 update 之后同一个包名会指向
+   * **另一个版本目录** ⇒ 缓存里的旧 `package.json`（旧 `version`、旧 `dsh.client`）
+   * 就与盘上事实不符。实测后果（`EVIDENCE/install-effect-wording.md` §7.1 ①）：
+   * `pluginManager/list` 更新后仍报旧 version，「已装版本」显示失真；市场页据旧版本判定
+   * 「已是最新」而不渲染「更新至」按钮（同一 host 进程内先装 1.0.2 再装 1.0.0 必现）。
+   *
+   * ⇒ 任何**改动包内容**的成功路径都必须调用 {@link invalidatePkgCache}：`runPnpm` 成功
+   * （install / update / uninstall / 回滚 remove / 扩展包清理全走它）、符号链接安装/卸载、
+   * 以及 `removeBundle`。判据是「盘上的 package.json 可能已经变了」，不是「缓存看起来脏了」。
+   */
   private pkgCache = new Map<string, Record<string, unknown> | undefined>()
+
+  /**
+   * 清掉 {@link pkgCache}（包内容被改过之后必须调用）。
+   *
+   * 用**整表清空**而不是 `delete(name)`：改包内容的那几条路径（尤其是 `pnpm update`）
+   * 可能连带重排 `node_modules` 里别的包（提升/去重、`file:` 符号链接重建），
+   * 只删一个名字会留下同样失真的邻居；这张表通常几十到几百项，重建成本可忽略。
+   */
+  private invalidatePkgCache(): void {
+    this.pkgCache.clear()
+  }
+
   private readPackageJson(packageName: string): Record<string, unknown> | undefined {
     if (this.pkgCache.has(packageName)) return this.pkgCache.get(packageName)
     let pkg: Record<string, unknown> | undefined
@@ -969,6 +1006,10 @@ export class CorumPluginManager extends TypertRemoteService {
     const ran = await this.spawnPnpm(dir, args)
     if (!ran.ok) return { ok: false, restartRequired: false, log: ran.log }
     this.reconcilePlugins(dir, beforeDeps)
+    // **唯一的集中失效点**：install / update / uninstall / 拒装回滚 remove / 扩展包 broken
+    // 依赖清理全部经由这里 → 盘上的 package.json 可能已经换了版本目录（或整个没了），
+    // 旧的读结果立刻作废（详见 {@link readPackageJson} 与 {@link invalidatePkgCache}）。
+    this.invalidatePkgCache()
     return { ok: true, restartRequired: true }
   }
 

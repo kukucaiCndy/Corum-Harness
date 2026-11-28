@@ -59,8 +59,20 @@ describe('安装/卸载/更新结果提示 ⇄ 实测时序', () => {
   it('卸载提示与 pendingRemoval 状态/提示同口径（已停用 + 从启动列表移除）', () => {
     const plugins = read(files.pluginsPage)
     expect(plugins).toContain('已卸载 ${shortName(entry.moduleName)}，已停用（重启后从启动列表移除）')
-    // 详情面板提示 + 两条状态行 —— 上一轮这里曾与「当前仍在运行」自相矛盾。
-    expect(plugins.match(/已卸载，已停用（重启后从启动列表移除）/g)?.length).toBe(3)
+    // 5 处 = ① renderInstalledActions 的底行提示 + ② 市场详情「状态」行 + ③ 个人范围「状态」行
+    //        + ④ 已装详情「状态」行 + ⑤ 已装详情底行提示（④⑤ 是「已装卡详情面接 pendingRemoval」补的，
+    //        该面原先只抑制更新按钮、不显示待定态 ⇒ 卸载后仍给一颗可点的「卸载」）。
+    // 上一轮这里曾与「当前仍在运行」自相矛盾；句数变化时**必须**同步这一条，不许放过。
+    expect(plugins.match(/已卸载，已停用（重启后从启动列表移除）/g)?.length).toBe(5)
+  })
+
+  it('已装详情面接了 pendingRemoval（待移除时不给任何操作）', () => {
+    const plugins = read(files.pluginsPage)
+    // 详情面用一个旗标同时管三处：更新按钮抑制、状态行、底行操作区。
+    expect(plugins).toContain('const pendingRemovalNow = pendingRemoval.has(entry.entryId)')
+    expect(plugins).toContain('&& !pendingRemovalNow')
+    // 待移除标记三处：renderInstalledActions 的底行 + 已装详情的状态行 + 已装详情的底行。
+    expect(plugins.match(/data-pending-removal="true"/g)?.length).toBe(3)
   })
 
   it('面板里剩下的「重启后生效」只有本地目录选择器那一支（file: 安装，确实要重启）', () => {
