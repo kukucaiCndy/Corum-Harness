@@ -43,7 +43,7 @@ function makeHome() {
   mkdirSync(join(pkgDir, 'lib'), { recursive: true })
   writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: '@demo/plugin', version: '1.0.0' }), 'utf8')
   writeFileSync(join(pkgDir, 'lib', 'index.js'), 'export const x = 1\n', 'utf8')
-  return { home, pkgDir }
+  return { home, pkgDir, profileDir: join(home, 'profiles', 'web') }
 }
 
 test('localDirFromSpec：file: / link: 都识别，其它返回 undefined', async () => {
@@ -56,9 +56,9 @@ test('localDirFromSpec：file: / link: 都识别，其它返回 undefined', asyn
 
 test('安装后：两条链接存在，且**指向不同目录**', async () => {
   const { linkInstallLocalPlugin } = await import(MODULE)
-  const { home, pkgDir } = makeHome()
+  const { home, pkgDir, profileDir } = makeHome()
 
-  const r = linkInstallLocalPlugin({ home, dir: pkgDir })
+  const r = linkInstallLocalPlugin({ home, profileDir, dir: pkgDir })
   assert.equal(r.ok, true, r.log)
 
   const packageLink = join(home, 'profiles', 'web', 'node_modules', '@demo', 'plugin')
@@ -82,20 +82,20 @@ test('安装后：两条链接存在，且**指向不同目录**', async () => {
 
 test('幂等：重复安装不重建链接（目标不变时保持原样）', async () => {
   const { linkInstallLocalPlugin } = await import(MODULE)
-  const { home, pkgDir } = makeHome()
+  const { home, pkgDir, profileDir } = makeHome()
 
-  linkInstallLocalPlugin({ home, dir: pkgDir })
+  linkInstallLocalPlugin({ home, profileDir, dir: pkgDir })
   const packageLink = join(home, 'profiles', 'web', 'node_modules', '@demo', 'plugin')
   const before = lstatSync(packageLink).ino
 
-  const again = linkInstallLocalPlugin({ home, dir: pkgDir })
+  const again = linkInstallLocalPlugin({ home, profileDir, dir: pkgDir })
   assert.equal(again.ok, true)
   assert.equal(lstatSync(packageLink).ino, before, '目标未变时不应删了重建（inode 应保持）')
 })
 
 test('实体副本会被换成链接（老用户迁移路径）', async () => {
   const { linkInstallLocalPlugin } = await import(MODULE)
-  const { home, pkgDir } = makeHome()
+  const { home, pkgDir, profileDir } = makeHome()
 
   // 造出旧版 pnpm 的产物：实体目录副本
   const packageLink = join(home, 'profiles', 'web', 'node_modules', '@demo', 'plugin')
@@ -103,16 +103,16 @@ test('实体副本会被换成链接（老用户迁移路径）', async () => {
   writeFileSync(join(packageLink, 'lib', 'index.js'), '// stale copy\n', 'utf8')
   assert.equal(lstatSync(packageLink).isSymbolicLink(), false)
 
-  const r = linkInstallLocalPlugin({ home, dir: pkgDir })
+  const r = linkInstallLocalPlugin({ home, profileDir, dir: pkgDir })
   assert.equal(r.ok, true, r.log)
   assert.ok(lstatSync(packageLink).isSymbolicLink(), '实体副本必须被替换成链接')
 })
 
 test('记账：profile dependencies 记为 link: 语义（防 pnpm install 覆盖）', async () => {
   const { linkInstallLocalPlugin } = await import(MODULE)
-  const { home, pkgDir } = makeHome()
+  const { home, pkgDir, profileDir } = makeHome()
 
-  linkInstallLocalPlugin({ home, dir: pkgDir })
+  linkInstallLocalPlugin({ home, profileDir, dir: pkgDir })
   const manifest = JSON.parse(readFileSync(join(home, 'profiles', 'web', 'package.json'), 'utf8'))
   assert.equal(
     manifest.dependencies['@demo/plugin'],
@@ -123,10 +123,10 @@ test('记账：profile dependencies 记为 link: 语义（防 pnpm install 覆�
 
 test('卸载：只删链接，不动包目录', async () => {
   const { linkInstallLocalPlugin, linkUninstallLocalPlugin } = await import(MODULE)
-  const { home, pkgDir } = makeHome()
-  linkInstallLocalPlugin({ home, dir: pkgDir })
+  const { home, pkgDir, profileDir } = makeHome()
+  linkInstallLocalPlugin({ home, profileDir, dir: pkgDir })
 
-  const r = linkUninstallLocalPlugin({ home, packageName: '@demo/plugin' })
+  const r = linkUninstallLocalPlugin({ profileDir, packageName: '@demo/plugin' })
   assert.equal(r.ok, true)
   assert.equal(r.changed, true)
 
@@ -141,27 +141,27 @@ test('卸载：只删链接，不动包目录', async () => {
 
 test('迁移：把已有实体副本批量换成链接', async () => {
   const { migrateToLinks } = await import(MODULE)
-  const { home, pkgDir } = makeHome()
+  const { home, pkgDir, profileDir } = makeHome()
 
   const packageLink = join(home, 'profiles', 'web', 'node_modules', '@demo', 'plugin')
   mkdirSync(packageLink, { recursive: true })
   writeFileSync(join(packageLink, 'package.json'), JSON.stringify({ name: '@demo/plugin' }), 'utf8')
 
-  const migrated = migrateToLinks(home)
+  const migrated = migrateToLinks({ home, profileDir })
   assert.equal(migrated.length, 1)
   assert.equal(migrated[0].name, '@demo/plugin')
   assert.ok(lstatSync(packageLink).isSymbolicLink())
 
   // 幂等：再跑一次没有可迁移项
-  assert.equal(migrateToLinks(home).length, 0)
+  assert.equal(migrateToLinks({ home, profileDir }).length, 0)
 })
 
 test('目录缺 package.json 时明确失败（不静默成功）', async () => {
   const { linkInstallLocalPlugin } = await import(MODULE)
-  const { home } = makeHome()
+  const { home, profileDir } = makeHome()
   const bogus = join(home, 'nope')
   mkdirSync(bogus, { recursive: true })
-  const r = linkInstallLocalPlugin({ home, dir: bogus })
+  const r = linkInstallLocalPlugin({ home, profileDir, dir: bogus })
   assert.equal(r.ok, false)
   assert.match(r.log, /package\.json/)
 })

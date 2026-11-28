@@ -466,8 +466,9 @@ export class CorumPluginManager extends TypertRemoteService {
    */
   @Remote('removeBundle')
   async removeBundle(packageName: string): Promise<{ ok: boolean; removed: boolean }> {
-    const home = resolveDesktopHome()
-    const profileDir = join(home, 'profiles', process.env.CORUM_DESKTOP_PROFILE ?? 'web')
+    // 与 `runPnpm` / `reconcilePlugins` **同一来源**（{@link profileDir}）：这里改的必须是
+    // 装载通道读的那份 manifest，换 profile 后自拼路径会改到另一份（静默无效）。
+    const profileDir = this.profileDir()
     const manifest = readProfileManifest('corum-desktop', profileDir) as Record<string, unknown>
     const result = removeBundleFromManifest(manifest, packageName)
     if (!result.removed) return { ok: true, removed: false }
@@ -578,7 +579,7 @@ export class CorumPluginManager extends TypertRemoteService {
       // `beforeDeps` 必须在**链接之前**抓：链接安装自己就会把包名写进 `dependencies`
       // （`plugin-link-install` 的 recordLinkDependency），抓晚了差分恒为空集。
       const beforeDeps = new Set(Object.keys(this.readProfileDeps(dir)))
-      const linked = linkInstallLocalPlugin({ home: resolveDesktopHome(), dir: localDir })
+      const linked = linkInstallLocalPlugin({ home: resolveDesktopHome(), profileDir: dir, dir: localDir })
       // 链接建立后 `resolvePkgJson` 才能解析到（或解析到新目录）⇒ 之前缓存下来的
       // undefined 必须丢掉，否则 list() 会一直当它「没有 package.json」。
       this.invalidatePkgCache()
@@ -730,7 +731,8 @@ export class CorumPluginManager extends TypertRemoteService {
     }
     // 符号链接形态的插件不走 pnpm：那条链接是本模块建的，用 pnpm remove 反而会
     // 触发它重算整个 node_modules（可能连带重排别的链接）。
-    const unlinked = linkUninstallLocalPlugin({ home: resolveDesktopHome(), packageName })
+    // **同一个** profile 目录来源（{@link profileDir}，与安装时一致），否则删的是另一条链接。
+    const unlinked = linkUninstallLocalPlugin({ profileDir: this.profileDir(), packageName })
     const result: PluginManagerMutationResult = unlinked.changed
       ? { ok: unlinked.ok, restartRequired: true, log: unlinked.log }
       : await this.runPnpm(['remove', packageName])
@@ -1191,7 +1193,9 @@ export class CorumPluginManager extends TypertRemoteService {
    */
   private unlinkLinkedPlugin(profileDir: string, packageName: string) {
     const beforeDeps = new Set(Object.keys(this.readProfileDeps(profileDir)))
-    const unlinked = linkUninstallLocalPlugin({ home: resolveDesktopHome(), packageName })
+    // 链接路径也必须来自**调用方给的 profileDir**（= `profileDir()`），不能在这里重算：
+    // 重算就得再选一次 profile，那是这份路径第二次落地（硬编码 `web` 的那个坑）。
+    const unlinked = linkUninstallLocalPlugin({ profileDir, packageName })
     this.forgetProfileDependency(profileDir, packageName)
     this.reconcilePlugins(profileDir, beforeDeps)
     this.invalidatePkgCache()

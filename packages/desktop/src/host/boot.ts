@@ -562,7 +562,12 @@ export async function bootDesktop(): Promise<Context> {
   // 这条修复的条件本来就**随时可能出现**（任何时刻导入扩展包），所以它属于
   // 「每次启动都跑」的修复。幂等性由 migrateToLinks 保证：只处理实体目录，
   // 已是链接的直接跳过；`link:` 记账防一次 pnpm install 把链接换回复制。
-  migrateToLinks(resolveDshHome())
+  // 修的是**当前 profile**（`CORUM_DESKTOP_PROFILE`）那一份：与 `ensureProfileIgnoreScripts` /
+  // `runMigrations` 同一个解析方式，别让本函数自己再选一次 profile。
+  migrateToLinks({
+    home: resolveDshHome(),
+    profileDir: join(resolveDshHome(), PROFILES_DIR, profileName()),
+  })
   // 升级迁移：跑注册的迁移步骤（幂等、已执行的跳过），必须在 loadProfile 之前。
   // 新增迁移只需在 migrations.ts 的 MIGRATIONS 数组末尾追加一条。
   // （rc3 适配：main 的第一条迁移 migrate-remove-stale-runtime-bundle 不适用——
