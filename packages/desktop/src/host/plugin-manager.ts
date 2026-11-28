@@ -502,14 +502,30 @@ export class CorumPluginManager extends TypertRemoteService {
    */
   private clearStaleDisabled(packageName: string): void {
     try {
-      const entry = this.loader().resolve(`include:${packageName}`)
-      if (entry.disabled !== true) return
-      void entry.update({ disabled: null })
-      this.ctx.logger?.debug?.(
-        `plugin-manager: ${packageName} 的 loader 条目此前被卸载打成 disabled，已在安装后清回`,
-      )
+      // **必须按 `entry.options.name` 找，不能拼 `include:<包名>`**（2026-11-29 真机验收抓出的错）：
+      // loader 的 entryId 是「父 include id + ':' + **patch 行的 id**」，而行 id 与包名**不保证相等**。
+      // 例：`examples/hello-plugin` 的 patch 行是 `id: hello-plugin`，包名是
+      // `@corum-examples/hello-plugin` ⇒ 真实 entryId 是 `include:hello-plugin`，
+      // 拼 `include:@corum-examples/hello-plugin` 会抛 `cannot resolve entry`，
+      // 而这里 catch 掉 ⇒ **静默等于没修**（实测 `file:` 路径 10 轮只成 2 轮，registry 5/5 成功
+      // 只是因为那个夹具的行 id 恰好等于包名）。
+      // 活图上 `id ≠ 包名` 是常态（`include:llm` → `@deepseek-ai/dsh-llm`、
+      // `include:typert-gateway` → `@deepseek-ai/dsh-api-gateway` …），按包名拼 id 必错。
+      // `entries()` 返回的是 **Generator**（不是数组）⇒ 直接迭代，别去 cast 成数组。
+      let cleared = 0
+      for (const entry of this.loader().entries()) {
+        if (entry.options?.name !== packageName) continue
+        if (entry.disabled !== true) continue
+        void entry.update({ disabled: null })
+        cleared += 1
+      }
+      if (cleared > 0) {
+        this.ctx.logger?.debug?.(
+          `plugin-manager: ${packageName} 的 ${cleared} 个 loader 条目此前被卸载打成 disabled，已在安装后清回`,
+        )
+      }
     } catch {
-      // 首次安装：loader 里还没有这个条目（或 entryId 形态不同）⇒ 无事可做。
+      // 首次安装：loader 里还没有这个包（或 loader 还没建好）⇒ 无事可做，绝不能因此让安装失败。
     }
   }
 

@@ -307,16 +307,34 @@ test('口径：`file:` 支与 pnpm 支用**同一个** profile 目录来源（�
 //
 // 修法 = 装完把那个内存标记清回（等同用户在插件中心「关掉再打开」）。
 
-/** 桩一个「被卸载打成 disabled」的 loader 条目，并记录 update 调用。 */
-function stubDisabledEntry(manager, packageName) {
+/**
+ * 桩一个「被卸载打成 disabled」的 loader 条目，并记录 update 调用。
+ *
+ * **桩必须模拟真实 loader 的 id 口径**（2026-11-29 血的教训）：真实 entryId 是
+ * `include:<patch 行的 id>`，而**行 id 与包名不保证相等**（`examples/hello-plugin` 的行 id 是
+ * `hello-plugin`、包名是 `@corum-examples/hello-plugin`）。
+ *
+ * 第一版桩写的是 `resolve: () => entry`（**忽略传入的 id**），于是实现里拼错 id
+ * （`include:<包名>`）在单测里**不可能失败** —— 真机上 `file:` 路径 10 轮只成 2 轮才暴露。
+ * 现在 `resolve` 按真 id 校验、错误 id 直接抛，等价于真 loader。
+ */
+function stubDisabledEntry(manager, packageName, { rowId = packageName } = {}) {
   const updates = []
   const entry = {
-    options: { name: packageName },
+    options: { name: packageName, id: rowId },
     fiber: undefined,
     disabled: true,
     update: async (patch) => { updates.push(patch) },
   }
-  manager.loader = () => ({ resolve: () => entry, entries: () => [entry] })
+  const realEntryId = `include:${rowId}`
+  manager.loader = () => ({
+    resolve: (id) => {
+      if (id !== realEntryId) throw new Error(`cannot resolve entry "${id}"`)
+      return entry
+    },
+    // 真实 loader 的 entries() 是 **Generator**
+    entries: function* () { yield entry },
+  })
   return { entry, updates }
 }
 
@@ -344,7 +362,10 @@ test('D4 正对照：条目本来就没被停用时**不动它**（别每次安�
   const { manager } = makeManager()
   const updates = []
   const entry = { options: { name }, fiber: undefined, disabled: false, update: async (p) => { updates.push(p) } }
-  manager.loader = () => ({ resolve: () => entry, entries: () => [entry] })
+  manager.loader = () => ({
+    resolve: (id) => { if (id !== `include:${name}`) throw new Error(`cannot resolve entry "${id}"`); return entry },
+    entries: function* () { yield entry },
+  })
 
   const result = await manager.install(`file:${src}`)
 
@@ -359,10 +380,28 @@ test('D4 边界：首次安装（loader 里还没有该条目，resolve 抛）�
   const { manager } = makeManager()
   manager.loader = () => ({
     resolve: () => { throw new Error('cannot resolve entry') },
-    entries: () => [],
+    entries: function* () {},
   })
 
   const result = await manager.install(`file:${src}`)
 
   assert.equal(result.ok, true, `首次安装不应因为「loader 里没有条目」而失败：${result.log}`)
+})
+
+test('D4b：**行 id ≠ 包名**时也要清回（真机形态；拼 `include:<包名>` 的实现在这条必红）', async (t) => {
+  const { home } = makeHome(t)
+  const src = join(home, 'src', 'short-row-id')
+  const name = makeLocalPlugin(src)
+  const { manager } = makeManager()
+  // 真机常态：patch 行 id 是短名，包名带 scope（如 examples/hello-plugin 的 id: hello-plugin）
+  const { updates } = stubDisabledEntry(manager, name, { rowId: 'short-row-id' })
+
+  const result = await manager.install(`file:${src}`)
+
+  assert.equal(result.ok, true, `安装应成功：${result.log}`)
+  assert.deepEqual(
+    updates,
+    [{ disabled: null }],
+    '必须按 entry.options.name 找条目；按包名拼 include: id 会 resolve 失败 ⇒ 静默等于没修',
+  )
 })
