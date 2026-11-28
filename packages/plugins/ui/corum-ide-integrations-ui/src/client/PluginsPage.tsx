@@ -312,12 +312,15 @@ interface BootDiagnostics {
   readonly skipped: ReadonlyArray<{ readonly packageName: string; readonly reason: string; readonly detail: string }>
 }
 
-/** 跳过原因的人话（host 侧的四关码 → 用户能懂的说法）。 */
+/** 跳过原因的人话（host 侧预检的原因码 → 用户能懂的说法）。 */
 const SKIP_REASON_TEXT: Record<string, string> = {
   unresolved: '找不到这个包（没装成功或已被移除）',
   'not-a-bundle': '不是可装载的插件（缺 dsh.bundle 声明）',
   'bad-patch': '挂载配置读不了（cordis.patch.yml 缺失或格式错）',
   incompatible: '与当前应用版本不兼容',
+  // 2026-11-28 幽灵安装：patch 里只有 id 定向覆盖行 ⇒ 装了永不进 composition，
+  // 用户既看不到也卸不掉。详细原因（含正确写法）在 diagnostics 的 detail 里。
+  'no-insert': '插件的挂载配置没有 insert 行（装了也不会加载，需作者补一行 insert）',
 }
 
 /** 取 preload 桥（非桌面壳 / 老 preload 下返回 undefined，调用方静默降级）。 */

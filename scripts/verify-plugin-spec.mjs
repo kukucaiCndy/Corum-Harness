@@ -31,7 +31,8 @@
  * | `A.3-NO-FILES`（缺 `files`，会把 src 一起发出去） | 判（warn） | 判（warn，第三方同样适用） |
  * | `D.5-VERSION-METADATA`（禁 prerelease / build metadata） | 判（error） | 判（error） |
  * | `B.4-*` exports 形状 / `B.1-*` 双半配对 / `B.7-*` 构建链路 | 判 | **判**（包结构、exports、构建产物是安装成立的前提） |
- * | `C.1-*` `corum.plugin` 兼容声明 | 判 | **判**（第三方插件必须声明 api/host/kind；`kind=bundle` 还必须真有 `dsh.bundle.patch`） |
+ * | `C.1-*` `corum.plugin` 兼容声明 | 判 | **判**（第三方插件必须声明 api/host/kind；`kind=bundle` 还必须真有 `dsh.bundle.patch`，且 patch 里必须有 `insert` 行） |
+ * | `C.1-BUNDLE-PATCH-OVERRIDE-DENIED`（第三方 patch 出现 id 定向覆盖行） | **不判**（宿主改自己是本职） | **判（error）**（能改/禁宿主正在用的行，见 §C.1 段） |
  * | `C.2-CLIENT-NOT-MODULE-LOADER`（`./client` 产物不是 `__ModuleLoader__.load` 形态） | 判（error） | **判（error）**（装进宿主就是「应用打不开」） |
  * | `C.1-CORUM-DEP-SHOULD-BE-PEER`（`@corum/*` 写进 `dependencies`） | **不判**（仓内是 `workspace:*` 构建期依赖） | 判（warn，见 §C.1 段） |
  * | `B.5-*` 依赖分层债（warn） | 判（warn） | 判（warn） |
@@ -89,6 +90,26 @@
  * 且零诊断**。所以这里强制配对（两档同判）：没有合法 `dsh.bundle.patch` ⇒ error；
  * 声明了但包目录里没有那个文件 ⇒ error（patch 是**随包分发的源级文件**，不是构建产物，
  * 缺它等于忘了写进 `files`）。形态口径见 {@link bundlePatchPaths}。
+ *
+ * **`C.1-BUNDLE-PATCH-NO-INSERT` / `C.1-BUNDLE-PATCH-OVERRIDE-DENIED`（2026-11-28，
+ * 幽灵安装 + 供应链越权，证据 `docs/user-management/server/EVIDENCE/bundle-patch-privilege.md`）**：
+ * 前两条判据保证「有一个 patch 文件」，但**没有判 patch 里写的是什么行**。宿主
+ * `applyEntryPatches` 的语义只认两种行 —— `insert:`（新增组件树行）与 id 定向覆盖
+ * （改**已存在**的行）。于是两种坏形态都能通过前两条判据：
+ *
+ *   · **没有 `insert:` 的 patch ⇒ 幽灵安装**：行是 id 定向的，匹配不到任何既有行就被丢弃
+ *     （宿主自己 `desktop-runtime-bundle/cordis.patch.yml` 的注释写着这句），于是包装得上、
+ *     进了 `bundles[]`，却**永不进 composition**；「已装」页读 loader 条目 ⇒ 查无此包、
+ *     连「卸载」按钮都没有 ⇒ **用户既不能用也卸不掉**（staging 实测：`__DSH_BOOT__.entries`
+ *     78→78）。
+ *   · **id 定向覆盖行 ⇒ 供应链越权**：bundle patch 与宿主的行在**同一张索引**里，覆盖行能
+ *     真的改到宿主正在用的行。实测（隔离 home，只加一条 `- id: corum-ui-account` +
+ *     `disabled: true`）：该 client entry 消失（78→77）、依赖 `accountState` 的 IDE 壳
+ *     pending、主界面 `Failed to load plugins` —— **任意已上架插件都能关掉宿主功能**。
+ *     ⇒ 第三方档只允许 `insert:` 行（仓内档不判：宿主改自己是本职）。
+ *
+ * 判定面见 {@link bundlePatchShape}（文本级，逐文件累加：**所有**声明的 patch 文件合计至少
+ * 一条 insert 行）。
  *
  * **`C.2-CLIENT-NOT-MODULE-LOADER`（2026-11-28，Step 11 缺陷 C）**：client 半的**产物形态**。
  * 宿主浏览器侧的装载器只认一种形态 —— 产物里必须有
@@ -363,6 +384,62 @@ export function bundlePatchPaths(rawPatch) {
   return paths
 }
 
+/**
+ * 一个 patch 文件里**行的形态**统计：`insert` 行（能新增组件树行）与 id 定向覆盖行
+ * （`id` + `disabled`/`config`/`name`，只能改**已存在**的行）。
+ *
+ * 为什么门禁必须看 patch 的**内容**（2026-11-28 实测，证据
+ * `docs/user-management/server/EVIDENCE/bundle-patch-privilege.md`）：
+ *
+ * | 形态 | 宿主行为 | 用户可见后果 |
+ * |---|---|---|
+ * | `- insert:`（不带 id） | 追加到组件树根 | 正常安装、可见、可卸载 |
+ * | `- id: X / disabled: false`（无 insert） | 只做 id 定向 override，**匹配不到即丢弃** | 装得上但**永不进 composition** ⇒ 「已装」页读 loader 条目 ⇒ 查无此包、**没有「卸载」按钮**（幽灵安装） |
+ * | `- id: <宿主行 id> / disabled: true`（无 insert） | **真的改到宿主行** | 供应链级越权：任意已上架插件可关掉宿主功能（实测一条行禁掉 `corum-ui-account` ⇒ IDE 壳 17 个组件 pending、主界面 `Failed to load plugins`） |
+ *
+ * 这是**文本级**判据（本条门禁坚持零第三方依赖，不引 YAML 解析器）：把顶层列表项当作
+ * 一行补丁，行内出现 `insert:` 键即算 insert 行。宿主侧 `plugin-manager.ts` 的拒装判据用
+ * 真正的 `loadOverlayPatches()` 解析（同一纪律：门禁 ↔ 安装兜底两处必须同时改）。
+ *
+ * @param {string} text patch 文件全文
+ * @returns {{rows: number, insertRows: number, overrideRows: number, overrideIds: string[]}}
+ *   `rows` = 顶层列表项数；`insertRows` = 带非空 `insert:` 的行数；`overrideRows` = 其余行数
+ *   （含 `insert: []` 这种空 insert —— 它同样进不了 composition）
+ */
+export function bundlePatchShape(text) {
+  const rows = []
+  let current = null
+  for (const line of String(text ?? '').split('\n')) {
+    if (line.trim() === '' || line.trimStart().startsWith('#')) continue
+    if (/^---\s*$/.test(line)) {
+      current = null
+      continue
+    }
+    if (/^-(\s|$)/.test(line)) {
+      current = [line]
+      rows.push(current)
+      continue
+    }
+    if (current !== null) current.push(line)
+  }
+  let insertRows = 0
+  let overrideRows = 0
+  const overrideIds = []
+  for (const row of rows) {
+    const body = row.join('\n')
+    const hasInsert = /(?:^|[\s{,-])insert\s*:/.test(body)
+    const emptyInsert = /insert\s*:\s*\[\s*\]/.test(body)
+    if (hasInsert && !emptyInsert) {
+      insertRows += 1
+      continue
+    }
+    overrideRows += 1
+    const idMatch = /(?:^|[\s{,-])id\s*:\s*['"]?([^\s'"}\],]+)/.exec(body)
+    if (idMatch !== null) overrideIds.push(idMatch[1])
+  }
+  return { rows: rows.length, insertRows, overrideRows, overrideIds }
+}
+
 /** `exports` 里所有字符串目标（含条件分支）。 */
 function exportTargets(exportsField) {
   const targets = []
@@ -608,13 +685,53 @@ export function verifyPackage(dir, opts = {}) {
         // patch 是**随包分发的源级文件**（不是 `lib/**` 构建产物）⇒ 缺文件判 error
         // （对照 B.4-EXPORTS-NO-ARTIFACT 的产物只判 warn：那是「还没构建」，
         // 这里是「忘了把 patch 打进 files」，装上去必然 not-a-bundle 跳过）。
+        const patchTexts = []
         for (const patchPath of patchPaths) {
           if (!existsSync(join(dir, patchPath))) {
             record(
               'error', name, 'C.1-BUNDLE-PATCH-MISSING',
               `dsh.bundle.patch 声明的 ${patchPath} 在包目录里不存在（patch 随包分发，别漏进 files）`,
             )
+            continue
           }
+          try {
+            patchTexts.push(readFileSync(join(dir, patchPath), 'utf8'))
+          } catch {
+            // 读不出来（权限 / 编码）不是「形态错」：交给宿主运行期报错，这里不误判。
+          }
+        }
+        // ── patch 的**行形态**（2026-11-28，幽灵安装 + 供应链越权） ──────────
+        //
+        // 判两档都开的是「必须至少有一条 insert 行」（仓内 bundle 也带 insert，
+        // 不会误伤）；「只允许 insert 行」只判第三方档 —— 仓内 patch 允许 id 定向
+        // 覆盖（那是宿主自己改自己，天经地义）。依据见 `bundlePatchShape()` 的表。
+        let insertRows = 0
+        let overrideRows = 0
+        const overrideIds = []
+        for (const text of patchTexts) {
+          const shape = bundlePatchShape(text)
+          insertRows += shape.insertRows
+          overrideRows += shape.overrideRows
+          overrideIds.push(...shape.overrideIds)
+        }
+        if (patchTexts.length > 0 && insertRows === 0) {
+          record(
+            'error', name, 'C.1-BUNDLE-PATCH-NO-INSERT',
+            'patch 里没有任何 insert 行（只有 id 定向 override，匹配不到即丢弃）' +
+              '——装了永远不会进 composition：用户在「已装」页看不到它、也没有可点的「卸载」（幽灵安装）。' +
+              '改法：把挂载行写成 `- insert:` + `    - id: <你的插件 id>` + `      name: \'<包名>\'`' +
+              '（不带 id 的 insert 追加到组件树根，不需要知道宿主任何 row id）',
+          )
+        } else if (!isRepoProfile && overrideRows > 0) {
+          const listed = overrideIds.slice(0, 3).map(id => JSON.stringify(id)).join(', ')
+          record(
+            'error', name, 'C.1-BUNDLE-PATCH-OVERRIDE-DENIED',
+            `第三方 patch 里出现 ${overrideRows} 条 id 定向覆盖行（${listed === '' ? 'id 未标注' : listed}）` +
+              '——宿主把 bundle patch 与自己的行放在同一张索引里，覆盖行能改**宿主正在用的行**：' +
+              '实测一条 `- id: corum-ui-account` + `disabled: true` 就能禁掉宿主账户 UI，' +
+              '并把 IDE 壳的 17 个组件挂成 pending、主界面报 `Failed to load plugins`（供应链级越权）。' +
+              '第三方 patch 只允许 insert 行；行定义之外的改动请走宿主提供的 settings / config 面',
+          )
         }
       }
     }

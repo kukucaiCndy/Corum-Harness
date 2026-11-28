@@ -106,6 +106,8 @@ function repoSafeManifest(overrides = {}) {
  * `bundlePatchFile` = 是否按 manifest 的 `dsh.bundle.patch` 造出 patch 文件（默认造）。
  * 一个**合规的**第三方 bundle 包本就该带着它的 patch（`C.1-BUNDLE-PATCH-MISSING` 判据），
  * 所以默认形态是「声明了就有文件」；要造「忘了把 patch 打进 files」的形态传 `false`。
+ * `patchContent` = 那个 patch 文件的**内容**（默认造**合规形态**：一条不带 id 的 `insert:` 行
+ * ——`C.1-BUNDLE-PATCH-NO-INSERT` 判据要求至少有它；要造幽灵安装 / 越权形态就显式传）。
  * `clientSource` = `lib/client.js` 的内容（默认造**正确形态**：`window.__ModuleLoader__.load(...)`，
  * 否则每个夹具都会命中 `C.2-CLIENT-NOT-MODULE-LOADER`）；传 `null` = 不造这个产物
  * （模拟「还没构建」/ `files` 里没带 lib）。
@@ -113,7 +115,7 @@ function repoSafeManifest(overrides = {}) {
  */
 function makePackage(
   manifest,
-  { artifacts = true, dirName = 'corum-fixture', files = [], bundlePatchFile = true, clientSource } = {},
+  { artifacts = true, dirName = 'corum-fixture', files = [], bundlePatchFile = true, clientSource, patchContent } = {},
 ) {
   const parent = mkdtempSync(join(tmpdir(), 'corum-spec-'))
   created.push(parent)
@@ -125,11 +127,15 @@ function makePackage(
     ? [rawPatch]
     : Array.isArray(rawPatch) ? rawPatch.filter(entry => typeof entry === 'string') : [])
     .filter(entry => entry !== '')
+  // 合规 patch 的默认形态：一条**不带 id** 的 `insert:` 行（追加到组件树根，不需要知道
+  // 宿主任何 row id）。`C.1-BUNDLE-PATCH-NO-INSERT` 判据要求至少有这一行。
+  const defaultPatch = "- insert:\n    - id: fixture\n      name: '@acme/hello-plugin'\n"
   const extra = [...files, ...(bundlePatchFile ? declaredPatches : [])]
   for (const rel of extra) {
     const abs = join(dir, rel)
     mkdirSync(dirname(abs), { recursive: true })
-    writeFileSync(abs, '/* 夹具附加文件 */\n')
+    const isDeclaredPatch = declaredPatches.includes(rel)
+    writeFileSync(abs, isDeclaredPatch ? (patchContent ?? defaultPatch) : '/* 夹具附加文件 */\n')
   }
   if (artifacts) {
     const client = clientSource === undefined
@@ -560,6 +566,100 @@ test('真实样例：examples/hello-plugin 形态在 third-party 档全绿（同
   const result = verifyPackage(hello, { profile: 'third-party' })
   assert.deepEqual(result.errors, [], `hello-plugin 不该有 error：${JSON.stringify(result.errors)}`)
   assert.deepEqual(result.warns, [], `hello-plugin 不该有 warn：${JSON.stringify(result.warns)}`)
+})
+
+// ── 5c-2. patch 的**行形态**（幽灵安装 C.1-BUNDLE-PATCH-NO-INSERT / 越权
+//         C.1-BUNDLE-PATCH-OVERRIDE-DENIED） ──────────────────────────────────
+// 现象（2026-11-28，staging 实测 + 隔离实例实测，证据
+// `docs/user-management/server/EVIDENCE/bundle-patch-privilege.md`）：
+//   · 无 `insert:` 的 patch ⇒ 装得上但**永不进 composition**（`__DSH_BOOT__.entries` 78→78），
+//     「已装」页读 loader 条目 ⇒ 查无此包、没有「卸载」按钮（幽灵安装）；
+//   · 带 id 定向覆盖行的 patch ⇒ **能改宿主正在用的行**（实测禁掉 `corum-ui-account` 后
+//     entries 78→77、IDE 壳 17 组件 pending、主界面 `Failed to load plugins`）。
+test('C.1-BUNDLE-PATCH-NO-INSERT：patch 里只有 id 定向覆盖行 ⇒ error（两档同判，幽灵安装）', () => {
+  // 真实夹具的形态（staging 实测：`corum-8443-install-probe@1.0.0` 的 patch 全文只有这两行）
+  const ghost = '- id: corum-8443-install-probe\n  disabled: false\n'
+  const dir = makePackage(baselineManifest(), { patchContent: ghost })
+  for (const profile of PROFILES) {
+    const result = verifyPackage(dir, { profile })
+    const rules = rulesOf(result)
+    assert.ok(
+      rules.includes('C.1-BUNDLE-PATCH-NO-INSERT'),
+      `${profile} 档应判 C.1-BUNDLE-PATCH-NO-INSERT，实际 ${JSON.stringify(rules)}`,
+    )
+    // 消息必须讲清「为什么」和「怎么改」：只说不合规，作者改不出来。
+    const message = result.errors.find(entry => entry.rule === 'C.1-BUNDLE-PATCH-NO-INSERT').message
+    assert.match(message, /永不(会)?进 composition|永远不会进 composition/, '消息要点名「永不进 composition」')
+    assert.match(message, /看不到|卸载/, '消息要点名用户侧后果（看不到 / 卸不掉）')
+    assert.match(message, /- insert:/, '消息要给出正确写法')
+  }
+})
+
+test('C.1-BUNDLE-PATCH-NO-INSERT：空 patch / 只有 `insert: []` ⇒ error（空 insert 同样进不了树）', () => {
+  for (const [label, content] of Object.entries({
+    空文件: '',
+    只有注释: '# 还没写\n',
+    '空 insert 数组': '- insert: []\n',
+  })) {
+    const rules = rulesOf(verifyPackage(makePackage(baselineManifest(), { patchContent: content }), { profile: 'third-party' }))
+    assert.ok(
+      rules.includes('C.1-BUNDLE-PATCH-NO-INSERT'),
+      `${label} 应判 NO-INSERT，实际 ${JSON.stringify(rules)}`,
+    )
+  }
+})
+
+test('C.1-BUNDLE-PATCH-NO-INSERT 正对照：带 insert 行的 patch 不命中', () => {
+  for (const [label, content] of Object.entries({
+    '块式（仓内/示例形态）': "- insert:\n    - id: hello-plugin\n      name: '@acme/hello-plugin'\n",
+    '流式（YAML flow）': "- insert: [{ id: hello-plugin, name: '@acme/hello-plugin' }]\n",
+    '组内 insert（带 id 但 insert 排在 id 之后）': "- id: some-group\n  insert:\n    - id: hello-plugin\n      name: '@acme/hello-plugin'\n",
+  })) {
+    const rules = rulesOf(verifyPackage(makePackage(baselineManifest(), { patchContent: content }), { profile: 'third-party' }))
+    assert.equal(
+      rules.includes('C.1-BUNDLE-PATCH-NO-INSERT'),
+      false,
+      `${label} 不该判 NO-INSERT，实际 ${JSON.stringify(rules)}`,
+    )
+  }
+})
+
+test('C.1-BUNDLE-PATCH-OVERRIDE-DENIED：第三方 patch 出现 id 定向覆盖行 ⇒ error（repo 档不判）', () => {
+  // 越权形态：insert 与覆盖行并存（insert 让 NO-INSERT 不命中，覆盖行单独触发本判据）
+  const privilege = "- insert:\n"
+    + "    - id: my-plugin\n      name: '@acme/hello-plugin'\n"
+    + '- id: corum-ui-account\n  disabled: true\n'
+  const dir = makePackage(baselineManifest(), { patchContent: privilege })
+  const thirdParty = verifyPackage(dir, { profile: 'third-party' })
+  assert.ok(
+    rulesOf(thirdParty).includes('C.1-BUNDLE-PATCH-OVERRIDE-DENIED'),
+    `third-party 档应判 OVERRIDE-DENIED，实际 ${JSON.stringify(rulesOf(thirdParty))}`,
+  )
+  const message = thirdParty.errors.find(entry => entry.rule === 'C.1-BUNDLE-PATCH-OVERRIDE-DENIED').message
+  assert.match(message, /corum-ui-account/, '消息要点名被覆盖的 row id（作者才知道自己写了什么）')
+  assert.match(message, /只允许 insert 行/, '消息要给出结论')
+  // 仓内档不判这条：宿主改自己（`packages/desktop/cordis.patch.yml` 有一整排 disabled 行）
+  // 是本职，判它只会把既存形态全标红。
+  assert.equal(
+    rulesOf(verifyPackage(dir, { profile: 'repo' })).includes('C.1-BUNDLE-PATCH-OVERRIDE-DENIED'),
+    false,
+  )
+})
+
+test('C.1-BUNDLE-PATCH-OVERRIDE-DENIED 正对照：只含 insert 行 / 无 kind=bundle 都不命中', () => {
+  const clean = "- insert:\n    - id: my-plugin\n      name: '@acme/hello-plugin'\n"
+  assert.equal(
+    rulesOf(verifyPackage(makePackage(baselineManifest(), { patchContent: clean }), { profile: 'third-party' }))
+      .includes('C.1-BUNDLE-PATCH-OVERRIDE-DENIED'),
+    false,
+  )
+  // kind=builtin 的包（由宿主 patch 挂载）不在本判据面内
+  const builtin = baselineManifest({ corum: { plugin: { api: 1, host: '>=0.6.0', kind: 'builtin' } } })
+  assert.equal(
+    rulesOf(verifyPackage(makePackage(builtin, { patchContent: '- id: corum-ui-account\n  disabled: true\n' }), { profile: 'third-party' }))
+      .includes('C.1-BUNDLE-PATCH-OVERRIDE-DENIED'),
+    false,
+  )
 })
 
 // ── 5d. client 半必须是宿主可装载的模块形态（Step 11 缺陷 C） ──────────────

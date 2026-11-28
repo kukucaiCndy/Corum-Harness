@@ -44,7 +44,7 @@ import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type { Loader } from '@deepseek-ai/cordis-plugin-loader'
 import { TypertRemoteService, Remote } from '@deepseek-ai/dsh-typert-protocol'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
-import { PROFILES_DIR, readProfileManifest, writeProfileManifest } from '@deepseek-ai/dsh-app-boot'
+import { PROFILES_DIR, loadOverlayPatches, readProfileManifest, writeProfileManifest } from '@deepseek-ai/dsh-app-boot'
 import { readRegistry, type ExtensionPackRecord } from '@corum/corum-extension-registry'
 import { removeBundleFromManifest } from './profile-precheck.ts'
 import { linkInstallLocalPlugin, linkUninstallLocalPlugin, localDirFromSpec } from './plugin-link-install.ts'
@@ -1090,6 +1090,77 @@ export class CorumPluginManager extends TypertRemoteService {
   }
 
   /**
+   * 装了**永远进不了 composition**（幽灵安装）的形态：`corum.plugin.kind === 'bundle'`、
+   * `dsh.bundle.patch` 也在包里，但 patch 里**一条 `insert:` 行都没有**。
+   *
+   * ## 为什么会这样（2026-11-28 staging 实测，证据
+   * `docs/user-management/server/EVIDENCE/bundle-patch-privilege.md`）
+   *
+   * 宿主的 patch 语义（官方 `applyEntryPatches`）只认两种行：
+   *   · `insert:` ⇒ 新增组件树行（不带 id 时追加到树根）；
+   *   · `id` + `disabled`/`config`/`name` ⇒ **只改已存在**的行，**匹配不到就丢弃**。
+   *
+   * 只写 `- id: X / disabled: false` 的包：装了、进 `dependencies` 与 `dsh.profile.bundles`，
+   * 但组合里多不出一行 ⇒ `__DSH_BOOT__.entries` 不变（实测 78→78）。而「已装」页读的是
+   * **loader 条目** ⇒ 查无此包、**连「卸载」按钮都没有**：用户既不能用也卸不掉。
+   *
+   * 更糟的是同一形态还带**越权面**：id 定向覆盖行是有效的，第三方的包可以写
+   * `- id: <宿主行 id> / disabled: true` 直接关掉宿主功能（实测一条行禁掉 `corum-ui-account`
+   * ⇒ IDE 壳 17 个组件 pending、主界面 `Failed to load plugins`）。
+   *
+   * 权威拦截在门禁（`scripts/verify-plugin-spec.mjs` 的 `C.1-BUNDLE-PATCH-NO-INSERT` +
+   * `C.1-BUNDLE-PATCH-OVERRIDE-DENIED`）；这里兜的是**已上架的存量包**与绕过门禁的安装源。
+   *
+   * 判据用真正的 `loadOverlayPatches()` 解析（与宿主组合同一份语义）。解析失败 ⇒ 不在这里判
+   * （那是 `bad-patch`，预检会把它记进 `skipped[]`；这里再判一次只会给出错误的原因）。
+   *
+   * @returns 命中即返回给用户看的说明；`undefined` = patch 里确有 insert 行。
+   */
+  private patchWithoutInsertReason(packageName: string, profileDir: string): string | undefined {
+    let packageDir: string
+    let pkg: Record<string, unknown>
+    try {
+      const require = createRequire(join(profileDir, 'package.json'))
+      const pkgPath = require.resolve(`${packageName}/package.json`)
+      packageDir = dirname(pkgPath)
+      pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as Record<string, unknown>
+    } catch {
+      // 解析不到 ⇒ 与本模块其它判据同口径：不在这里判。
+      return undefined
+    }
+    const kind = (pkg.corum as { plugin?: { kind?: unknown } } | undefined)?.plugin?.kind
+    if (kind !== 'bundle') return undefined
+    const rawPatch = (pkg.dsh as { bundle?: { patch?: unknown } } | undefined)?.bundle?.patch
+    const declared = typeof rawPatch === 'string' ? [rawPatch] : Array.isArray(rawPatch) ? rawPatch : []
+    const patchFiles = declared.filter((entry): entry is string => typeof entry === 'string' && entry !== '')
+    // 没声明 patch / 声明的文件不在包里 ⇒ 那是缺陷 B 的判据面（{@link unloadableBundleReason}
+    // 已经先报过了）。这里再报一次只会给出错误的原因（「没有 insert」而不是「没有 patch」）。
+    if (patchFiles.length === 0) return undefined
+    let insertRows = 0
+    let readableFiles = 0
+    for (const file of patchFiles) {
+      if (file.includes('..') || file.startsWith('/')) continue
+      const abs = join(packageDir, file)
+      if (!existsSync(abs)) continue
+      let patches: ReadonlyArray<{ insert?: readonly unknown[] }>
+      try {
+        patches = loadOverlayPatches('corum-desktop', abs) as ReadonlyArray<{ insert?: readonly unknown[] }>
+      } catch {
+        // 解析不了不是「没有 insert」，是「坏 patch」⇒ 交给预检的 bad-patch。
+        return undefined
+      }
+      readableFiles += 1
+      for (const patch of patches) {
+        if (Array.isArray(patch.insert)) insertRows += patch.insert.length
+      }
+    }
+    if (readableFiles === 0) return undefined
+    if (insertRows > 0) return undefined
+    return '该包的 patch 里没有任何 insert 行（只有 id 定向 override，匹配不到即丢弃）'
+      + '——装了也永远不会进 composition：插件列表里看不到它，也没有可点的「卸载」'
+  }
+
+  /**
    * 装了会**把整个应用弄坏**的形态：有 client 半，但 `./client` 产物不是宿主可装载的
    * 模块形态（缺陷 C，2026-11-28 修）。
    *
@@ -1145,8 +1216,9 @@ export class CorumPluginManager extends TypertRemoteService {
   }
 
   /**
-   * install/update 共用：装后发现「永不加载」（缺陷 B）或「装上砖掉应用」（缺陷 C）
-   * ⇒ 返回失败结果（install 另做 best-effort 回滚）。
+   * install/update 共用：装后发现「永不加载」（缺陷 B）／「装了也是幽灵安装」
+   * （patch 无 insert，2026-11-28）／「装上砖掉应用」（缺陷 C）⇒ 返回失败结果
+   * （install 另做 best-effort 回滚）。
    *
    * 只判 registry spec（`parseRegistrySpec` 能解析出包名的形态）：`file:` 本地目录走
    * `linkInstallLocalPlugin` 的符号链接路径，扩展包自带装/卸载台账，不在这条判据面内。
@@ -1158,12 +1230,16 @@ export class CorumPluginManager extends TypertRemoteService {
     const parsed = this.parseRegistrySpec(spec)
     if (parsed === undefined) return undefined
     const profileDir = join(resolveDesktopHome(), PROFILES_DIR, process.env.CORUM_DESKTOP_PROFILE ?? 'web')
-    // 两条拒装判据互斥地取第一条命中：先说「装了也白装」（B），再说「装了会砖」（C）。
+    // 三条拒装判据互斥地取第一条命中：先说「装了也白装」（B），再说「装了是幽灵安装」
+    // （patch 无 insert），最后说「装了会砖」（C）。
     const bundleReason = this.unloadableBundleReason(parsed.name, profileDir)
-    const clientReason = bundleReason === undefined
+    const ghostReason = bundleReason === undefined
+      ? this.patchWithoutInsertReason(parsed.name, profileDir)
+      : undefined
+    const clientReason = bundleReason === undefined && ghostReason === undefined
       ? this.unhostableClientReason(parsed.name, profileDir)
       : undefined
-    const reason = bundleReason ?? clientReason
+    const reason = bundleReason ?? ghostReason ?? clientReason
     if (reason === undefined) return undefined
     if (options.rollback) {
       // 回滚失败不改结论：用户要的是「为什么装不上」，而不是把半装状态留在盘上。
@@ -1172,10 +1248,16 @@ export class CorumPluginManager extends TypertRemoteService {
         this.ctx.logger?.warn?.(`plugin-manager: 拒装回滚 ${parsed.name} 失败：${removed.log ?? '（无输出）'}`)
       }
     }
-    // 修法提示按命中的判据给（两条判据要改的是完全不同的东西，给错提示等于没提示）。
-    const advice = clientReason === undefined
-      ? '请作者在 package.json 里补 dsh.bundle.patch（并把 patch 文件放进 files）后重新发布。'
-      : '请作者把 client 半构建成宿主形态（window.__ModuleLoader__.load({ id: "<包名>", factory: (require) => { … } })）后重新发布。'
+    // 修法提示按命中的判据给（三条判据要改的是完全不同的东西，给错提示等于没提示）。
+    let advice: string
+    if (ghostReason !== undefined) {
+      advice = '请作者在 patch 里补一条挂载行（`- insert:` + `    - id: <插件 id>` + `      name: \'<包名>\'`；'
+        + '不带 id 的 insert 追加到组件树根，不需要知道宿主任何 row id）后重新发布。'
+    } else if (clientReason !== undefined) {
+      advice = '请作者把 client 半构建成宿主形态（window.__ModuleLoader__.load({ id: "<包名>", factory: (require) => { … } })）后重新发布。'
+    } else {
+      advice = '请作者在 package.json 里补 dsh.bundle.patch（并把 patch 文件放进 files）后重新发布。'
+    }
     return {
       ok: false,
       restartRequired: false,

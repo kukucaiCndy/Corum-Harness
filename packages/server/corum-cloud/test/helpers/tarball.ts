@@ -206,7 +206,13 @@ export function buildHelloPlugin(options: {
         path: 'lib/client.js',
         data: 'window.__ModuleLoader__.load({\n\tid: "hello-plugin",\n\tfactory: () => ({ mount: () => "client" })\n})\n',
       },
-      { path: 'cordis.patch.yml', data: '- id: hello-plugin\n' },
+      // patch 必须是**挂载行**（`insert:`，不带 id ⇒ 追加到组件树根）：门禁
+      // `C.1-BUNDLE-PATCH-NO-INSERT` 要的正是这一条。原先写 `- id: hello-plugin`
+      // （只有 id 定向覆盖、没有 insert）——那是**幽灵安装**形态：装得上但永不进
+      // composition，用户看不到也卸不掉（staging 实测，证据
+      // `docs/user-management/server/EVIDENCE/bundle-patch-privilege.md`），所以门禁
+      // 现在（正确地）拒收它。
+      { path: 'cordis.patch.yml', data: `- insert:\n    - id: hello-plugin\n      name: '${options.name}'\n` },
     ],
   })
 }
