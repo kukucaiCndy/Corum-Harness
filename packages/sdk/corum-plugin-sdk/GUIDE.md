@@ -362,13 +362,19 @@ cd ~/.corum/profiles/web && pnpm add @you/my-plugin
 ## 8. 版本与兼容
 
 ```jsonc
-"corum": { "plugin": { "api": 1, "host": ">=0.6.0 <0.7.0", "kind": "bundle" } }
+"corum": { "plugin": { "api": 1, "host": ">=0.6.0 <0.9.0", "kind": "bundle" } }
 ```
 
 启动预检会校验：包可解析 / 有 `dsh.bundle.patch` / patch 可读 / 兼容声明满足。
 任一条不过 ⇒ **该插件被跳过、其余照常启动**，并在启动页与诊断文件里给出精确原因。
 `api` 覆盖四件事：`definePlugin`/`defineClientPlugin` 签名、`corum.plugin` 语义、公开层导出面、
 slot 注册协议 —— 任一变更即 `api + 1`。
+
+⚠️ `host` 的 range **必须覆盖你目标宿主的版本**：宿主用 `semver.satisfies(hostVersion, host)`
+判，不满足 ⇒ 这个插件进 `skipped[]`（`incompatible`）、**永不加载且零诊断**。曾经本文档与脚手架
+都写 `>=0.6.0 <0.7.0`，而宿主是 0.8.3 ⇒ 按它建出来的插件一个都装不上（P0 事故，证据
+`docs/user-management/server/EVIDENCE/host-compat-range.md`）。门禁 `verify-plugin-spec.mjs` 的
+`C.1-HOST-UNSATISFIED` 现在会拦住这种写法。
 
 ---
 

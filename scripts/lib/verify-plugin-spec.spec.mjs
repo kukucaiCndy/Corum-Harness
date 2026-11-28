@@ -10,7 +10,8 @@
  *      registry）只在 repo 档判；包结构 / exports / 构建产物 / 兼容声明两档都判
  *   4. `SEC-9-LIFECYCLE`：preinstall / install / postinstall / prepare **各一种**都判 error，两档同开
  *   5. 兼容声明 `corum.plugin`（缺声明 / api 必须整数 / host 必须合法 semver range /
- *      面向未来的宽 range 不误拒 / kind）
+ *      **host 必须覆盖当前宿主版本**（`C.1-HOST-UNSATISFIED`，含「宿主版本未知 ⇒ 跳过」的
+ *      降级路径）/ kind）
  *   6. `D.5-VERSION-METADATA`：禁 prerelease / build metadata
  *   7. CLI：`--json` 的键与形状、`--dir` / `--profile`、参数错误 exit 2、
  *      仓内 repo 档基线（0 error；warn 只剩「产物未构建」这一档）
@@ -31,11 +32,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { satisfies } from 'semver'
 
 import {
   LIFECYCLE_SCRIPTS,
   PROFILES,
   SUBPATH_DICTIONARY,
+  hostVersion,
   parseArgs,
   summarize,
   verifyPackage,
@@ -55,6 +58,11 @@ after(() => {
 /**
  * 一个「基线就合法」的第三方包 manifest：任何一条判据都不该命中。
  * （`@acme/*` 的包名在 repo 档必然判 B.2-*，这是**故意**的：仓内约定不认识外部包名。）
+ *
+ * `host` 写成**开放上界** `>=0.6.0` 也是**故意**的：`C.1-HOST-UNSATISFIED` 判的是「是否覆盖
+ * 当前宿主版本」，写死一个上界会让整套夹具在宿主升 0.x 大版本时集体变红（那是夹具腐化，不是
+ * 真回归）。「不覆盖当前宿主 ⇒ error」「宿主版本读不到 ⇒ 跳过」由 5b 的两条专项用例显式
+ * 传 `opts.hostVersion` 覆盖，判据本身不会因为夹具而失去验证。
  */
 function baselineManifest(overrides = {}) {
   return {
@@ -68,7 +76,7 @@ function baselineManifest(overrides = {}) {
       './package.json': './package.json',
     },
     dsh: { client: { platform: 'web' }, bundle: { patch: 'cordis.patch.yml' } },
-    corum: { plugin: { api: 1, host: '>=0.6.0 <0.7.0', kind: 'bundle' } },
+    corum: { plugin: { api: 1, host: '>=0.6.0', kind: 'bundle' } },
     files: ['lib', 'cordis.patch.yml'],
     scripts: { build: 'tsc -b && tsdown && corum-inline-css', typecheck: 'tsc -b --pretty false' },
     ...overrides,
@@ -86,7 +94,7 @@ function repoSafeManifest(overrides = {}) {
     name: '@corum/corum-fixture',
     version: JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version,
     publishConfig: { access: 'public', registry: 'https://registry.npmjs.org' },
-    corum: { plugin: { api: 1, host: '>=0.6.0 <0.7.0', kind: 'builtin' } },
+    corum: { plugin: { api: 1, host: '>=0.6.0', kind: 'builtin' } },
     ...overrides,
   }
 }
@@ -344,7 +352,7 @@ test('兼容声明三个字段的判据（api / host / kind）两档一致', () 
   }
   // corum 自带包声明成 bundle ⇒ repo 档 warn（形态与挂载方式冲突）
   const corumDir = makePackage(repoSafeManifest({
-    corum: { plugin: { api: 1, host: '>=0.6.0 <0.7.0', kind: 'bundle' } },
+    corum: { plugin: { api: 1, host: '>=0.6.0', kind: 'bundle' } },
   }))
   assert.deepEqual(rulesOf(verifyPackage(corumDir, { profile: 'repo' }), 'warn'), ['C.1-KIND-BUNDLE'])
 })
@@ -391,24 +399,93 @@ test("C.1：host 必须是**合法 semver range**（'banana' 判 error，用 sem
   }
 })
 
-test('C.1：合法但**面向未来**的 range 一律放行（门禁不判「当前宿主 satisfies」）', () => {
-  // `>=999` 这类 range 在语法上完全合法：它是「给未来宿主写的插件」，拒它等于误杀。
-  // 门禁只判 range 语法；**是否满足当前宿主**由插件中心按宿主版本选装时判，不在这里。
-  for (const host of ['>=999.0.0', '>=999', '>=0.9.0 <999.0.0', '*', '0.8.x || >=9.0.0']) {
+// ── 5b. C.1-HOST-UNSATISFIED：range 必须**覆盖当前宿主版本**（2026-12 P0 缺陷） ──
+// 现象（真机实测）：脚手架/示例声明 `corum.plugin.host = ">=0.6.0 <0.7.0"`，而宿主版本是
+// 0.8.3 ⇒ 宿主 `checkCompat()`（packages/desktop/src/host/profile-precheck.ts）用
+// `semver.satisfies(hostVersion, decl.host)` 判 ⇒ false ⇒ bundle 进 `skipped[]`
+// （reason 'incompatible'）、不进 layer 栈 ⇒ **插件装了但永不加载，零诊断**。
+// 所以「语法合法」不等于「能装」：range 还必须 satisfies 当前宿主版本。
+// 判据是**构建期**的（基准 = 本仓 packages/desktop/package.json 的 version）。
+test('C.1-HOST-UNSATISFIED：语法合法但不覆盖宿主版本 ⇒ error（两档同判，消息带 range 与版本）', () => {
+  // 含历史事故值 `>=0.6.0 <0.7.0`、`>=0.6.0 <0.8.0`（cdp-router 曾经的写法）、
+  // `^0.6.0`（等价于 >=0.6.0 <0.7.0，写法不同错误相同）与「面向未来」的 >=999.0.0。
+  for (const host of ['>=0.6.0 <0.7.0', '>=0.6.0 <0.8.0', '^0.6.0', '>=999.0.0', '>=0.9.0 <999.0.0']) {
     const manifest = baselineManifest()
     const dir = makePackage({ ...manifest, corum: { plugin: { ...manifest.corum.plugin, host } } })
     for (const profile of PROFILES) {
-      const result = verifyPackage(dir, { profile })
+      const result = verifyPackage(dir, { profile, hostVersion: '0.8.3' })
+      const hits = result.errors.filter(e => e.rule === 'C.1-HOST-UNSATISFIED')
+      assert.equal(
+        hits.length,
+        1,
+        `${profile} 档应判 1 条 C.1-HOST-UNSATISFIED（host=${JSON.stringify(host)}），实际 ${JSON.stringify(result.errors)}`,
+      )
+      // 消息必须能让作者当场改：给出实际 range、当前宿主版本、以及改法示例。
+      assert.ok(hits[0].message.includes(host), `消息里要有实际 range：${hits[0].message}`)
+      assert.match(hits[0].message, /0\.8\.3/, `消息里要有当前宿主版本：${hits[0].message}`)
+      assert.match(hits[0].message, />=0\.6\.0 <0\.9\.0/, `消息里要给改法：${hits[0].message}`)
+    }
+  }
+})
+
+test('C.1-HOST-UNSATISFIED：range 覆盖宿主版本 ⇒ 不命中（正对照，两档）', () => {
+  // 本仓现行写法 + 开放上界 + 通配 + 「当前段命中」的联合 range + 给更老宿主的窄 range。
+  const cases = [
+    ['>=0.6.0 <0.9.0', '0.8.3'],
+    ['>=0.6.0', '0.8.3'],
+    ['*', '0.8.3'],
+    ['0.8.x || >=9.0.0', '0.8.3'],
+    ['>=0.6.0 <0.7.0', '0.6.5'],
+    ['^0.9.0', '0.9.4'],
+  ]
+  for (const [host, targetHostVersion] of cases) {
+    const manifest = baselineManifest()
+    const dir = makePackage({ ...manifest, corum: { plugin: { ...manifest.corum.plugin, host } } })
+    for (const profile of PROFILES) {
+      const result = verifyPackage(dir, { profile, hostVersion: targetHostVersion })
       assert.deepEqual(
-        result.errors.filter(e => e.rule.startsWith('C.1-')),
+        result.errors.filter(e => e.rule === 'C.1-HOST-UNSATISFIED'),
         [],
-        `${profile} 档不该拒合法 range ${JSON.stringify(host)}：${JSON.stringify(result.errors)}`,
+        `${profile} 档不该把覆盖 ${targetHostVersion} 的 range ${JSON.stringify(host)} 判红：${JSON.stringify(result.errors)}`,
       )
     }
   }
 })
 
-// ── 5b. kind=bundle ⇒ 必须真有 dsh.bundle.patch（Step 11 缺陷 B） ──────────
+test('C.1-HOST-UNSATISFIED：宿主版本未知 ⇒ **跳过**该判据（不崩、不假红）', () => {
+  // 降级路径（服务端上传门禁 / 没有本仓 packages/desktop 的环境）：`hostVersion()` 返回 null，
+  // 此时「是否满足当前宿主」是个未知量 —— 拿它判 satisfies 只会把一切合法包判红。
+  const manifest = baselineManifest()
+  const dir = makePackage({
+    ...manifest,
+    corum: { plugin: { ...manifest.corum.plugin, host: '>=0.6.0 <0.7.0' } },
+  })
+  for (const profile of PROFILES) {
+    const result = verifyPackage(dir, { profile, hostVersion: null })
+    assert.deepEqual(
+      result.errors.filter(e => e.rule === 'C.1-HOST-UNSATISFIED'),
+      [],
+      `${profile} 档在宿主版本未知时不该判 C.1-HOST-UNSATISFIED：${JSON.stringify(result.errors)}`,
+    )
+    // 也不许把它转成别的 C.1 error（range 语法本身是合法的）。
+    assert.deepEqual(result.errors.filter(e => e.rule.startsWith('C.1-')), [], profile)
+  }
+})
+
+test('C.1-HOST-UNSATISFIED：基准版本读自本仓 desktop 包，且现行 range 覆盖它', () => {
+  // 基准不是手填的常量：它读 `packages/desktop/package.json` 的 version（= 运行期
+  // `desktopVersion()` 的同一个事实源）；读不到时 `hostVersion()` 返回 null（降级）。
+  const desktopVersion = JSON.parse(readFileSync(join(ROOT, 'packages', 'desktop', 'package.json'), 'utf8')).version
+  assert.equal(hostVersion(), desktopVersion)
+  // 这条断言就是「宿主升 0.x 大版本时必须同步抬上界」的机械提醒：它红了 = 58 个插件包的
+  // `corum.plugin.host`（+ 脚手架 HOST_RANGE + examples）要一起改，不是把这条断言删掉。
+  assert.ok(
+    satisfies(desktopVersion, '>=0.6.0 <0.9.0'),
+    `本仓 host 写法 >=0.6.0 <0.9.0 已不覆盖宿主 ${desktopVersion} —— 同步抬上界`,
+  )
+})
+
+// ── 5c. kind=bundle ⇒ 必须真有 dsh.bundle.patch（Step 11 缺陷 B） ──────────
 // 现象（2026-11-28 修）：第三方包只声明 `corum.plugin.kind="bundle"`、不写
 // `dsh.bundle.patch` ⇒ 市场安装成功、进 profile `dependencies`，但 `reconcilePlugins()`
 // 只看 `dsh.bundle` 键、boot 的预检只遍历 `dsh.profile.bundles` ⇒ **永不加载且零诊断**。
@@ -485,7 +562,7 @@ test('真实样例：examples/hello-plugin 形态在 third-party 档全绿（同
   assert.deepEqual(result.warns, [], `hello-plugin 不该有 warn：${JSON.stringify(result.warns)}`)
 })
 
-// ── 5c. client 半必须是宿主可装载的模块形态（Step 11 缺陷 C） ──────────────
+// ── 5d. client 半必须是宿主可装载的模块形态（Step 11 缺陷 C） ──────────────
 // 现象（2026-11-28 修，真机复现）：`lib/client.js` 写成裸 ESM（全文 `export function apply() {}`）
 // ⇒ 装完重启后 renderer `Uncaught SyntaxError: Unexpected token 'export'` +
 // `web boot: 1 entry did not activate` ⇒ 官方 `assertEntriesActive` 是**全有或全无**

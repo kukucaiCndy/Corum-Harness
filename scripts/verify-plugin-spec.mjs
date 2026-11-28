@@ -58,9 +58,28 @@
  * **分工**，不是任一层可以省。
  *
  * `C.1`（`corum.plugin` 兼容声明）：`api` 必须是**整数**（`Number.isInteger`），`host` 必须是
- * **合法 semver range**（`semver.validRange` 返回 null 即 error）。门禁**只判语法**，不判
- * 「当前宿主是否满足」——`>=999.0.0` 是合法 range（给未来宿主写的插件），拒它是误杀；
- * 是否满足留给插件中心按宿主版本选装时判。
+ * **合法 semver range**（`semver.validRange` 返回 null 即 error），**并且必须覆盖当前宿主版本**
+ * （`C.1-HOST-UNSATISFIED`，见下段）。语法与满足性是两条判据，缺任一条都有实机事故。
+ *
+ * **`C.1-HOST-UNSATISFIED`（2026-12 P0 缺陷，证据 `docs/user-management/server/EVIDENCE/host-compat-range.md`）**：
+ * 原先这里只判 range **语法**，刻意不判「当前宿主是否满足」，理由写在当时的注释里——「`>=999.0.0`
+ * 是合法 range（给未来宿主写的插件），拒它是误杀」。这条理由在**门禁的方向**上就错了：
+ *   - 宿主 `checkCompat()`（`packages/desktop/src/host/profile-precheck.ts`）用
+ *     `semver.satisfies(hostVersion, decl.host)` 判，不满足的 bundle 进 `skipped[]`
+ *     （`reason: 'incompatible'`），不进 layer 栈 ⇒ **装了但永远不加载，且零诊断**；
+ *   - 于是「语法合法但不覆盖当前宿主」= **100% 静默失效**，比误杀一个未来插件代价高得多：
+ *     误杀在构建/上传期就报错、作者当场看见；静默失效要到用户报「插件没反应」才被发现。
+ *   实测锚点：脚手架曾生成 `>=0.6.0 <0.7.0`，而宿主已是 0.8.3（`desktopVersion()` =
+ *   `packages/desktop/package.json` 的 version）⇒ `semver.satisfies('0.8.3','>=0.6.0 <0.7.0')
+ *   === false`，**按骨架建出来的插件一个都装不上**，而同一判据下 `>=0.6.0 <0.9.0` 能过
+ *   （对照：`corum-market-probe` 声明 `<0.9.0`，真 profile 预检 `skipped: 0`）。
+ *   所以 `host` 必须 `satisfies` 当前宿主版本，判 **error**（不满足 = 装了不加载）。
+ *
+ * **降级（本模块同时是服务端上传门禁的判据源）**：宿主版本只从**本仓**
+ * `packages/desktop/package.json` 读。读不到（文件不存在 / 不是合法 JSON / version 缺失或非法）
+ * ⇒ **跳过这条判据，不崩、不误判**——那种环境下「当前宿主版本」是未知量，判它等于瞎判
+ * （`hostVersion()` 返回 `null` 走的就是这条降级路径）。调用方也可用 `opts.hostVersion`
+ * 显式传入版本（测试与「按目标宿主版本验收」的场景走这条）。
  *
  * **`C.1-BUNDLE-NEEDS-PATCH` / `C.1-BUNDLE-PATCH-MISSING`（2026-11-28，Step 11 缺陷 B）**：
  * `kind: "bundle"` 只是**声明卡**，真正让宿主装载一个包的是 `dsh.bundle.patch`——host 侧
@@ -125,7 +144,7 @@ import { fileURLToPath } from 'node:url'
 // `corum.plugin.host` 是 semver range —— 用 semver 官方解析器判合法性，不自己写正则
 // （手写正则会把 `>=999` 这类**合法但很宽**的 range 误拒）。semver 是根 package.json 的
 // 直接 devDependency（不靠传递依赖解析，否则换个 lockfile 就 import 不到）。
-import { validRange } from 'semver'
+import { satisfies, valid, validRange } from 'semver'
 
 const ROOT = resolve(import.meta.dirname, '..')
 const PLUGIN_ROOT = join(ROOT, 'packages', 'plugins')
@@ -242,6 +261,37 @@ function repoRootVersion() {
   return rootVersionCache
 }
 
+/** 宿主版本的事实源：`packages/desktop/package.json` 的 version（= 运行期 `desktopVersion()`）。 */
+const DESKTOP_PACKAGE = join(ROOT, 'packages', 'desktop', 'package.json')
+
+/**
+ * 当前宿主版本（`C.1-HOST-UNSATISFIED` 的比对基准），读不到 ⇒ `null`（**降级：该判据跳过**）。
+ *
+ * 唯一事实源与运行期 `desktopVersion()`（`packages/desktop/src/host/boot.ts`，包名
+ * `corum-desktop`）**同一个文件** —— 门禁判的正是宿主 `checkCompat()` 会用的那个版本号，
+ * 不另设一份、不手填。
+ *
+ * **为什么 `null` 要静默降级而不是报错**：本模块同时是**服务端上传门禁**的判据源，那套环境里
+ * 往往没有本仓的 `packages/desktop`（也没有「当前宿主」这个概念，只有目标宿主）。此时判
+ * 「是否满足当前宿主」等于拿一个不存在的量做判据 ⇒ 宁可跳过，也不产生假红；调用方想按特定
+ * 目标版本验收，用 `verifyPackage(dir, { hostVersion })` 显式传入即可。
+ *
+ * @returns {string|null} 合法的 `MAJOR.MINOR.PATCH` 版本号；读不到 / 非法 ⇒ `null`
+ */
+let hostVersionCache
+export function hostVersion() {
+  if (hostVersionCache === undefined) {
+    try {
+      const raw = JSON.parse(readFileSync(DESKTOP_PACKAGE, 'utf8')).version
+      hostVersionCache = typeof raw === 'string' && valid(raw) !== null ? raw : null
+    } catch {
+      // 文件不存在 / JSON 坏 / 无读权限 —— 全部按「宿主版本未知」降级（见上）。
+      hostVersionCache = null
+    }
+  }
+  return hostVersionCache
+}
+
 /** 报告里的位置：仓内给相对路径，仓外给绝对路径（不能出现一串 `../..`）。 */
 function relOf(dir) {
   const rel = relative(ROOT, dir)
@@ -335,6 +385,9 @@ function exportTargets(exportsField) {
  * @param {object} [opts]
  * @param {'repo'|'third-party'} [opts.profile='repo'] 判据档位（见文件头表格）
  * @param {string} [opts.rootVersion] `repo` 档比对的根版本（默认读根 package.json）
+ * @param {string|null} [opts.hostVersion] `C.1-HOST-UNSATISFIED` 比对的宿主版本：
+ *   缺省（`undefined`）= 读本仓 `packages/desktop/package.json`（{@link hostVersion}）；
+ *   `null` = 宿主版本未知 ⇒ **跳过该判据**；传字符串 = 按该目标版本验收（测试用）。
  * @param {string} [opts.rel] 报告里使用的路径（默认按是否在仓内自动取）
  * @returns {{pkg: string, dir: string, rel: string, profile: string, kind: 'K1'|'K2'|'K3',
  *            exportsCount: number, errors: Array<{pkg: string, rule: string, message: string}>,
@@ -503,12 +556,30 @@ export function verifyPackage(dir, opts = {}) {
       )
     }
     // `host` 必须是**合法 semver range**：只用 semver 官方 `validRange` 判，返回 null 即不合法。
-    // 门禁**只判语法**，不判「当前宿主是否满足这个 range」——`>=999.0.0` 是合法 range（未来版本），
-    // 拒绝它会把「给未来宿主准备的插件」误杀；是否满足由插件中心按宿主版本选装时判。
+    // 语法合法之后还要判**是否覆盖当前宿主版本**（`C.1-HOST-UNSATISFIED`，见文件头）：
+    // 语法对但不覆盖 ⇒ 宿主 `checkCompat()` 判 incompatible ⇒ skipped、永不加载，且零诊断。
+    let hostRange = null
     if (typeof compat.host !== 'string' || compat.host === '') {
       record('error', name, 'C.1-HOST-MISSING', `corum.plugin.host 必须是 semver range（实际 ${JSON.stringify(compat.host)}）`)
     } else if (validRange(compat.host) === null) {
       record('error', name, 'C.1-HOST-RANGE', `corum.plugin.host 不是合法 semver range：${JSON.stringify(compat.host)}`)
+    } else {
+      hostRange = compat.host
+    }
+    if (hostRange !== null) {
+      // `opts.hostVersion` 显式传入优先（测试 / 「按目标宿主版本验收」）；`undefined` = 读本仓
+      // desktop 版本；`null` = 宿主版本未知 ⇒ **跳过本判据**（服务端上传门禁的降级路径，
+      // 见 `hostVersion()` 的注释：拿未知量判 satisfies 只会产生假红）。
+      const targetHostVersion = opts.hostVersion === undefined ? hostVersion() : opts.hostVersion
+      if (targetHostVersion !== null && !satisfies(targetHostVersion, hostRange)) {
+        record(
+          'error', name, 'C.1-HOST-UNSATISFIED',
+          `corum.plugin.host ${JSON.stringify(hostRange)} 不覆盖当前宿主版本 ${targetHostVersion}` +
+            '——宿主启动时 checkCompat() 判 incompatible ⇒ 这个包进 skipped[]、永不加载（且零诊断）。' +
+            `改法：把 range 放宽到覆盖 ${targetHostVersion}（本仓现行写法 ">=0.6.0 <0.9.0"；` +
+            '宿主每一次上 0.x 大版本，range 的上界就要同步抬一次；依据 docs/PLUGIN-SPEC.md §11「兼容声明」）',
+        )
+      }
     }
     if (!['bundle', 'builtin'].includes(compat.kind)) {
       record('error', name, 'C.1-KIND-INVALID', `corum.plugin.kind 只能是 bundle / builtin，实际 ${JSON.stringify(compat.kind)}`)

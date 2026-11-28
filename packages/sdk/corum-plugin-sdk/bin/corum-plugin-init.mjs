@@ -70,6 +70,20 @@ const slug = name.split('/')[1]
 const camel = slug.replace(/-([a-z0-9])/g, (_, c) => c.toUpperCase())
 const service = `${camel}Service`
 
+/**
+ * 骨架声明的 `corum.plugin.host`（宿主兼容 range）。
+ *
+ * ⚠️ **必须覆盖当前宿主的版本**：宿主 `checkCompat()`（`packages/desktop/src/host/profile-precheck.ts`）
+ * 用 `semver.satisfies(hostVersion, host)` 判，不满足 ⇒ 该 bundle 进 `skipped[]`
+ * （`reason: 'incompatible'`）、不进 layer 栈 ⇒ **插件装了但永远不加载，且零诊断**。
+ * 曾经这里写 `>=0.6.0 <0.7.0`，而宿主已是 0.8.x ⇒ 按它建出来的骨架**一个都装不上**
+ * （2026-12 P0 缺陷；证据 `docs/user-management/server/EVIDENCE/host-compat-range.md`）。
+ *
+ * **改宿主大版本（0.8.x → 0.9.x）时，这里必须同步放宽**，并且 `scripts/verify-plugin-spec.mjs`
+ * 的 `C.1-HOST-UNSATISFIED` 会把仓里所有没跟上的包打红（构建期判据，不是运行期才发现）。
+ */
+const HOST_RANGE = '>=0.6.0 <0.9.0'
+
 const files = []
 
 function write(rel, content) {
@@ -102,7 +116,7 @@ const manifest = {
   ...(kind === 'k2'
     ? { dsh: { client: { platform: 'web', inject: ['@deepseek-ai/dsh-client-ui-slots'] }, bundle: { patch: 'cordis.patch.yml' } } }
     : { dsh: { bundle: { patch: 'cordis.patch.yml' } } }),
-  corum: { plugin: { api: 1, host: '>=0.6.0 <0.7.0', kind: 'bundle' } },
+  corum: { plugin: { api: 1, host: HOST_RANGE, kind: 'bundle' } },
   // ⚠️ `cordis.patch.yml` **必须**在 files 里：漏了它，打包产物就没有挂载层，
   // 启动预检会以 bad-patch 跳过插件（骨架第一版就这么被挡下来过）。
   files: ['lib', 'cordis.patch.yml', 'README.md'],
