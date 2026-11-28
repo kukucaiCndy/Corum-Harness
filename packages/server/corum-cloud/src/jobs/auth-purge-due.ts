@@ -408,6 +408,9 @@ async function anonymizeOne(
       identities: identityCount,
       plugins: pluginCount,
       versionsYanked: yanked.length,
+      // 必须带上三态：调用方的聚合计数（avatarObjectsDeleted/DeleteFailures）靠它，
+      // 漏掉这个字段 ⇒ details 的聚合恒 0（审计 metadata 里却有值，自相矛盾）。
+      avatarObject,
     }
   })
 }
