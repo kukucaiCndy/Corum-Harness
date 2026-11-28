@@ -141,11 +141,24 @@ function makeManager() {
   return { manager, calls }
 }
 
-/** 桩掉 loader（`uninstall` 需要按 entryId 解析出包名）。 */
-function stubLoader(manager, packageName) {
+/**
+ * 桩掉 loader（`uninstall` 需要按 entryId 解析出包名）。
+ *
+ * **桩必须校验传入的 id**（2026-11-29 的教训）：第一版写的是 `resolve: () => entry`
+ * ——忽略参数，于是「实现里把 id 拼错」在这类单测里**永远不可能失败**
+ * （`clearStaleDisabled` 就是这么漏到线上的：`file:` 路径 10 轮只成 2 轮）。
+ * 现在只认 `expectedEntryId`，别的 id 一律抛 —— 与真 loader 对未知 id 的行为一致。
+ *
+ * @param expectedEntryId 真 loader 里该条目的 id（`include:<patch 行的 id>`，**不等于包名**）
+ */
+function stubLoader(manager, packageName, expectedEntryId) {
+  const entry = { options: { name: packageName }, fiber: undefined }
   manager.loader = () => ({
-    resolve: () => ({ options: { name: packageName }, fiber: undefined }),
-    entries: () => [],
+    resolve: (id) => {
+      if (id !== expectedEntryId) throw new Error(`cannot resolve entry "${id}"`)
+      return entry
+    },
+    entries: function* () { yield entry },
   })
 }
 
@@ -231,7 +244,7 @@ test('D2：`file:` 装完 uninstall ⇒ 符号链接消失 + dependencies/bundle
   assert.equal(isLink(profileDir, name), true, '前置：链接应存在')
 
   // 真实 uninstall 只用到「按 entryId 解析出包名」这一步 loader 能力
-  stubLoader(manager, name)
+  stubLoader(manager, name, 'include:hello-local')
   const result = await manager.uninstall(`include:hello-local`)
 
   assert.equal(result.ok, true, `卸载应成功：${result.log}`)
@@ -262,7 +275,7 @@ test('正对照：合规本地目录 装 → bundles 有 + 链接在；卸 → �
   assert.equal(isLink(profileDir, name), true, '合规包必须有链接')
   assert.match(installed.log, /符号链接安装/, '日志要点明是符号链接安装（不是复制）')
 
-  stubLoader(manager, name)
+  stubLoader(manager, name, 'include:hello-local')
   const removed = await manager.uninstall(`include:hello-local`)
   assert.equal(removed.ok, true, `卸载应成功：${removed.log}`)
   assert.equal(isLink(profileDir, name), false, '卸载后链接必须消失')
