@@ -644,17 +644,20 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
   /** 已装 tab 选中的卡片；null = 未选中（详情栏走空态引导）。 */
   const [installedSel, setInstalledSel] = useState<CardRef | null>(null)
   /**
-   * 本次会话里**卸载成功但还没重启**的条目（按 entryId）。
+   * 本次会话里**刚卸载完**的条目（按 entryId）。
    *
    * 为什么需要它：host 的 `list` RPC 读的是**内存 loader**（`plugin-manager.ts` 的 `list()`
-   * 遍历 `this.loader().entries()`），而卸载只改 profile manifest + node_modules ⇒ 条目要
-   * 重启才从 loader 消失。所以卸载成功后再 `refreshList()`，条目会**原样回来**、卡片继续
-   * 显示成「装好的、可卸载」，与用户刚看到的「已卸载…重启后生效」toast 自相矛盾
-   * （2026-11-28 staging 完整闭环实测）。
+   * 遍历 `this.loader().entries()`）。卸载在 RPC 返回前就把活 fiber 停掉了（`enabled:false`
+   * /`fiberPhase:null`，实测 +4 ms 即如此），但**条目行本身**还要再过约 2.18 s 才从 loader
+   * 消失（实测 +2 180 ms 时 `list` 已无该行）⇒ 紧接着那次 `refreshList()` 拿回来的行仍带着
+   * 这个 entryId，不挡住它，卡片就会渲染成「装好的、可再卸载一次」，与刚看到的 toast 自相
+   * 矛盾（2026-11-28 实测，见 `EVIDENCE/install-effect-wording.md` §卸载时序）。
    *
-   * 处理：记进来，卡片改成**「重启后移除」待定态**（禁用操作、状态行写明仍在运行）。
-   * 不伪造「已消失」——插件此刻确实还在跑；也不假装「还能再卸载一次」。
-   * 不持久化：重启后条目本就不在 loader 里，这个集合自然用不到。
+   * 处理：记进来，卡片改成待定态（禁用操作、状态行写明已停用）。不伪造「已消失」，也不
+   * 假装「还能再卸载一次」。文案与实测一致：**已经停用**（fiber 已拆），只有静态启动表
+   * 里那一行要重启才清。
+   *
+   * 不持久化：重启后 entryId 本就不在 loader 里，这个集合自然用不到。
    */
   const [pendingRemoval, setPendingRemoval] = useState<ReadonlySet<string>>(() => new Set())
   /**
@@ -813,7 +816,9 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
       setNotice(`安装失败：${result.log ?? '未知错误'}`)
       return
     }
-    setNotice(`已安装 ${name}，重启后生效`)
+    // 措辞按实测（EVIDENCE/install-effect-wording.md）：装完约 2.2 s 内 host 半与 client 半
+    // 就自动热生效、**不需要重启**；唯一真的要重启的只有静态启动表（`__DSH_BOOT__.entries`）。
+    setNotice(`已安装 ${name}。重启后出现在启动列表。`)
     setResults(prev => prev?.map(r => (r.name === name ? { ...r, installed: true } : r)) ?? prev)
     await refreshList()
   }), [withBusy, callRemote, refreshList])
@@ -824,16 +829,20 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
     await refreshList()
   }), [withBusy, callRemote, refreshList])
 
-  /** 卸载（restartRequired 一律提示重启）。 */
+  /** 卸载（host 在 RPC 返回前就停掉活 fiber；只有启动列表要重启，见下方实测注释）。 */
   const onUninstall = useCallback((entry: InstalledEntry) => withBusy(`uninstall:${entry.entryId}`, async () => {
     const result = await callRemote<MutationResult>('uninstall', { entryId: entry.entryId })
     if (!result.ok) {
       setNotice(`卸载失败：${result.log ?? '未知错误'}`)
       return
     }
-    setNotice(`已卸载 ${shortName(entry.moduleName)}，重启后生效`)
-    // 记下「已卸载但仍在内存里跑」的条目：否则下面的 refreshList 会把它原样拉回来，
-    // 卡片又显示成可卸载的已装态（见 pendingRemoval 的注释）。
+    // 措辞按实测（同目录 §卸载时序）：`uninstall` 在返回前就 `entry.update({disabled:true})`
+    // ⇒ 采样 +4 ms 时该条目已 `enabled:false` / `fiberPhase:null`（fiber 已拆），所以**不能**
+    // 说「当前仍在运行」；条目本身约 2.18 s 后自动从 `pluginManager/list` 消失（不需重启）；
+    // 仍然要重启的是静态启动表中残留的那一行。两句话各说各的事实。
+    setNotice(`已卸载 ${shortName(entry.moduleName)}，已停用（重启后从启动列表移除）`)
+    // 记下刚卸载的条目：RPC 返回时 `list` 里还有这一行（约 2.2 s 后才消失），不挡住它
+    // 就会渲染成「装好的、可再卸载一次」的卡片（见 pendingRemoval 的注释）。
     setPendingRemoval(prev => new Set(prev).add(entry.entryId))
     if (installedSel?.kind === 'plugin' && installedSel.entryId === entry.entryId) setInstalledSel(null)
     await refreshList()
@@ -846,8 +855,8 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
    * 与 `install` 同形；返回 `{ ok, restartRequired, log? }`。
    * 失败**不静默**：把 host 的 `log`（pnpm 的真实原因 / 「产物不可加载」的判据）
    * 原样给出来 —— 「更新失败但什么都不说」比不给这个入口更糟（不说 = 用户以为生效了）。
-   * 成功**不伪造已生效**：记 `pendingUpdate`，卡片转「待重启生效」（loader 里的版本
-   * 要重启才换）。
+   * 成功**不伪造整体已生效**：client 半实测 ~113 ms 就换新，但 host 半的 fiber 一次都没重建
+   * （5 s @30 ms 采样零状态变化）⇒ 宿主侧仍是旧代码。故记 `pendingUpdate` 并分两句说。
    */
   const onUpdate = useCallback((entry: InstalledEntry, latest: string) => withBusy(`update:${entry.entryId}`, async () => {
     const result = await callRemote<MutationResult>('update', { spec: `${entry.moduleName}@${latest}` })
@@ -855,7 +864,8 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
       setNotice(`更新失败：${result.log ?? '未知错误'}`)
       return
     }
-    setNotice(`已更新到 ${latest}，重启后生效`)
+    // 见 EVIDENCE/install-effect-wording.md §更新时序：「重启后生效」对界面半是假话。
+    setNotice(`已更新到 ${latest}。界面已换新，宿主侧重启后生效。`)
     setPendingUpdate(prev => new Set(prev).add(entry.entryId))
     await refreshList()
   }), [withBusy, callRemote, refreshList])
@@ -1345,7 +1355,7 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
       return (
         <div className={css.detailActions}>
           <span className={css.detailHint} data-pending-removal="true">
-            已卸载，重启后移除
+            已卸载，已停用（重启后从启动列表移除）
           </span>
         </div>
       )
@@ -1496,7 +1506,7 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
               : undefined],
             ['状态', installedEntry !== null
               ? (pendingRemoval.has(installedEntry.entryId)
-                  ? '已卸载，重启后移除（当前仍在运行）'
+                  ? '已卸载，已停用（重启后从启动列表移除）'
                   : (installedEntry.enabled ? '已启用' : '已停用'))
               : undefined],
           ),
@@ -1517,7 +1527,7 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
         author: authorOf(entry.moduleName),
         description: entry.description ?? '—',
         extras: [['来源', '本地/开发中'], ['状态', pendingRemoval.has(entry.entryId)
-          ? '已卸载，重启后移除（当前仍在运行）'
+          ? '已卸载，已停用（重启后从启动列表移除）'
           : (entry.enabled ? '已启用' : '已停用')]],
         /* 个人范围是本机包，最新版本只能来自**已拿到的**目录检索结果（没有就不给）。 */
       }, renderInstalledActions(entry, latestByName.get(entry.moduleName)))

@@ -1,0 +1,76 @@
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+
+/**
+ * **「安装 / 卸载 / 更新」结果提示与实测时序一致性的文本守卫。**
+ *
+ * 事实源：`docs/user-management/desktop/EVIDENCE/install-effect-wording.md`（2026-11-28 实测）。
+ *
+ * - 安装：RPC 返回 +5 ms 时 host/client 半都还没有该条目；约 **2.15–2.22 s** 后两者自动热生效
+ *   （`fiberPhase:"active"` + client marker），**不需要重启**；唯一要重启的是静态启动表
+ *   （`__DSH_BOOT__.entries` 78 → 79）。所以「已安装 X，重启后生效」对 host/client 半是**假话**。
+ * - 卸载：`uninstall` 在 RPC 返回前就 `entry.update({disabled:true})` ⇒ 采样 +4 ms 时已
+ *   `enabled:false`/`fiberPhase:null`（fiber 已拆），**不是「当前仍在运行」**；条目约 +2.18 s
+ *   从 `pluginManager/list` 消失；只有静态启动表里那一行要重启才清。
+ * - 更新：client 半 **≤113 ms** 就换成新产物，而 host 半的 fiber 在 5 s @30 ms 采样里
+ *   **零状态变化**（没有重建 ⇒ 宿主仍是旧代码）⇒ 只有宿主侧要重启才换。
+ *
+ * 这是文本级的**回归网**：文案被改回被实测否证的说法时立刻变红。它不是渲染测试 ——
+ * 本包的既有测试同样只在类型/源码层，不加载 React 组件。
+ */
+
+/** 本 spec 在 `packages/plugins/ui/<pkg>/tests/` 下 ⇒ `../../` = `packages/plugins/ui/`。 */
+const SRC = new URL('../../', import.meta.url)
+
+const files = {
+  pluginsPage: 'corum-ide-integrations-ui/src/client/PluginsPage.tsx',
+  marketPage: 'corum-ide-integrations-pages-ui/src/client/MarketPage.tsx',
+  panel: 'corum-ide-plugin-manager-ui/src/client/PluginManagerPanel.tsx',
+} as const
+
+const read = (rel: string): string => readFileSync(new URL(rel, SRC), 'utf8')
+
+/** 被实测**否证**的说法 + 它们**不允许**出现的文件。 */
+const FALSIFIED: Array<{ name: string; re: RegExp; banned: Array<keyof typeof files> }> = [
+  // 安装：host/client 半约 2.2 s 内就自动生效，说「重启后生效」会让用户以为现在没在工作。
+  // （面板里**只允许**本地目录选择器那一处保留该说法，由下面最后一条用例单独守卫。）
+  { name: '安装提示又说「重启后生效」', re: /已安装 \$\{[^}]+\}，重启后生效/, banned: ['pluginsPage', 'marketPage'] },
+  // 更新：界面半实测 ≤113 ms 已换新。
+  { name: '更新提示又说「重启后生效」', re: /已更新到 \$\{[^}]+\}，重启后生效/, banned: ['pluginsPage', 'marketPage'] },
+  // 卸载：fiber 在 RPC 返回前就停了（+4 ms 采样已是 enabled:false / fiberPhase:null）。
+  { name: '卸载提示仍称「当前仍在运行」', re: /重启后移除（当前仍在运行）/, banned: ['pluginsPage'] },
+  { name: '卸载提示又说「重启后生效」', re: /已卸载 \$\{[^}]+\}，重启后生效/, banned: ['pluginsPage'] },
+]
+
+describe('安装/卸载/更新结果提示 ⇄ 实测时序', () => {
+  for (const { name, re, banned } of FALSIFIED) {
+    it(`源码里不再出现被实测否证的说法：${name}`, () => {
+      const hit = banned.filter(key => re.test(read(files[key])))
+      expect(hit).toEqual([])
+    })
+  }
+
+  it('安装提示改成「重启后出现在启动列表」（启动表是唯一真的要重启的那一层）', () => {
+    for (const rel of [files.pluginsPage, files.marketPage, files.panel]) {
+      expect(read(rel)).toContain('重启后出现在启动列表')
+    }
+  })
+
+  it('卸载提示与 pendingRemoval 状态/提示同口径（已停用 + 从启动列表移除）', () => {
+    const plugins = read(files.pluginsPage)
+    expect(plugins).toContain('已卸载 ${shortName(entry.moduleName)}，已停用（重启后从启动列表移除）')
+    // 详情面板提示 + 两条状态行 —— 上一轮这里曾与「当前仍在运行」自相矛盾。
+    expect(plugins.match(/已卸载，已停用（重启后从启动列表移除）/g)?.length).toBe(3)
+  })
+
+  it('面板里剩下的「重启后生效」只有本地目录选择器那一支（file: 安装，确实要重启）', () => {
+    const panel = read(files.panel)
+    // ① 手填 spec 那一栏按来源分两支，`file:` 支仍说重启。
+    expect(panel).toContain("setNotice(spec.startsWith('file:')")
+    expect(panel).toContain('`已安装 ${spec}（本地目录），重启后生效`')
+    // ② 全文件里不带「（本地目录）」的通用说法只剩本地目录选择器那一处
+    //    （`linkInstallLocalPlugin` 只建符号链接、不碰 loader ⇒ 那条路径确实要重启）。
+    expect(panel.match(/已安装 \$\{[^}]+\}，重启后生效/g)?.length).toBe(1)
+    expect(panel.indexOf('已安装 ${spec}，重启后生效')).toBeGreaterThan(panel.indexOf('pickDirectory'))
+  })
+})

@@ -403,7 +403,9 @@ export function PluginManagerPanel({
       setNotice(`安装失败：${result.log ?? 'unknown error'}`)
       return
     }
-    setNotice(`已安装 ${row.name}，重启后生效`)
+    // 措辞按实测（EVIDENCE/install-effect-wording.md）：装完约 2.2 s 内 host 半与 client 半
+    // 就自动热生效、**不需要重启**；唯一真的要重启的只有静态启动表（`__DSH_BOOT__.entries`）。
+    setNotice(`已安装 ${row.name}。重启后出现在启动列表。`)
     setResults(prev => prev?.map(r => (r.name === row.name ? { ...r, installed: true } : r)) ?? prev)
     await refreshCount()
   }), [withBusy, refreshCount, callRemote])
@@ -447,7 +449,12 @@ export function PluginManagerPanel({
         setNotice(`安装失败：${result.log ?? '未知错误'}`)
         return
       }
-      setNotice(`已安装 ${spec}，重启后生效`)
+      // 这一栏手填 spec 可能是 registry 包（`pnpm add`，实测约 2.2 s 内自动热生效）也可能是
+      // `file:` 目录（`linkInstallLocalPlugin` 只建符号链接、**不碰 loader**，确实要重启）。
+      // 两种情况分开说，避免对 `file:` 也承诺「不用重启」。
+      setNotice(spec.startsWith('file:')
+        ? `已安装 ${spec}（本地目录），重启后生效`
+        : `已安装 ${spec}。重启后出现在启动列表。`)
       setAddSpec('')
       setAddSource(null)
       await refreshCount()

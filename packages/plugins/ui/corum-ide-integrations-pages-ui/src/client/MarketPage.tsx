@@ -290,7 +290,10 @@ function MarketView({ rpc, onOpenAccount }: { rpc: CorumRpcCall; onOpenAccount?:
           setNotice(`安装失败：${result.log ?? '未知错误'}`)
           return
         }
-        setNotice(`已安装 ${shortName(tile.name)}，重启后生效`)
+        // 措辞按实测（EVIDENCE/install-effect-wording.md）：装完约 2.2 s 内 host 半与 client 半
+        // 就自动热生效、**不需要重启**；唯一真的要重启的只有静态启动表（`__DSH_BOOT__.entries`）。
+        // 故只说「重启后出现在启动列表」，不说「重启后生效」——后者会让用户以为插件现在没在工作。
+        setNotice(`已安装 ${shortName(tile.name)}。重启后出现在启动列表。`)
         // 标记已安装 + 刷新 results。
         setResults(prev => prev?.map(r => (r.name === tile.name ? { ...r, installed: true } : r)) ?? prev)
       } catch (e) {
@@ -317,10 +320,14 @@ function MarketView({ rpc, onOpenAccount }: { rpc: CorumRpcCall; onOpenAccount?:
           setNotice(`更新失败：${result.log ?? '未知错误'}`)
           return
         }
-        setNotice(`已更新到 ${tile.version}，重启后生效`)
+        // 更新与安装**不同**（实测：同目录 §更新时序）：client 半在 ~113 ms 内就换成新产物，
+        // 但 host 半的 fiber 一次都没重建（5 s @30 ms 采样零状态变化）⇒ 运行中的宿主仍是旧代码。
+        // 两句分开说，避免把「界面已换新」说成矛盾的两头。
+        setNotice(`已更新到 ${tile.version}。界面已换新，宿主侧重启后生效。`)
         setPendingUpdate(prev => new Set(prev).add(tile.name))
-        // 重启前 loader 里仍是旧版本 —— 清单这回读到的还是旧的，但 `pendingUpdate`
-        // 已经把它挡在「再点一次」之外，两处不矛盾。
+        // host 侧 `list` 的 `version` 来自 host 进程内的 package.json 缓存（plugin-manager.ts
+        // 的 pkgCache，进程内不过期），刷新后读到的仍是旧值；`pendingUpdate` 挡住「再点一次」
+        // 的入口，两处不矛盾。
         await refreshInstalled()
       } catch (e) {
         setNotice(`更新失败：${e instanceof Error ? e.message : String(e)}`)
