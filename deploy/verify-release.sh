@@ -5,7 +5,10 @@
 #   deploy/verify-release.sh --staging      # 验 staging
 #   deploy/verify-release.sh --prod         # 显式（等价于不带参数）
 #
-# 退出码：0 = 全绿；1 = 有 FAIL（逐条打印，**不跳过任何一条**）
+# 退出码：0 = 无 FAIL（可能有 WARN）；1 = 有 FAIL（逐条打印，**不跳过任何一条**）
+#
+# PASS = 产物判据通过；FAIL = 产物判据不通过（会挡住发布）；WARN = 运维状态提示，
+# **不挡发布**（例如备份新鲜度 —— 那是每日自检 cron 的职责，不该拿它拦一次正确的发布）。
 #
 # ## 为什么需要它
 #
@@ -59,11 +62,22 @@ preflight
 BASE="http://127.0.0.1:${CORUM_SERVER_PORT}"
 PASS=0
 FAIL=0
+WARN=0
 declare -a ROWS=()
 
 row() { # row <判定> <项> <实测>
   if [ "$1" = PASS ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
   ROWS+=("$(printf '%-4s | %-46s | %s' "$1" "$2" "$3")")
+}
+
+# 告警行：**不计入 FAIL、不影响退出码**。用于「属于运维状态而非本次发布产物」的判据。
+# 为什么分开：部署门禁判的是**镜像/配置这个产物对不对**。把「备份链路是否新鲜」算成 FAIL，
+# 会让一次本来正确的发布因为无关的 ops 状态被拦住（例如全新机器还没跑过第一次备份、
+# 或备份阈值 30h 刚好过期）—— 那种拦截会逼值班的人用 CORUM_SKIP_VERIFY 一把全跳，
+# 连真正的产物判据也一起丢掉。所以这一条只提示，改由每日自检 cron 负责报警。
+warn_row() { # warn_row <项> <实测>
+  WARN=$((WARN + 1))
+  ROWS+=("$(printf '%-4s | %-46s | %s' WARN "$1" "$2")")
 }
 
 code_of() { curl -s -m 8 -o /dev/null -w '%{http_code}' "$1" 2>/dev/null || echo 000; }
@@ -118,10 +132,11 @@ uid="$(compose_cmd exec -T server sh -c 'id -u' 2>/dev/null | tr -d '\r')"
   row FAIL '运行期 uid ≠ 0' "uid=${uid:-?}"
 
 # ⑦ 备份新鲜度（同一 profile 的备份目录）
+# ⑦ 备份新鲜度 —— **只告警，不阻塞发布**（理由见 warn_row 的注释）
 if deploy/backup.sh $([ "$STAGING" = 1 ] && echo --staging) --check-freshness >/dev/null 2>&1; then
   row PASS '备份新鲜度（--check-freshness）' '在阈值内'
 else
-  row FAIL '备份新鲜度（--check-freshness）' '超阈值或从未成功备份（备份链路可能已断）'
+  warn_row '备份新鲜度（--check-freshness）· 不阻塞发布' "$(deploy/backup.sh $([ "$STAGING" = 1 ] && echo --staging) --check-freshness 2>&1 | tail -1 | cut -c1-80)"
 fi
 
 cat <<EOF
@@ -129,11 +144,11 @@ cat <<EOF
 ════════════════════════════════════════════════════════════
  发布验证 · 项目 $COMPOSE_PROJECT_NAME · 镜像 $(compose_cmd ps -q server 2>/dev/null | head -1 | xargs -r docker inspect --format '{{.Config.Image}}' 2>/dev/null || echo '?')
 ════════════════════════════════════════════════════════════
- 结果 | 判据                                           | 实测
+ 结果 | 判据（WARN 不影响退出码）                       | 实测
 ------+------------------------------------------------+------
 $(printf '%s\n' "${ROWS[@]}")
 ════════════════════════════════════════════════════════════
- PASS $PASS / FAIL $FAIL
+ PASS $PASS / FAIL $FAIL / WARN $WARN
 ════════════════════════════════════════════════════════════
 EOF
 
