@@ -128,6 +128,17 @@ compose_cmd() {
 # 必须在 `preflight` **之前**调用（env 文件是 preflight 才解析的）。
 # 显式给过 `CORUM_SERVER_PORT` 的调用者仍然赢（`CORUM_SERVER_PORT=9999 deploy/staging.sh`）。
 apply_profile() {
+  # **档位常量**（唯一真相）：本项目是 prod 还是 staging。
+  # 为什么不能靠「比较 `$COMPOSE_PROJECT_NAME` 与 `${CORUM_PROJECT:-<默认>}`」来判断：
+  # 那个表达式在调用方给了 `CORUM_PROJECT` 时**两侧恒等**，于是判定恒落进某一支 ——
+  # 2026-11-29 彩排实测到两处由此产生的缺陷（都用自定义项目名 `corum-rehearsal` 触发）：
+  #   ① `deploy_release` 的发布验收会以 `--staging` 调用 verify-release.sh（探错端口，
+  #      可能把 staging 的绿当成自己的绿 —— **假绿**）；
+  #   ② `remember_current_image` 会把 `corum-cloud:previous`（prod 的人读回滚别名）
+  #      重指到自定义项目的镜像（跨项目污染，与本工作线早前修过的同类）。
+  # 真 prod/staging 命令不带 `CORUM_PROJECT`，所以当时不影响线上；但这是**随时会踩的雷**。
+  DEPLOY_PROFILE="$1"
+  export DEPLOY_PROFILE
   case "$1" in
     prod)
       COMPOSE_PROJECT_NAME="${CORUM_PROJECT:-corum-cloud-prod}"
@@ -305,10 +316,23 @@ remember_current_image() {
         # `rollback.sh` 本身**不读** 这个 tag（它用 state 里**按项目存**的 PREVIOUS_TAG），
         # 所以这个别名是给人看的 ⇒ 改它不影响自动回滚，只防止人被骗。
         local prev_alias='corum-cloud:previous'
-        [ "$COMPOSE_PROJECT_NAME" = "${CORUM_PROJECT:-corum-cloud-prod}" ] || prev_alias="corum-cloud:previous-${COMPOSE_PROJECT_NAME#corum-cloud-}"
+        # 这一条与 ⑧ 的判据**不一样**，别把两者当成同一件事：
+        #  · ⑧ 问的是「这次部署走的是哪个**档位**」⇒ `DEPLOY_PROFILE` 常量就够；
+        #  · 这里问的是「这个项目是不是**真的 prod 那个项目**」⇒ 常量不够，必须**同时**看真实项目名。
+        #    反例（2026-11-29 彩排实测）：`deploy/prod.sh` + `CORUM_PROJECT=corum-rehearsal2`
+        #    ⇒ `DEPLOY_PROFILE=prod`，但项目名不是 `corum-cloud-prod` —— 只看常量就会把这
+        #    项目的当前镜像打成 `corum-cloud:previous`，**改掉 prod 的人读回滚别名**。
+        #    （我的第一版修复正是只看了常量 ⇒ 实测 run2 把 previous 从 step9 改指到了 step11c，
+        #      由验收方发现并复原。）
+        if [ "${DEPLOY_PROFILE:-prod}" != prod ] || [ "$COMPOSE_PROJECT_NAME" != corum-cloud-prod ]; then
+          prev_alias="corum-cloud:previous-${COMPOSE_PROJECT_NAME#corum-cloud-}"
+        fi
         docker tag "$image_ref" "$prev_alias"
         [ "$prev_alias" = 'corum-cloud:previous' ] || log "回滚别名（本项目）：$prev_alias（**不动 corum-cloud:previous**，那是 prod 的）"
-        log "回滚点：corum-cloud:previous = $PREVIOUS_TAG"
+        # 这一行必须报**真正被打的那个别名**：非 prod 项目打的是 per-project 别名，
+        # 全局 `corum-cloud:previous` 根本没动 —— 写死成它就是在骗读日志的人
+        # （2026-11-29 彩排实测：run2 日志里这行与上一行的「回滚别名（本项目）」自相矛盾）。
+        log "回滚点：${prev_alias} = $PREVIOUS_TAG"
         ;;
       *) warn "当前 server 容器不是本脚本构建的镜像（$image_ref），不记回滚点" ;;
     esac
@@ -554,7 +578,8 @@ EOF
   fi
   log "发布验收（十条判据；跳过请设 CORUM_SKIP_VERIFY=1）"
   local verify_arg=""
-  [ "$COMPOSE_PROJECT_NAME" = "${CORUM_PROJECT:-corum-cloud-staging}" ] && verify_arg="--staging"
+  # 用档位常量判（不要比项目名 —— 见 apply_profile 处 DEPLOY_PROFILE 的注释）
+  [ "${DEPLOY_PROFILE:-prod}" = staging ] && verify_arg="--staging"
   if ! "$DEPLOY_DIR/verify-release.sh" $verify_arg; then
     die "部署已经切到 corum-cloud:$tag 且 healthz+readyz 都绿，但**发布验收有 FAIL**（见上面的表）。
   这通常意味着镜像内容与预期不符（拿错 tag / 某个修复没进镜像）。
