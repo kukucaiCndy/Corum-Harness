@@ -376,6 +376,35 @@ check_config() {
     log "门禁宿主版本基准 PLUGIN_HOST_VERSION = $gate_host（C.1-HOST-UNSATISFIED 生效）"
   fi
 
+  # ⑧ PUBLIC_BASE_URL 的主机名必须**能解析**（否则客户端装不上任何插件）。
+  #    为什么重要：packument 的 `dist.tarball` 是服务端用 PUBLIC_BASE_URL 拼的**绝对 URL**
+  #    （`domains/market/registry.ts` 明确「不读请求头」）。基址主机名解析不到 ⇒ `pnpm add`
+  #    直接 ENOTFOUND ⇒ 市场「点安装」必然失败，而报错出现在客户端、看起来像插件坏了。
+  #    实测代价（2026-11-28 staging）：`PUBLIC_BASE_URL=https://staging.corum-harness.com`
+  #    是 NXDOMAIN、nginx 也无该 vhost ⇒ 完整闭环必须临时改基址 + 本机 TLS 终止才跑通。
+  #    判 warn 不判 die：备案/域名没到位时它**本来就解析不到**（已知状态，非配置错误），
+  #    但每次校验都要说出来，别等用户报「装不上」才查。
+  local base_url base_host
+  base_url="$(env_value PUBLIC_BASE_URL || true)"
+  if [ -z "$base_url" ]; then
+    warn "PUBLIC_BASE_URL 未设 ⇒ device-code 回环地址与 dist.tarball 基址拼不出来：
+  生产档必须设成「客户端实际会用的那个入口」（HTTPS 绝对地址）。"
+  else
+    base_host="$(printf '%s' "$base_url" | sed -E 's#^[a-zA-Z]+://##; s#/.*$##; s#:[0-9]+$##')"
+    if printf '%s' "$base_host" | grep -Eq '^(127\.|localhost$|\[?::1\]?)'; then
+      log "PUBLIC_BASE_URL 指向回环（$base_host）——只适用于本机/隧道自测；分发给他人时客户端装不上"
+    elif { command -v getent >/dev/null 2>&1 && getent hosts "$base_host" >/dev/null 2>&1; } ||
+      { command -v python3 >/dev/null 2>&1 && python3 -c 'import socket,sys; socket.getaddrinfo(sys.argv[1], None)' "$base_host" >/dev/null 2>&1; }; then
+      log "PUBLIC_BASE_URL 主机名可解析：$base_host"
+    else
+      warn "PUBLIC_BASE_URL 的主机名解析不到：$base_host
+  ⇒ packument 的 dist.tarball 会指向这个解析不到的主机，客户端 pnpm add 直接 ENOTFOUND、
+    市场「点安装」必然失败（报错在客户端，容易被当成插件坏了）。
+  ⇒ 两条出路：① 给该域名配解析 + 443 证书反代到 127.0.0.1:${published}（推荐，客户端零改动）；
+     ② 内测期把 PUBLIC_BASE_URL 改成测试者实际会用的入口（隧道/LAN 地址）。"
+    fi
+  fi
+
   # 汇总（只报结构，不报值）
   local total
   total="$(printf '%s\n' "$cfg" | awk '/^services:/{f=1;next} f && /^[a-zA-Z_]/{f=0} f && /^  [a-zA-Z_.-]+:$/ {c++} END{print c+0}')"
