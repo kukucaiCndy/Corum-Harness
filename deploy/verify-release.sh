@@ -119,11 +119,23 @@ for rule in C.1-BUNDLE-PATCH-OVERRIDE-DENIED C.1-BUNDLE-PATCH-NO-INSERT C.1-HOST
 done
 
 # ⑤ 启动日志里的 gateHostVersion（门禁宿主版本基准真读到了）
-if compose_cmd logs --tail=400 server 2>/dev/null | grep -q '"gateHostVersion":"[0-9]'; then
-  gv="$(compose_cmd logs --tail=400 server 2>/dev/null | grep -o '"gateHostVersion":"[^"]*"' | tail -1)"
-  row PASS '启动日志 gateHostVersion 已生效' "$gv"
+#
+# **必须从日志开头找，不能扫 tail**：这行只在进程启动时打印一次。扫 `--tail=400` 的话，
+# 跑一阵子业务日志就把它挤出窗口 ⇒ 判据**自己会抖**（2026-11-29 实测：容器重启 27 分钟后
+# 同一条命令从 PASS 变 FAIL，而镜像和 env 一个字节都没变）。
+# `docker logs <id>` 从流开头输出、`grep -m1` 命中即退出 ⇒ 启动行在开头，读得又快又准；
+# 拿不到 cid 时退回 tail（至少不至于把「查不了」判成「没有」）。
+cid="$(compose_cmd ps -q server 2>/dev/null | head -1)"
+if [ -n "$cid" ]; then
+  gv_line="$(docker logs "$cid" 2>&1 | grep -m1 -o '"gateHostVersion":"[^"]*"' || true)"
 else
-  row FAIL '启动日志 gateHostVersion 已生效' '未在日志里找到（PLUGIN_HOST_VERSION 可能未设 ⇒ 门禁降级跳过）'
+  gv_line="$(compose_cmd logs --tail=2000 server 2>/dev/null | grep -m1 -o '"gateHostVersion":"[^"]*"' || true)"
+fi
+if [ -n "$gv_line" ]; then
+  row PASS '启动日志 gateHostVersion 已生效' "$gv_line"
+else
+  row FAIL '启动日志 gateHostVersion 已生效' \
+    '启动日志里没有（PLUGIN_HOST_VERSION 未设 ⇒ 门禁的宿主版本判据被降级跳过）'
 fi
 
 # ⑥ runtime uid（非 root 镜像）
