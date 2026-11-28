@@ -16,6 +16,7 @@ import {
 import { acquireJobLock, jobLockKey } from '../src/jobs/lock.js'
 import { DEFAULT_RATE_LIMITS } from '../src/http/rate-limit.js'
 import { DEFAULT_SECURITY_HEADERS } from '../src/http/security-headers.js'
+import { TEST_MONITORING_CONFIG, TEST_UPSTREAM_CONFIG } from './helpers/config.js'
 
 /**
  * BE-7（进程内 job 调度）的正式回归用例。
@@ -87,6 +88,9 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     },
     // SEC-3：安全头（本文件不测，给生产缺省）
     security: DEFAULT_SECURITY_HEADERS,
+    // MK-UP / OPS-2 的新增段（本文件不测；缺省值一处维护在 helpers/config.ts）
+    upstream: TEST_UPSTREAM_CONFIG,
+    monitoring: TEST_MONITORING_CONFIG,
     ...overrides,
   }
 }

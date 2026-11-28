@@ -130,6 +130,50 @@ export interface S3Config {
   forcePathStyle: boolean
 }
 
+/**
+ * npm 上游透传的配置（MK‑UP）。
+ *
+ * 默认**启用**且指向公网 npmjs：`pnpm add` 装一个不在本源市场里的包时必须能通，
+ * 这正是 Step 7/8 转过来的缺口。关掉它是运维开关（`NPM_UPSTREAM_ENABLED=0`），
+ * 关掉后 registry 面退回「纯本地读 + 未命中 404」，与加 uplink 之前逐字一致。
+ *
+ * 解析点唯一在本文件（`resolveUpstreamConfig()`）：运行期没有任何模块读
+ * `NPM_UPSTREAM_*`，于是「谁是生效的上游」只有一处答案。
+ */
+export interface UpstreamRegistryConfig {
+  /** 是否启用上游透传（`NPM_UPSTREAM_ENABLED`，默认 `true`）。 */
+  enabled: boolean
+  /** 上游基址（`NPM_UPSTREAM_URL`，默认 `https://registry.npmjs.org`，末尾 `/` 已归一化掉）。 */
+  baseUrl: string
+  /** 上游 packument 的进程内缓存 TTL（秒；`NPM_UPSTREAM_PACKUMENT_TTL_SECONDS`，默认 300）。 */
+  packumentTtlSeconds: number
+  /** 单个上游请求的超时（毫秒；`NPM_UPSTREAM_TIMEOUT_MS`，默认 10000）。 */
+  timeoutMs: number
+}
+
+/**
+ * 监控的生效值（OPS‑2）。
+ *
+ * 错误率告警的形状：**进程内固定窗口计数**，窗口内 5xx 条数**超过** `threshold`
+ * 时告警**一次**（不刷屏），窗口过去后清零、可再次告警。阈值与窗口 env 可配；
+ * `webhookUrl` 缺省 ⇒ 只打结构化 `ALERT` 日志（通道不强制，部署侧按需接）。
+ */
+export interface MonitoringConfig {
+  errorRate: {
+    /** 窗口内允许的最大 5xx 条数（超过即告警；`ALERT_ERROR_RATE_THRESHOLD`，默认 10）。 */
+    threshold: number
+    /** 计数窗口（秒；`ALERT_ERROR_RATE_WINDOW_SECONDS`，默认 300）。 */
+    windowSeconds: number
+    /**
+     * 可选 webhook（`ALERT_WEBHOOK_URL`）；`null` ⇒ 不推送。
+     *
+     * **不进** `describeConfigSafely()`：webhook URL 里常带频道密钥（Slack/钉钉形态），
+     * 摘要里只报「有没有配」。
+     */
+    webhookUrl: string | null
+  }
+}
+
 export interface AppConfig {
   /** 服务标识（`/healthz` 与日志字段）。 */
   service: string
@@ -210,6 +254,10 @@ export interface AppConfig {
   gate: {
     profile: GateProfile
   }
+  /** npm 上游透传（MK‑UP；解析点唯一在 `resolveUpstreamConfig()`）。 */
+  upstream: UpstreamRegistryConfig
+  /** 监控与告警（OPS‑2；解析点唯一在 `resolveMonitoringConfig()`）。 */
+  monitoring: MonitoringConfig
 }
 
 function isBlank(value: string | undefined): boolean {
@@ -513,6 +561,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     gate: {
       profile: readEnum<GateProfile>(env, 'GATE_PROFILE', GATE_PROFILES, DEFAULT_GATE_PROFILE),
     },
+    // MK-UP：npm 上游透传（默认启用、指向公网 npmjs）。解析点唯一在 resolveUpstreamConfig()。
+    upstream: resolveUpstreamConfig(env),
+    // OPS-2：5xx 窗口计数告警（阈值 / 窗口 env 可配；webhook 可选）。
+    monitoring: resolveMonitoringConfig(env),
   }
 }
 
@@ -537,6 +589,95 @@ function resolveJobTickIntervalMs(env: NodeJS.ProcessEnv): number {
     throw new ConfigError('JOB_TICK_SECONDS 必须是正数（秒；值不打印）')
   }
   return Math.round(seconds * 1000)
+}
+
+/** 上游基址的缺省值（MK‑UP；测试与文档引用同一个常量，不各写一份字面量）。 */
+export const DEFAULT_UPSTREAM_BASE_URL = 'https://registry.npmjs.org' as const
+
+/** 上游 packument 缓存 TTL 的缺省值（秒）。 */
+export const DEFAULT_UPSTREAM_PACKUMENT_TTL_SECONDS = 300 as const
+
+/** 上游请求超时的缺省值（毫秒）。 */
+export const DEFAULT_UPSTREAM_TIMEOUT_MS = 10_000 as const
+
+/** 5xx 告警阈值的缺省值（窗口内条数，超过才告警）。 */
+export const DEFAULT_ERROR_RATE_THRESHOLD = 10 as const
+
+/** 5xx 计数窗口的缺省值（秒）。 */
+export const DEFAULT_ERROR_RATE_WINDOW_SECONDS = 300 as const
+
+/**
+ * 上游透传配置的唯一解析点。
+ *
+ * 归一化两件事，都是**在装配期**做掉（而不是每个请求猜一次）：
+ *  · `baseUrl` 去掉末尾 `/` —— 拼 URL 的地方就不用各自 `replace(/\/+$/, '')`，否则
+ *    `https://r//pkg` 这种双斜杠会真的发到上游（有的 registry 直接 404）；
+ *  · 非 `http(s)` 或不是绝对 URL ⇒ **启动即炸**（只报键名）。上游地址写错的后果是
+ *    「所有不在本源市场里的包都装不上」，晚发现比早失败贵得多。
+ */
+export function resolveUpstreamConfig(env: NodeJS.ProcessEnv): UpstreamRegistryConfig {
+  const rawBaseUrl = readString(env, 'NPM_UPSTREAM_URL', DEFAULT_UPSTREAM_BASE_URL)
+  const baseUrl = rawBaseUrl.replace(/\/+$/, '')
+  let parsed: URL
+  try {
+    parsed = new URL(baseUrl)
+  } catch {
+    throw new ConfigError('NPM_UPSTREAM_URL 不是合法的绝对 URL（值不打印）')
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new ConfigError('NPM_UPSTREAM_URL 必须是 http(s) 绝对 URL（值不打印）')
+  }
+
+  const packumentTtlSeconds = readInt(
+    env,
+    'NPM_UPSTREAM_PACKUMENT_TTL_SECONDS',
+    DEFAULT_UPSTREAM_PACKUMENT_TTL_SECONDS,
+  )
+  if (packumentTtlSeconds < 0) {
+    throw new ConfigError('NPM_UPSTREAM_PACKUMENT_TTL_SECONDS 不能为负（值不打印）')
+  }
+  const timeoutMs = readInt(env, 'NPM_UPSTREAM_TIMEOUT_MS', DEFAULT_UPSTREAM_TIMEOUT_MS)
+  if (timeoutMs <= 0) {
+    throw new ConfigError('NPM_UPSTREAM_TIMEOUT_MS 必须是正整数（毫秒；值不打印）')
+  }
+
+  return {
+    enabled: readBool(env, 'NPM_UPSTREAM_ENABLED', true),
+    baseUrl,
+    packumentTtlSeconds,
+    timeoutMs,
+  }
+}
+
+/**
+ * 监控配置的唯一解析点（OPS‑2）。
+ *
+ * `ALERT_WEBHOOK_URL` 只在**非空**时生效（空串 = 没配），且不校验可解析性：
+ * webhook 是**尽力而为**的通道，配错了只该让告警退化成「只有结构化日志」，
+ * 不该让整个服务起不来（告警通道不能成为单点故障）。空值/畸形值在首次推送时
+ * 由 `fetch` 报错并打一条 warn —— 那比启动失败更符合「告警是旁路」的定位。
+ */
+export function resolveMonitoringConfig(env: NodeJS.ProcessEnv): MonitoringConfig {
+  const threshold = readInt(env, 'ALERT_ERROR_RATE_THRESHOLD', DEFAULT_ERROR_RATE_THRESHOLD)
+  if (threshold < 1) {
+    throw new ConfigError('ALERT_ERROR_RATE_THRESHOLD 必须 ≥ 1（窗口内允许的 5xx 条数；值不打印）')
+  }
+  const windowSeconds = readInt(
+    env,
+    'ALERT_ERROR_RATE_WINDOW_SECONDS',
+    DEFAULT_ERROR_RATE_WINDOW_SECONDS,
+  )
+  if (windowSeconds <= 0) {
+    throw new ConfigError('ALERT_ERROR_RATE_WINDOW_SECONDS 必须是正整数（秒；值不打印）')
+  }
+  const webhookUrl = readString(env, 'ALERT_WEBHOOK_URL', '')
+  return {
+    errorRate: {
+      threshold,
+      windowSeconds,
+      webhookUrl: webhookUrl === '' ? null : webhookUrl,
+    },
+  }
 }
 
 /** `loadEnvFiles()` + `loadConfig()`（入口与脚本共用）。 */
@@ -570,6 +711,15 @@ export function describeConfigSafely(config: AppConfig): Record<string, unknown>
     jobsTickIntervalMs: config.jobs.tickIntervalMs,
     // MK-3：档位影响「同一个包判不判得过」，排障时必须一眼看到
     gateProfile: config.gate.profile,
+    // MK-UP：「上游是谁、开没开、缓存多久」是排障第二问（都不是秘密）
+    upstreamEnabled: config.upstream.enabled,
+    upstreamBaseUrl: config.upstream.baseUrl,
+    upstreamPackumentTtlSeconds: config.upstream.packumentTtlSeconds,
+    upstreamTimeoutMs: config.upstream.timeoutMs,
+    // OPS-2：阈值与窗口不是秘密；webhook 地址可能内嵌频道密钥 ⇒ 只报「有没有配」
+    alertErrorRateThreshold: config.monitoring.errorRate.threshold,
+    alertErrorRateWindowSeconds: config.monitoring.errorRate.windowSeconds,
+    hasAlertWebhook: config.monitoring.errorRate.webhookUrl !== null,
     // SEC-1：只报「生效后的阈值表」（不是秘密，且排障时最有用的就是这几个数）
     rateLimits: Object.fromEntries(
       Object.entries(config.rateLimits.buckets).map(([bucket, policy]) => [

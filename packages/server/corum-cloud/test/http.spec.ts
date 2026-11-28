@@ -14,6 +14,7 @@ import { DEFAULT_SECURITY_HEADERS } from '../src/http/security-headers.js'
 import { buildHttpLoggerOptions, serializeError } from '../src/http/logger.js'
 import { getRequestContext, requireActor } from '../src/http/context.js'
 import { validateBody, validateQuery } from '../src/http/validate.js'
+import { TEST_MONITORING_CONFIG, TEST_UPSTREAM_CONFIG } from './helpers/config.js'
 
 /**
  * BE-4（HTTP 公共层）的正式回归用例。
@@ -90,6 +91,12 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     },
     // SEC-3：安全头（深度用例在 test/security-headers.spec.ts）
     security: DEFAULT_SECURITY_HEADERS,
+    // MK-UP：上游透传（深度用例在 test/domains/registry-uplink.spec.ts）。
+    // 这里只给缺省值；BE-4 用例不测 uplink，任何请求都不该走到上游。
+    upstream: TEST_UPSTREAM_CONFIG,
+    // OPS-2：5xx 告警（深度用例在 test/http/error-rate-alerting.spec.ts）。
+    // `webhookUrl: null` ⇒ 只记结构化日志，测试里绝不会有外部推送。
+    monitoring: TEST_MONITORING_CONFIG,
     ...overrides,
   }
 }

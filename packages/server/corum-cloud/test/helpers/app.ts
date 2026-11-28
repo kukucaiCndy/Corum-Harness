@@ -13,6 +13,7 @@ import {
   type AuthVia,
 } from '../../src/http/context.js'
 import type { ObjectStorage } from '../../src/storage/index.js'
+import type { UpstreamRegistry } from '../../src/http/registry-upstream.js'
 import type { TestDatabase, TestDatabaseHandle } from './db.js'
 
 /**
@@ -119,6 +120,11 @@ export interface BuildTestAppOptions {
   db?: CorumCloudDb | undefined
   /** 对象存储（头像用例注入临时目录的 `LocalStorage`，避免写进包的 `var/storage`）。 */
   storage?: ObjectStorage | undefined
+  /**
+   * registry 的上游透传客户端（MK‑UP）。注入 ⇒ 用 mock 上游离线验 uplink；
+   * `null` ⇒ 显式关掉 uplink（与 `buildApp` 的 `upstream` 同义）。
+   */
+  upstream?: UpstreamRegistry | null | undefined
   /** 注册**真实**的域路由（`await app.register(registerXxxRoutes, {...})`）。与 fakeAuth 无关。 */
   routes?: ((app: FastifyInstance, config: AppConfig) => void | Promise<void>) | undefined
   /**
@@ -166,6 +172,8 @@ export async function createTestApp(options: BuildTestAppOptions): Promise<TestA
     // 与「不传」是两种情况，而这里的语义就是「没给就自己建」。
     ...(options.db === undefined ? {} : { db: options.db }),
     ...(options.storage === undefined ? {} : { storage: options.storage }),
+    // `null` 是**有意义的显式值**（关掉 uplink），因此只有 `undefined` 才跳过
+    ...(options.upstream === undefined ? {} : { upstream: options.upstream }),
   })
 
   // 顺序是有意的：**先**挂真实路由（真鉴权的 onRequest 钩子随之注册），**再**挂伪造兜底。
@@ -329,6 +337,7 @@ export function useTestApp(options: UseTestAppOptions): TestAppHandle {
       config,
       db: options.db ?? database?.db,
       storage: options.storage,
+      upstream: options.upstream,
       routes: options.routes,
       fakeAuth: options.fakeAuth,
     })

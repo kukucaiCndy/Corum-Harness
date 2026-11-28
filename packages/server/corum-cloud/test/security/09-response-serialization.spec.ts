@@ -16,6 +16,7 @@ import {
   normalizeFieldName,
   stripForbiddenResponseFields,
 } from '../../src/http/serialize.js'
+import { TEST_MONITORING_CONFIG, TEST_UPSTREAM_CONFIG } from '../helpers/config.js'
 
 /**
  * SEC‑5④ 的**兜底层**回归（`src/http/serialize.ts`）。
@@ -89,6 +90,9 @@ function makeConfig(): AppConfig {
       downloadEventsRetentionDays: 90,
     },
     security: DEFAULT_SECURITY_HEADERS,
+    // MK-UP / OPS-2 的新增段（本文件不测；缺省值一处维护在 ../helpers/config.ts）
+    upstream: TEST_UPSTREAM_CONFIG,
+    monitoring: TEST_MONITORING_CONFIG,
   }
 }
 

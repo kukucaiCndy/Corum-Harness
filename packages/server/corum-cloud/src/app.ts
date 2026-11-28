@@ -21,7 +21,10 @@ import { installRequestContext, normalizeRequestId, REQUEST_ID_HEADER } from './
 import { installCsrf } from './http/csrf.js'
 import { installErrorHandling } from './http/errors.js'
 import { buildHttpLoggerOptions } from './http/logger.js'
+import { installErrorRateAlerting } from './http/error-rate.js'
+import { registerReadyRoute } from './http/ready.js'
 import { registerRegistryRoutes } from './http/registry.js'
+import { createUpstreamRegistry, type UpstreamRegistry } from './http/registry-upstream.js'
 import { installSecurityHeaders } from './http/security-headers.js'
 import { installResponseSerializationGuard } from './http/serialize.js'
 import { installWebSession } from './http/web-session.js'
@@ -133,6 +136,14 @@ export interface BuildAppOptions {
    * 注入 ⇒ 生命周期归调用方（测试用临时目录的 `LocalStorage`，不写进包的 `var/storage`）。
    */
   storage?: ObjectStorage
+  /**
+   * registry 的 npm 上游透传客户端（MK‑UP；`src/http/registry-upstream.ts`）。
+   *
+   * 缺省 ⇒ 按 `config.upstream` 装（默认启用、指向公网 npmjs）；显式 `null` ⇒ **关掉**
+   * uplink（registry 面退回纯本地读）。测试注入 ⇒ 用 mock 上游离线验判据，
+   * 不必让单测出网。
+   */
+  upstream?: UpstreamRegistry | null
 }
 
 export function buildApp(options: BuildAppOptions): FastifyInstance {
@@ -170,6 +181,17 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   // `app.register(routes, { prefix })` 的子上下文自动继承。
   installRequestContext(app)
   installErrorHandling(app)
+
+  // ── 5xx 错误率告警（OPS‑2②）────────────────────────────────────────────────
+  // 挂在 `onResponse` 上看**最终状态码**：未捕获异常（错误处理器折成 500）与显式 503
+  // （如 `/readyz`、上游不可达）两种来源都能记到 —— 挂在错误处理器里只能看到前者。
+  // 计数/窗口/阈值/env 与「一次故障一次告警」的判据见 `src/http/error-rate.ts` 文件头。
+  // 触达通道 = 结构化 `ALERT` 日志（必选，`event: "alert.error_rate"`）+ 可选 webhook。
+  installErrorRateAlerting(app, {
+    config: config.monitoring.errorRate,
+    service: config.service,
+    now,
+  })
 
   // ── 传输与浏览器面安全头（SEC‑3）───────────────────────────────────────────
   // 装**根实例** ⇒ 之后注册的所有封装上下文（`/api/v1/**`、`/admin/**`、网页面、
@@ -252,6 +274,35 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       await storage.close()
     })
   }
+
+  // ── 就绪探针 `/readyz`（OPS‑2①）─────────────────────────────────────────────
+  // 与 `/healthz` 分开的理由见 `src/http/ready.ts` 文件头①：liveness 失败会**重启进程**，
+  // 所以它绝不能受 DB 影响；readiness 失败只该把本实例**摘出流量**。判据：
+  // 停 DB ⇒ `/readyz` 503 而 `/healthz` 仍 200。- `/readyz` 的形状**不**纳入 `/healthz` 的
+  // 冻结契约（那一条只冻结 healthz 自己的四字段）。挂根实例、路径不带 `/api/v1`。
+  registerReadyRoute(app, {
+    db,
+    storage,
+    service: config.service,
+    version: config.version,
+    uptimeSeconds: () => Math.max(0, Math.round((now() - startedAt) / 1000)),
+  })
+
+  // ── registry 的 npm 上游透传（MK‑UP）────────────────────────────────────────
+  // 装配口径：`config.upstream`（`src/config.ts` 的唯一解析点）→ 一个**进程级**客户端
+  // （packument 缓存挂在它身上，绝不能每个请求造一个）。`dist.tarball` 的重写发生在
+  // wire 层（`http/registry.ts` 用与本地 packument **同一个** `webBaseUrl`），因此
+  // 上游包的下载地址也指回本源（判据①）—— 客户端不会直连 npmjs。
+  // 注入（测试）优先于配置：`upstream: null` = 显式关掉 uplink。
+  const upstream: UpstreamRegistry | null =
+    options.upstream !== undefined
+      ? options.upstream
+      : config.upstream.enabled
+        ? createUpstreamRegistry({
+            config: config.upstream,
+            log: app.log,
+          })
+        : null
 
   // ── 网页面的两枚 cookie 插件（AUTH‑10 的接线点；WEB‑1 起用）─────────────────
   // 两者都装**根实例**（不经 `app.register`）：`/api/v1/**`（auth/profile）、网页面
@@ -451,6 +502,9 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     // MK‑8 ①：tarball 成功路径落 `download_events(kind='tarball')`，`ip_hash` 走
     // HMAC-SHA256(key=IP_HASH_SALT, msg=ip)（F‑12c：库里绝不出现明文 IP）。
     ipHashSalt: config.ipHashSalt,
+    // MK‑UP：本地未命中时透传上游（保留名/畸形名绝不上游、本地命中绝不回源、
+    // 上游命中不落 download_events —— 判据见 `http/registry-upstream.ts` 文件头）。
+    upstream,
   })
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -479,6 +533,9 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   // 令牌并各发一条 `Set-Cookie`，见证据文档 docs/user-management/server/EVIDENCE/step2-web.md）。
   //
   // readiness（带上 DB ping 的 /readyz）属 OPS-1，届时在 OPS 的 compose 健康检查里用。
+  //   ↑ 已落地（OPS‑2①）：本文件上面的 `registerReadyRoute()` 就是它，路径 `/readyz`
+  //     （DB ping + 存储 head；停 DB ⇒ 503 而 `/healthz` 仍 200）。compose 的 server
+  //     healthcheck 用它，`/healthz` 继续留给 liveness。
   // ───────────────────────────────────────────────────────────────────────────
 
   return app

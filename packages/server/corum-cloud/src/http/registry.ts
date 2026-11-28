@@ -4,6 +4,7 @@ import type { CorumCloudDb } from '../db/client.js'
 import { buildPackument, findPublicTarball, type PublicTarball } from '../domains/market/registry.js'
 import { recordTarballDownload } from '../domains/stats/events.js'
 import { clientIpOf, enforceRateLimit, type RateLimiter } from './rate-limit.js'
+import { rewritePackumentForSelf, type UpstreamRegistry } from './registry-upstream.js'
 import { readWildcardSegment } from './validate.js'
 import {
   normalizeByteRange,
@@ -82,6 +83,25 @@ import {
  * 这是遥测级的近似（`downloads` 的语义是「被服务的请求次数」，客户端是否写盘我们观测不到）。
  * 写失败只记一条 warn：遥测失败绝不能把一次合法下载变成 500。
  *
+ * ## ⑦ 本地未命中 ⇒ **透传上游**（MK‑UP；Step 7/8 转来的缺口）
+ *
+ * 背景：桌面侧把 `pnpm add` 指向本源 registry 后，profile 里带着 marketplace 依赖时
+ * `pnpm remove/update` 会因为「本源 registry 里没有那个上游包」而整体失败
+ * （`steps/step-07-desktop-market.md:68,109` ⇒ `step-08:77` 转 Step 9）。
+ *
+ * 本文件只做**分派**，全部判据在 `http/registry-upstream.ts`（准入黑名单 / 形状准入 /
+ * `dist.tarball` 重写 / 缓存 TTL / 失败姿态）。这里的三条接线纪律：
+ *  · **本地命中绝不回源**（判据⑤）：先查本地，命中就直接返回 —— 「审核 approve 后本源包
+ *    立刻可见」由此成立，不需要任何缓存失效逻辑；
+ *  · 上游命中**不**落 `download_events`（判据⑦）：那张表记的是「本源被服务的次数」，
+ *    只有本地分支调 `recordTarballDownload()`；
+ *  · 限流**沿用现两桶**（判据⑧）：packument 记 `search`、tarball 记 `download`，
+ *    不新开第 13 个桶（桶名是出现在 `429.details.bucket` 上的线上契约）。
+ *
+ * 失败姿态：上游 404 ⇒ npm 的 `not_found`（与本地未命中同形）；上游不可达/5xx ⇒ **503**
+ * （`upstream_unavailable`）—— 折成 404 会被 pnpm 缓存成「这个包不存在」，而真因是
+ * 「上游此刻不可达」，两者的客户端行动建议相反。
+ *
  * @module src/http/registry
  */
 
@@ -101,6 +121,14 @@ export interface RegistryRouteOptions {
    * ⇒ 仍然落**哈希**（不是明文），但与别的部署不可比；生产由 `config.ts` 强制 ≥32 字符。
    */
   readonly ipHashSalt?: string | undefined
+  /**
+   * npm 上游透传客户端（MK‑UP；`http/registry-upstream.ts`）。
+   *
+   * `null` / 缺省 ⇒ **纯本地读**（未命中即 404，与加 uplink 之前逐字一致）。装配口径：
+   * `config.upstream` → `createUpstreamRegistry()`，由 `app.ts` 注入**一个**进程级实例
+   * （缓存挂在它身上）。
+   */
+  readonly upstream?: UpstreamRegistry | null | undefined
 }
 
 /** registry 面的 npm 兼容错误体（见文件头②）。 */
@@ -220,6 +248,7 @@ export async function registerRegistryRoutes(
 ): Promise<void> {
   const { db, storage, rateLimiter, webBaseUrl } = options
   const ipHashSalt = options.ipHashSalt ?? ''
+  const upstream = options.upstream ?? null
 
   app.get('/*', async (request, reply) => {
     const target = parseRegistryPath(wildcardOf(request))
@@ -231,9 +260,11 @@ export async function registerRegistryRoutes(
         bucket: 'search',
         keys: { ip: clientIpOf(request) },
       })
+      // **本地优先且绝不回源**（MK‑UP 判据⑤）：本地命中就直接返回本源的 packument，
+      // 连上游缓存都不看 —— 于是「审核 approve 后本源包立刻可见」不依赖任何缓存失效逻辑。
       const packument = await buildPackument(db, target.name, { webBaseUrl })
-      if (packument === null) return notFound(reply)
-      return packument
+      if (packument !== null) return packument
+      return proxyPackument(request, reply, target.name)
     }
 
     // M‑i：tarball 下载 ⇒ `download` 桶（按 IP）
@@ -241,8 +272,85 @@ export async function registerRegistryRoutes(
       bucket: 'download',
       keys: { ip: clientIpOf(request) },
     })
-    return sendTarball(request, reply, { storage, found: await findPublicTarball(db, target.name, target.fileName) })
+    // **本地优先**（同上）：本地有可下载的版本就绝不问上游。上游分支**不**落
+    // `download_events`（MK‑UP 判据⑦：那张表记的是「本源被服务的次数」）。
+    const found = await findPublicTarball(db, target.name, target.fileName)
+    if (found !== null) return sendTarball(request, reply, { storage, found })
+    return sendUpstreamTarball(request, reply, target.name, target.fileName)
   })
+
+  /**
+   * packument 的上游分支（MK‑UP 判据①：回包 + 缓存 + `dist.tarball` 重写指回本源）。
+   *
+   * 三种结论分开（`http/registry-upstream.ts` 文件头⑦）：`miss` ⇒ npm 的 404；
+   * `error` ⇒ **503**（不能折成 404 —— 那会被 pnpm 缓存成「这个包不存在」，
+   * 而真实情况是「上游此刻不可达」，两者的行动建议相反）。
+   */
+  async function proxyPackument(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    name: string,
+  ): Promise<FastifyReply | Record<string, unknown>> {
+    if (upstream === null) return notFound(reply)
+
+    const result = await upstream.fetchPackument(name)
+    if (result.kind === 'miss') return notFound(reply)
+    if (result.kind === 'error') {
+      request.log.warn(
+        { name, reason: result.reason },
+        'registry uplink: 上游 packument 获取失败（503，不折成 404）',
+      )
+      return npmError(reply, 503, 'upstream_unavailable')
+    }
+
+    // 只改 `dist.tarball`（判据①），`time` 等字段原样透传（判据⑥：年龄策略在客户端侧）
+    return rewritePackumentForSelf(result.packument, name, webBaseUrl)
+  }
+
+  /**
+   * tarball 的上游分支（MK‑UP 判据②：按重写后的 URL 从上游取流透传，`Range` 透传）。
+   *
+   * 文件名用的是**上游那一个**（`pkg-1.0.0-beta.1.tgz` 形态也在内），所以
+   * `{UPSTREAM}/<name>/-/<fileName>` 就是重写前那个地址 —— 反解是纯函数，不需要任何缓存
+   * （理由见 `http/registry-upstream.ts` 文件头③）。
+   */
+  async function sendUpstreamTarball(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    name: string,
+    fileName: string,
+  ): Promise<FastifyReply> {
+    if (upstream === null) return notFound(reply)
+
+    const rangeHeader = request.headers.range
+    const result = await upstream.fetchTarball(
+      name,
+      fileName,
+      typeof rangeHeader === 'string' && rangeHeader !== '' ? rangeHeader : undefined,
+    )
+
+    switch (result.kind) {
+      case 'miss':
+        return notFound(reply)
+      case 'range_not_satisfiable':
+        // 上游对区间回 416 ⇒ 原样透传（客户端按 `content-range` 修正自己的区间）
+        return npmError(reply, 416, 'range_not_satisfiable')
+      case 'error':
+        request.log.warn(
+          { name, fileName, reason: result.reason },
+          'registry uplink: 上游 tarball 获取失败（503，不折成 404）',
+        )
+        return npmError(reply, 503, 'upstream_unavailable')
+      case 'ok': {
+        // `content-type` 恒为 octet-stream（与本地分支同一个口径，见文件头⑤）
+        reply.header('content-type', 'application/octet-stream')
+        reply.header('accept-ranges', 'bytes')
+        if (result.contentLength !== null) reply.header('content-length', result.contentLength)
+        if (result.contentRange !== null) reply.header('content-range', result.contentRange)
+        return reply.code(result.status).send(result.body)
+      }
+    }
+  }
 
   /**
    * 流式回包（M‑i）。
