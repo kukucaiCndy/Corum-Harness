@@ -360,6 +360,21 @@ jobs:
           pnpm --filter @corum/corum-cloud exec vitest run --reporter=json --outputFile="$report"
           node packages/server/corum-cloud/scripts/check-vitest-report.mjs "$report"
 
+      - name: Coverage gate (src/domains/** ≥ 70% lines)
+        # VF-1④ / Step 10 的覆盖率门进 CI：阈值在 `vitest.config.ts` 的
+        # `coverage.thresholds.lines = 70`（include 已限 src/domains/**）。破阈即非零退出。
+        # 这一遍**不挂 posttest**（`exec` 不触发脚本钩子），避免与上面的善后重复收敛。
+        # 报告归档供下载（coverage/ 文本摘要 + json-summary），不必再跑一遍 HTML。
+        run: pnpm --filter @corum/corum-cloud exec vitest run --coverage --coverage.reporter=text --coverage.reporter=json-summary
+
+      - name: Upload coverage summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: corum-cloud-coverage
+          path: packages/server/corum-cloud/coverage/coverage-summary.json
+          if-no-files-found: ignore
+
       - name: Dependency audit (server 面 high/critical)
         # `packages/server` 的依赖树里出现 high/critical ⇒ 红。判据不是 `pnpm audit` 的退出码，
         # 而是 `scripts/audit-server-deps.mjs`（按 `packages__server` 前缀筛依赖链）：
