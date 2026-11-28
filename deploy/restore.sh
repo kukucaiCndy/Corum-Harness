@@ -221,10 +221,30 @@ done
 # 而演练只判 15 张表，照样判绿（2026-11-28 修的假绿）。
 # 这里只做**如实报告**（不判失败）：对象快照存在 ⇒ 一并说明份数与体积，恢复时要一起放回去。
 OBJ_SNAPSHOT="$BACKUP_DIR/objects-$STAMP"
+OBJ_MANIFEST="$BACKUP_DIR/objects-$STAMP.json"
 if [ -d "$OBJ_SNAPSHOT" ]; then
   obj_files="$(find "$OBJ_SNAPSHOT" -type f 2>/dev/null | wc -l | tr -d ' ')"
   obj_kb="$(du -sk "$OBJ_SNAPSHOT" 2>/dev/null | awk '{print $1}')"
   log "④b 同批次对象快照存在：objects-$STAMP（$obj_files 个文件 / ${obj_kb:-?} KiB）"
+
+  # **真判据（不碰线上 bucket）**：清单里每个对象都带 `size`；把清单的 size 求和，
+  # 与快照目录的**实际字节数**对账。相等 ⇒ 快照没缺文件、没被截断。
+  # 为什么只比总量而不逐个比：快照是 mc mirror 的产物、目录结构与对象键一一对应，
+  # 总量相等足以证明「没有漏拷/没有截断」；逐个比 md5 需要连线上 MinIO（演练不该动生产）。
+  # 清单缺失时降级为「只报告」，不把「清单丢了」算成备份坏掉。
+  if [ -f "$OBJ_MANIFEST" ]; then
+    obj_want="$(sed -n 's/.*"size":\([0-9][0-9]*\).*/\1/p' "$OBJ_MANIFEST" | awk '{s+=$1} END{print s+0}')"
+    obj_got="$(find "$OBJ_SNAPSHOT" -type f -exec wc -c {} + 2>/dev/null | awk 'END{print $1+0}')"
+    if [ "${obj_want:-0}" = "${obj_got:-0}" ]; then
+      log "④b 对象快照字节数对账一致：${obj_got} B（清单 $obj_files 条 size 之和）"
+    else
+      warn "④b 对象快照字节数与清单**不一致**：快照 ${obj_got:-?} B，清单 size 之和 ${obj_want:-?} B
+  ⇒ 快照可能缺文件或被截断。恢复对象前先核：ls -R $OBJ_SNAPSHOT | head，或重新备份一次。
+  （数据库判据不受影响；这条只影响「对象放回去」那一步是否完整。）"
+    fi
+  else
+    log "④b 清单 objects-$STAMP.json 不在 ⇒ 跳过字节对账（只报告快照体积）"
+  fi
 else
   warn "④b 同批次**没有**对象快照（objects-$STAMP 不存在）：
   本次只恢复了数据库 ⇒ 恢复后 plugin_versions 行都在、但 tarball/图标全丢，市场每个插件都会 404。
