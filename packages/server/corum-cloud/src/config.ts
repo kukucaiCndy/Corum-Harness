@@ -856,6 +856,17 @@ export function describeConfigSafely(config: AppConfig): Record<string, unknown>
         `${policy.limit}/${policy.windowSeconds}s`,
       ]),
     ),
+    // Q-7 / 保留期：**这三个值只有一个参与逻辑，必须让运维一眼看出来是哪一个**。
+    // 2026-11-28 复核时发现 `AUDIT_RETENTION_DAYS` 全仓无消费点：设成 90 天审计日志也**永不清理**
+    // （data-model §6.5 审计表只增不改），而「设了 90 就 90 天后删」是会写进合规说明的承诺 ——
+    // 这种「配置项存在但无效」的假象必须显式打破，不能只写在代码注释里（注释运维看不到）。
+    retention: {
+      deletionGraceDays: config.retention.deletionGraceDays,
+      downloadEventsRetentionDays: config.retention.downloadEventsRetentionDays,
+      auditRetentionDays: config.retention.auditRetentionDays,
+      /** 明确标注：审计保留期**只是声明**，没有 job 消费它，审计行永不自动删除 */
+      auditRetentionEnforced: false,
+    },
     // 只报「有没有」，不报值
     hasDatabaseUrlApp: config.databaseUrlApp !== config.databaseUrl,
     hasS3Credentials: config.storage.s3 !== null,
