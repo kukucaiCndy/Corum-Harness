@@ -108,10 +108,14 @@ function ensureDirSymlink(linkPath: string, target: string): void {
 
 /**
  * 读一个目录里 package.json 的 name（拿包名用来定位 `node_modules/@scope/name`）。
+ *
+ * 导出是因为调用方（`plugin-manager` 的 `file:` 安装支）也要拿包名去跑拒装判据
+ * （D3）—— 同一件事只留这一份实现，别在别处再手抄一段读 manifest 的代码。
+ *
  * @param dir - 包目录
  * @returns 包名；读不到返回 undefined
  */
-function packageNameOf(dir: string): string | undefined {
+export function packageNameOfDir(dir: string): string | undefined {
   try {
     const parsed = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name?: unknown }
     return typeof parsed.name === 'string' && parsed.name !== '' ? parsed.name : undefined
@@ -136,7 +140,7 @@ export function linkInstallLocalPlugin(input: {
   if (!existsSync(join(dir, 'package.json'))) {
     return { ok: false, changed: false, log: `插件目录缺少 package.json：${dir}` }
   }
-  const name = packageNameOf(dir)
+  const name = packageNameOfDir(dir)
   if (name === undefined) {
     return { ok: false, changed: false, log: `插件目录的 package.json 没有 name：${dir}` }
   }
@@ -264,7 +268,7 @@ export function migrateToLinks(home: string): readonly { readonly name: string; 
     for (const name of readdirSync(pluginsSrc)) {
       const dir = join(pluginsSrc, name)
       if (!existsSync(join(dir, 'package.json'))) continue
-      const pkgName = packageNameOf(dir)
+      const pkgName = packageNameOfDir(dir)
       if (pkgName !== undefined) byPackageName.set(pkgName, dir)
     }
   }

@@ -34,7 +34,7 @@
 
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { delimiter } from 'node:path'
@@ -47,7 +47,7 @@ import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import { PROFILES_DIR, loadOverlayPatches, readProfileManifest, writeProfileManifest } from '@deepseek-ai/dsh-app-boot'
 import { readRegistry, type ExtensionPackRecord } from '@corum/corum-extension-registry'
 import { removeBundleFromManifest } from './profile-precheck.ts'
-import { linkInstallLocalPlugin, linkUninstallLocalPlugin, localDirFromSpec } from './plugin-link-install.ts'
+import { linkInstallLocalPlugin, linkUninstallLocalPlugin, localDirFromSpec, packageNameOfDir } from './plugin-link-install.ts'
 import { resolveDesktopHome } from './home.ts'
 import { childResolverEnv } from './host-map.ts'
 
@@ -503,16 +503,52 @@ export class CorumPluginManager extends TypertRemoteService {
    *   本来就需要网络与依赖解析，符号链接无从谈起。
    *
    * 装后需重启 host 进程才进组合。
+   *
+   * ## 2026‑11‑29 修：本地目录支此前**不是**等价的（D1/D3，已实测定位）
+   *
+   * 本地目录支原先只建链接就返回，于是：
+   *  - **D1**：从不调 `reconcilePlugins()` ⇒ 包名进不了 `dsh.profile.bundles`，而装载通道
+   *    **只认**那个数组（见 {@link unloadableBundleReason} 的注释）⇒ 重启也永不加载，
+   *    与 UI 的「已安装…（本地目录），重启后生效」直接矛盾；
+   *  - **D3**：完全跳过安装期三条拒装判据（它们当时只在 pnpm 支调用）⇒「声明 `kind=bundle`
+   *    但没有 `dsh.bundle.patch`」的本地目录会被判成功并留下链接（幽灵形态）。
+   *
+   * 现在两支同口径：链接前后抓 `beforeDeps` → `reconcilePlugins` → 同一套拒装判据；
+   * 回滚走删链接（不是 `pnpm remove`，见 {@link unlinkLinkedPlugin}）。
+   * 证据：`docs/user-management/desktop/EVIDENCE/file-spec-install.md` §5/§7/§8。
    */
   @Remote('install')
   async install(spec: string): Promise<PluginManagerMutationResult> {
     const localDir = localDirFromSpec(spec)
     if (localDir !== undefined) {
-      const result = linkInstallLocalPlugin({ home: resolveDesktopHome(), dir: localDir })
+      // profile 目录与 pnpm 支**同一来源**（`runPnpm` / `rejectUnloadableBundle` 都走
+      // {@link profileDir}）：reconcile 写的是这个目录的 manifest，写别处等于没写。
+      const dir = this.profileDir()
+      // `beforeDeps` 必须在**链接之前**抓：链接安装自己就会把包名写进 `dependencies`
+      // （`plugin-link-install` 的 recordLinkDependency），抓晚了差分恒为空集。
+      const beforeDeps = new Set(Object.keys(this.readProfileDeps(dir)))
+      const linked = linkInstallLocalPlugin({ home: resolveDesktopHome(), dir: localDir })
       // 链接建立后 `resolvePkgJson` 才能解析到（或解析到新目录）⇒ 之前缓存下来的
       // undefined 必须丢掉，否则 list() 会一直当它「没有 package.json」。
-      if (result.ok) this.invalidatePkgCache()
-      return { ok: result.ok, restartRequired: result.ok, log: result.log }
+      this.invalidatePkgCache()
+      if (!linked.ok) return { ok: false, restartRequired: false, log: linked.log }
+      // D1：与 pnpm 支同口径注册 bundle（这是「重启后生效」这句文案唯一的实现）。
+      this.reconcilePlugins(dir, beforeDeps)
+      // D3：链接成功后跑 pnpm 支**同一套**拒装判据（复用 {@link bundleRejection}，不另写判据）。
+      // 命中 ⇒ 回滚**必须**删链接（`linkUninstallLocalPlugin`），不能用 `runPnpm(['remove'])`：
+      // pnpm 从没登记过这条链接，它删不掉（那正是 D2 的机制）。
+      const name = packageNameOfDir(localDir)
+      if (name !== undefined) {
+        const hit = this.bundleRejection(name, dir)
+        if (hit !== undefined) {
+          const rollback = this.unlinkLinkedPlugin(dir, name)
+          if (!rollback.ok) {
+            this.ctx.logger?.warn?.(`plugin-manager: 拒装 ${name} 后删链接失败：${rollback.log}`)
+          }
+          return { ok: false, restartRequired: false, log: `${hit.reason}。已回滚本次安装。${hit.advice}` }
+        }
+      }
+      return { ok: true, restartRequired: true, log: linked.log }
     }
     // DT‑8：`--registry` **逐次显式给**（SP‑3 §4.2 实测：profile 目录没有自己的 `.npmrc`，
     // 继承到的是用户默认 registry ⇒ 不带这个参数就会去 npmjs 找自建源的包，必然 404）。
@@ -570,7 +606,20 @@ export class CorumPluginManager extends TypertRemoteService {
         log: `该插件由扩展包「${label}」提供，请到 集成中心 › 扩展包 卸载整个扩展包。`,
       }
     }
-    const result = await this.runPnpm(['remove', packageName])
+    // D2（2026‑11‑29 修）：`file:`/`link:` 本地目录安装留下的是**符号链接**，而 pnpm 从没
+    // 登记过它（只认自己的 `.modules.yaml` / lock）⇒ `pnpm remove` 会把 manifest 更新干净
+    // 却**留着那条链接**（两次实测：卸载后 `lrwxr-xr-x … hello-plugin -> /tmp/…` 仍在）。
+    // 先按 lstat 判「是不是链接」：是就走精确删链接（与 {@link removePackPlugin} 同一分派），
+    // 否则才走 pnpm（registry 包）。判据必须是「盘上形态」，不是「manifest 里写了 link:」——
+    // 后者在用户手工改过 manifest 后不可信。
+    const profileDir = this.profileDir()
+    let result: PluginManagerMutationResult
+    if (this.isLinkedPlugin(profileDir, packageName)) {
+      const unlinked = this.unlinkLinkedPlugin(profileDir, packageName)
+      result = { ok: unlinked.ok, restartRequired: unlinked.ok, log: unlinked.log }
+    } else {
+      result = await this.runPnpm(['remove', packageName])
+    }
     if (!result.ok) return result
     this.persistDisabled(entryId, false)
     if (entry.fiber !== undefined) {
@@ -646,7 +695,7 @@ export class CorumPluginManager extends TypertRemoteService {
    * @returns 每个被清理的包名 + 是否成功。
    */
   async cleanupBrokenPackDeps(packDir?: string): Promise<Array<{ name: string; ok: boolean; log?: string }>> {
-    const profileDir = join(resolveDesktopHome(), PROFILES_DIR, process.env.CORUM_DESKTOP_PROFILE ?? 'web')
+    const profileDir = this.profileDir()
     const manifestPath = join(profileDir, 'package.json')
     if (!existsSync(manifestPath)) return []
     const deps = this.readProfileDeps(profileDir)
@@ -987,7 +1036,7 @@ export class CorumPluginManager extends TypertRemoteService {
    * 参照 dsh apps/cli/src/plugin.ts 的 runPlugin + reconcilePlugins。
    */
   private async runPnpm(args: string[]): Promise<PluginManagerMutationResult> {
-    const dir = join(resolveDesktopHome(), PROFILES_DIR, process.env.CORUM_DESKTOP_PROFILE ?? 'web')
+    const dir = this.profileDir()
     if (!existsSync(join(dir, 'package.json'))) {
       return { ok: false, restartRequired: false, log: `profile directory missing: ${dir}` }
     }
@@ -1023,6 +1072,75 @@ export class CorumPluginManager extends TypertRemoteService {
     } catch {
       return {}
     }
+  }
+
+  /**
+   * 当前 profile 目录：`$CORUM_HOME/profiles/<CORUM_DESKTOP_PROFILE|web>`。
+   *
+   * **单一来源**：`runPnpm` / `rejectUnloadableBundle` / `install` 的本地目录支都必须用它。
+   * 谁另写一份（尤其硬编码 `'web'`），在 `CORUM_DESKTOP_PROFILE` 换 profile 时就会把
+   * reconcile 的结果写进**另一个** manifest —— 且不报错，表现为「装成功了但重启不加载」。
+   */
+  private profileDir(): string {
+    return join(resolveDesktopHome(), PROFILES_DIR, process.env.CORUM_DESKTOP_PROFILE ?? 'web')
+  }
+
+  /**
+   * 该包在 profile 的 `node_modules` 里是不是**符号链接**（= 本地目录安装的形态）。
+   *
+   * 只认盘上形态（`lstatSync().isSymbolicLink()`），不看 manifest 里写的 `link:`：manifest
+   * 是用户/别的工具都能改的记录，盘上那条链接才决定了谁是「本模块建的」（D2 判据）。
+   */
+  private isLinkedPlugin(profileDir: string, packageName: string): boolean {
+    try {
+      return lstatSync(join(profileDir, 'node_modules', packageName)).isSymbolicLink()
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * 拆掉一个**符号链接形态**的包：链接 + profile `dependencies` 条目 + `dsh.profile.bundles`。
+   *
+   * 三条纪律：
+   *  1. **不走 pnpm**：这条链接是本模块建的，pnpm 没登记过它（D2 的机制），`pnpm remove`
+   *     会更新 manifest/lock 却把链接留在盘上；而且它会重算整个 `node_modules`，可能
+   *     连带重排别的 `link:`。
+   *  2. **不动源目录**：`linkUninstallLocalPlugin` 只删指过去的那条链接，包目录归
+   *     扩展包/用户所有（删了就是删用户源码）。
+   *  3. 与 pnpm 支**同口径**地清记账：删依赖条目 → `reconcilePlugins`（依赖没了 ⇒ 该包
+   *     从 bundles 摘掉，见那里 `wasDependency` 分支）→ 清包缓存。
+   */
+  private unlinkLinkedPlugin(profileDir: string, packageName: string) {
+    const beforeDeps = new Set(Object.keys(this.readProfileDeps(profileDir)))
+    const unlinked = linkUninstallLocalPlugin({ home: resolveDesktopHome(), packageName })
+    this.forgetProfileDependency(profileDir, packageName)
+    this.reconcilePlugins(profileDir, beforeDeps)
+    this.invalidatePkgCache()
+    return unlinked
+  }
+
+  /**
+   * 删掉 profile `dependencies` 里的一个包键（**只删这个键**，别的字段一字不动）。
+   *
+   * 与 `plugin-link-install` 的 `recordLinkDependency` 配对：那是这种依赖唯一的写入点，
+   * 这里是唯一的删除点。pnpm 不会替我们删它 —— 它只管自己装过的那部分，`link:` 那行
+   * 是 `file:` 安装路径直接写进去的。
+   */
+  private forgetProfileDependency(profileDir: string, packageName: string): void {
+    const manifestPath = join(profileDir, 'package.json')
+    let manifest: Record<string, unknown>
+    try {
+      manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>
+    } catch {
+      return
+    }
+    const deps = manifest.dependencies
+    if (deps === null || typeof deps !== 'object') return
+    const record = deps as Record<string, string>
+    if (!Object.hasOwn(record, packageName)) return
+    delete record[packageName]
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
   }
 
   /** 一个依赖是否声明 dsh.bundle（= 是 profile 层插件），解析锚为 profile 目录。 */
@@ -1235,38 +1353,30 @@ export class CorumPluginManager extends TypertRemoteService {
   }
 
   /**
-   * install/update 共用：装后发现「永不加载」（缺陷 B）／「装了也是幽灵安装」
-   * （patch 无 insert，2026-11-28）／「装上砖掉应用」（缺陷 C）⇒ 返回失败结果
-   * （install 另做 best-effort 回滚）。
+   * 三条拒装判据（互斥取第一条命中）+ 对应的修法提示。
    *
-   * 只判 registry spec（`parseRegistrySpec` 能解析出包名的形态）：`file:` 本地目录走
-   * `linkInstallLocalPlugin` 的符号链接路径，扩展包自带装/卸载台账，不在这条判据面内。
+   * **唯一实现**：registry 支（{@link rejectUnloadableBundle}）与本地目录支（`install` 的
+   * `file:` 分支）共用。D3 就是这么漏出来的 —— 判据只写在 pnpm 支里，本地目录支完全跳过，
+   * 于是「声明 `kind=bundle` 却没有 `dsh.bundle.patch`」的本地目录被当成安装成功。
+   *
+   * 顺序有语义：先说「装了也白装」（缺陷 B），再说「装了是幽灵安装」（patch 无 insert），
+   * 最后说「装了会砖」（缺陷 C）。
+   *
+   * @returns 命中时 `reason`（给用户看的现象）+ `advice`（给作者的修法）；未命中 undefined。
    */
-  private async rejectUnloadableBundle(
-    spec: string,
-    options: { rollback: boolean },
-  ): Promise<PluginManagerMutationResult | undefined> {
-    const parsed = this.parseRegistrySpec(spec)
-    if (parsed === undefined) return undefined
-    const profileDir = join(resolveDesktopHome(), PROFILES_DIR, process.env.CORUM_DESKTOP_PROFILE ?? 'web')
-    // 三条拒装判据互斥地取第一条命中：先说「装了也白装」（B），再说「装了是幽灵安装」
-    // （patch 无 insert），最后说「装了会砖」（C）。
-    const bundleReason = this.unloadableBundleReason(parsed.name, profileDir)
+  private bundleRejection(
+    packageName: string,
+    profileDir: string,
+  ): { reason: string; advice: string } | undefined {
+    const bundleReason = this.unloadableBundleReason(packageName, profileDir)
     const ghostReason = bundleReason === undefined
-      ? this.patchWithoutInsertReason(parsed.name, profileDir)
+      ? this.patchWithoutInsertReason(packageName, profileDir)
       : undefined
     const clientReason = bundleReason === undefined && ghostReason === undefined
-      ? this.unhostableClientReason(parsed.name, profileDir)
+      ? this.unhostableClientReason(packageName, profileDir)
       : undefined
     const reason = bundleReason ?? ghostReason ?? clientReason
     if (reason === undefined) return undefined
-    if (options.rollback) {
-      // 回滚失败不改结论：用户要的是「为什么装不上」，而不是把半装状态留在盘上。
-      const removed = await this.runPnpm(['remove', parsed.name])
-      if (!removed.ok) {
-        this.ctx.logger?.warn?.(`plugin-manager: 拒装回滚 ${parsed.name} 失败：${removed.log ?? '（无输出）'}`)
-      }
-    }
     // 修法提示按命中的判据给（三条判据要改的是完全不同的东西，给错提示等于没提示）。
     let advice: string
     // 幽灵安装这条判据有两种形态，改法完全不同（补挂载行 vs 删覆盖行），提示必须分开给。
@@ -1282,10 +1392,36 @@ export class CorumPluginManager extends TypertRemoteService {
     } else {
       advice = '请作者在 package.json 里补 dsh.bundle.patch（并把 patch 文件放进 files）后重新发布。'
     }
+    return { reason, advice }
+  }
+
+  /**
+   * install/update 的 registry 支：装后发现「永不加载」（缺陷 B）／「装了也是幽灵安装」
+   * （patch 无 insert，2026-11-28）／「装上砖掉应用」（缺陷 C）⇒ 返回失败结果
+   * （install 另做 best-effort 回滚）。
+   *
+   * 判据本体在 {@link bundleRejection}（与本地目录支共用）。本地目录支的回滚是**删链接**
+   * 而不是这里的 `pnpm remove`（见 `install` 与 {@link unlinkLinkedPlugin}）。
+   */
+  private async rejectUnloadableBundle(
+    spec: string,
+    options: { rollback: boolean },
+  ): Promise<PluginManagerMutationResult | undefined> {
+    const parsed = this.parseRegistrySpec(spec)
+    if (parsed === undefined) return undefined
+    const hit = this.bundleRejection(parsed.name, this.profileDir())
+    if (hit === undefined) return undefined
+    if (options.rollback) {
+      // 回滚失败不改结论：用户要的是「为什么装不上」，而不是把半装状态留在盘上。
+      const removed = await this.runPnpm(['remove', parsed.name])
+      if (!removed.ok) {
+        this.ctx.logger?.warn?.(`plugin-manager: 拒装回滚 ${parsed.name} 失败：${removed.log ?? '（无输出）'}`)
+      }
+    }
     return {
       ok: false,
       restartRequired: false,
-      log: `${reason}。${options.rollback ? '已回滚本次安装。' : ''}${advice}`,
+      log: `${hit.reason}。${options.rollback ? '已回滚本次安装。' : ''}${hit.advice}`,
     }
   }
 
