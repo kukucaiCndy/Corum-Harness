@@ -86,13 +86,13 @@ describe('安装/卸载/更新结果提示 ⇄ 实测时序', () => {
     expect(plugins.match(/data-pending-removal="true"/g)?.length).toBe(3)
   })
 
-  it('「重启后生效」只出现在两处：本地目录（file:）与目录选择器那一支', () => {
-    const notice = read('corum-ide-plugin-manager-ui/src/client/install-notice.ts')
-    // ① 纯函数里 `file:` 那一支仍说重启（linkInstallLocalPlugin 只建符号链接、不碰 loader）
-    expect(notice).toContain('`已安装 ${trimmed}（本地目录），重启后生效`')
-    // ② 面板里不带「（本地目录）」的通用说法只剩目录选择器那一处
+  it('面板里**不再内联**任何安装文案（三个入口全部走纯函数）', () => {
     const panel = read(files.panel)
-    expect(panel.match(/已安装 \$\{[^}]+\}，重启后生效/g)?.length).toBe(1)
-    expect(panel.indexOf('已安装 ${spec}，重启后生效')).toBeGreaterThan(panel.indexOf('pickDirectory'))
+    // 2026-11-29：原先三处各自内联；先抽出纯函数，最后一处（原生目录选择器分支）也收进来了。
+    // 现在面板里**不该再出现**内联的安装成功文案 —— 出现即代表又漂移了。
+    expect(panel.match(/已安装 \$\{[^}]+\}，重启后生效/g) ?? []).toEqual([])
+    expect(panel.match(/已安装 \$\{[^}]+\}。重启后出现在启动列表。/g) ?? []).toEqual([])
+    // 三个安装入口都调纯函数：市场卡 / 手填 spec / 原生目录选择器
+    expect(panel.match(/installSuccessNotice\(/g)?.length).toBeGreaterThanOrEqual(3)
   })
 })

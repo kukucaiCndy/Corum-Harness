@@ -435,7 +435,9 @@ export function PluginManagerPanel({
           setNotice(`安装失败：${result.log ?? '未知错误'}`)
           return
         }
-        setNotice(`已安装 ${spec}，重启后生效`)
+        // 走同一个纯函数（spec 一定是 `file:`）⇒ 文案与其它两处安装入口一致，
+        // 不再有「这句话少个（本地目录）」的漂移。
+        setNotice(installSuccessNotice(spec))
         await refreshCount()
       })
     })()
