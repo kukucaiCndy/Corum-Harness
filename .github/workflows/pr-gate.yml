@@ -120,6 +120,12 @@ jobs:
         # 一致），新增 spec 无需改清单。
         run: node scripts/run-script-tests.mjs
 
+      # 符号链接迁移 e2e（migrateToLinks：扩展包插件「实体副本 → 符号链接」）。
+      # 它此前**没有任何调用者**（2026-11-29 审计 `scripts/verify-*` 时发现）—— 一条能跑、
+      # 3.9 秒、零外部依赖的活验证，却从不执行。这条迁移机制现在仍在用，值得进 CI。
+      - name: Symlink migration e2e
+        run: node scripts/verify-symlink-migration-e2e.mjs
+
   # ── 三平台测试（红线 7 的门禁化）────────────────────────────────────────────
   # 起因（2026-10-20，PR #106 复核）：它的 5 个 desktop 测试**在 macOS 上必挂**
   # （夹具拿未 realpath 的 `os.tmpdir()` 路径（`/var/folders/…`）去比 host 返回的

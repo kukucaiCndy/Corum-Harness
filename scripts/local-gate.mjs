@@ -26,6 +26,7 @@
  * | 3. typecheck | `Typecheck (all packages)` |
  * | 4. 单测（排除 server） | `Unit tests (all packages that define test)` |
  * | 5. 仓库脚本测试 | `Repo script tests` / `run-script-tests.mjs` |
+ * | 6. 符号链接迁移 e2e | `Symlink migration e2e` |
  * | —（CI 另有 server-tests job） | 本脚本默认**不跑**（需 PG/MinIO）；`--with-server-coverage` 才跑 |
  *
  * ## 不做什么
@@ -89,6 +90,9 @@ steps.push(
   { label: '仓库脚本测试（scripts/lib）', cmd: 'node', argv: ['scripts/run-script-tests.mjs'] },
   { label: '插件门禁（两档，strict）', cmd: 'node', argv: ['scripts/verify-plugin-spec.mjs', '--strict'] },
   { label: '插件指南 ↔ 实现一致性', cmd: 'node', argv: ['scripts/verify-plugin-guide.mjs'] },
+  // 2026-11-29 审计发现：这条 e2e 此前**没有任何调用者**（能跑、3.9s、零外部依赖）。
+  // 它验的是 `migrateToLinks`（扩展包插件实体副本 → 符号链接），而该机制现在仍在用。
+  { label: '符号链接迁移 e2e（migrateToLinks）', cmd: 'node', argv: ['scripts/verify-symlink-migration-e2e.mjs'] },
 )
 
 if (WITH_SERVER_COV) {
