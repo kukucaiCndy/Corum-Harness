@@ -14,7 +14,7 @@ import { DEFAULT_SECURITY_HEADERS } from '../src/http/security-headers.js'
 import { buildHttpLoggerOptions, serializeError } from '../src/http/logger.js'
 import { getRequestContext, requireActor } from '../src/http/context.js'
 import { validateBody, validateQuery } from '../src/http/validate.js'
-import { TEST_MONITORING_CONFIG, TEST_UPSTREAM_CONFIG } from './helpers/config.js'
+import { TEST_MONITORING_CONFIG, TEST_READINESS_CONFIG, TEST_UPSTREAM_CONFIG } from './helpers/config.js'
 
 /**
  * BE-4（HTTP 公共层）的正式回归用例。
@@ -98,6 +98,8 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     // OPS-2：5xx 告警（深度用例在 test/http/error-rate-alerting.spec.ts）。
     // `webhookUrl: null` ⇒ 只记结构化日志，测试里绝不会有外部推送。
     monitoring: TEST_MONITORING_CONFIG,
+    // OPS-2①：/readyz 存储探针是真往返（写+删），测试里关掉成功缓存（见 helpers/config.ts）
+    readiness: TEST_READINESS_CONFIG,
     ...overrides,
   }
 }

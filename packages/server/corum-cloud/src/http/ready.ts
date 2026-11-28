@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 
+import { DEFAULT_READYZ_PROBE_CACHE_MS } from '../config.js'
 import type { CorumCloudDb } from '../db/client.js'
 import type { ObjectStorage } from '../storage/index.js'
 
@@ -26,11 +27,20 @@ import type { ObjectStorage } from '../storage/index.js'
  * ## ② 检查两件事，且都是**真往返**（不是「配置读到了」）
  *
  *  · `db`：连接池上跑 `SELECT 1`（`db/client.ts` 那**一个**池，不新建连接）；
- *  · `storage`：对一枚**永远不会存在**的探针键做 `head()`。`head` 的语义是
- *    「存在 ⇒ 元数据 / 不存在 ⇒ null / 通不了 ⇒ 抛」，因此 `null` 正是「存储可达且正常」
- *    的信号 —— 不需要预先在桶里放一个探针对象（那会让部署多一步手工动作，且对象缺失时
- *    就误报不健康）。两个驱动（local / s3）都满足这个语义；s3 上桶不存在会抛，
- *    那也正是该报的「没准备好」。
+ *  · `storage`：`put(READINESS_PROBE_KEY)` 写一枚 **4 字节**的探针对象 → 通了就是
+ *    「存储可读**且可写**」→ 立刻 `delete()` 删掉。
+ *
+ * **为什么不能只 `head()`（2026‑12 修正，本文件曾经的缺陷）**：旧实现对一枚**永远不会存在**
+ * 的键做 `head()`，把「返回 `null`」当成「存储可达」。但 `head` 只验**读可达**：
+ * 磁盘写满 / 存储被挂成只读 / 权限降级成只读时，`head` 仍然正常返回 `null` ⇒ `/readyz`
+ * 200，而**每次上传都会 500**。发布门（`deploy_release` 与 `scripts/rollback.sh`）等的
+ * 正是 readyz 转绿，于是「readyz 假绿」会让**部署/回滚报告成功而服务实际上传不了**
+ * —— 同一个「探活只验一半」家族的最后一条。
+ *
+ * 探针键是**固定**的（`health/readyz-probe`），因此不需要部署时手工预置任何对象：
+ * 探针自己写、自己删；正常路径上不留对象（`delete` 幂等，不存在时返回 `false` 不抛）。
+ * `delete` 失败**不判 fail**（只 warn）：探针自己留下的垃圾不该把服务报成不健康，而
+ * 原始失败（`put` 抛错/超时）必须原样向上抛 —— 所以清理写在 `finally` 里且自己吞异常。
  *
  * ## ③ 每个检查各自带超时，且**失败不外泄**
  *
@@ -52,14 +62,36 @@ import type { ObjectStorage } from '../storage/index.js'
  * 全绿 ⇒ **200**；任一 fail ⇒ **503**。不加 BE‑4 信封：与 `/healthz` 同一个理由
  * —— 探针的消费者是编排与监控，它们读的是**状态码**，信封只会多一层解析。
  *
+ * ## ⑤ 成功结果有短 TTL 缓存（写放大控制）
+ *
+ * `/readyz` 可能被反代/监控每几秒打一次，而探针现在**会写一个对象**。于是成功结果按
+ * `probeCacheMs`（默认 10000ms，`READYZ_PROBE_CACHE_MS` 可调）缓存：TTL 内后续请求直接
+ * 返回上次结论，不再碰存储。
+ *
+ * **只缓存成功**：失败不缓存（恢复必须立刻可见）。命中缓存不改变响应形状 —— 此时
+ * `durationMs` 报的是**上次真实往返**的耗时（不是 0，免得监控把「被缓存」误读成
+ * 「探针瞬间完成」）。缓存是**进程级**的（按存储实例区分，见 `storageProbeCache`）；
+ * 测试用 `probeCacheMs: 0` 关闭它，否则「停存储 ⇒ 503」那类用例会被上一次成功掩盖。
+ *
  * @module src/http/ready
  */
 
-/** 探针键前缀（`assertObjectKey()` 放行；这个对象永远不会被写） */
+/** 探针键（**固定键**；探针会短暂写这个对象，随后删掉 —— 部署无需预置任何对象）。 */
 export const READINESS_PROBE_KEY = 'health/readyz-probe'
+
+/**
+ * 探针写入的负载：**4 字节**。
+ *
+ * 只要能让驱动真的碰一次底层（local 落盘 / s3 一次 PUT），字节数无关紧要；取极小值是为了
+ * 让「每 10s 一次探针」的写放大可以忽略。
+ */
+export const READINESS_PROBE_BODY = Buffer.from('ping')
 
 /** 单个检查的默认超时（毫秒）。 */
 export const DEFAULT_PROBE_TIMEOUT_MS = 2000
+
+/** 存储探针**成功结果**的默认缓存 TTL（毫秒；见文件头⑤，`probeCacheMs: 0` 关闭）。 */
+export const DEFAULT_PROBE_CACHE_MS = DEFAULT_READYZ_PROBE_CACHE_MS
 
 /** 单个检查的结论。 */
 export interface ReadinessCheck {
@@ -122,12 +154,92 @@ export async function probeDatabase(db: CorumCloudDb, timeoutMs = DEFAULT_PROBE_
   return { status: result.status, durationMs: result.durationMs }
 }
 
-/** 存储存活检查：对永不存在的探针键 `head()`（见文件头②）。 */
+/** 缓存的一条成功记录（`at` = 那次**真实往返**结束的时刻，供 TTL 判定）。 */
+interface StorageProbeCacheEntry {
+  readonly at: number
+  readonly durationMs: number
+}
+
+/**
+ * 存储探针的**进程级**成功缓存（见文件头⑤）。
+ *
+ * 按**存储实例**分键（`WeakMap`）而不是一个全局时间戳：同一个进程里可能同时活着多个
+ * `ObjectStorage`（测试就是如此 —— 每个用例注入自己的桩），全局时间戳会让「A 存储成功」
+ * 掩盖「B 存储只读」。`WeakMap` 还顺带保证被丢弃的存储实例不会拖住内存。
+ *
+ * **只存成功**：失败时这个键被删掉（`probeStorage` 里），所以恢复立刻可见。
+ */
+const storageProbeCache = new WeakMap<ObjectStorage, StorageProbeCacheEntry>()
+
+/** 存储探针的可选行为（缓存 TTL / 时钟 / 清理失败的告警出口）。 */
+export interface StorageProbeOptions {
+  /** 成功结果的缓存 TTL（毫秒；缺省 `DEFAULT_PROBE_CACHE_MS`，**`0` = 关闭缓存**）。 */
+  readonly cacheMs?: number | undefined
+  /** 时钟（毫秒；缺省 `Date.now`）。测试注入它就能确定性地验 TTL 边界。 */
+  readonly now?: (() => number) | undefined
+  /** `delete()` 清理失败时的出口（缺省不记：`probeStorage` 也可以被无日志的调用方直接用）。 */
+  readonly onCleanupError?: ((error: unknown) => void) | undefined
+}
+
+/**
+ * 真往返 + 自清理：写探针对象，**无论成败**都尝试删掉它（见文件头②）。
+ *
+ * 清理放在 `finally` 里且自己吞掉异常，因此：
+ *  · 正常路径不留下对象（`delete` 幂等，对象不存在返回 `false` 不抛）；
+ *  · 清理失败**不掩盖** `put` 的原始错误（原始错误照常向上抛 → 判 fail）；
+ *  · 清理失败单独成一条时也只 warn，**不**把健康实例报成不健康。
+ */
+async function writeAndRemoveProbeObject(
+  storage: ObjectStorage,
+  onCleanupError: ((error: unknown) => void) | undefined,
+): Promise<void> {
+  try {
+    await storage.put(READINESS_PROBE_KEY, READINESS_PROBE_BODY)
+  } finally {
+    try {
+      await storage.delete(READINESS_PROBE_KEY)
+    } catch (error) {
+      // 只 warn：探针自己留下的垃圾不该让 /readyz 变红（变红会摘流量 / 拦住发布门）
+      onCleanupError?.(error)
+    }
+  }
+}
+
+/**
+ * 存储存活检查：**真往返** —— `put` 极小探针对象 → `delete` 掉（见文件头②）。
+ *
+ * `head()` 验不出「写不进去」（磁盘满 / 只读挂载 / 权限只读时它照样返回 `null`），
+ * 所以判据必须是写。成功结果按 `options.cacheMs` 缓存（只缓存成功，见文件头⑤）。
+ */
 export async function probeStorage(
   storage: ObjectStorage,
   timeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
+  options: StorageProbeOptions = {},
 ): Promise<ReadinessCheck> {
-  const result = await runCheck(() => storage.head(READINESS_PROBE_KEY), timeoutMs)
+  const cacheMs = options.cacheMs ?? DEFAULT_PROBE_CACHE_MS
+  const now = options.now ?? Date.now
+
+  if (cacheMs > 0) {
+    const cached = storageProbeCache.get(storage)
+    if (cached !== undefined && now() - cached.at < cacheMs) {
+      return { status: 'ok', durationMs: cached.durationMs }
+    }
+  }
+
+  const result = await runCheck(
+    () => writeAndRemoveProbeObject(storage, options.onCleanupError),
+    timeoutMs,
+  )
+
+  if (cacheMs > 0) {
+    if (result.status === 'ok') {
+      storageProbeCache.set(storage, { at: now(), durationMs: result.durationMs })
+    } else {
+      // 失败不缓存（并顺手清掉可能存在的旧成功记录 ⇒ 恢复立刻可见）
+      storageProbeCache.delete(storage)
+    }
+  }
+
   return { status: result.status, durationMs: result.durationMs }
 }
 
@@ -137,6 +249,15 @@ export interface RegisterReadyRouteOptions extends ReadinessProbeDeps {
   /** 与 `/healthz` 同一个时间源（`buildApp` 的 `now`）。 */
   readonly uptimeSeconds: () => number
   readonly probeTimeoutMs?: number | undefined
+  /**
+   * 存储探针**成功结果**的缓存 TTL（毫秒；缺省 `DEFAULT_PROBE_CACHE_MS`，`0` = 关闭）。
+   *
+   * 生产由 `config.readiness.probeCacheMs`（`READYZ_PROBE_CACHE_MS`）给值；测试给 `0`
+   * 以免「停存储 ⇒ 503」被上一次成功掩盖。
+   */
+  readonly probeCacheMs?: number | undefined
+  /** 缓存的时间源（缺省 `Date.now`）；`buildApp` 的 `now`，测试可注入。 */
+  readonly now?: (() => number) | undefined
 }
 
 /**
@@ -148,6 +269,8 @@ export function registerReadyRoute(
   options: RegisterReadyRouteOptions,
 ): void {
   const timeoutMs = options.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS
+  const cacheMs = options.probeCacheMs ?? DEFAULT_PROBE_CACHE_MS
+  const now = options.now ?? Date.now
 
   app.get('/readyz', async (request, reply): Promise<ReadinessPayload> => {
     // 两个检查**并行**（顺序执行会把延迟相加：DB 慢的时候存储本来没事也会被判超时）
@@ -157,7 +280,17 @@ export function registerReadyRoute(
         request.log.warn({ check: 'db', err: String(error) }, 'readyz: DB 探针异常')
         return { status: 'fail' as const, durationMs: 0 }
       }),
-      probeStorage(options.storage, timeoutMs).catch((error: unknown) => {
+      probeStorage(options.storage, timeoutMs, {
+        cacheMs,
+        now,
+        // 探针对象的清理失败只 warn（不影响判据），但必须留痕：留垃圾说明存储行为已经不对了
+        onCleanupError: (error: unknown) => {
+          request.log.warn(
+            { check: 'storage', key: READINESS_PROBE_KEY, err: String(error) },
+            'readyz: 探针对象清理失败（不影响判定）',
+          )
+        },
+      }).catch((error: unknown) => {
         request.log.warn({ check: 'storage', err: String(error) }, 'readyz: 存储探针异常')
         return { status: 'fail' as const, durationMs: 0 }
       }),

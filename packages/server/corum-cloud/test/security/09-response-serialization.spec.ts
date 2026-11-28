@@ -16,7 +16,7 @@ import {
   normalizeFieldName,
   stripForbiddenResponseFields,
 } from '../../src/http/serialize.js'
-import { TEST_MONITORING_CONFIG, TEST_UPSTREAM_CONFIG } from '../helpers/config.js'
+import { TEST_MONITORING_CONFIG, TEST_READINESS_CONFIG, TEST_UPSTREAM_CONFIG } from '../helpers/config.js'
 
 /**
  * SEC‑5④ 的**兜底层**回归（`src/http/serialize.ts`）。
@@ -94,6 +94,8 @@ function makeConfig(): AppConfig {
     // MK-UP / OPS-2 的新增段（本文件不测；缺省值一处维护在 ../helpers/config.ts）
     upstream: TEST_UPSTREAM_CONFIG,
     monitoring: TEST_MONITORING_CONFIG,
+    // OPS-2①：/readyz 存储探针是真往返（写+删），测试里关掉成功缓存（见 helpers/config.ts）
+    readiness: TEST_READINESS_CONFIG,
   }
 }
 

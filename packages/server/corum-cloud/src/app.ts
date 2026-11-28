@@ -286,6 +286,11 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     service: config.service,
     version: config.version,
     uptimeSeconds: () => Math.max(0, Math.round((now() - startedAt) / 1000)),
+    // 存储探针是**真往返**（put 一个小对象再删掉，见 ready.ts 文件头②），而 `/readyz`
+    // 可能被反代/监控每几秒打一次 ⇒ 成功结果按 TTL 缓存（只缓存成功，失败立刻可见）。
+    // 时间源与 `/healthz` 同一个 `now`（缓存的时间基准不该有第二份真值）。
+    probeCacheMs: config.readiness.probeCacheMs,
+    now,
   })
 
   // ── registry 的 npm 上游透传（MK‑UP）────────────────────────────────────────

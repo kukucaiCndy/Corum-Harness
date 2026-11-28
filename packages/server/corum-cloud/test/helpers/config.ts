@@ -1,10 +1,12 @@
 import {
   DEFAULT_ERROR_RATE_THRESHOLD,
   DEFAULT_ERROR_RATE_WINDOW_SECONDS,
+  DEFAULT_READYZ_PROBE_CACHE_MS,
   DEFAULT_UPSTREAM_BASE_URL,
   DEFAULT_UPSTREAM_PACKUMENT_TTL_SECONDS,
   DEFAULT_UPSTREAM_TIMEOUT_MS,
   type MonitoringConfig,
+  type ReadinessConfig,
   type UpstreamRegistryConfig,
 } from '../../src/config.js'
 
@@ -38,4 +40,21 @@ export const TEST_MONITORING_CONFIG: MonitoringConfig = {
     windowSeconds: DEFAULT_ERROR_RATE_WINDOW_SECONDS,
     webhookUrl: null,
   },
+}
+
+/**
+ * `/readyz` 探针的测试缺省值（OPS‑2①）。
+ *
+ * **`probeCacheMs: 0`（关闭缓存）是刻意的**：探针是**真往返**（写一个小对象再删掉），
+ * 而缓存只缓存成功 —— 开着它，同一进程里「上一个用例存储是好的」会把「这个用例存储
+ * 只读」掩盖成 200，那正是本组用例要验的判据。缓存本身的行为在
+ * `test/http/ready.spec.ts` 里用注入的时钟单独验，不靠 `buildApp` 的缺省值。
+ */
+export const TEST_READINESS_CONFIG: ReadinessConfig = {
+  probeCacheMs: 0,
+}
+
+/** 「缓存缺省值是生产值」的那一份（只给验证缓存行为的用例用）。 */
+export const TEST_READINESS_CONFIG_WITH_CACHE: ReadinessConfig = {
+  probeCacheMs: DEFAULT_READYZ_PROBE_CACHE_MS,
 }

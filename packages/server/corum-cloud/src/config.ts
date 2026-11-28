@@ -301,6 +301,25 @@ export interface AppConfig {
   upstream: UpstreamRegistryConfig
   /** 监控与告警（OPS‑2；解析点唯一在 `resolveMonitoringConfig()`）。 */
   monitoring: MonitoringConfig
+  /**
+   * `/readyz` 的存储探针（OPS‑2①；解析点唯一在 `resolveReadinessConfig()`）。
+   *
+   * `probeCacheMs` 是**成功结果**的短 TTL：探针是**真往返**（写一个小对象再删掉），
+   * 而反代/监控可能每几秒打一次 `/readyz` ⇒ 不设缓存就是「每秒若干次写库/写对象」。
+   * 只缓存**成功**：失败必须立刻可见（否则恢复要等 TTL 才被发现）。
+   */
+  readiness: ReadinessConfig
+}
+
+/**
+ * `/readyz` 探针的生效值（OPS‑2①）。
+ *
+ * `probeCacheMs = 0` ⇒ **关闭缓存**（每次请求都真往返）。测试用它绕开缓存，
+ * 否则「停存储 ⇒ 503」那类用例会被上一次的成功结果掩盖。
+ */
+export interface ReadinessConfig {
+  /** 成功结果的缓存 TTL（毫秒；`READYZ_PROBE_CACHE_MS`，默认 10000；0 = 关闭）。 */
+  probeCacheMs: number
 }
 
 function isBlank(value: string | undefined): boolean {
@@ -646,6 +665,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     upstream: resolveUpstreamConfig(env),
     // OPS-2：5xx 窗口计数告警（阈值 / 窗口 env 可配；webhook 可选）。
     monitoring: resolveMonitoringConfig(env),
+    // OPS-2①：/readyz 存储探针的成功结果缓存（真实往返太贵，反代每几秒就打一次）。
+    readiness: resolveReadinessConfig(env),
   }
 }
 
@@ -686,6 +707,16 @@ export const DEFAULT_ERROR_RATE_THRESHOLD = 10 as const
 
 /** 5xx 计数窗口的缺省值（秒）。 */
 export const DEFAULT_ERROR_RATE_WINDOW_SECONDS = 300 as const
+
+/**
+ * `/readyz` 存储探针**成功结果**的缓存 TTL 缺省值（毫秒，OPS‑2①）。
+ *
+ * 为什么要有它：探针必须**真往返**（`put` 一个小对象再 `delete`）才验得出「写不进去」，
+ * 而反代/监控可能每几秒打一次 `/readyz` ⇒ 不缓存就是持续的写放大。10s 的取舍是
+ * 「最坏情况下写存储的间隔 = 10s」而「故障发现延迟仍在一分钟内」。
+ * 测试把它设成 `0`（或直接传 `probeCacheMs: 0`）关掉缓存。
+ */
+export const DEFAULT_READYZ_PROBE_CACHE_MS = 10_000 as const
 
 /**
  * 上游透传配置的唯一解析点。
@@ -759,6 +790,20 @@ export function resolveMonitoringConfig(env: NodeJS.ProcessEnv): MonitoringConfi
       webhookUrl: webhookUrl === '' ? null : webhookUrl,
     },
   }
+}
+
+/**
+ * `/readyz` 探针配置的唯一解析点（OPS‑2①）。
+ *
+ * `READYZ_PROBE_CACHE_MS` 只允许**非负**整数：负值会让缓存永不命中（等价于关闭），
+ * 但那是有意的 `0`，不是一个能靠猜接受的负值 —— 拼错就是配置错误，启动即报键名。
+ */
+export function resolveReadinessConfig(env: NodeJS.ProcessEnv): ReadinessConfig {
+  const probeCacheMs = readInt(env, 'READYZ_PROBE_CACHE_MS', DEFAULT_READYZ_PROBE_CACHE_MS)
+  if (probeCacheMs < 0) {
+    throw new ConfigError('READYZ_PROBE_CACHE_MS 不能为负（0 = 关闭缓存；值不打印）')
+  }
+  return { probeCacheMs }
 }
 
 /** `loadEnvFiles()` + `loadConfig()`（入口与脚本共用）。 */
