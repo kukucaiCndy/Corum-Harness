@@ -405,6 +405,22 @@ check_config() {
     fi
   fi
 
+  # ⑨ 告警投递通道（OPS-2）：`ALERT_WEBHOOK_URL` 未设 ⇒ 5xx 告警**只写结构化日志**
+  #    （level:50 ALERT）⇒ 等于「只有会去看容器日志的人知道」。这是与 ⑦⑧ 同族的假绿：
+  #    门禁/演练都写着「告警真响过一次」，而线上根本没有投递通道。
+  #    2026-11-28 实测：staging 与 production 两个 env 里都没有这个键。
+  #    判 warn 不判 die：内测期接受「告警不出机器」是合理选择；但每次校验必须说出来。
+  local alert_hook
+  alert_hook="$(env_value ALERT_WEBHOOK_URL || true)"
+  if [ -z "$alert_hook" ]; then
+    warn "ALERT_WEBHOOK_URL 未设 ⇒ 5xx 窗口告警**只写结构化日志**，外部无人收到：
+  容器里的 ALERT 行没人看 ⇒ 实际等于「没有告警」。
+  若这是有意为之（内测期不出机器）可忽略；否则填一个入站 webhook（Slack / 钉钉 / 自建 receiver）。
+  自检：看容器日志里有没有 ALERT 行（docker compose -p $COMPOSE_PROJECT_NAME logs --tail=200 server | grep ALERT）"
+  else
+    log "告警投递通道已配（ALERT_WEBHOOK_URL，值不打印：URL 里常带频道密钥）"
+  fi
+
   # 汇总（只报结构，不报值）
   local total
   total="$(printf '%s\n' "$cfg" | awk '/^services:/{f=1;next} f && /^[a-zA-Z_]/{f=0} f && /^  [a-zA-Z_.-]+:$/ {c++} END{print c+0}')"
