@@ -9,9 +9,11 @@
  * 「恶意包真的带来了副作用」时才暴露 —— 所以这里把两层都钉成机器判据。
  *
  * 另外两条是换源后最容易静默失真的地方：
- *   · `--registry` 必须**逐次显式给**（SP‑3 §4.2：profile 目录没有自己的 `.npmrc`，
+ *   · `--registry`（裸形态）必须**逐次显式给**（SP‑3 §4.2：profile 目录没有自己的 `.npmrc`，
  *     不显式给就会打到用户默认 registry，于是自建源的包装不上、还报得像「包不存在」）；
- *   · 市场基址只认 `CORUM_CLOUD_BASE_URL`（与 `corum-account` 同一个 env，不是第二套配置口）。
+ *   · 市场基址只认 `CORUM_CLOUD_BASE_URL`（与 `corum-account` 同一个 env，不是第二套配置口）；
+ *   · `remove`/`update` 只能走 `--config.registry`（裸 flag 不认）且**按需**注入
+ *     （profile 有本源 registry 依赖才加；MK‑UP 的上游透传落地后换源不再撞年龄策略硬错）。
  *
  * ## 为什么断言的是「源码里有这一处注入」而不是跑真 pnpm
  *
@@ -27,7 +29,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const mod = await import('../lib/types/host/plugin-manager.js')
-const { ensureProfileIgnoreScripts, resolveMarketBaseUrl, IGNORE_SCRIPTS_FLAG, MARKET_PATHS } = mod
+const {
+  ensureProfileIgnoreScripts,
+  resolveMarketBaseUrl,
+  IGNORE_SCRIPTS_FLAG,
+  MARKET_PATHS,
+  mutationRegistryFlags,
+  isLocalDependencySpec,
+  hasRegistryDependency,
+  dedupeMinimumReleaseAgeExclude,
+} = mod
 
 const SOURCE = new URL('../src/host/plugin-manager.ts', import.meta.url)
 
@@ -55,9 +66,15 @@ test('SEC-9②：唯一出口 spawnPnpm 前置注入，且 add/remove/update 三
   // 注入必须发生在 spawnPnpm 内部（而不是每处调用点各写一遍 —— 那必然漏一条）。
   assert.match(spawnBody, /IGNORE_SCRIPTS_FLAG, \.\.\.args/, 'spawnPnpm 必须把开关前置注入到 args')
   assert.match(spawnBody, /spawn\('pnpm', spawnArgs/, '真正传给子进程的必须是注入后的 args')
-  // registry **不许**全局注入：裸 --registry 会被 remove 判成未知选项，而 --config.registry
-  // 会让 pnpm 的年龄策略对 lockfile 里每个非市场条目取 packument ⇒ 硬错（证据 §7 缺口 1）。
+  // registry：裸 `--registry` 只允许出现在 install 的 add 参数里（remove 不认）。
+  // `--config.registry` 只允许经 spawnPnpm 里的 `mutationRegistryFlags(...)` **按需**注入
+  // （add/update/remove 都过这里 ⇒ 一处注入；MK‑UP 落地后换源不再撞年龄策略硬错）。
   assert.ok(!/marketRegistryFlag\(\)/.test(spawnBody), 'registry 只允许出现在 install 的 add 参数里')
+  assert.match(
+    spawnBody,
+    /mutationRegistryFlags\(args, this\.readProfileDeps\(cwd\)\)/,
+    'remove/update 的市场源必须由 spawnPnpm 按需注入（单一注入点）',
+  )
   // 调用点一处都不许自己拼这两个开关（否则「一处注入覆盖三路径」这条不变式就破了）。
   const callSites = src.match(/this\.runPnpm\(\[[^\]]*\]\)/g) ?? []
   for (const site of callSites) {
@@ -93,6 +110,53 @@ test('SEC-9④：目录/文件缺失时不动磁盘（profile 由 dsh profile in
   })
 })
 
+test('年龄策略白名单：同一包名两条 ⇒ 收敛成一条（pnpm 11.7.0 实测：同名两条让豁免失效）', () => {
+  withProfile((dir) => {
+    const yaml = join(dir, 'pnpm-workspace.yaml')
+    writeFileSync(
+      yaml,
+      "packages:\n  - .\n\nignoreScripts: true\nminimumReleaseAgeExclude:\n"
+        + "  - '@corum/plugin-sdk@0.7.0'\n  - corum-market-probe@1.0.0\n  - corum-market-probe@1.0.1\n"
+        + "\n# 尾注必须原样保留\n",
+    )
+    // 锁文件说当前解析到 1.0.1 ⇒ 保留 1.0.1（校验阶段检查的就是它）
+    writeFileSync(join(dir, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\npackages:\n\n  corum-market-probe@1.0.1:\n    resolution: {integrity: sha512-x}\n")
+    assert.equal(dedupeMinimumReleaseAgeExclude(dir), true, '有重复包名时必须动手')
+    const after = readFileSync(yaml, 'utf8')
+    assert.equal(
+      (after.match(/corum-market-probe@/g) ?? []).length,
+      1,
+      `同一包名只允许一条，实际：\n${after}`,
+    )
+    assert.match(after, /^ {2}- corum-market-probe@1\.0\.1$/m, '保留锁文件里解析到的那个版本')
+    assert.match(after, /^ {2}- '@corum\/plugin-sdk@0\.7\.0'$/m, '其它条目一字不动（含引号形态）')
+    assert.match(after, /^ignoreScripts: true$/m, '别的键一字不动')
+    assert.match(after, /^# 尾注必须原样保留$/m, '注释/尾注一字不动')
+    // 幂等：再跑一次不再写
+    assert.equal(dedupeMinimumReleaseAgeExclude(dir), false, '已收敛后必须 no-op')
+    assert.equal(readFileSync(yaml, 'utf8'), after, 'no-op 时文件不得变化')
+  })
+})
+
+test('年龄策略白名单：无重复 / 无该键 / 无文件 ⇒ 一个字都不动', () => {
+  withProfile((dir) => {
+    const yaml = join(dir, 'pnpm-workspace.yaml')
+    writeFileSync(yaml, "packages:\n  - .\nminimumReleaseAgeExclude:\n  - left-pad@1.3.0\n")
+    const before = readFileSync(yaml, 'utf8')
+    assert.equal(dedupeMinimumReleaseAgeExclude(dir), false, '每个包名一条时 no-op')
+    assert.equal(readFileSync(yaml, 'utf8'), before)
+
+    writeFileSync(yaml, "packages:\n  - .\n")
+    assert.equal(dedupeMinimumReleaseAgeExclude(dir), false, '没有该键时 no-op')
+    rmSync(join(dir, 'pnpm-workspace.yaml'))
+    assert.equal(
+      dedupeMinimumReleaseAgeExclude(dir),
+      false,
+      '缺 yaml 时什么都不做（不替用户造 profile 配置）',
+    )
+  })
+})
+
 test('DT-8：市场基址只认 CORUM_CLOUD_BASE_URL（与 corum-account 同一个 env）', () => {
   assert.equal(resolveMarketBaseUrl({}), 'http://127.0.0.1:8787', '缺省指向本机联调后端')
   assert.equal(resolveMarketBaseUrl({ CORUM_CLOUD_BASE_URL: '  ' }), 'http://127.0.0.1:8787', '空白按缺省')
@@ -115,9 +179,44 @@ test('DT-8：install 显式带 --registry（SP-3：profile 没有自己的 .npmr
     /export function marketRegistryFlag[\s\S]{0,120}?--registry=\$\{baseUrl\}\$\{MARKET_PATHS\.registry\}/,
     'marketRegistryFlag 必须拼出 {base}/api/v1/registry',
   )
-  // 反向断言：spawnPnpm 里不许出现它（只允许 add 用）。
+  // 反向断言：spawnPnpm 里不许出现裸 `--registry`（remove 会判未知选项）；`--config.registry`
+  // 只能经 `mutationRegistryFlags(...)` 按需注入，且注入点仍然只有这一处。
   const spawnBody = src.slice(src.indexOf('private spawnPnpm('))
-  assert.ok(!spawnBody.includes('marketRegistryFlag'), 'spawnPnpm 不得注入 registry（会撞年龄策略硬错）')
+  assert.ok(!spawnBody.includes('marketRegistryFlag'), 'spawnPnpm 不得注入裸 --registry（remove 会报未知选项）')
+  assert.match(spawnBody, /mutationRegistryFlags\(args, this\.readProfileDeps\(cwd\)\)/, 'spawnPnpm 必须按需注入市场源')
+})
+
+test('DT-8：remove/update 的 `--config.registry` 是**按需**注入（profile 有本源 registry 依赖才加）', () => {
+  const market = 'http://127.0.0.1:8787/api/v1/registry'
+  // 有 registry 依赖 ⇒ 注入（否则本源包只在自建源里，remove 会 404）
+  assert.deepEqual(
+    mutationRegistryFlags(['remove', 'corum-market-probe'], { 'corum-market-probe': '1.0.1' }),
+    [`--config.registry=${market}`],
+  )
+  assert.deepEqual(
+    mutationRegistryFlags(['update', 'corum-market-probe@1.0.1'], { 'corum-market-probe': '^1.0.0' }),
+    [`--config.registry=${market}`],
+  )
+  // 只有本地目录依赖（扩展包 link:）⇒ 不必换源（不把一次本地卸载押在后端可达上）
+  assert.deepEqual(
+    mutationRegistryFlags(['remove', '@corum/x'], { '@corum/x': 'link:/tmp/ext/plugins-src/x' }),
+    [],
+  )
+  assert.deepEqual(
+    mutationRegistryFlags(['remove', '@corum/y'], { '@corum/y': 'file:../y' }),
+    [],
+  )
+  // add 自己有裸 `--registry`（marketRegistryFlag）⇒ 这里不重复注入
+  assert.deepEqual(mutationRegistryFlags(['add', 'pkg@1.0.0'], { pkg: '1.0.0' }), [])
+  // 依赖表读不出来 / 空 ⇒ 不注入
+  assert.deepEqual(mutationRegistryFlags(['remove', 'pkg'], {}), [])
+  // 纯函数判据（`link:`/`file:` 是本地目录依赖，其它形态都算 registry 解析）
+  assert.equal(isLocalDependencySpec('link:../a'), true)
+  assert.equal(isLocalDependencySpec('file:../a'), true)
+  assert.equal(isLocalDependencySpec('1.0.1'), false)
+  assert.equal(hasRegistryDependency({}), false)
+  assert.equal(hasRegistryDependency({ a: 'link:../a' }), false)
+  assert.equal(hasRegistryDependency({ a: 'link:../a', b: '^0.3.0' }), true)
 })
 
 test('MK-9：安装上报是 best-effort（catch 全吞）+ 体含 installId/name/version', () => {
@@ -129,5 +228,16 @@ test('MK-9：安装上报是 best-effort（catch 全吞）+ 体含 installId/nam
   assert.ok(/catch\s*\(/.test(body), '必须有 catch（后端不可达是预期路径）')
   assert.ok(!/throw /.test(body), '上报路径不得抛（安装不能被它拖下水）')
   // 调用点：只有安装成功才报，且不 await（`void` 或未 await 的调用形态）。
-  assert.match(src, /if \(result\.ok\) this\.reportInstallEvent\(spec\)/, '只在上报安装成功时触发')
+  // ⚠️ 2026-11 修正（此前这条断言红在**既有**代码上，与本轮无关）：install() 的失败早退
+  // 形态是 `if (!result.ok) return result` + 之后的裸调用，不是 `if (result.ok) …`。
+  // 判据的本意不变：上报必须发生在「已确认成功」之后，且不得 await / 抛。
+  const installStart = src.indexOf('async install(')
+  assert.ok(installStart > 0, 'install 必须存在')
+  const installEnd = src.indexOf('\n  /**', installStart)
+  const installBody = src.slice(installStart, installEnd > 0 ? installEnd : undefined)
+  const okGuard = installBody.indexOf('if (!result.ok) return result')
+  const reportAt = installBody.indexOf('this.reportInstallEvent(spec)')
+  assert.ok(okGuard >= 0, 'install 必须先判 result.ok（失败早退）')
+  assert.ok(reportAt > okGuard, '只在上报安装成功时触发（失败早退之后才上报）')
+  assert.ok(!/await this\.reportInstallEvent/.test(installBody), '上报不得 await（不能拖住安装返回）')
 })

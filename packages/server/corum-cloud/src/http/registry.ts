@@ -89,7 +89,7 @@ import {
  * `pnpm remove/update` 会因为「本源 registry 里没有那个上游包」而整体失败
  * （`steps/step-07-desktop-market.md:68,109` ⇒ `step-08:77` 转 Step 9）。
  *
- * 本文件只做**分派**，全部判据在 `http/registry-upstream.ts`（准入黑名单 / 形状准入 /
+ * 本文件只做**分派**，全部判据在 `http/registry-upstream.ts`（读面保留名 / 形状准入 /
  * `dist.tarball` 重写 / 缓存 TTL / 失败姿态）。这里的三条接线纪律：
  *  · **本地命中绝不回源**（判据⑤）：先查本地，命中就直接返回 —— 「审核 approve 后本源包
  *    立刻可见」由此成立，不需要任何缓存失效逻辑；

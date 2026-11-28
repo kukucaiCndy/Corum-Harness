@@ -177,6 +177,32 @@ function manifestSection(
   return value as Record<string, unknown>
 }
 
+/** packument 里要透出的三张依赖表（pnpm 的**传递依赖解析只读 packument**）。 */
+const DEPENDENCY_SECTIONS = ['dependencies', 'optionalDependencies', 'peerDependencies'] as const
+
+type DependencySection = (typeof DEPENDENCY_SECTIONS)[number]
+
+/**
+ * `manifest` 里的一张依赖表 ⇒ `Record<string, string>`（非字符串项丢弃；空表/缺失 ⇒ `undefined`）。
+ *
+ * 为什么必须透出：pnpm 装 tarball 时**不会**读包内 `package.json` 的依赖段来解析传递依赖，
+ * 只认 packument 的 `versions[*].dependencies`。不透出的后果是第三方插件的运行时依赖
+ * （如模板里的 `@corum/plugin-sdk`）被**静默丢掉** —— 装「成功」，一加载就缺模块
+ * （实测 P0，2026-11）。契约侧的说明见 `corum-cloud-contract` 的 `packumentVersionSchema`。
+ */
+function dependencyTable(
+  manifest: Record<string, unknown>,
+  key: DependencySection,
+): Record<string, string> | undefined {
+  const value = manifest[key]
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const out: Record<string, string> = {}
+  for (const [name, spec] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof spec === 'string' && spec !== '') out[name] = spec
+  }
+  return Object.keys(out).length === 0 ? undefined : out
+}
+
 /** 一行 `plugin_versions` 的投影（packument 只需要这几列）。 */
 const PACKUMENT_COLUMNS = {
   version: pluginVersions.version,
@@ -242,6 +268,9 @@ export async function buildPackument(
     }
     const dsh = manifestSection(row.manifest, 'dsh')
     const corum = manifestSection(row.manifest, 'corum')
+    const dependencies = dependencyTable(row.manifest, 'dependencies')
+    const optionalDependencies = dependencyTable(row.manifest, 'optionalDependencies')
+    const peerDependencies = dependencyTable(row.manifest, 'peerDependencies')
     versions[row.version] = {
       name: plugin.name,
       version: row.version,
@@ -252,6 +281,10 @@ export async function buildPackument(
       },
       ...(dsh === undefined ? {} : { dsh }),
       ...(corum === undefined ? {} : { corum }),
+      // 依赖表原样透出（pnpm 的传递依赖解析只读这里，见 `dependencyTable()` 的注释）
+      ...(dependencies === undefined ? {} : { dependencies }),
+      ...(optionalDependencies === undefined ? {} : { optionalDependencies }),
+      ...(peerDependencies === undefined ? {} : { peerDependencies }),
     }
     const stamp = row.createdAt.toISOString()
     time[row.version] = stamp

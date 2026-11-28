@@ -154,13 +154,31 @@ export const packumentDistSchema = z.object({
 })
 export type PackumentDist = z.infer<typeof packumentDistSchema>
 
-/** packument 里的一个版本（`dsh`/`corum` 是包 `package.json` 原样透出的开放对象）。 */
+/**
+ * packument 里的一个版本（`dsh`/`corum` 是包 `package.json` 原样透出的开放对象）。
+ *
+ * ## 为什么必须透出依赖表（`dependencies` / `optionalDependencies` / `peerDependencies`）
+ *
+ * npm 客户端（pnpm）**只从 packument 解析传递依赖**，装 tarball 时不会读包内
+ * `package.json` 的依赖段来做解析。缺这三段的后果不是「少一个字段」，而是
+ * **第三方插件的运行时依赖被静默丢掉**：实测（2026-11，P0）一个
+ * `dependencies: {"@corum/plugin-sdk": "^0.7.0"}` 的插件从本市场装成功后，
+ * `node_modules/@corum/` 根本不存在 —— 插件装上了，一加载就缺模块。
+ * 透传这三段之后，本地包与上游透传包（`http/registry-upstream.ts` 原样转发上游
+ * packument 的依赖表）在解析面上才**同形**。
+ *
+ * 值一律字符串（semver 范围 / `link:` / `file:` / `npm:` 别名都合法）；非字符串项由
+ * `buildPackument()` **丢弃**（宁可少发一个依赖声明，也不发非法形状）。
+ */
 export const packumentVersionSchema = z.object({
   name: z.string().min(1),
   version: z.string().min(1),
   dist: packumentDistSchema,
   dsh: z.record(z.string(), z.unknown()).optional(),
   corum: z.record(z.string(), z.unknown()).optional(),
+  dependencies: z.record(z.string(), z.string()).optional(),
+  optionalDependencies: z.record(z.string(), z.string()).optional(),
+  peerDependencies: z.record(z.string(), z.string()).optional(),
 })
 export type PackumentVersion = z.infer<typeof packumentVersionSchema>
 

@@ -14,6 +14,7 @@ import {
 } from '../../src/config.js'
 import { defaultWebBaseUrl } from '../../src/domains/auth/services.js'
 import { REGISTRY_BASE_PATH, tarballFileName } from '../../src/domains/market/registry.js'
+import { checkReservedName, checkUpstreamReadName } from '../../src/domains/shared/reserved-names.js'
 import { RATE_LIMIT_BUCKETS } from '../../src/http/rate-limit.js'
 import {
   createUpstreamRegistry,
@@ -41,7 +42,7 @@ import { createFactory, uniqueName } from '../helpers/factory.js'
  *
  * | 判据 | 用例 |
  * |---|---|
- * | ③ 准入黑名单（`@corum/*` / `NEVER_PUBLISH` 绝不上游） | ①② |
+ * | ③ 读面保留名（`NEVER_PUBLISH` 绝不上游；`@corum/*` 其余放行） | ①② |
  * | ⑤ 本地命中绝不回源（approve 后立刻可见） | ③ |
  * | ① `dist.tarball` 重写指回本源 | ④ |
  * | ⑥ 上游 packument 原样透传（含 `time`，不裁剪） | ④ |
@@ -160,16 +161,16 @@ describe('MK‑UP · registry 上游透传（mock 上游，不出网）', () => 
     return defaultWebBaseUrl(api.config)
   }
 
-  // ───────────────────── 判据③ 保留名绝不上游 ─────────────────────
+  // ───────────────────── 判据③ 读面保留名 ─────────────────────
 
-  it('① `@corum/*` 整个 scope 与 NEVER_PUBLISH 保留名 ⇒ 404 且**一次上游请求都不发**', async () => {
+  it('① NEVER_PUBLISH 保留名 ⇒ 404 且**一次上游请求都不发**（读面仍禁）', async () => {
     // 上游对任何名字都「有包」（这是最强的反证：如果准入失效，这里会 200 上游内容）
     probe.respond = (url) => {
       const name = url.slice(`${DEFAULT_UPSTREAM_BASE_URL}/`.length)
       return jsonResponse(upstreamPackument(name, ['1.0.0']))
     }
 
-    for (const name of ['@corum/corum-tools', '@corum/corum-fs-local', '@corum/anything-else']) {
+    for (const name of ['@corum/corum-tools', '@corum/corum-fs-local', '@corum/corum-ui-renderer']) {
       const res = await api.get(packumentPath(name))
       expect(res.statusCode, name).toBe(404)
       expect(JSON.parse(res.body), name).toEqual({ error: 'not_found' })
@@ -183,15 +184,47 @@ describe('MK‑UP · registry 上游透传（mock 上游，不出网）', () => 
     expect(probe.calls).toEqual([])
   })
 
+  it('①b `@corum/*` 中非 NEVER_PUBLISH 的名字 ⇒ **读面放行上游**（第三方插件依赖 SDK 的 P0 回归）', async () => {
+    // 实测 P0：`@corum/plugin-sdk` 是 npm 上的真实包，第三方插件把它写在 dependencies
+    // 里 ⇒ 读面若整段拦 `@corum` scope，装第三方插件在 `pnpm add` 阶段的
+    // `GET /registry/@corum%2Fplugin-sdk` 就是 404，插件根本装不上。
+    probe.respond = (url) => {
+      const name = url.slice(`${DEFAULT_UPSTREAM_BASE_URL}/`.length)
+      return jsonResponse(upstreamPackument(name, ['0.7.0']))
+    }
+
+    const res = await api.get(packumentPath('@corum/plugin-sdk'))
+    expect(res.statusCode).toBe(200)
+    const body = JSON.parse(res.body) as {
+      versions: Record<string, { dist: { tarball: string } }>
+    }
+    expect(Object.keys(body.versions)).toEqual(['0.7.0'])
+    // tarball 仍然重写指回本源（判据①），客户端不会下一跳直连 npmjs
+    expect(body.versions['0.7.0']?.dist.tarball).toBe(
+      selfTarballUrl(webBaseUrl(), '@corum/plugin-sdk', 'plugin-sdk-0.7.0.tgz'),
+    )
+    expect(probe.calls).toHaveLength(1)
+
+    // **写面不动**：同一个名字在注册/上传面仍是保留名（`422 name_reserved`）。
+    // 读面放行不因此获得任何写权限 —— 这条对照是本用例的一半价值。
+    expect(checkReservedName('@corum/plugin-sdk')).toMatchObject({
+      reserved: true,
+      ruleId: 'official-scope',
+    })
+    expect(checkUpstreamReadName('@corum/plugin-sdk')).toMatchObject({ reserved: false })
+  })
+
   it('② 形状准入：畸形名 / 路径穿越尝试一律不上游（白名单正则，不是过滤）', () => {
     // 合法名（允许走上游）
     for (const name of ['lodash', '@scope/pkg', 'left-pad', '@a/b']) {
       expect(isUpstreamEligibleName(name), name).toBe(true)
     }
-    // 保留名（MK‑1 的唯一实现）
-    expect(isUpstreamEligibleName('@corum/x')).toBe(false)
-    expect(isUpstreamEligibleName('@CORUM/X')).toBe(false) // 大小写不敏感（citext 口径）
+    // 读面放行 `@corum` scope（第三方插件的运行时依赖 @corum/plugin-sdk 就在其中）
+    expect(isUpstreamEligibleName('@corum/plugin-sdk')).toBe(true)
+    expect(isUpstreamEligibleName('@corum/x')).toBe(true)
+    // 但 NEVER_PUBLISH 读面仍禁（大小写不敏感：citext 口径）
     expect(isUpstreamEligibleName('@corum/corum-tools')).toBe(false)
+    expect(isUpstreamEligibleName('@CORUM/corum-tools')).toBe(false)
     // 畸形名 / 穿越尝试
     for (const name of ['../etc/passwd', 'pkg?x=1', 'pkg#frag', '@scope/pkg/extra', '', 'pkg%2f..', '.hidden', '_under']) {
       expect(isUpstreamEligibleName(name), name).toBe(false)

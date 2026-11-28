@@ -502,7 +502,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     // MK‑8 ①：tarball 成功路径落 `download_events(kind='tarball')`，`ip_hash` 走
     // HMAC-SHA256(key=IP_HASH_SALT, msg=ip)（F‑12c：库里绝不出现明文 IP）。
     ipHashSalt: config.ipHashSalt,
-    // MK‑UP：本地未命中时透传上游（保留名/畸形名绝不上游、本地命中绝不回源、
+    // MK‑UP：本地未命中时透传上游（读面 NEVER_PUBLISH/畸形名绝不上游、本地命中绝不回源、
     // 上游命中不落 download_events —— 判据见 `http/registry-upstream.ts` 文件头）。
     upstream,
   })

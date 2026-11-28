@@ -2,7 +2,7 @@ import { Readable } from 'node:stream'
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web'
 
 import { REGISTRY_BASE_PATH, tarballFileName } from '../domains/market/registry.js'
-import { checkReservedName } from '../domains/shared/reserved-names.js'
+import { checkUpstreamReadName } from '../domains/shared/reserved-names.js'
 import type { UpstreamRegistryConfig } from '../config.js'
 
 /**
@@ -24,15 +24,27 @@ import type { UpstreamRegistryConfig } from '../config.js'
  * packument 也不影响，因为那条分支根本走不到。反过来写（先查缓存/先回源）就要维护
  * 「approve 时清缓存」的第二条事实源，漏一处就是「审核过了但装不到」。
  *
- * ## ② 准入黑名单：保留名**绝不上游**（判据③）
+ * ## ② 准入：写面禁 / 读面放行 `@corum` scope，`NEVER_PUBLISH` 两面都禁（判据③）
  *
- * 命中 `domains/shared/reserved-names.ts` 的规则（`@corum/*` 整个 scope、
- * `NEVER_PUBLISH` 那 6 个顶替官方名的 fork 包）一律 `miss`：本源保留名不能因为
- * 上游恰好有个同名包就穿透出来 —— 那会让「官方 scope 归官方」这条规则在**读**面失效
- * （写面已经禁止注册，读面却把上游的同名包发出去，等于把安装面交给了第三方）。
- * 名单走 `checkReservedName()` 这**一个**实现（MK‑1 的唯一事实源），本文件不另抄一份。
+ * 「保留名」在写面（注册/上传，`domains/shared/reserved-names.ts` 的
+ * `checkReservedName()`）与读面（本文件的 npm 上游透传）**结论不同**，这是一条刻意的二分：
  *
- * 除黑名单外还有一层**形状准入**：只有合法 npm 包名才拼进上游 URL。这不是洁癖 ——
+ *  · **写面**：`@corum/*` 与 `NEVER_PUBLISH` 全禁（`422 name_reserved`）—— 官方 scope
+ *    归官方，第三方不得抢注。**本文件不参与写面判定**，那层不动。
+ *  · **读面（本文件）**：只拦 `NEVER_PUBLISH`，`@corum/*` 其余名字**允许透传**
+ *    （判据实现 = `checkUpstreamReadName()`）。理由：`@corum/plugin-sdk` 是**发布在 npm
+ *    上的第三方运行时依赖**（`examples/hello-plugin`、`region-replacement-plugin` 都把它
+ *    写在 `dependencies` 里），读面若整段拦 `@corum` scope，任何遵循模板的第三方插件在
+ *    `pnpm add` 自己那一步就拿到 `ERR_PNPM_FETCH_404`（实测 P0：
+ *    `GET /api/v1/registry/@corum%2Fplugin-sdk → 404`）——「第三方插件根本装不上」。
+ *    读透传只代理一个公开包，不赋予任何写权限，写面的禁并没有被削弱。
+ *  · `NEVER_PUBLISH`（本 fork 顶替官方 `@deepseek-ai/dsh-*` 名的 6 个包）**读面也拦**：
+ *    上游同名包若穿透进来，「官方 scope 归官方」就在安装面失效、内容还是不可信的抢注件。
+ *
+ * 一句话：**写面禁 / 读面放行 `@corum` scope（`NEVER_PUBLISH` 除外），`NEVER_PUBLISH`
+ * 两面都禁**。名单走 `reserved-names.ts` 那**一个**实现（MK‑1 的唯一事实源），本文件不另抄。
+ *
+ * 除读面保留名外还有一层**形状准入**：只有合法 npm 包名才拼进上游 URL。这不是洁癖 ——
  * 包名来自 URL 路径，`..`、`%2F`、`?`、`#` 任何一项漏进去就是一次 SSRF / 路径穿越
  * （例如 `/registry/..%2F..%2Fapi` 之类的构造）。准入判据用**白名单正则**而不是过滤：
  * 宁可多拒一个畸形名（本地也 404），也不让一个可疑字符串流到 `fetch()`。
@@ -157,7 +169,7 @@ export interface UpstreamRegistryOptions {
 export interface UpstreamRegistry {
   readonly enabled: boolean
   readonly baseUrl: string
-  /** 该名字是否允许问上游（保留名 / 畸形名一律 false，见文件头②）。 */
+  /** 该名字是否允许问上游（读面：`NEVER_PUBLISH` / 畸形名 false，见文件头②）。 */
   admits(name: string): boolean
   /** 取上游 packument（带 TTL 缓存；**不**重写 `dist.tarball`，重写由调用方做）。 */
   fetchPackument(name: string): Promise<UpstreamPackumentResult>
@@ -170,16 +182,19 @@ export interface UpstreamRegistry {
 }
 
 /**
- * 名字准入（判据③）：保留名与畸形名**一律不上游**。
+ * 名字准入（判据③）：`NEVER_PUBLISH` 与畸形名**一律不上游**；`@corum/*` 其余名字放行。
  *
- * 大小写口径与 `citext` 列对齐（`checkReservedName()` 内部已归一化），但拼进上游 URL 时
+ * **读面口径**，与写面（`checkReservedName()`，`@corum/*` 全禁 + `422 name_reserved`）
+ * 故意不同 —— 二分与理由见文件头②。阈值/名单只在本文件引用，不另抄一份。
+ *
+ * 大小写口径与 `citext` 列对齐（`checkUpstreamReadName()` 内部已归一化），但拼进上游 URL 时
  * 用的是**原样**名字 —— npm 名字本来就应当是小写，扭曲客户端的拼写只会让上游 404。
  */
 export function isUpstreamEligibleName(name: string): boolean {
   const trimmed = name.trim()
   if (trimmed === '' || trimmed.length > MAX_NAME_LENGTH) return false
-  // 规则 1/2（`@corum/*` 与 NEVER_PUBLISH）的唯一实现；本文件不另抄一份名单
-  if (checkReservedName(trimmed).reserved) return false
+  // 读面规则（只有 NEVER_PUBLISH）的唯一实现；本文件不另抄一份名单
+  if (checkUpstreamReadName(trimmed).reserved) return false
   return NPM_NAME_PATTERN.test(trimmed)
 }
 

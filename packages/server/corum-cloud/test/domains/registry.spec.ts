@@ -68,6 +68,9 @@ interface PackumentBody {
       dist: { tarball: string; shasum: string; integrity: string }
       dsh?: Record<string, unknown>
       corum?: Record<string, unknown>
+      dependencies?: Record<string, string>
+      optionalDependencies?: Record<string, string>
+      peerDependencies?: Record<string, string>
     }
   >
   time: Record<string, string>
@@ -105,6 +108,8 @@ describe('MK‑5 · npm 兼容 registry（packument + tarball，真库 + 真存�
     auditStatus?: AuditStatus | undefined
     pluginStatus?: 'active' | 'yanked' | undefined
     bytes?: Buffer | undefined
+    /** 覆盖落库的 manifest（用例要断言「哪些段被原样透出」时用）。 */
+    manifest?: Record<string, unknown> | undefined
   } = {}): Promise<{
     plugin: TestPlugin
     version: TestPluginVersion
@@ -133,7 +138,7 @@ describe('MK‑5 · npm 兼容 registry（packument + tarball，真库 + 真存�
       version,
       // manifest 取**包里那一份** package.json（上传路径也是把 manifest 原样落库），
       // 于是 packument 的 `dsh` / `corum` 透出的是真数据而不是夹具默认值
-      manifest: helloPluginManifest(name, version),
+      manifest: options.manifest ?? helloPluginManifest(name, version),
       auditStatus: options.auditStatus ?? 'approved',
       tarballKey,
       tarballSha256: hashes.sha256,
@@ -214,6 +219,47 @@ describe('MK‑5 · npm 兼容 registry（packument + tarball，真库 + 真存�
     expect(body.time['1.0.0']).toBe(first.version.createdAt.toISOString())
     expect(body.time['created']).toBeDefined()
     expect(body.time['modified']).toBeDefined()
+  })
+
+  it('①b 依赖表**原样透出**（pnpm 的传递依赖解析只读 packument；不透出 = 插件装上了却缺模块）', async () => {
+    // 实测 P0（2026-11）：`dependencies: {"@corum/plugin-sdk": "^0.7.0"}` 的第三方插件
+    // 从本市场装成功后 `node_modules/@corum/` 不存在 —— 因为 pnpm 不读包内 package.json
+    // 的依赖段，只认 packument。这条用例钉住三张表的透出（含「非字符串项丢弃」）。
+    const name = `@corum-test/${uniqueName('packument-deps')}`
+    await publish({
+      name,
+      version: '1.0.0',
+      manifest: {
+        ...helloPluginManifest(name, '1.0.0'),
+        dependencies: { '@corum/plugin-sdk': '^0.7.0', 'left-pad': '1.3.0' },
+        optionalDependencies: { fsevents: '^2.3.3' },
+        peerDependencies: { '@deepseek-ai/dsh-client-ui-slots': '^0.1.5' },
+      },
+    })
+
+    const res = await api.get(packumentPath(name))
+    expect(res.statusCode).toBe(200)
+    const entry = (JSON.parse(res.body) as PackumentBody).versions['1.0.0']
+    expect(entry?.dependencies).toEqual({ '@corum/plugin-sdk': '^0.7.0', 'left-pad': '1.3.0' })
+    expect(entry?.optionalDependencies).toEqual({ fsevents: '^2.3.3' })
+    expect(entry?.peerDependencies).toEqual({ '@deepseek-ai/dsh-client-ui-slots': '^0.1.5' })
+
+    // 非字符串项丢弃、空表省略（宁可少发一个依赖声明，也不发非法形状）
+    const mixed = `@corum-test/${uniqueName('packument-deps-mixed')}`
+    await publish({
+      name: mixed,
+      version: '1.0.0',
+      manifest: {
+        ...helloPluginManifest(mixed, '1.0.0'),
+        dependencies: { 'left-pad': '1.3.0', bogus: 42 },
+        optionalDependencies: {},
+      },
+    })
+    const mixedEntry = (JSON.parse((await api.get(packumentPath(mixed))).body) as PackumentBody)
+      .versions['1.0.0']
+    expect(mixedEntry?.dependencies).toEqual({ 'left-pad': '1.3.0' })
+    expect(mixedEntry?.optionalDependencies).toBeUndefined()
+    expect(mixedEntry?.peerDependencies).toBeUndefined()
   })
 
   it('② 只列 approved 版本：draft / submitted / rejected / yanked 一律不出现在 packument 里', async () => {

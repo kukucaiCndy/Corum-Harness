@@ -22,8 +22,10 @@
  *    profile 的 `pnpm-workspace.yaml`（`ignoreScripts: true`），覆盖「不经本模块也在该目录
  *    装包」的路径。落法与实测见 `docs/user-management/steps/EVIDENCE/step0-sp1.md`。
  * 2. **市场源**：`search` 打自建源、`install` 显式带 `--registry`（SP‑3：profile 目录没有
- *    自己的 `.npmrc`，不显式给就会打到用户默认 registry），安装成功后 best-effort 上报
- *    `POST /market/install-events`（MK‑9，失败静默、绝不让安装失败）。
+ *    自己的 `.npmrc`，不显式给就会打到用户默认 registry）；`remove`/`update` 在 profile 里
+ *    有本源 registry 依赖时**按需**追加 `--config.registry`（MK‑UP 的上游透传落地后，
+ *    换源不再把年龄策略打成硬错，见 {@link mutationRegistryFlags}）。安装成功后 best-effort
+ *    上报 `POST /market/install-events`（MK‑9，失败静默、绝不让安装失败）。
  *
  * 安装/更新/卸载这一期不做免重启热载：包元数据缓存永不过期、组合在 boot 时
  * 定死，所以返回 restartRequired 提示，由 UI 引导重启（restartHost bridge）。
@@ -101,30 +103,73 @@ export const INSTALL_ID_FILENAME = 'market-install-id'
 export const IGNORE_SCRIPTS_FLAG = '--config.ignore-scripts=true'
 
 /**
- * 市场 registry 的 URL（`pnpm add` 的 `--registry` 值）。
+ * 市场 registry 的 URL（**两种形态**：`add` 的裸 `--registry`、`remove`/`update` 的
+ * `--config.registry`）。
  *
- * ## 为什么 registry 只加在 `add` 上、**不**像 `ignore-scripts` 那样全局注入（实测反证）
- *
- * 两个方向都试过，都有硬证据（2026-11-27 真机 profile）：
+ * ## 形态为什么分两种（真机实测反证，2026-11-27）
  *
  * 1. **裸 `--registry` 只有 `add` 认**：`pnpm remove x --registry=…`
- *    → `[ERROR] Unknown option: 'registry'`。照「统一注入」写会把卸载拉成失败。
- * 2. **通用透传 `--config.registry` 三条命令都认，但会改变整棵树的解析上下文**：
- *    指向自建源之后，pnpm 11 的 `minimumReleaseAge` 策略要对 lockfile 里每个**非市场**
- *    条目（react / scheduler / zod …）取 packument，取不到就判违反 ⇒
- *    `ERR_PNPM_RESOLUTION_POLICY_VIOLATIONS_UNHANDLED` 硬错（关掉 side-effects 缓存时必现）。
+ *    → `[ERROR] Unknown option: 'registry'`。所以 `remove`/`update` 只能走
+ *    `--config.registry=<…>` 这个**通用配置透传**形态（三条子命令都认）。
+ * 2. **`--config.registry` 会改变整棵树的解析上下文**：指向自建源之后，pnpm 的
+ *    `minimumReleaseAge` 策略要对 lockfile 里每个条目取 packument —— 那正是它当初
+ *    被打成「必现硬错」的原因：**当时后端 registry 没有 npm uplink**，非本源条目取不到
+ *    packument ⇒ `ERR_PNPM_RESOLUTION_POLICY_VIOLATIONS_UNHANDLED` / 404。
  *
- * 所以本模块的选择是：**只在 install 显式给 `--registry`**（SP‑3 实测通过的唯一形态）。
- * 由此剩下的已知缺口（profile 里存在 marketplace 依赖时，`remove`/`update` 会去默认源
- * 404）根因是**后端 registry 没有 npm uplink**，登记在
- * `docs/user-management/desktop/EVIDENCE/step7-market.md` §7 缺口 1。不用客户端开关去糊
- * ——关掉年龄策略或全局改源，都是把供应链策略换掉，不该由一个安装路径顺手做掉。
+ * ## MK‑UP 落地之后（2026-11 现状）
+ *
+ * 后端 `http/registry-upstream.ts` 已经把 npm 上游**透传**接通（packument + tarball，
+ * `time` 原样透传 ⇒ 年龄策略在透传链路上仍然按真实发布时间判定），所以第 2 条的根因
+ * 已经消失：`--config.registry` 指到自建源后，非本源条目由后端向上游取。于是
+ * `remove`/`update` 可以也用自建源 —— 但**按需**给（见 {@link mutationRegistryFlags}）：
+ * profile 里没有任何本源 registry 依赖时（全新 profile / 只有 `link:` 扩展包）不必换源，
+ * 免得把一次本地卸载押在「后端此刻可达」这件事上。
  *
  * @param baseUrl - 市场基址（`resolveMarketBaseUrl()`）。
  * @returns 形如 `--registry=https://…/api/v1/registry` 的开关（**只给 `add`**）。
  */
 export function marketRegistryFlag(baseUrl: string = resolveMarketBaseUrl()): string {
   return `--registry=${baseUrl}${MARKET_PATHS.registry}`
+}
+
+/**
+ * `remove`/`update` 的**按需** registry 开关（`--config.registry=<市场源>`）。
+ *
+ * 「按需」= profile 的 `dependencies` 里**真有本源 registry 解析的依赖**：
+ *  · `link:` / `file:` 是本地目录依赖（扩展包自带装/卸载台账），不经过 registry 解析；
+ *  · 其余形态（`1.0.1` / `^0.3.0` / `@scope/pkg@2` …）才是 registry 依赖 —— profile 里
+ *    只要有一个，`remove`/`update` 就会去解析整棵树，其中本源包只存在于自建 registry。
+ *
+ * 判据只看参数与依赖表（纯函数，便于单测）：不探测网络、不猜「这个包是不是本源包」
+ * （那需要一次 packument 请求，成本与失败面都更大）。
+ *
+ * @param args - 原始 pnpm 参数（`args[0]` 是子命令）。
+ * @param deps - profile manifest 的 `dependencies`。
+ * @param baseUrl - 市场基址。
+ * @returns 要追加的开关数组（空数组 = 不注入）。
+ */
+export function mutationRegistryFlags(
+  args: readonly string[],
+  deps: Readonly<Record<string, string>>,
+  baseUrl: string = resolveMarketBaseUrl(),
+): string[] {
+  const subcommand = args[0]
+  // add 已经有裸 `--registry`（{@link marketRegistryFlag}），这里只管 remove/update。
+  if (subcommand !== 'remove' && subcommand !== 'update') return []
+  if (!hasRegistryDependency(deps)) return []
+  return [`--config.registry=${baseUrl}${MARKET_PATHS.registry}`]
+}
+
+/** `link:` / `file:` 是本地目录依赖，不经 registry 解析。 */
+export function isLocalDependencySpec(spec: string): boolean {
+  return spec.startsWith('link:') || spec.startsWith('file:')
+}
+
+/** profile 的 dependencies 里是否有任何 registry 解析的依赖（非 `link:`/`file:`）。 */
+export function hasRegistryDependency(deps: Readonly<Record<string, string>>): boolean {
+  return Object.values(deps).some(
+    (spec) => typeof spec === 'string' && spec !== '' && !isLocalDependencySpec(spec),
+  )
 }
 
 /**
@@ -911,6 +956,14 @@ export class CorumPluginManager extends TypertRemoteService {
     // 参数层已经挡住了本模块的每一次调用，这一层覆盖「不经本模块也在该目录装包」的路径
     // （手工 pnpm / 第三方脚本 / 未来的批量安装）。幂等：已经有这个键就一个字都不动。
     ensureProfileIgnoreScripts(dir)
+    // 年龄策略白名单的**重复包名**收敛（pnpm 11.7.0 的实现缺陷：同名两条 ⇒ 豁免失效 ⇒
+    // 任何 remove/update 在校验阶段硬错，用户看到的是「装了卸不掉」但报错讲的是发布时间）。
+    // 幂等、只重写那一个列表块，见 {@link dedupeMinimumReleaseAgeExclude}。
+    if (dedupeMinimumReleaseAgeExclude(dir)) {
+      this.ctx.logger?.debug?.(
+        'plugin-manager: 已收敛 pnpm-workspace.yaml 的 minimumReleaseAgeExclude 重复包名',
+      )
+    }
     const beforeDeps = new Set(Object.keys(this.readProfileDeps(dir)))
     const ran = await this.spawnPnpm(dir, args)
     if (!ran.ok) return { ok: false, restartRequired: false, log: ran.log }
@@ -1103,7 +1156,11 @@ export class CorumPluginManager extends TypertRemoteService {
       //  · win32 的 `shell: true` + `.cmd` shim 解析不受影响（仍是裸名 + 一个开关字符串）；
       //  · `pnpmEnv()` 的 PATH 补全不受影响（GUI 最小 PATH 下仍能找到 pnpm/node）。
       // 三条调用路径（add / remove / update）共用本函数 ⇒ 一处注入全覆盖。
-      const spawnArgs = args.includes(IGNORE_SCRIPTS_FLAG) ? args : [IGNORE_SCRIPTS_FLAG, ...args]
+      const baseArgs = args.includes(IGNORE_SCRIPTS_FLAG) ? [...args] : [IGNORE_SCRIPTS_FLAG, ...args]
+      // 市场源（按需）：`add` 在调用点已带裸 `--registry`；`remove`/`update` 只有在
+      // profile 里**真有本源 registry 依赖**时才追加 `--config.registry`（见
+      // {@link mutationRegistryFlags}）。判据纯函数在下方，注入点仍然只有这一处。
+      const spawnArgs = [...baseArgs, ...mutationRegistryFlags(args, this.readProfileDeps(cwd))]
       // Windows resolves pnpm through its .cmd shim, which spawn() refuses
       // without a shell since the CVE-2024-27980 hardening. windowsHide 让
       // cmd 中转也不闪黑框（stdio 已管道化，不需要控制台）。
@@ -1239,6 +1296,172 @@ export function ensureProfileIgnoreScripts(profileDir: string): boolean {
   } catch {
     return false
   }
+}
+
+/**
+ * 把 profile 的 `minimumReleaseAgeExclude` 收敛成「**每个包名一条**」（实测缺陷的修复）。
+ *
+ * ## 为什么需要这一步（2026-11 真机实测，pnpm 11.7.0）
+ *
+ * pnpm 的年龄策略（`minimumReleaseAge`）在**锁文件校验**阶段会逐条检查 lockfile 里的包，
+ * `minimumReleaseAgeExclude` 是它自己的白名单。但这个白名单的实现有缺陷：**同一个包名
+ * 出现两条**（例如 `corum-market-probe@1.0.0` 和 `corum-market-probe@1.0.1`）时，判定
+ * 退化成「只有其中一条生效」，于是**已在白名单里的版本仍被判违规**：
+ *
+ * ```
+ * # 只保留一条 ⇒ 通过
+ * minimumReleaseAgeExclude: [corum-market-probe@1.0.1]                       → ✓ Done
+ * # 同一包名两条 ⇒ 违规（其余 7 条白名单条目与此无关）
+ * minimumReleaseAgeExclude: [corum-market-probe@1.0.0, corum-market-probe@1.0.1]
+ *   → [ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION] corum-market-probe@1.0.1
+ *      was published at … within the minimumReleaseAge cutoff
+ * ```
+ *
+ * 这个状态是 pnpm **自己写出来的**（每次安装它都会「Added N entries to
+ * minimumReleaseAgeExclude」，升级过的包就留下两条），后果是**装完插件卸不掉**：
+ * 任何一次 `remove`/`update` 都会在校验阶段失败，用户看到的是与卸载毫无关系的
+ * 年龄策略报错。所以宿主在跑 pnpm 前把这份白名单收敛一次 —— 语义不变（该包该版本
+ * 仍被豁免），只是让 pnpm 的判定能落地。
+ *
+ * ## 保留哪一条
+ *
+ * 优先保留**锁文件里确实解析到的那个版本**（那正是校验阶段要检查的条目）；锁文件里
+ * 没有该名字（或读不到）时保留版本号最大的那条。两条都不如原来时退回「保留第一条」
+ * —— 宁可什么都不改，也不把用户的意图改错。
+ *
+ * ## 编辑纪律
+ *
+ * 与 {@link ensureProfileIgnoreScripts} 同一套：**只重写这一个列表块**（缩进/引号沿用
+ * 首条的形态），其余字节（注释、`ignoreScripts`、`nodeLinker`…）一概不动 —— 这个文件
+ * 是 pnpm 与本模块的双写方，任何全量 yaml 重写都会丢注释与别的键。
+ *
+ * @param profileDir - profile 目录绝对路径。
+ * @returns 是否真的写了文件（true = 本次收敛掉过重复包名）。
+ */
+export function dedupeMinimumReleaseAgeExclude(profileDir: string): boolean {
+  const file = join(profileDir, 'pnpm-workspace.yaml')
+  let text: string
+  try {
+    if (!existsSync(file)) return false
+    text = readFileSync(file, 'utf8')
+  } catch {
+    return false
+  }
+
+  const lines = text.split('\n')
+  const keyIndex = lines.findIndex((line) => /^minimumReleaseAgeExclude\s*:/.test(line))
+  if (keyIndex < 0) return false
+
+  // 列表项 = key 之后连续的「缩进 + `- `」行
+  const itemPattern = /^(\s*)-\s+(.+?)\s*$/
+  const entries: { index: number; raw: string; indent: string; value: string }[] = []
+  for (let index = keyIndex + 1; index < lines.length; index += 1) {
+    const line = lines[index] ?? ''
+    const match = itemPattern.exec(line)
+    if (match === null) break
+    // 去掉行内注释与引号（pnpm 自己写的是裸串，手写的常见单引号）
+    const value = (match[2] ?? '').replace(/\s+#.*$/, '').replace(/^['"]|['"]$/g, '')
+    entries.push({ index, raw: line, indent: match[1] ?? '  ', value })
+  }
+  if (entries.length === 0) return false
+
+  const byName = new Map<string, { index: number; raw: string; indent: string; value: string }[]>()
+  for (const entry of entries) {
+    const parsed = splitExcludeEntry(entry.value)
+    if (parsed === null) continue
+    const list = byName.get(parsed.name) ?? []
+    list.push(entry)
+    byName.set(parsed.name, list)
+  }
+  const hasDuplicates = [...byName.values()].some((list) => list.length > 1)
+  if (!hasDuplicates) return false
+
+  const lockfileVersions = readLockfileVersions(profileDir)
+  const kept = new Set<string>()
+  for (const [name, list] of byName) {
+    if (list.length === 1) {
+      kept.add(list[0]?.raw ?? '')
+      continue
+    }
+    const resolved = lockfileVersions.get(name.toLowerCase())
+    const versions = list
+      .map((entry) => splitExcludeEntry(entry.value)?.version ?? '')
+      .filter((version) => version !== '')
+    const fromLockfile = resolved === undefined
+      ? undefined
+      : versions.find((version) => version === resolved)
+    const chosen = fromLockfile ?? versions.reduce((best, current) =>
+      compareVersionStrings(current, best) > 0 ? current : best, versions[0] ?? '')
+    const template = list[0]
+    const value = chosen === '' ? (template?.value ?? '') : `${name}@${chosen}`
+    const quoted = template?.value !== undefined && /^['"]/.test(template.raw.split('- ')[1] ?? '')
+    kept.add(`${template?.indent ?? '  '}- ${quoted ? `'${value}'` : value}`)
+  }
+
+  const firstIndex = entries[0]?.index ?? -1
+  const lastIndex = entries[entries.length - 1]?.index ?? -1
+  if (firstIndex < 0 || lastIndex < 0) return false
+  const rewritten = lines.slice(0, firstIndex).concat([...kept], lines.slice(lastIndex + 1))
+  const next = rewritten.join('\n')
+  if (next === text) return false
+  try {
+    writeFileSync(file, next)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 拆 `name@version`（scoped 名的 `@` 在中间 ⇒ 以最后一个 `@` 分割）。 */
+function splitExcludeEntry(entry: string): { name: string; version: string } | null {
+  const at = entry.lastIndexOf('@')
+  if (at <= 0) return null
+  const name = entry.slice(0, at)
+  const version = entry.slice(at + 1)
+  if (name === '' || version === '') return null
+  return { name, version }
+}
+
+/** 版本号粗比较（只用于「同一包名的两条白名单里保留哪条」；非 semver 时按字符串比）。 */
+function compareVersionStrings(left: string, right: string): number {
+  const parse = (value: string): number[] | null => {
+    const core = value.split(/[-+]/)[0] ?? ''
+    const parts = core.split('.')
+    if (parts.length === 0 || parts.some((part) => !/^\d+$/.test(part))) return null
+    return parts.map((part) => Number(part))
+  }
+  const a = parse(left)
+  const b = parse(right)
+  if (a === null || b === null) return left.localeCompare(right)
+  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
+    const diff = (a[index] ?? 0) - (b[index] ?? 0)
+    if (diff !== 0) return diff
+  }
+  return left.localeCompare(right)
+}
+
+/** 从 `pnpm-lock.yaml` 里读「包名 → 已解析版本」（读不到就是空表，不影响修复）。 */
+function readLockfileVersions(profileDir: string): Map<string, string> {
+  const out = new Map<string, string>()
+  let text: string
+  try {
+    text = readFileSync(join(profileDir, 'pnpm-lock.yaml'), 'utf8')
+  } catch {
+    return out
+  }
+  for (const line of text.split('\n')) {
+    // `  name@1.2.3:` / `  '@scope/name@1.2.3':`（裸版本键，不含 peer 后缀）
+    const match = /^\s{2}'?(@?[^@\s'][^@\s]*)@([^@\s()]+)'?:\s*$/.exec(line)
+    if (match === null) continue
+    const name = (match[1] ?? '').toLowerCase()
+    const version = match[2] ?? ''
+    if (name === '' || version === '') continue
+    const current = out.get(name)
+    if (current === undefined || compareVersionStrings(version, current) > 0) {
+      out.set(name, version)
+    }
+  }
+  return out
 }
 
 export default CorumPluginManager
