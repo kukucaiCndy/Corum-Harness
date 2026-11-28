@@ -26,8 +26,11 @@
 # ## 备什么、不备什么
 #
 #   备：① 数据库 `pg_dump -Fc`（自定义格式，可 pg_restore 选择性还原）
-#       ② 对象存储**清单**（key/size/etag 的 JSON 行，极小）—— 对象本身不拷：
+#       ② 对象存储**清单**（key/size/**sha256** 的 JSON 行，极小）—— 对象本身不拷：
 #          tarball 可重建（作者能重传、源码在），而「有哪些对象」丢了查不回来
+#          ⚠️ sha256 是 2026-11-29 加的：此前清单只有 size，而 size 看不见内容 ⇒
+#          「同大小不同内容」的损坏会在恢复演练里静默通过（见 lib/object-manifest.sh 文件头）。
+#          清单里的 `size` **保留**：旧清单/旧脚本仍按它校，新脚本按 size+sha256 校。
 #   不备：env / 证书（**单独加密渠道**，绝不进备份目录，RUNBOOK §5.4）
 #
 # ## 退出码（cron 里要能分辨）
@@ -45,6 +48,8 @@ set -euo pipefail
 
 # shellcheck source=lib/common.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
+# shellcheck source=lib/object-manifest.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/object-manifest.sh"
 
 DRY_RUN=0
 NO_ROTATE=0
@@ -60,7 +65,7 @@ MAX_AGE_HOURS=30
 # 备份成本可忽略；插件多了再考虑 `--no-objects`（那时要显式接受 RPO = ∞）。
 WITH_OBJECTS=1
 usage() {
-  sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -306,8 +311,11 @@ log "dump 就绪：$(basename "$DUMP")（$((SIZE / 1024)) KiB，sha256 ${SHA:0:1
 
 # ② 对象存储清单（只列，不拷）。起一次性 minio/mc 容器挂进 compose 网络：
 #    密钥走 --env-file（与备份栈同一份 env 文件）⇒ 不出现在宿主命令行 / inspect 之外的地方。
+#    这里先落**原始列举**（mc ls 的 JSON 行），最终清单在 ②c 补上逐对象 sha256 后写出。
 MANIFEST="$BACKUP_DIR/objects-$STAMP.json"
+MANIFEST_RAW="$BACKUP_DIR/.objects-$STAMP.raw.jsonl"
 MANIFEST_OK=1
+MANIFEST_HASHED=0 # 1 = 清单带逐对象 sha256（restore 能校内容）
 OBJECTS=0
 NET="$(compose_network minio || true)"
 if [ -z "$NET" ]; then
@@ -323,16 +331,16 @@ else
         case "$ep" in *127.0.0.1*|*localhost*) ep="http://minio:9000" ;; esac
         mc alias set local "$ep" "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >/dev/null 2>&1 || exit 3
         mc ls --recursive --json "local/$S3_BUCKET" 2>/dev/null || true
-      ' >"$MANIFEST" 2>"$BACKUP_DIR/.mc-$STAMP.err"; then
+      ' >"$MANIFEST_RAW" 2>"$BACKUP_DIR/.mc-$STAMP.err"; then
     : # `|| true` 包住了 ls，只有 alias 失败才会到这里；按失败处理
     sed -n '1,10p' "$BACKUP_DIR/.mc-$STAMP.err" >&2 || true
-    rm -f "$MANIFEST"
+    rm -f "$MANIFEST_RAW"
     MANIFEST_OK=0
   fi
   rm -f "$BACKUP_DIR/.mc-$STAMP.err"
   if [ "$MANIFEST_OK" = 1 ]; then
-    OBJECTS=$(wc -l <"$MANIFEST" | tr -d ' ')
-    log "对象清单就绪：$(basename "$MANIFEST")（$OBJECTS 个对象）"
+    OBJECTS=$(manifest_count "$MANIFEST_RAW" || true)
+    log "原始列举就绪：$OBJECTS 个对象（$MANIFEST_RAW）"
   else
     warn "对象清单失败（dump 仍然有效；退出码 4 = 降级）"
   fi
@@ -365,6 +373,32 @@ else
   elif [ "$WITH_OBJECTS" = 0 ]; then
     log "②b 跳过对象本体（--no-objects）⇒ 本次备份**不含对象**，恢复后 tarball 会丢"
   fi
+
+  # ②c **逐对象内容哈希**（2026-11-29 补的真缺口）。清单原来只有 `key`/`size`，而 restore 侧
+  #     的判据也是「字节总和」+「DB 的 tarball_key ⊆ 清单键集合」⇒ **内容被破坏但大小不变时
+  #     两条判据都过**，恢复演练照样判绿。这里对快照里的真实字节就地算 sha256 写进清单：
+  #     备份机与恢复机看到的是同一份文件，不需要连线上 MinIO（演练不该动生产桶，
+  #     也不需要 mc 支持内容哈希）。同时核「清单 size == 快照字节数」：
+  #     mirror 截断会在备份当场暴露，而不是三周后在恢复现场。
+  if [ "$MANIFEST_OK" = 1 ]; then
+    if [ "$WITH_OBJECTS" = 1 ]; then
+      log "②c 逐对象内容哈希（sha256，就地算快照里的真实字节）"
+      if ! hash_log="$(manifest_build_hashed "$MANIFEST_RAW" "$OBJECT_DIR" "$MANIFEST")"; then
+        printf '%s\n' "$hash_log" >&2
+        rm -f "$MANIFEST" "$MANIFEST_RAW"
+        die "对象清单内容哈希失败（上面列出的对象在快照里缺失或大小不符）—— 备份不完整，不当成成功备份"
+      fi
+      MANIFEST_HASHED=1
+      log "对象清单就绪：$(basename "$MANIFEST")（$OBJECTS 个对象，每条含 size + sha256）"
+    else
+      # --no-objects：没有本地快照可算哈希 ⇒ 清单只能是旧口径。**不许静默**：明确写清楚
+      # 「这份备份的对象内容不会被校验」，并保留原始列举（restore 侧会据此打印同一句警告）。
+      cp "$MANIFEST_RAW" "$MANIFEST"
+      warn "②c 清单**不含内容哈希**（--no-objects：没有本地快照可算 sha256）⇒
+  恢复时只能按字节数校，**对象内容不会被校验**（restore 会显式打出这句）。"
+    fi
+    rm -f "$MANIFEST_RAW"
+  fi
 fi
 
 # ③ 轮转
@@ -382,7 +416,7 @@ cat <<EOF
  备份完成（耗时 ${ELAPSED}s，退出码 $([ "$MANIFEST_OK" = 1 ] && echo 0 || echo 4)）
    目录    $BACKUP_DIR
    dump    pg-$STAMP.dump（$((SIZE / 1024)) KiB，sha256 见同名 .sha256）
-   清单    $([ "$MANIFEST_OK" = 1 ] && echo "objects-$STAMP.json（$OBJECTS 个对象）" || echo '**失败（降级）**')
+   清单    $([ "$MANIFEST_OK" = 1 ] && echo "objects-$STAMP.json（$OBJECTS 个对象$([ "$MANIFEST_HASHED" = 1 ] && echo '，逐对象 size + sha256' || echo '，**无内容哈希**')）" || echo '**失败（降级）**')
    保留    日 $KEEP_DAILY 份 + 周 $KEEP_WEEKLY 份（磁盘约 25 G 可用，见本脚本文件头）
    恢复    deploy/restore.sh --latest          （空库还原 + 15 表 + 抽查 3 表行数）
 ────────────────────────────────────────────────────────────

@@ -12,6 +12,11 @@
 #   ③ 抽查 3 张表（users / plugins / plugin_versions）行数**可读**，且源库还在时**逐表相等**；
 #   ④ 记录时间 / 命令 / 结果 ⇒ 追加到 `$BACKUP_DIR/restore-drills.log`（演练表就填这里的数据）。
 #
+# ④b/④c 的对象判据（2026-11-29 补）：同批次清单里每个对象都带 sha256 ⇒ 逐对象校**内容**，
+# 不一致**判失败**（此前只校字节总和，同大小不同内容会静默通过）；旧清单没有 sha256 ⇒
+# 只按 size 校，并**明确打印**「旧清单无内容哈希，内容未校验」（不许静默降级）。
+# ④c（--restore-objects）放回 bucket 之后会**再读回来核一次** sha256 —— 放回过程也会坏。
+#
 # 为什么还原到**独立库**而不是覆盖原库：演练是证明「备份可用」，不是把线上弄坏。
 # 真出事时把 `DATABASE_URL` 指向还原出来的库，比覆盖更安全（原库留着取证）。
 #
@@ -33,6 +38,8 @@ set -euo pipefail
 
 # shellcheck source=lib/common.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
+# shellcheck source=lib/object-manifest.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/object-manifest.sh"
 
 # 15 张表（RUNBOOK §6.1；与 drizzle/ 的迁移产物对齐）
 EXPECTED_TABLES='audit_logs categories device_codes devices download_events email_verifications oauth_states password_resets plugin_reviews plugin_versions plugins refresh_tokens user_identities users web_sessions'
@@ -54,7 +61,7 @@ SKIP_CHECKSUM=0
 STAGING=0
 
 usage() {
-  sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -225,31 +232,61 @@ done
 # 这是恢复链上最容易漏的一环：`pg_restore` 让 `plugin_versions` 行都回来了，
 # 但 `plugins/<id>/<ver>/*.tgz` 在 MinIO 里 ——**备份若不含对象本体，恢复后市场每个插件都 404**，
 # 而演练只判 15 张表，照样判绿（2026-11-28 修的假绿）。
-# 这里只做**如实报告**（不判失败）：对象快照存在 ⇒ 一并说明份数与体积，恢复时要一起放回去。
+#
+# 2026-11-29 补的第二个假绿（**本次要抓的那一格**）：原来这里只校「字节总和」，
+# 而 ④d 只校「DB 的 tarball_key ⊆ 清单键集合」⇒ **内容被破坏、但大小没变**的 tarball
+# 两条判据都过。现在清单每条带 sha256 ⇒ 逐对象比对，不一致**判失败**（不是 warn）。
+# 旧清单没有 sha256 ⇒ 只能按 size 校，并**明确打印**「旧清单无内容哈希，内容未校验」。
 OBJ_SNAPSHOT="$BACKUP_DIR/objects-$STAMP"
 OBJ_MANIFEST="$BACKUP_DIR/objects-$STAMP.json"
+# 解析后的清单条目（key/size/sha256），④b 与 ④c 共用；临时文件跟备份同目录（脚本对它有写权）
+OBJ_ENTRIES="$BACKUP_DIR/.objects-$STAMP.entries.tsv"
+STAGE_FLAG=''
+[ "$STAGING" = 1 ] && STAGE_FLAG=' --staging'
 if [ -d "$OBJ_SNAPSHOT" ]; then
   obj_files="$(find "$OBJ_SNAPSHOT" -type f 2>/dev/null | wc -l | tr -d ' ')"
   obj_kb="$(du -sk "$OBJ_SNAPSHOT" 2>/dev/null | awk '{print $1}')"
   log "④b 同批次对象快照存在：objects-$STAMP（$obj_files 个文件 / ${obj_kb:-?} KiB）"
 
-  # **真判据（不碰线上 bucket）**：清单里每个对象都带 `size`；把清单的 size 求和，
-  # 与快照目录的**实际字节数**对账。相等 ⇒ 快照没缺文件、没被截断。
-  # 为什么只比总量而不逐个比：快照是 mc mirror 的产物、目录结构与对象键一一对应，
-  # 总量相等足以证明「没有漏拷/没有截断」；逐个比 md5 需要连线上 MinIO（演练不该动生产）。
-  # 清单缺失时降级为「只报告」，不把「清单丢了」算成备份坏掉。
   if [ -f "$OBJ_MANIFEST" ]; then
-    obj_want="$(sed -n 's/.*"size":\([0-9][0-9]*\).*/\1/p' "$OBJ_MANIFEST" | awk '{s+=$1} END{print s+0}')"
-    obj_got="$(find "$OBJ_SNAPSHOT" -type f -exec wc -c {} + 2>/dev/null | awk 'END{print $1+0}')"
-    if [ "${obj_want:-0}" = "${obj_got:-0}" ]; then
-      log "④b 对象快照字节数对账一致：${obj_got} B（清单 $obj_files 条 size 之和）"
+    manifest_entries "$OBJ_MANIFEST" >"$OBJ_ENTRIES"
+    # 逐对象校验：① 文件在不在 ② 字节数 ③ sha256（清单有才校）
+    if obj_verdict="$(manifest_verify_entries "$OBJ_ENTRIES" "$OBJ_SNAPSHOT")"; then
+      obj_checked="$(printf '%s\n' "$obj_verdict" | awk -F'\t' '$1 == "SUMMARY" {print $2}')"
+      obj_legacy="$(printf '%s\n' "$obj_verdict" | awk -F'\t' '$1 == "SUMMARY" {print $3}')"
+      if [ "${obj_legacy:-0}" != 0 ]; then
+        # **不许静默降级**：这份清单是加 sha256 之前产的 ⇒ 内容根本没法校。
+        # 把「没校」说成「通过」正是这次要堵的假绿形态。
+        warn "④b **旧清单无内容哈希，内容未校验**（$obj_legacy/${obj_checked:-?} 个对象只有 size，没有 sha256）：
+  这份清单 objects-$STAMP.json 是加 sha256 之前产的 ⇒ 它只能证明「字节数对得上」，
+  **同大小但内容被破坏的对象查不出来**。要真正校内容，用新版 deploy/backup.sh${STAGE_FLAG} 重做一份备份再演练。"
+      else
+        if [ "${obj_checked:-0}" = 0 ]; then
+          # 清单解析出 0 条 = **没有东西可校**，不是「校验通过」。空桶备份时这是正常的，
+          # 但快照目录里明明有 $obj_files 个文件 ⇒ 那是清单损坏（解析不出 key），
+          # 而旧口径（字节总和）在这种情况下同样会「相等」——又一处静默通过，所以单独说。
+          warn "④b 清单里**解析出 0 个对象**（objects-$STAMP.json 可能为空/损坏）：
+  快照目录里有 $obj_files 个文件 ⇒ 两者对不上说明清单解析不出对象键。
+  这不是「对象校验通过」，是**没有对象可校** —— 请重做备份或手工核清单。"
+        else
+          log "④b 对象快照逐对象校验通过：${obj_checked:-0} 个对象（size + sha256 全中）"
+        fi
+      fi
     else
-      warn "④b 对象快照字节数与清单**不一致**：快照 ${obj_got:-?} B，清单 size 之和 ${obj_want:-?} B
-  ⇒ 快照可能缺文件或被截断。恢复对象前先核：ls -R $OBJ_SNAPSHOT | head，或重新备份一次。
-  （数据库判据不受影响；这条只影响「对象放回去」那一步是否完整。）"
+      obj_bad="$(printf '%s\n' "$obj_verdict" | grep -v '^SUMMARY' | head -20 || true)"
+      obj_bad_n="$(printf '%s\n' "$obj_verdict" | awk -F'\t' '$1 == "SUMMARY" {print $4}')"
+      die "④b 对象快照与清单**不一致 —— 判失败**（$obj_bad_n 个对象对不上）：
+$obj_bad
+  清单 $OBJ_MANIFEST
+  快照 $OBJ_SNAPSHOT
+  （MISSING = 快照缺这个文件；SIZE = 字节数不符；HASH = **字节数对但内容不同**）
+  ⇒ 快照内容已损坏/被替换。这类损坏「字节总和」判据看不出来，只有 sha256 能抓。
+  处置：① 用新版 deploy/backup.sh${STAGE_FLAG} 重做一份备份再演练；或
+        ② 从可信副本恢复 $OBJ_SNAPSHOT 下对应文件后重跑（并重新核 sha256）。"
     fi
   else
-    log "④b 清单 objects-$STAMP.json 不在 ⇒ 跳过字节对账（只报告快照体积）"
+    log "④b 清单 objects-$STAMP.json 不在 ⇒ 无法逐对象对账（只报告快照体积）
+  ⇒ 请注意：没有清单就**没有任何内容校验**，恢复对象前先 ls -R 人工核一遍。"
   fi
 else
   warn "④b 同批次**没有**对象快照（objects-$STAMP 不存在）：
@@ -309,6 +346,66 @@ if [ "$RESTORE_OBJECTS" = 1 ]; then
       mc mirror --overwrite --quiet /in "local/$S3_BUCKET" || exit 4
     ' >/dev/null 2>&1; then
     log "④c 对象已放回 bucket（$obj_files 个文件）"
+    # ④c-验：**放回过程本身也可能坏**（mc 版本差异、网络半截、对象被并发覆盖）。
+    # 所以放回不是终点 —— 从 bucket 把每个对象**再读一遍**，用清单里的 sha256 逐条核对。
+    # 读回在容器里做（容器有 sha256sum，宿主可能只有 shasum，且读回本身要走 mc 的网络）。
+    # 只核「清单里有 sha256」的那些键：旧清单没有哈希可核，会在下面如实报数（不静默）。
+    obj_hash_n=0
+    if [ -f "$OBJ_ENTRIES" ]; then
+      obj_hash_n="$(awk -F'\t' '$3 != "" {c++} END{print c+0}' "$OBJ_ENTRIES")"
+    fi
+    if [ "${obj_hash_n:-0}" -gt 0 ]; then
+      obj_keys="$BACKUP_DIR/.objects-$STAMP.hashed-keys.txt"
+      awk -F'\t' '$3 != "" {print $1}' "$OBJ_ENTRIES" >"$obj_keys"
+      log "④c 读回校验：从 bucket 取回 $obj_hash_n 个对象，逐个核 sha256（放回过程也会坏）"
+      # ⚠️ 容器里**只能靠 sh 内建 + sha256sum**：minio/mc 镜像有 sha256sum，但**没有 awk**
+      #    （2026-11-29 实测 `awk: command not found`）。第一版这里写成
+      #    `sha256sum | awk '{print $1}'` ⇒ 每个对象都算成空串（读回=-），被当成全量失败。
+      #    方向是 fail-closed（它没敢报绿），但仍是假失败 ⇒ 哈希值只用**参数展开**截取，
+      #    不依赖任何外部过滤工具。
+      if ! obj_readback="$(docker run -i --rm --network "$net" --env-file "$ENV_FILE" --entrypoint sh "$CORUM_MC_IMAGE" -c '
+          ep="${S3_ENDPOINT:-http://minio:9000}"
+          case "$ep" in *127.0.0.1*|*localhost*) ep="http://minio:9000" ;; esac
+          mc alias set local "$ep" "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >/dev/null 2>&1 || exit 3
+          while IFS= read -r k; do
+            [ -n "$k" ] || continue
+            h="$(mc cat "local/$S3_BUCKET/$k" 2>/dev/null | sha256sum)" || h=""
+            h="${h%% *}"
+            printf "%s\t%s\n" "${h:--}" "$k"
+          done
+        ' <"$obj_keys" 2>/dev/null)"; then
+        rm -f "$obj_keys"
+        die "④c 读回校验**没能执行**（mc 容器起不来/取对象出错）⇒ 无法证明对象正确放回。
+  已放回的对象可能不完整：手工核 mc stat 或重跑 --restore-objects。"
+      fi
+      rb_bad=''
+      rb_bad_n=0
+      rb_n=0
+      while IFS=$'\t' read -r got k || [ -n "${k:-}" ]; do
+        [ -n "${k:-}" ] || continue
+        want="$(manifest_sha_of "$OBJ_ENTRIES" "$k" || true)"
+        [ -n "$want" ] || continue
+        rb_n=$((rb_n + 1))
+        if [ "$got" != "$want" ]; then
+          rb_bad_n=$((rb_bad_n + 1))
+          [ "$rb_bad_n" -le 5 ] && rb_bad="$rb_bad
+    $k：清单=$want 读回=${got}"
+        fi
+      done <<EOF_READBACK
+$obj_readback
+EOF_READBACK
+      rm -f "$obj_keys"
+      if [ "${rb_bad_n:-0}" -eq 0 ]; then
+        log "④c 读回校验通过：$rb_n/$obj_hash_n 个对象的 sha256 与清单一致（放回过程无损）"
+      else
+        die "④c 读回校验**失败**（判失败）：$rb_bad_n/${rb_n:-?} 个对象放回后内容与清单不一致：$rb_bad
+  ⇒ DB 已恢复、快照本身也对，但**放进 bucket 的字节是坏的** —— 市场里这些插件必然装不上。
+  处置：重跑 --restore-objects；仍失败就用 mc cp 单个对象手工补，并再核 sha256。"
+      fi
+    else
+      warn "④c 对象已放回，但**清单里没有 sha256**（旧清单）⇒ 放回后无法校验内容。
+  这份备份的对象正确性只能靠人工核实；要自动判据请用新版 deploy/backup.sh${STAGE_FLAG} 重做备份。"
+    fi
   else
     die "对象放回失败（mc mirror）—— DB 已恢复但对象没回去：市场插件会 404。
   手工补：mc mirror <快照目录> local/<bucket>（用同样的 endpoint / 凭据）"
@@ -316,6 +413,11 @@ if [ "$RESTORE_OBJECTS" = 1 ]; then
 else
   [ -d "$OBJ_SNAPSHOT" ] && log "④c 未放回对象（默认只对账；真灾难恢复加 --restore-objects）"
 fi
+
+# ④b/④c 用过的临时对照表（清单解析结果 + 待读回键表）：恢复结束即删。
+# 留在备份目录里的话轮转不认识它们（rotate 只清 objects-<stamp>.json/.dump/快照目录），
+# 会一直堆在那儿；失败路径（die）留下也无妨 —— 那是有人在看现场的场合。
+rm -f "$OBJ_ENTRIES"
 
 # ── ⑤ 收尾 / 记录 ──────────────────────────────────────────────────────────
 RESTORE_HEALTH=skipped
