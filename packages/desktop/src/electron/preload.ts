@@ -21,6 +21,21 @@ export interface BootDiagnosticsInfo {
   supportedApis: readonly number[]
   skipped: Array<{ packageName: string; reason: string; detail: string }>
   undeclared: string[]
+  /**
+   * 启动后自查发现的**可选条目装配失败**（host 侧 `assembly-diagnose.ts`）。
+   * 与 `skipped` 的区别：这些条目**进了** loader（所以会出现在 `pluginManager/list` 里、
+   * 用户能在插件中心看到它），但装配失败、fiber 永远为空 —— vendor 只说 `failed to import`。
+   */
+  assemblyFailures?: Array<{
+    id: string
+    packageName: string
+    cause: 'no-apply' | 'assembly-other' | 'import-failed'
+    reason: string
+    causes: readonly string[]
+    namespaceKeys: readonly string[]
+    hasApply: boolean
+    inject?: string
+  }>
 }
 
 type StartupStatus = { phase: 'loading' | 'ready' | 'error'; stage?: 'env' | 'plugins' | 'mounting'; progress?: number; message?: string }

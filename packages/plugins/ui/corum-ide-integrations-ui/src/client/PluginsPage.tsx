@@ -310,6 +310,18 @@ interface DesktopBridge {
 interface BootDiagnostics {
   readonly hostVersion: string
   readonly skipped: ReadonlyArray<{ readonly packageName: string; readonly reason: string; readonly detail: string }>
+  /**
+   * 启动后自查发现的「装配失败」条目（host 侧 `assembly-diagnose.ts`）。
+   * 与 `skipped` 的区别：这些条目**进了** loader（在下面的已装清单里看得见），
+   * 但装配失败 ⇒ fiber 永远为空 ⇒ 宿主旧日志只说 `failed to import`（方向是错的）。
+   */
+  readonly assemblyFailures?: ReadonlyArray<{
+    readonly id: string
+    readonly packageName: string
+    readonly cause: 'no-apply' | 'assembly-other' | 'import-failed'
+    readonly reason: string
+    readonly causes: readonly string[]
+  }>
 }
 
 /** 跳过原因的人话（host 侧预检的原因码 → 用户能懂的说法）。 */
@@ -633,6 +645,17 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
   const [entries, setEntries] = useState<readonly InstalledEntry[] | null>(null)
   /** 启动时被跳过的插件（host 预检结果；不在 entries 里，单独一段呈现）。 */
   const [skipped, setSkipped] = useState<ReadonlyArray<{ packageName: string; reason: string; detail: string }>>([])
+  /**
+   * 启动后自查发现的**装配失败**条目（host `assembly-diagnose.ts`）。
+   * 它们在 entries 里（装得上、看得见）却没生效 —— 旧宿主对此只说 `failed to import`。
+   */
+  const [assemblyFailed, setAssemblyFailed] = useState<ReadonlyArray<{
+    id: string
+    packageName: string
+    cause: 'no-apply' | 'assembly-other' | 'import-failed'
+    reason: string
+    causes: readonly string[]
+  }>>([])
   /** dsh 底座版本（host `list` 的顶层字段）：「dsh 基座插件」卡的版本行用它，不逐条取。 */
   const [dshVersion, setDshVersion] = useState<string | undefined>(undefined)
   /** Corum 应用版本（preload 桥的 getAppVersion）：「Corum 内置」卡的版本行用它。 */
@@ -739,7 +762,11 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
     if (typeof bridge?.getBootDiagnostics !== 'function') return
     let cancelled = false
     void bridge.getBootDiagnostics()
-      .then((diagnostics) => { if (!cancelled) setSkipped(diagnostics?.skipped ?? []) })
+      .then((diagnostics) => {
+        if (cancelled) return
+        setSkipped(diagnostics?.skipped ?? [])
+        setAssemblyFailed(diagnostics?.assemblyFailures ?? [])
+      })
       .catch(() => { /* 诊断读不到不该把页面弄挂 */ })
     return () => { cancelled = true }
   }, [])
@@ -1880,6 +1907,32 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
                   </ul>
                   <p className={css.skippedHint}>
                     移除后重启应用即可；若是版本不兼容，升级插件到支持的版本再重启。
+                  </p>
+                </div>
+              )}
+              {/* 装配失败的插件：它们**在** entries 里（所以下面清单也看得见），却从未生效。
+                  旧宿主对此只说 `failed to import`（那时 import 其实成功了），必须单独说清真因。 */}
+              {assemblyFailed.length > 0 && (
+                <div className={css.skippedBlock} role="alert">
+                  <p className={css.skippedTitle}>
+                    {assemblyFailed.length} 个插件装配失败（不是 import 失败，应用已跳过它们继续运行）
+                  </p>
+                  <ul className={css.skippedList}>
+                    {assemblyFailed.map(item => (
+                      <li key={item.id} className={css.skippedItem}>
+                        <div className={css.skippedInfo}>
+                          <code className={css.skippedName}>{item.packageName}</code>
+                          <span className={css.skippedReason}>{item.reason}</span>
+                          <span className={css.skippedDetail}>
+                            最可能的成因：{item.causes.join('；')}
+                          </span>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                  <p className={css.skippedHint}>
+                    处理办法：按上面的成因清单改插件（最常见是宿主半缺 `export function apply`），
+                    改好后重启应用；详情见 boot-diagnostics.json。
                   </p>
                 </div>
               )}

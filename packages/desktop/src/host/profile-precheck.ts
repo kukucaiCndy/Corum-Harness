@@ -51,6 +51,7 @@ import {
 } from '@deepseek-ai/dsh-app-boot'
 import semver from 'semver'
 import { RUNTIME_BUNDLE_NAME } from './runtime-bundle.ts'
+import type { AssemblyFailure } from './assembly-diagnose.ts'
 
 /** 宿主支持的插件 API 大版本集合。删旧版本 = 宣布不再兼容（方案 §C.4）。 */
 export const SUPPORTED_PLUGIN_APIS: readonly number[] = [1]
@@ -346,6 +347,14 @@ export interface BootDiagnostics {
   supportedApis: readonly number[]
   skipped: SkippedBundle[]
   undeclared: string[]
+  /**
+   * 启动后自查发现的**可选条目装配失败**（第三方 bundle 的宿主半不合法时最常见）。
+   *
+   * 为什么要进这个文件：vendor 对可选条目只说 `failed to import`（那时 import 其实成功了），
+   * 真实原因（缺 `apply` / Config schema / apply 内同步抛错）被吞。自查把真因挖出来后必须
+   * **留得住** —— host 进程之后死掉，renderer 仍能从这个文件读到。见 `assembly-diagnose.ts`。
+   */
+  assemblyFailures?: readonly AssemblyFailure[]
 }
 
 /**
@@ -371,6 +380,45 @@ export function clearBootDiagnostics(homeDir: string): void {
   } catch {
     /* 清不掉也不影响启动 */
   }
+}
+
+/**
+ * 把一段诊断**合并**进已有的诊断文件（不存在 / 空 / 损坏都从空开始），**绝不抛**。
+ *
+ * 为什么需要它：预检那份（`skipped` / `undeclared`）写在 `boot()` **之前**（host 若死在那里，
+ * renderer 也还有东西可读）；而装配失败自查只能写在 `boot()` **之后**。两者都要留在
+ * 同一个文件里 —— 后来的那次写入不能把先前的 `skipped` 抹掉。
+ * @param homeDir - `$DSH_HOME`（诊断文件的父目录）。
+ * @param patch - 要覆盖的字段（未给出的键沿用文件里的值）。
+ * @returns 写入的绝对路径；写入失败返回 undefined。
+ */
+export function mergeBootDiagnostics(homeDir: string, patch: Partial<BootDiagnostics>): string | undefined {
+  const path = join(homeDir, BOOT_DIAGNOSTICS_FILENAME)
+  let base: Partial<BootDiagnostics> = {}
+  try {
+    const raw = readFileSync(path, 'utf8')
+    if (raw.trim() !== '') {
+      const parsed: unknown = JSON.parse(raw)
+      // 只接受对象形态；数组/标量视为损坏（干净启动会留下空文件，已在上面的 trim 判掉）。
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        base = parsed as Partial<BootDiagnostics>
+      }
+    }
+  } catch {
+    /* 缺失 / 坏 JSON = 从空开始：诊断文件坏掉不该让启动或诊断本身失败 */
+  }
+  const merged: BootDiagnostics = {
+    generatedAt: patch.generatedAt ?? base.generatedAt ?? new Date().toISOString(),
+    hostVersion: patch.hostVersion ?? base.hostVersion ?? '0.0.0',
+    profileName: patch.profileName ?? base.profileName ?? 'web',
+    supportedApis: patch.supportedApis ?? base.supportedApis ?? SUPPORTED_PLUGIN_APIS,
+    skipped: patch.skipped ?? base.skipped ?? [],
+    undeclared: patch.undeclared ?? base.undeclared ?? [],
+    ...((patch.assemblyFailures ?? base.assemblyFailures) === undefined
+      ? {}
+      : { assemblyFailures: (patch.assemblyFailures ?? base.assemblyFailures) as readonly AssemblyFailure[] }),
+  }
+  return writeBootDiagnostics(homeDir, merged)
 }
 
 /**

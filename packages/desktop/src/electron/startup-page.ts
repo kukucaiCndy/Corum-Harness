@@ -29,12 +29,34 @@ const stage=document.getElementById('stage'),status=document.getElementById('sta
  * （启动页有完整画布，方案 §C.3 的落点就是它）。
  * 文本一律走 textContent，绝不拼 innerHTML —— 包名来自第三方，不能当 HTML。
  */
-function renderBootDiagnostics(d){if(!d||!Array.isArray(d.skipped)||d.skipped.length===0)return;
- const h=document.createElement('h2');h.textContent='有 '+d.skipped.length+' 个插件被跳过，应用已跳过它们继续启动';
- const ul=document.createElement('ul');
- for(const item of d.skipped){const li=document.createElement('li');const code=document.createElement('code');code.textContent=item.packageName;const r=document.createElement('span');r.className='reason';r.textContent='['+item.reason+'] '+item.detail;li.appendChild(code);li.appendChild(r);ul.appendChild(li);}
- const hint=document.createElement('p');hint.className='hint';hint.textContent='处理办法：在插件中心停用或卸载该插件后重启；诊断详情见 '+d.profileName+' profile 的 boot-diagnostics.json';
- diagnosticsEl.textContent='';diagnosticsEl.appendChild(h);diagnosticsEl.appendChild(ul);diagnosticsEl.appendChild(hint);diagnosticsEl.hidden=false;}
+function renderBootDiagnostics(d){
+ const skipped=d&&Array.isArray(d.skipped)?d.skipped:[];
+ const assembly=d&&Array.isArray(d.assemblyFailures)?d.assemblyFailures:[];
+ if(skipped.length===0&&assembly.length===0)return;
+ diagnosticsEl.textContent='';
+ if(skipped.length>0){
+  const h=document.createElement('h2');h.textContent='有 '+skipped.length+' 个插件被跳过，应用已跳过它们继续启动';
+  const ul=document.createElement('ul');
+  for(const item of skipped){const li=document.createElement('li');const code=document.createElement('code');code.textContent=item.packageName;const r=document.createElement('span');r.className='reason';r.textContent='['+item.reason+'] '+item.detail;li.appendChild(code);li.appendChild(r);ul.appendChild(li);}
+  const hint=document.createElement('p');hint.className='hint';hint.textContent='处理办法：在插件中心停用或卸载该插件后重启；诊断详情见 '+d.profileName+' profile 的 boot-diagnostics.json';
+  diagnosticsEl.appendChild(h);diagnosticsEl.appendChild(ul);diagnosticsEl.appendChild(hint);
+ }
+ // 装配失败（host 侧 assembly-diagnose.ts）：条目进了 loader 但 fiber 永远为空。
+ // 与上面「被跳过」是**两件事**，所以单独一块，且必须点明「不是 import 失败」。
+ if(assembly.length>0){
+  const h=document.createElement('h2');h.textContent='有 '+assembly.length+' 个插件装配失败（不是 import 失败）';
+  const ul=document.createElement('ul');
+  for(const item of assembly){
+   const li=document.createElement('li');
+   const code=document.createElement('code');code.textContent=item.packageName;
+   const r=document.createElement('span');r.className='reason';
+   r.textContent=item.reason+' 最可能的成因：'+((item.causes||[]).join('；')||'（未知）');
+   li.appendChild(code);li.appendChild(r);ul.appendChild(li);
+  }
+  const hint=document.createElement('p');hint.className='hint';hint.textContent='处理办法：多半是插件宿主半缺 apply（或 apply 内抛错），按上面的成因清单改插件后重启；诊断详情见 '+d.profileName+' profile 的 boot-diagnostics.json';
+  diagnosticsEl.appendChild(h);diagnosticsEl.appendChild(ul);diagnosticsEl.appendChild(hint);
+ }
+ diagnosticsEl.hidden=false;}
 try{if(bridge&&typeof bridge.getBootDiagnostics==='function'){bridge.getBootDiagnostics().then(renderBootDiagnostics).catch(()=>{})}}catch{}
 let frame=null,video=null,holding=false,finished=false,failed=false,watchdog,startupGuard;
 // 分段视频：segments 存在时按启动阶段切换播放；否则回退单个 entry。

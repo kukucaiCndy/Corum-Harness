@@ -63,6 +63,7 @@ import { CorumReviewService } from './corum-review.ts'
 import {
   loadProfileWithSkip,
   writeBootDiagnostics,
+  mergeBootDiagnostics,
   clearBootDiagnostics,
   SUPPORTED_PLUGIN_APIS,
   BOOT_DIAGNOSTICS_FILENAME,
@@ -70,6 +71,12 @@ import {
 import { runMigrations } from './migrations.ts'
 import { migrateToLinks } from './plugin-link-install.ts'
 import { diagnoseCorumDepDrift } from './corum-dep-drift.ts'
+import {
+  diagnoseAssemblyFailures,
+  formatAssemblyFailure,
+  type AssemblyFailure,
+  type LoaderEntryLike,
+} from './assembly-diagnose.ts'
 
 export { BOOT_DIAGNOSTICS_FILENAME }
 
@@ -450,6 +457,56 @@ function loadExtensionPatches(home: string): PatchOptions[] {
 }
 
 /**
+ * 启动后自查：**可选条目装配失败**的真因诊断。
+ *
+ * 为什么必须自己查（2026-11-28 实测，`docs/user-management/server/EVIDENCE/third-party-import-failure.md`）：
+ * 第三方 bundle 的宿主半缺 `apply` 时 `import()` 是成功的，失败发生在 cordis 装配，
+ * 而 vendor 那条错误被 `startupLogs` 吞掉（只有**必需**条目失败才抛 `StartupError`），
+ * 最后只剩一行字面量 `failed to import` —— 方向完全是错的。这里在 boot 完成后按
+ * `fiber === undefined` 找出可疑条目，自己复现「import + 静态装配判定」并点名真因。
+ *
+ * 三条边界（都是红线）：
+ * - **绝不抛**：自查本身出错只落一行 stderr，绝不影响启动（诊断不能反过来弄死应用）；
+ * - **只读**：不改 `disabled` 行的过滤语义，也不碰必需条目的失败语义（那条由 boot() 抛）；
+ * - **不调用第三方 `apply`**：只做静态形状判定 + 命名空间键打印（见 assembly-diagnose.ts）。
+ *
+ * @param ctx - `boot()` 返回的已 settled 根上下文。
+ * @returns 诊断记录（空数组 = 没有可疑条目；异常也返回空数组）。
+ */
+export async function reportAssemblyFailures(ctx: Context): Promise<AssemblyFailure[]> {
+  try {
+    // ctx.loader 由 @deepseek-ai/cordis-plugin-loader 扩充；形状按 LoaderEntryLike 收窄。
+    const entries = [...(ctx.loader.entries() as Iterable<LoaderEntryLike>)]
+    const failures = await diagnoseAssemblyFailures(entries)
+    if (failures.length === 0) return []
+    for (const failure of failures) {
+      const text = formatAssemblyFailure(NAME, failure)
+      process.stderr.write(`${text}\n`)
+      try {
+        ctx.logger.warn(text)
+      } catch {
+        // 日志通道异常不影响启动：stderr 那一行已经足够诊断。
+      }
+    }
+    // 落盘：预检那份（skipped）写在 boot 之前，这里必须**合并**而不是覆盖。
+    const path = mergeBootDiagnostics(resolveDshHome(), {
+      generatedAt: new Date().toISOString(),
+      hostVersion: desktopVersion(),
+      profileName: profileName(),
+      supportedApis: SUPPORTED_PLUGIN_APIS,
+      assemblyFailures: failures,
+    })
+    if (path !== undefined) process.stderr.write(`[corum-desktop] 装配失败诊断：${path}\n`)
+    return failures
+  } catch (error) {
+    process.stderr.write(
+      `[corum-desktop] 装配失败自查本身出错（不影响启动）：${error instanceof Error ? error.message : String(error)}\n`,
+    )
+    return []
+  }
+}
+
+/**
  * Boot the desktop surface: resolve the profile, stack its patch layers plus
  * the desktop overlay, mount the tree, and return the settled context.
  * @returns the settled root context with the desktop transport services.
@@ -816,6 +873,10 @@ export async function bootDesktop(): Promise<Context> {
   )
   process.stderr.write(`[corum-desktop] boot 计时：config-tree 挂载完成 +${Date.now() - bootT0}ms\n`)
   t('boot() config-tree')
+  // 启动后自查：可选条目「装配失败」的真因（vendor 只打印 `failed to import`，那时 import 其实成功）。
+  // 放在 boot() 之后、bridge 发 ready 之前：此时所有条目都已 settled，fiber 状态才是终态。
+  await reportAssemblyFailures(ctx)
+  t('reportAssemblyFailures')
   // boot() 返回 ctx 后启动 extension watcher（loader 这时才可用）。
   // 见 extension-manager.ts 的 attach 注释：watcher 不崩 host，失败只记 stderr。
   if (extensionManager !== undefined) extensionManager.attach(ctx)
