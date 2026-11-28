@@ -4,6 +4,7 @@ import { z } from 'zod'
 
 import {
   AVATAR_MAX_BYTES,
+  meSchema,
   profileUpdateRequestSchema,
   type Me,
 } from '@corum/corum-cloud-contract'
@@ -39,7 +40,8 @@ import { registerIdentityRoutes } from './identities.js'
  * ## 五条判据（就是这里的五段代码）
  *
  * ① `GET /me` 返回 B‑a 的**全字段**且**不含** `password_hash`（`toMe()` 只投影白名单列 ——
- *    `select()` 不写 `select()` 全表，所以哈希从查询那一步就不在内存里）；
+ *    `select()` 不写 `select()` 全表，所以哈希从查询那一步就不在内存里；**出边再过一次
+ *    `meSchema.parse()`**，未知键在 wire 之前被 strip，见 `toMe()` 的注释）；
  * ② `PATCH` 只接受白名单字段：入参先过 `profileUpdateRequestSchema`（zod `object` 默认
  *    **strip** 未知键）⇒ 多余字段既不会报 400，也**不会透传**进 `set`（用例查库断言「没落库」）；
  * ③ `publisherName` 撞名 ⇒ `409 publisher_taken`；
@@ -93,14 +95,25 @@ export type MeUpdateInput = z.infer<typeof meUpdateSchema>
  */
 export { AVATAR_STATIC_PREFIX, avatarUrlForKey }
 
-/** 投影出一行 `users` ⇒ B‑a 的 `Me`（**唯一投影点**；不含 `password_hash`）。 */
+/**
+ * 投影出一行 `users` ⇒ B‑a 的 `Me`（**唯一投影点**；不含 `password_hash`）。
+ *
+ * **出参过一次契约 parse**（Step 10 遗留缺口① 收口）：本函数是 `GET /me`（`getMe()`）与
+ * `PATCH /me`（`updateMe()`）**共用的**那一处投影 ⇒ `meSchema.parse()` 放在这里，两条端点的
+ * 出参就都只有契约里那 10 个字段，而不是各自在 call site 补一份（两份 = 迟早漂）。
+ *
+ * 为什么是 `parse`（取值并收窄）而不是 `safeParse`（只校验、丢弃结果）：这里的判据**正是收窄** ——
+ * `z.object()` 默认 strip 未知键，于是即使将来有人把 `select()` 从白名单列改成全表投影，
+ * `password_hash` 也会在出边被摘掉，而不是靠「读代码的人记得别全表 select」。
+ * 形状非法（本函数的 bug）⇒ 抛 `ZodError` ⇒ 统一错误层折 500，不会把半成品发上线。
+ */
 export function toMe(row: typeof users.$inferSelect, webBaseUrl: string): Me {
   // `display_name` 是 `text NULL`，但 B‑a 的 wire 字段非 nullable ⇒ 用邮箱域前缀兜底
   const displayName =
     row.displayName !== null && row.displayName.trim() !== ''
       ? row.displayName
       : (row.email.split('@')[0] ?? row.email)
-  return {
+  return meSchema.parse({
     id: row.id,
     email: row.email,
     emailVerified: row.emailVerifiedAt !== null,
@@ -111,7 +124,7 @@ export function toMe(row: typeof users.$inferSelect, webBaseUrl: string): Me {
     role: row.role,
     publisherName: row.publisherName,
     createdAt: row.createdAt.toISOString(),
-  }
+  })
 }
 
 export interface ProfileDeps {

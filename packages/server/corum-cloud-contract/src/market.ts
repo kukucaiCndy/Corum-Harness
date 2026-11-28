@@ -169,11 +169,23 @@ export type PackumentVersion = z.infer<typeof packumentVersionSchema>
  *
  * 可见性唯一判据（F‑6）：`plugins.status='active' AND pv.audit_status='approved'`，
  * M‑e / M‑g / M‑h / M‑i 四处必须调同一个 `isVersionPubliclyVisible()`。
+ *
+ * `time` 是 npm 客户端的常用段（`npm view` / `npm outdated` 读它；`pnpm add` 不读），
+ * api.md M‑h 一直在发它，`test/domains/registry.spec.ts` ① 也逐键断言过它 —— 但契约此前
+ * **没有**声明（Step 10 的遗留缺口②）。缺声明的后果不是「少一个类型」：`src/domains/market/registry.ts`
+ * 只能自带第二套 `Packument*` 本地 interface 才能表达 `time`，于是同一形状有了两处事实源，
+ * 且 `packumentSchema.parse()` 会在**不知情的情况下把 `time` 从出参里抹掉**（`z.object` 默认 strip）。
+ * 所以这里必须补上，它才是 registry 读面唯一的那份形状。
  */
 export const packumentSchema = z.object({
   name: z.string().min(1),
   'dist-tags': z.object({ latest: z.string().min(1) }),
   versions: z.record(z.string(), packumentVersionSchema),
+  /**
+   * `{ created, modified, <version>: <ISO8601> }`（键是版本号或这两个保留名）。
+   * 值一律 ISO8601 字符串；保留名的两条在有任何 approved 版本时必在（见 `buildPackument`）。
+   */
+  time: z.record(z.string(), z.string()),
 })
 export type Packument = z.infer<typeof packumentSchema>
 

@@ -1,4 +1,9 @@
-import { CLOUD_API_PREFIX } from '@corum/corum-cloud-contract'
+import {
+  CLOUD_API_PREFIX,
+  packumentSchema,
+  type Packument,
+  type PackumentVersion,
+} from '@corum/corum-cloud-contract'
 import { and, asc, eq } from 'drizzle-orm'
 
 import type { CorumCloudDb } from '../../db/client.js'
@@ -63,39 +68,20 @@ import { isVersionPubliclyVisible, VERSION_VISIBLE_AUDIT_STATUS } from './visibi
  */
 export const REGISTRY_BASE_PATH = `${CLOUD_API_PREFIX}/registry` as const
 
-/** packument 里单个版本的 `dist` 段（npm 客户端只读这三项 + 可选 `unpackedSize`）。 */
-export interface PackumentDist {
-  /** **绝对** URL（见文件头②）。 */
-  readonly tarball: string
-  /** npm `dist.shasum`：sha1 hex，上传时服务端复算。 */
-  readonly shasum: string
-  /** npm `dist.integrity`：`sha512-<base64>`，上传时服务端复算。 */
-  readonly integrity: string
-}
-
-/** packument 里单个版本的条目。 */
-export interface PackumentVersion {
-  readonly name: string
-  readonly version: string
-  readonly dist: PackumentDist
-  /** `package.json` 的 `dsh` 段原样（api.md M‑h 的 `dsh?`；无则省略）。 */
-  readonly dsh?: Record<string, unknown> | undefined
-  /** `package.json` 的 `corum` 段原样（api.md M‑h 的 `corum?`；无则省略）。 */
-  readonly corum?: Record<string, unknown> | undefined
-}
-
-/**
- * npm packument（api.md M‑h 的形状）。
+/*
+ * packument 的形状**只来自契约**（`@corum/corum-cloud-contract` 的 `packumentSchema` /
+ * `PackumentVersion` / `Packument`），本文件不再自带一份。
+ *
+ * 历史（Step 10 遗留缺口②，2026‑12 收口）：这里原本有 `PackumentDist` / `PackumentVersion` /
+ * `Packument` 三个本地 interface —— 契约当时**漏了 `time` 段**，于是表达出 M‑h 的完整形状
+ * 只能在域里再写一套（X‑3 的「同形漂移」：两处同名同义的字段声明，改一边不会红）。
+ * 契约补上 `time` 之后，本地那三个 interface 已全部删除，形状与 `time` 段一起由契约单一事实源
+ * 提供；出参在 `buildPackument()` 末尾过一次 `packumentSchema.parse()`（出参边界收窄，
+ * 未知键被 strip 掉而不是静默上线）。
  *
  * `time` 是 npm 客户端的常用字段（`npm view` / `npm outdated` 用），`pnpm add` 不读，
  * 但发出去是免费的（数据本来就在 `plugin_versions.created_at` 上）。
  */
-export interface Packument {
-  readonly name: string
-  readonly 'dist-tags': Readonly<Record<string, string>>
-  readonly versions: Readonly<Record<string, PackumentVersion>>
-  readonly time: Readonly<Record<string, string>>
-}
 
 /** packument 构造所需的装配期参数。 */
 export interface PackumentOptions {
@@ -207,6 +193,15 @@ const PACKUMENT_COLUMNS = {
  * 「没有任何 approved 版本」也折成 `null`：npm 客户端拿到 `versions: {}` 只会报「版本不存在」，
  * 而 404 更准确（这个包此刻在 registry 上**不存在**，因为 packument 的全部内容就是版本列表）。
  *
+ * **出参过一次契约 parse**（Step 10 遗留缺口② 收口）：`packumentSchema.parse()` 是本函数的
+ * 最后一步，于是 wire 上的形状**就是**契约那一个（先例：`market/search.ts:324` 的
+ * `marketSearchResponseSchema.parse()`）。两个后果都是想要的：
+ *   · 契约加了/改了字段 ⇒ 这里立刻红（而不是发一个契约里不存在的形状出去）；
+ *   · 未来若有人往出参里多塞一个内部字段（对象键、`tarball_key` 之类），`z.object` 默认
+ *     **strip** 会自动把它挡在 wire 之外，而不是静默上线。
+ * 形状非法（本文件构造逻辑的 bug）时抛 `ZodError` ⇒ 统一错误层的 500；空结果分支
+ * （`null` ⇒ 404 / 上游代理）**不经过** parse，故状态码语义一个没变。
+ *
  * @param db 业务 DB 句柄（`buildApp` 的同一个实例）
  * @param name npm 包名（可带 scope；`citext` ⇒ 大小写不敏感）
  */
@@ -271,7 +266,7 @@ export async function buildPackument(
     compareSemverCore(current, best) > 0 ? current : best,
   )
 
-  return {
+  return packumentSchema.parse({
     name: plugin.name,
     'dist-tags': { latest },
     versions,
@@ -280,7 +275,7 @@ export async function buildPackument(
       ...(modified === null ? {} : { modified: modified.toISOString() }),
       ...time,
     },
-  }
+  })
 }
 
 /**
