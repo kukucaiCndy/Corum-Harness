@@ -41,17 +41,26 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # 两条受管行（**注意**：`30 3` 是本地时间，见文件头）
 BACKUP_MARK='# corum-managed:backup'
 FRESH_MARK='# corum-managed:freshness'
+# **staging 也要备**（2026-11-29 补）：它正是内测者注册账号、上传插件的地方，
+# 原来只有 prod 有夜间备份 ⇒ staging 数据丢了等于毁掉内测（且 `backup.sh` 早就按项目分目录，
+# 本来就为「两个项目各备各的」设计）。staging 体量很小（库 ~9MB、对象 ~21KB），代价可忽略。
+BACKUP_STAGING_MARK='# corum-managed:backup-staging'
+FRESH_STAGING_MARK='# corum-managed:freshness-staging'
 BACKUP_LINE="30 3 * * * cd $REPO_ROOT && deploy/backup.sh >> /var/log/corum-backup.log 2>&1  $BACKUP_MARK"
+BACKUP_STAGING_LINE="45 3 * * * cd $REPO_ROOT && deploy/backup.sh --staging >> /var/log/corum-backup.log 2>&1  $BACKUP_STAGING_MARK"
 FRESH_LINE="0 9 * * * cd $REPO_ROOT && deploy/backup.sh --check-freshness 2>&1 | logger -t corum-backup-freshness  $FRESH_MARK"
+FRESH_STAGING_LINE="15 9 * * * cd $REPO_ROOT && deploy/backup.sh --staging --check-freshness 2>&1 | logger -t corum-backup-freshness-staging  $FRESH_STAGING_MARK"
 
 current() { crontab -l 2>/dev/null || true; }
 
 case "$MODE" in
   check)
     cur="$(current)"
-    log "当前 root crontab 里本脚本管理的行："
+    log "当前 root crontab 里本脚本管理的行（应共 4 条：prod 备份/自检 + staging 备份/自检）："
     printf '%s\n' "$cur" | grep -F "$BACKUP_MARK" || warn "  （缺备份行：$BACKUP_MARK）"
     printf '%s\n' "$cur" | grep -F "$FRESH_MARK" || warn "  （缺自检行：$FRESH_MARK）"
+    printf '%s\n' "$cur" | grep -F "$BACKUP_STAGING_MARK" || warn "  （缺 staging 备份行：$BACKUP_STAGING_MARK）"
+    printf '%s\n' "$cur" | grep -F "$FRESH_STAGING_MARK" || warn "  （缺 staging 自检行：$FRESH_STAGING_MARK）"
     echo
     log "cron 服务：$(systemctl is-active cron 2>/dev/null || systemctl is-active crond 2>/dev/null || echo '未知（非 systemd？）')"
     log "系统时区：$(date +%Z%z)（cron 按此解释 30 3 —— 本地时间，不是 UTC）"
@@ -60,7 +69,8 @@ case "$MODE" in
     ;;
   remove)
     cur="$(current)"
-    next="$(printf '%s\n' "$cur" | grep -vF -e "$BACKUP_MARK" -e "$FRESH_MARK" || true)"
+    next="$(printf '%s\n' "$cur" | grep -vF -e "$BACKUP_MARK" -e "$FRESH_MARK" \
+      -e "$BACKUP_STAGING_MARK" -e "$FRESH_STAGING_MARK" || true)"
     if [ "$next" = "$cur" ]; then
       log "没有本脚本管理的行，无需移除"
       exit 0
@@ -90,7 +100,8 @@ next="$cur"
 if printf '%s\n' "$cur" | grep -qF "$BACKUP_MARK"; then
   log "备份行已在（$BACKUP_MARK），跳过"
 else
-  legacy="$(printf '%s\n' "$cur" | grep -F 'deploy/backup.sh' | grep -vF -- '--check-freshness' | grep -vE '^[[:space:]]*#' | head -1 || true)"
+  # ⚠️ 必须排除 `--staging`：否则会把 staging 的备份行当成 prod 的「旧无标记行」认领走
+  legacy="$(printf '%s\n' "$cur" | grep -F 'deploy/backup.sh' | grep -vF -- '--check-freshness' | grep -vF -- '--staging' | grep -vE '^[[:space:]]*#' | head -1 || true)"
   if [ -n "$legacy" ]; then
     # 原地替换成带标记的等价行（保留原调度字段，只补标记与统一路径）
     next="$(printf '%s\n' "$cur" | awk -v old="$legacy" -v new="$BACKUP_LINE" '$0 == old { print new; next } { print }')"
@@ -108,12 +119,24 @@ else
   next="$(printf '%s\n%s' "$next" "$FRESH_LINE")"
   added=$((added + 1))
 fi
+for pair in "$BACKUP_STAGING_MARK|$BACKUP_STAGING_LINE" "$FRESH_STAGING_MARK|$FRESH_STAGING_LINE"; do
+  mark="${pair%%|*}"
+  line="${pair#*|}"
+  if printf '%s\n' "$cur" | grep -qF "$mark"; then
+    log "staging 行已在（$mark），跳过"
+  else
+    next="$(printf '%s\n%s' "$next" "$line")"
+    added=$((added + 1))
+  fi
+done
 
 if [ "$added" = 0 ] && [ "$adopted" = 0 ]; then
-  log "两条都在，未做改动（幂等）"
+  # 别写死条数：本脚本管 4 条（prod 备份/自检 + staging 备份/自检）。
+  # 写死「两条」会在加了 staging 之后**说谎**（2026-11-29 实测：提示「两条都在」而实际有 4 条）。
+  log "受管的 4 条都已在，未做改动（幂等）"
 else
   printf '%s\n' "$next" | crontab -
-  log "已安装 $added 条、认领 $adopted 条（其它 cron 行原样保留）"
+  log "已安装 $added 条、认领 $adopted 条（受管共 4 条；其它 cron 行原样保留）"
 fi
 
 cat <<EOF
