@@ -24,6 +24,10 @@ TARGET=''
 LIST_ONLY=0
 DRY_RUN=0
 STAGING=0
+# 没有记录的「回滚点」时，是否允许按镜像列表**猜**一个目标。
+# 默认 **不允许**（fail-closed）：`docker images` 的 tag 顺序不保证是创建顺序，同镜像双别名
+# 更会让顺序任意 ⇒ 事故中静默选错版本，比直接报错危险得多。
+ASSUME_PREVIOUS=0
 
 usage() {
   sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
@@ -39,8 +43,9 @@ while [ $# -gt 0 ]; do
     --list) LIST_ONLY=1 ;;
     --dry-run) DRY_RUN=1 ;;
     --staging) STAGING=1 ;;
+    --assume-previous) ASSUME_PREVIOUS=1 ;;
     -h | --help) usage 0 ;;
-    *) die "不认识的参数：$1（--to <tag> / --list / --dry-run / --staging）" ;;
+    *) die "不认识的参数：$1（--to <tag> / --list / --dry-run / --staging / --assume-previous）" ;;
   esac
   shift
 done
@@ -93,13 +98,27 @@ preflight
 if [ -z "$TARGET" ]; then
   TARGET="$STATE_PREV"
   if [ -z "$TARGET" ]; then
-    # 没有记录的上一版：退化成「最新一个不是当前版本的 tag」
-    TARGET="$(printf '%s\n' "$CANDIDATES" | grep -v -x "${CURRENT_TAG:-__none__}" | head -1 || true)"
-    [ -n "$TARGET" ] ||
-      die "找不到可回退的 tag（本地只有 ${CURRENT_TAG:-无}）。
-  看有哪些：deploy/rollback.sh --list
-  指定回退目标：deploy/rollback.sh --to <tag>"
-    warn "没有记录的回滚点，按镜像创建顺序选了 corum-cloud:$TARGET"
+    # 没有记录的上一版：**默认 fail-closed**（见 ASSUME_PREVIOUS 的注释）。
+    # 唯一例外是「候选恰好只有一个」——那不含猜测成分，允许并说清。
+    cand_lines="$(printf '%s\n' "$CANDIDATES" | grep -v -x "${CURRENT_TAG:-__none__}" | grep -v '^$' || true)"
+    cand_count="$(printf '%s' "$cand_lines" | grep -c . || true)"
+    if [ "$cand_count" = 1 ]; then
+      TARGET="$cand_lines"
+      log "没有记录的回滚点，但候选只有一个 ⇒ 回退到 corum-cloud:$TARGET（无歧义）"
+    elif [ "$ASSUME_PREVIOUS" = 1 ] && [ "$cand_count" -gt 1 ]; then
+      TARGET="$(printf '%s' "$cand_lines" | head -1)"
+      warn "没有记录的回滚点，按 --assume-previous 从镜像列表选了 corum-cloud:$TARGET —— **这是猜测**：
+  docker images 的 tag 顺序不保证是创建顺序，同镜像双别名时顺序任意。
+  回滚后请立刻核对版本：corum-cloud:$TARGET 是否就是你要的那个（deploy/rollback.sh --list）。"
+    else
+      die "没有记录的「回滚点」，且候选${cand_count:+有 $cand_count 个}⇒ 拒绝猜测（fail-closed）。
+  为什么拒绝：docker images 的 tag 顺序不保证是创建顺序，双别名时更任意 ——
+  事故中静默选错版本比报错更危险。
+  怎么办：
+    ① 先看有哪些版本与创建时间：deploy/rollback.sh --list
+    ② 明确指定目标：            deploy/rollback.sh --to <tag>
+    ③ 确实要按列表猜（知道自己在做什么）：deploy/rollback.sh --assume-previous"
+    fi
   fi
 fi
 
