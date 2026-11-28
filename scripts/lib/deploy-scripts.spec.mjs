@@ -305,11 +305,19 @@ test('备份侧：原始列举 + 快照 ⇒ 生成带 sha256 的清单（保留 
 
 test('restore.sh 的 ④b/④c 确实用上了内容校验（不是只加了个函数没人调）', () => {
   const restore = readFileSync(join(DEPLOY, 'restore.sh'), 'utf8')
+  const guards = readFileSync(join(DEPLOY, 'lib', 'restore-guards.sh'), 'utf8')
   const backup = readFileSync(join(DEPLOY, 'backup.sh'), 'utf8')
 
   assert.match(backup, /manifest_build_hashed/, 'backup.sh 必须把 sha256 写进清单（否则 restore 无内容可校）')
 
-  assert.match(restore, /manifest_verify_entries/, 'restore.sh ④b 必须逐对象校（用 lib 的纯函数）')
+  // 2026-11-29：④b 的判定体挪进 lib 的纯函数（顺序问题见下一组测试），restore.sh 只负责**调用**。
+  // 所以「逐对象校」这句话要在 lib 里成立、restore.sh 里要真的调它 —— 两边都断言，避免只剩一边。
+  assert.match(restore, /restore_snapshot_gate/, 'restore.sh 必须调 lib 的 restore_snapshot_gate（快照自洽的唯一入口）')
+  assert.match(
+    guards,
+    /manifest_verify_entries/,
+    'lib/restore-guards.sh 的快照自洽校验必须逐对象校（用 object-manifest.sh 的纯函数）',
+  )
   assert.match(
     restore,
     /旧清单无内容哈希，内容未校验/,
@@ -320,4 +328,330 @@ test('restore.sh 的 ④b/④c 确实用上了内容校验（不是只加了个�
   assert.match(restore, /die "④b 对象快照与清单\*\*不一致 —— 判失败\*\*/, '④b 不一致必须 die（不是 warn）')
   assert.match(restore, /die "④c 读回校验\*\*失败\*\*/, '④c 读回不一致必须 die（不是 warn）')
   assert.match(restore.slice(restore.indexOf('④c 对象已放回 bucket')), /sha256sum/, '④c 放回后要读回再核一次 sha256')
+})
+
+// ── 2026-11-29 真机演练暴露的四个缺陷（第 1 项是安全级）────────────────────────
+//
+// 演练坐实的三件事，本组测试逐条钉住：
+//   ① 真恢复路径**先毁后验**：DROP/pg_restore 在前、快照自洽判据在后 ⇒ 快照坏了也已经把业务库换掉，
+//      而 die 又发生在拉起 server 之前（业务库被替换 + server 停着，不会自愈）；
+//   ② `--stop-server` 却给 `--target-db` != 源库 ⇒ 静默降级成「又演练一次」，退出码 0；
+//   ③ `--dir` 在带 `--staging` 时被 apply_profile 静默覆盖；
+//   ④ 真恢复时判据③「= 源库 N」比的是同一个库（恒真式）。
+//
+// 判定逻辑都在 `deploy/lib/restore-guards.sh` 里（restore.sh 只负责顺序），这里 spawn `bash -c`
+// 直接驱动那些函数 —— **不**在测试里重写一份实现。
+
+const GUARDS_LIB = join(DEPLOY, 'lib', 'restore-guards.sh')
+
+/** 在 bash 里 source 两个 lib 后跑一段脚本（stdout/stderr/status 都回传）。 */
+function runBash(script, env = {}) {
+  const run = spawnSync('bash', ['-c', `. '${OBJ_LIB}' && . '${GUARDS_LIB}' && ${script}`], {
+    encoding: 'utf8',
+    env: { ...process.env, ...env },
+  })
+  return { code: run.status, out: run.stdout ?? '', err: run.stderr ?? '' }
+}
+
+test('② --stop-server 但目标库≠源库 ⇒ 报错（不许静默降级成演练）', () => {
+  const bad = runBash(`restore_stop_server_conflict 1 'corum_staging_restore' 'corum_staging'`)
+  assert.equal(bad.code, 1, `这种组合必须报错，实际输出：\n${bad.out}${bad.err}`)
+  assert.match(bad.out, /--stop-server 只能配合\*\*真恢复\*\*/, '要直接点出 --stop-server 的前提')
+  assert.match(bad.out, /corum_staging_restore/, '要说出调用者实际给的库名')
+  assert.match(bad.out, /corum_staging/, '要说出源库名（正确的 --target-db 该写什么）')
+  assert.match(bad.out, /演练而不是真恢复/, '要说清「这会变成演练」，不是真恢复')
+  assert.match(bad.out, /去掉 --stop-server/, '要给可执行的处置')
+
+  // 目标库 == 源库 ⇒ 没有冲突（真恢复的正规形态），且不打印任何东西
+  const ok = runBash(`restore_stop_server_conflict 1 'corum_staging' 'corum_staging'`)
+  assert.equal(ok.code, 0, `真恢复（目标库==源库）不该报错：\n${ok.out}${ok.err}`)
+  assert.equal(ok.out.trim(), '', '没冲突时不该打印（否则真恢复日志里全是噪音）')
+
+  // 没给 --stop-server ⇒ 与目标库无关（演练随便挑库名）
+  for (const target of ['corum_staging_restore', 'whatever']) {
+    const drill = runBash(`restore_stop_server_conflict 0 '${target}' 'corum_staging'`)
+    assert.equal(drill.code, 0, `演练模式（无 --stop-server）不该报错：${drill.out}${drill.err}`)
+    assert.equal(drill.out.trim(), '')
+  }
+})
+
+/** 造一份对象快照 + 清单，返回 runGate 用的目录；篡改由 files 直接给。 */
+function gateFixture({ entries, files }) {
+  const dir = mkdtempSync(join(tmpdir(), 'corum-gate-'))
+  const snap = join(dir, 'objects-TEST')
+  mkdirSync(snap, { recursive: true })
+  for (const [key, content] of Object.entries(files)) {
+    const abs = join(snap, key)
+    mkdirSync(dirname(abs), { recursive: true })
+    writeFileSync(abs, content)
+  }
+  const manifest = join(dir, 'objects-TEST.json')
+  writeFileSync(manifest, entries.map((e) => JSON.stringify(e)).join('\n') + '\n')
+  const entriesOut = join(dir, 'entries.tsv')
+  return { dir, snap, manifest, entriesOut }
+}
+
+/** 跑真的 restore_snapshot_gate；返回 {code, out, err}。 */
+function runGate(fixture) {
+  return runBash(`restore_snapshot_gate '${fixture.snap}' '${fixture.manifest}' '${fixture.entriesOut}'`)
+}
+
+const GATE_A = 'plugins/aaa/1.0.0/a.tgz'
+const GATE_B = 'plugins/bbb/1.0.0/README.md'
+const GATE_C_A = 'bytes-A' // 7 字节
+const GATE_C_B = 'README-BBBB\n'
+
+test('① 快照自洽：一致 ⇒ 通过（size+sha256+条目数==文件数）', () => {
+  const fx = gateFixture({
+    entries: [
+      { key: GATE_A, size: Buffer.byteLength(GATE_C_A), sha256: sha256(GATE_C_A) },
+      { key: GATE_B, size: Buffer.byteLength(GATE_C_B), sha256: sha256(GATE_C_B) },
+    ],
+    files: { [GATE_A]: GATE_C_A, [GATE_B]: GATE_C_B },
+  })
+  try {
+    const r = runGate(fx)
+    assert.equal(r.code, 0, `应当自洽，实际：\n${r.out}${r.err}`)
+    assert.match(r.out, /^SUMMARY\t2\t0\t2$/m, 'SUMMARY 要报：校过 2 个 / 旧清单 0 / 快照文件 2')
+  } finally {
+    rmSync(fx.dir, { recursive: true, force: true })
+  }
+})
+
+test('① 快照自洽：**同字节数不同内容** ⇒ 不自洽（这条曾是整条恢复链的盲区）', () => {
+  const tampered = 'bytes-Z' // 与 GATE_C_A 同长度
+  assert.equal(Buffer.byteLength(tampered), Buffer.byteLength(GATE_C_A), '用例前提：篡改前后字节数相同')
+  const fx = gateFixture({
+    entries: [
+      { key: GATE_A, size: Buffer.byteLength(GATE_C_A), sha256: sha256(GATE_C_A) },
+      { key: GATE_B, size: Buffer.byteLength(GATE_C_B), sha256: sha256(GATE_C_B) },
+    ],
+    files: { [GATE_A]: tampered, [GATE_B]: GATE_C_B },
+  })
+  try {
+    const r = runGate(fx)
+    assert.equal(r.code, 1, `同大小不同内容必须判不自洽：\n${r.out}`)
+    assert.match(r.out, /^OBJFAIL$/m)
+    const hashLine = r.out.split('\n').find((l) => l.startsWith('HASH\t'))
+    assert.ok(hashLine, `要有一条 HASH 明细：\n${r.out}`)
+    assert.equal(hashLine.split('\t')[1], GATE_A, '必须点名坏掉的是哪个对象')
+    assert.ok(!/^SIZE\t/m.test(r.out), '不该误报成 SIZE（字节数是相等的）')
+  } finally {
+    rmSync(fx.dir, { recursive: true, force: true })
+  }
+})
+
+test('① 快照自洽：清单条目数 ≠ 快照文件数 ⇒ 不自洽（清单漏列 = 有文件没被任何判据覆盖）', () => {
+  const fx = gateFixture({
+    entries: [{ key: GATE_A, size: Buffer.byteLength(GATE_C_A), sha256: sha256(GATE_C_A) }],
+    // 快照里多一个清单没列的文件：它**没有任何判据在看它**，这正是要被判死的形态
+    files: { [GATE_A]: GATE_C_A, [GATE_B]: GATE_C_B },
+  })
+  try {
+    const r = runGate(fx)
+    assert.equal(r.code, 1, `清单漏列必须不自洽：\n${r.out}`)
+    const countLine = r.out.split('\n').find((l) => l.startsWith('COUNT\t'))
+    assert.ok(countLine, `要有一条 COUNT 明细：\n${r.out}`)
+    assert.match(countLine, /\t1\t2$/, 'COUNT 要报「清单 1 条 / 快照 2 个文件」')
+  } finally {
+    rmSync(fx.dir, { recursive: true, force: true })
+  }
+})
+
+test('① 快照自洽：清单引用的对象在快照里没有 ⇒ 不自洽（MISSING）', () => {
+  const fx = gateFixture({
+    entries: [
+      { key: GATE_A, size: Buffer.byteLength(GATE_C_A), sha256: sha256(GATE_C_A) },
+      { key: GATE_B, size: Buffer.byteLength(GATE_C_B), sha256: sha256(GATE_C_B) },
+    ],
+    files: { [GATE_A]: GATE_C_A },
+  })
+  try {
+    const r = runGate(fx)
+    assert.equal(r.code, 1)
+    const missing = r.out.split('\n').find((l) => l.startsWith('MISSING\t'))
+    assert.ok(missing, `要有一条 MISSING：\n${r.out}`)
+    assert.equal(missing.split('\t')[1], GATE_B)
+  } finally {
+    rmSync(fx.dir, { recursive: true, force: true })
+  }
+})
+
+test('① 快照自洽：旧清单无 sha256 ⇒ 通过但报 legacy（不静默降级）', () => {
+  const fx = gateFixture({
+    entries: [
+      { status: 'success', size: Buffer.byteLength(GATE_C_A), key: GATE_A, etag: 'x' },
+      { status: 'success', size: Buffer.byteLength(GATE_C_B), key: GATE_B, etag: 'y' },
+    ],
+    files: { [GATE_A]: GATE_C_A, [GATE_B]: GATE_C_B },
+  })
+  try {
+    const r = runGate(fx)
+    assert.equal(r.code, 0, `旧清单只能按 size 校（应通过）：\n${r.out}`)
+    assert.match(r.out, /^SUMMARY\t2\t2\t2$/m, 'legacy 计数必须是 2（两个对象都没校内容）')
+    assert.ok(!/^HASH\t/m.test(r.out), '没有哈希可校时不许假装校过内容')
+  } finally {
+    rmSync(fx.dir, { recursive: true, force: true })
+  }
+})
+
+test('① 安全级：快照不自洽 ⇒ 主流程在**任何 DROP 之前**退出（DROP 一次都没被调用）', () => {
+  // 驱动脚本按 restore.sh 的顺序走：快照自洽 ⇒ 停 server ⇒ 基線 ⇒ DROP ⇒ 还原。
+  // 快照坏 ⇒ 必须在 DROP/停 server 之前就停手（真恢复时这一步一旦放过，业务库就没了）。
+  const fx = gateFixture({
+    entries: [{ key: GATE_A, size: Buffer.byteLength(GATE_C_A), sha256: sha256(GATE_C_A) }],
+    files: { [GATE_A]: 'bytes-Z' }, // 同大小、内容被换
+  })
+  const log = join(fx.dir, 'calls.log')
+  const driver = `
+    CALLS='${log}'
+    compose_stop() { printf 'STOP_SERVER\\n' >> "$CALLS"; }
+    drop_db()      { printf 'DROP\\n' >> "$CALLS"; }
+    psql_in()      { printf 'PSQL %s\\n' "$*" >> "$CALLS"; }
+    if ! out="$(restore_snapshot_gate '${fx.snap}' '${fx.manifest}' '${fx.entriesOut}')"; then
+      printf 'GATE-FAILED\\n'
+      exit 1
+    fi
+    compose_stop; drop_db; printf 'RESTORE-RAN\\n'
+  `
+  try {
+    const r = runBash(driver)
+    assert.equal(r.code, 1, `快照坏了必须退出：\n${r.out}${r.err}`)
+    assert.match(r.out, /GATE-FAILED/)
+    assert.ok(!r.out.includes('RESTORE-RAN'), '快照不自洽时不许走到还原')
+    const calls = existsSync(log) ? readFileSync(log, 'utf8') : ''
+    assert.ok(!calls.includes('DROP'), `**DROP 一次都不许发生**，实际调用记录：\n${calls}`)
+    assert.ok(!calls.includes('STOP_SERVER'), `连 server 都不该停，实际调用记录：\n${calls}`)
+    assert.equal(calls.includes('PSQL'), false, `快照自洽校验**不该碰业务库**（psql 一次都不调）：\n${calls}`)
+  } finally {
+    rmSync(fx.dir, { recursive: true, force: true })
+  }
+})
+
+test('① 安全级：restore.sh 的源码顺序 —— 快照自洽调用在 DROP 与停 server **之前**', () => {
+  // 上面那条测的是「gate 失败 ⇒ 驱动不往下走」；这一条钉住**真脚本里的顺序**：
+  // 只要有人把 gate 挪回 DROP 后面（本次修的正是这个），这里立刻红。
+  const src = readFileSync(join(DEPLOY, 'restore.sh'), 'utf8')
+  const gateAt = src.indexOf('gate_out="$(restore_snapshot_gate')
+  const dropAt = src.indexOf('psql_in postgres -c "DROP DATABASE IF EXISTS \\"$TARGET_DB\\" WITH (FORCE)"')
+  const stopAt = src.indexOf('compose_cmd stop server >')
+
+  assert.ok(gateAt > 0, 'restore.sh 里应当有 restore_snapshot_gate 的调用（否则快照根本没校）')
+  assert.ok(dropAt > 0, 'restore.sh 里应当有 DROP DATABASE（真恢复/重建目标库）')
+  assert.ok(stopAt > 0, 'restore.sh 里应当有 compose_cmd stop server（真恢复先停应用）')
+  assert.ok(gateAt < dropAt, `快照自洽必须在 DROP 之前（gate@${gateAt} vs DROP@${dropAt}）—— 这就是「先毁后验」`)
+  assert.ok(
+    gateAt < stopAt,
+    `快照自洽必须在**停 server** 之前（gate@${gateAt} vs stop@${stopAt}）—— 校验失败时连 server 都不该停`,
+  )
+})
+
+// 假 psql：按 SQL 形状回话（**不**碰真库）。与 restore_baseline_capture/compare 的取值一一对应。
+const FAKE_PSQL = `
+psql_in() {
+  local sql="$3"
+  case "$sql" in
+    *"count(*) FROM information_schema.tables"*) printf '%s\\n' "\${FAKE_TABLES_N:-2}" ;;
+    *"table_name FROM information_schema.tables"*) printf 'plugins\\nusers\\n' ;;
+    *'FROM "users"'*) printf '%s\\n' "\${FAKE_USERS:-3}" ;;
+    *'FROM "plugins"'*) printf '%s\\n' "\${FAKE_PLUGINS:-1}" ;;
+    *) printf 'UNEXPECTED-SQL %s\\n' "$sql" >&2; return 1 ;;
+  esac
+}
+`
+
+test('④ 恢复前基線：先存「表数+每表行数」，恢复后逐表比（一致 ⇒ 通过）', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'corum-base-'))
+  const base = join(dir, 'baseline.tsv')
+  try {
+    const r = runBash(`${FAKE_PSQL}
+      restore_baseline_capture psql_in testdb '${base}' || exit 90
+      printf '%s' '--- CAPTURED ---\n'; cat '${base}'
+      restore_baseline_compare psql_in testdb '${base}'`)
+    assert.equal(r.code, 0, `基線一致应当通过：\n${r.out}${r.err}`)
+    assert.match(r.out, /^__tables__\t2$/m, '第一行必须是表数（最快说清「整体形状变了」）')
+    assert.match(r.out, /^users\t3$/m)
+    assert.match(r.out, /^plugins\t1$/m)
+    assert.match(r.out, /^OK\t/m, '一致时要给一行 OK（调用方把它写进日志）')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('④ 基線比对：**行数不同 ⇒ 判失败**并点名（真恢复里「与源库比」是不可能发现这一点的）', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'corum-base-'))
+  const base = join(dir, 'baseline.tsv')
+  try {
+    const r = runBash(`${FAKE_PSQL}
+      restore_baseline_capture psql_in testdb '${base}' || exit 90
+      FAKE_USERS=4 restore_baseline_compare psql_in testdb '${base}'`)
+    assert.equal(r.code, 1, `行数变了必须判失败：\n${r.out}${r.err}`)
+    const row = r.out.split('\n').find((l) => l.startsWith('ROW\t'))
+    assert.ok(row, `要有一条 ROW 明细：\n${r.out}`)
+    assert.match(row, /users/, '要点名是哪个表')
+    assert.match(row, /恢复后=4/, '要报恢复后的行数')
+    assert.match(row, /恢复前=3/, '要报基線里的行数（否则看日志的人不知道该信谁）')
+    assert.ok(!/^OK\t/m.test(r.out), '判失败时不许再打印 OK')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('④ 基線比对：表数不同 / 基線文件缺失 ⇒ 判失败（不许静默当通过）', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'corum-base-'))
+  const base = join(dir, 'baseline.tsv')
+  try {
+    const tables = runBash(`${FAKE_PSQL}
+      restore_baseline_capture psql_in testdb '${base}' || exit 90
+      FAKE_TABLES_N=3 restore_baseline_compare psql_in testdb '${base}'`)
+    assert.equal(tables.code, 1, `表数变了必须判失败：\n${tables.out}`)
+    assert.match(tables.out, /^TABLES\t恢复前=2 恢复后=3$/m)
+
+    const missing = runBash(`restore_baseline_compare psql_in testdb '${join(dir, 'nope.tsv')}'`)
+    assert.equal(missing.code, 1, '没有基線就不能说「一致」')
+    assert.match(missing.out, /^NOBASE\t/m)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('③ --dir 与 --staging：显式 --dir 必须**赢**（此前被 apply_profile 静默覆盖）', () => {
+  const restore = readFileSync(join(DEPLOY, 'restore.sh'), 'utf8')
+  // 静默忽略的根因是「解析期直接写 BACKUP_DIR，随后 apply_profile → derive_backup_dir 覆盖它」。
+  // 现在的写法：--dir 存进独立变量、导出 CORUM_BACKUP_DIR，derive_backup_dir 认它。
+  assert.match(restore, /--dir\)[\s\S]{0,400}?BACKUP_DIR_OPT="/, '--dir 必须存进独立变量（不能直接写 BACKUP_DIR）')
+  assert.match(
+    restore,
+    /CORUM_BACKUP_DIR="\$BACKUP_DIR_OPT"[\s\S]{0,80}?export CORUM_BACKUP_DIR/,
+    '--dir 必须导出成 CORUM_BACKUP_DIR（derive_backup_dir 只认它）',
+  )
+  assert.ok(
+    restore.indexOf('CORUM_BACKUP_DIR="$BACKUP_DIR_OPT"') < restore.indexOf('apply_profile staging'),
+    '--dir 的落点必须在 apply_profile **之前**定，否则档位推导会把它覆盖',
+  )
+})
+
+test('③ --dir + --staging 真的生效（derive_backup_dir 尊重显式落点）', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'corum-dir-'))
+  const common = join(DEPLOY, 'lib', 'common.sh')
+  try {
+    // 显式落点 ⇒ 用它（与档位无关）
+    const explicit = spawnSync(
+      'bash',
+      ['-c', `. '${common}' && apply_profile staging && printf '%s' "$BACKUP_DIR"`],
+      { encoding: 'utf8', env: { ...process.env, CORUM_BACKUP_DIR: dir, HOME: dir } },
+    )
+    assert.equal(explicit.status, 0, explicit.stderr)
+    assert.equal(explicit.stdout, dir, '显式 CORUM_BACKUP_DIR（= --dir 的实现）必须原样生效')
+
+    // 没显式落点 ⇒ 仍按项目分目录（staging 不能写进 prod 的目录）
+    const derived = spawnSync('bash', ['-c', `. '${common}' && apply_profile staging && printf '%s' "$BACKUP_DIR"`], {
+      encoding: 'utf8',
+      env: { ...process.env, CORUM_BACKUP_DIR: '', HOME: dir },
+    })
+    assert.equal(derived.status, 0, derived.stderr)
+    assert.match(derived.stdout, /corum-cloud-staging$/, '没有显式落点时必须还按项目分目录（防跨项目污染）')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

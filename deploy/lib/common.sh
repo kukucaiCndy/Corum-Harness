@@ -64,7 +64,11 @@ BACKUP_KEEP="$KEEP_DAILY" # 旧名兼容（只被外部调用者读）
 _backup_root="${CORUM_BACKUP_DIR:-/var/backups/corum}"
 derive_backup_dir() {
   if [ -n "${CORUM_BACKUP_DIR:-}" ]; then
-    BACKUP_DIR="$_backup_root"
+    # 显式落点以调用者为准 ⇒ 读**当前**的 CORUM_BACKUP_DIR，不要读 `_backup_root`：
+    # 后者是本文件 source 那一刻拍下的快照。`restore.sh --dir <path>` 是**参数解析之后**才
+    # 填这个变量的，读 `_backup_root` 就会把 `--dir` 静默丢掉（2026-11-29 坐实：带 --staging
+    # 时 `--dir` 被 apply_profile → derive_backup_dir 覆盖，调用者以为指定了目录）。
+    BACKUP_DIR="$CORUM_BACKUP_DIR"
   else
     BACKUP_DIR="$_backup_root/$COMPOSE_PROJECT_NAME"
   fi

@@ -17,8 +17,27 @@
 # 只按 size 校，并**明确打印**「旧清单无内容哈希，内容未校验」（不许静默降级）。
 # ④c（--restore-objects）放回 bucket 之后会**再读回来核一次** sha256 —— 放回过程也会坏。
 #
-# 为什么还原到**独立库**而不是覆盖原库：演练是证明「备份可用」，不是把线上弄坏。
-# 真出事时把 `DATABASE_URL` 指向还原出来的库，比覆盖更安全（原库留着取证）。
+# ## 顺序本身就是安全判据（2026-11-29 真机坐实的安全级缺陷：**先毁后验**）
+#
+# 凡是**与业务库无关**的校验，一律前移到 DROP/pg_restore **之前**，失败时**不碰库、不停 server**：
+#   · dump 的 `.sha256`（文件完整性）；
+#   · ④b 快照自洽（清单逐对象 size+sha256、清单条目数 == 快照文件数）—— 见 deploy/lib/restore-guards.sh。
+# 与库**有关**的校验只能留在还原之后：④d（库内 tarball_key ⊆ 快照键集合）天然需要还原后的库。
+# 为什么必须这么排：真恢复时 DROP 先把业务库换掉，之后才判快照自洽 = 毁完再验；而判失败的
+# `die` 又发生在拉起 server 之前 ⇒ **业务库已被替换 + server 停着不会自愈**（实测坐实）。
+#
+# ## 真恢复的 ③ 比的是**恢复前基線**，不是「源库」
+#
+# 真恢复里 `--target-db` 就是源库 ⇒ 老判据「= 源库 N」比的是同一个库，恒真（什么也证明不了）。
+# 现在停 server 之后、DROP 之前先把「表数 + 每表行数」写进临时基線，恢复后逐表比对。
+# 演练模式保持原语义（与源库比：源库一动不动，判的是「这份备份是否反映当前源库」）。
+#
+# ## --stop-server 是**真恢复**专用（不是「顺手停一下」）
+#
+# `--stop-server` 但 `--target-db` != 源库 ⇒ 直接 `die`（此前静默降级：只再演练一次、业务库
+# 一动不动，而调用者以为做了真恢复）。真恢复必须写全：`--target-db <源库> --stop-server --force`。
+# 收尾起 server 沿用**恢复前**的镜像引用（`docker inspect` 的 `Config.Image`），不用 compose 的
+# `corum-cloud:latest` —— 否则 latest 一漂移，一次灾难恢复就顺手换掉了应用版本。
 #
 # ## 两种用法
 #
@@ -26,6 +45,9 @@
 #                    谁都能复查；源库**一动不动**（这一步只 CREATE/DROP 临时库）。
 #   **真恢复**：`--target-db <源库名>` + `--stop-server`（先停 server，再还原，再起）。
 #                ⚠️ 这会覆盖线上库，必须显式写 `--force`。
+#
+# `--dir <path>` 指定的备份目录**优先于** `--staging/--prod` 的项目分目录推导（显式 > 推导，
+# 并且会打印一行说明 —— 2026-11-29 之前它被 apply_profile 静默覆盖，调用者以为指定了目录）。
 #
 # ## 本机冒烟（dev 栈，不需要生产 env）
 #
@@ -40,6 +62,8 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
 # shellcheck source=lib/object-manifest.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/object-manifest.sh"
+# shellcheck source=lib/restore-guards.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/restore-guards.sh"
 
 # 15 张表（RUNBOOK §6.1；与 drizzle/ 的迁移产物对齐）
 EXPECTED_TABLES='audit_logs categories device_codes devices download_events email_verifications oauth_states password_resets plugin_reviews plugin_versions plugins refresh_tokens user_identities users web_sessions'
@@ -48,6 +72,8 @@ SAMPLE_TABLES='users plugins plugin_versions'
 
 DUMP_FILE=''
 TARGET_DB=''
+# `--dir` 的显式落点（**解析后**才生效，见下面的「显式 > 推导」块）
+BACKUP_DIR_OPT=''
 FORCE=0
 # 对象本体是否**放回** bucket。默认 0（只对账、不写）—— 演练不该动生产桶，且对象
 # 一旦被旧版本覆盖就回不去（对象存储没有事务）。真灾难恢复时显式 --restore-objects。
@@ -61,7 +87,9 @@ SKIP_CHECKSUM=0
 STAGING=0
 
 usage() {
-  sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'
+  # 打印文件头注释（从第 2 行到 `set -euo pipefail` 之前）。
+  # 不再写死行号：本次改了文件头，写死行号会**静默截断** help（这类耦合已经害过一次）。
+  awk 'NR == 1 { next } /^set -euo pipefail/ { exit } { sub(/^# ?/, ""); print }' "$0"
   exit "${1:-0}"
 }
 
@@ -77,7 +105,9 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     --dir)
-      BACKUP_DIR="${2:?--dir 需要一个路径}"
+      # 记到独立变量里，**解析之后再定**：apply_profile（--staging）会按项目重算 BACKUP_DIR，
+      # 直接在解析期写 BACKUP_DIR 会被它覆盖（2026-11-29 坐实：--dir 被静默忽略）。
+      BACKUP_DIR_OPT="${2:?--dir 需要一个路径}"
       shift
       ;;
     --force) FORCE=1 ;;
@@ -93,7 +123,18 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+# 显式 `--dir` 与档位推导的冲突：**显式赢**（并且说出来）。
+# 为什么不是 die：演练/负控恰恰需要「--staging 的档位（项目名/env/端口）+ 一个**副本**备份目录」
+# 这种组合（拷一份备份去篡改、验「脚本会不会在碰库之前拦住」）。既然组合有意义，就不能一刀切拒。
+# 但**绝不能静默忽略**：调用者以为指定了目录，实际在用档位默认目录 —— 2026-11-29 之前就是这样。
+if [ -n "$BACKUP_DIR_OPT" ]; then
+  CORUM_BACKUP_DIR="$BACKUP_DIR_OPT"
+  export CORUM_BACKUP_DIR
+fi
 [ "$STAGING" = 1 ] && apply_profile staging
+if [ -n "$BACKUP_DIR_OPT" ]; then
+  log "备份目录：$BACKUP_DIR（--dir 显式指定 ⇒ 覆盖${DEPLOY_PROFILE:+ $DEPLOY_PROFILE}档位的默认落点）"
+fi
 warn_legacy_backup_layout
 
 require_docker
@@ -103,6 +144,13 @@ wait_healthy postgres 120
 PG_USER="$(env_value POSTGRES_USER)" || die "env 文件里读不到 POSTGRES_USER"
 PG_DB="$(env_value POSTGRES_DB)" || die "env 文件里读不到 POSTGRES_DB"
 TARGET_DB="${TARGET_DB:-${PG_DB}_restore}"
+
+# `--stop-server` 的**前提**：它是真恢复专用的（见文件头）。不满足就当场 die，什么都不做 ——
+# 静默降级成「再演练一次」是最坏的一种：退出码 0、调用者以为业务库已经恢复了。
+if ! stop_conflict="$(restore_stop_server_conflict "$STOP_SERVER" "$TARGET_DB" "$PG_DB")"; then
+  die "参数不成立（什么都没做，业务库与 server 均未触碰）：
+$stop_conflict"
+fi
 
 psql_in() { # psql_in <db> <args...>
   local db="$1"
@@ -141,13 +189,131 @@ elif [ ! -f "$DUMP_FILE.sha256" ]; then
   warn "同目录没有 $(basename "$DUMP_FILE").sha256 —— 跳过完整性校验"
 fi
 
+# ── ①b 快照自洽（原先的 ④b；2026-11-29 **前移到任何 DROP / 停 server 之前**）──────────
+# 这是恢复链上最容易漏的一环：`pg_restore` 让 `plugin_versions` 行都回来了，
+# 但 `plugins/<id>/<ver>/*.tgz` 在 MinIO 里 ——**备份若不含对象本体，恢复后市场每个插件都 404**，
+# 而演练只判 15 张表，照样判绿（2026-11-28 修的假绿）。
+#
+# 2026-11-29 补的第二个假绿：原来这里只校「字节总和」，而 ④d 只校「DB 的 tarball_key ⊆ 清单键集合」
+# ⇒ **内容被破坏、但大小没变**的 tarball 两条判据都过。现在清单每条带 sha256 ⇒ 逐对象比对，
+# 不一致**判失败**（不是 warn）。旧清单没有 sha256 ⇒ 只能按 size 校，并**明确打印**
+# 「旧清单无内容哈希，内容未校验」（不许静默降级）。
+#
+# 2026-11-29（安全级）：**整块前移**。原先它跑在 DROP + pg_restore **之后** ⇒ 快照坏了时业务库
+# 已经被换掉，而判失败的 `die` 又发生在拉起 server 之前 ⇒ 「业务库已被替换 + server 停着」。
+# 实测坐实：拿篡改快照跑到这里 die 之后，目标库已是完整还原态。现在它跑在**任何**破坏性动作之前，
+# 失败 ⇒ 库不动、server 不停（演练模式同样先跑这一段，再在临时库上继续）。
+OBJ_SNAPSHOT="$BACKUP_DIR/objects-$STAMP"
+OBJ_MANIFEST="$BACKUP_DIR/objects-$STAMP.json"
+# 解析后的清单条目（key/size/sha256），①b 与 ④c 共用；临时文件跟备份同目录（脚本对它有写权）
+OBJ_ENTRIES="$BACKUP_DIR/.objects-$STAMP.entries.tsv"
+STAGE_FLAG=''
+[ "$STAGING" = 1 ] && STAGE_FLAG=' --staging'
+obj_files=0
+gate_out=''
+if ! gate_out="$(restore_snapshot_gate "$OBJ_SNAPSHOT" "$OBJ_MANIFEST" "$OBJ_ENTRIES")"; then
+  die "④b 对象快照与清单**不一致 —— 判失败**（本次校验在**任何 DROP 之前**完成：业务库 $PG_DB 与 server 都未被触碰）：
+$(printf '%s\n' "$gate_out" | grep -v '^SUMMARY' | head -20)
+
+  清单 $OBJ_MANIFEST
+  快照 $OBJ_SNAPSHOT
+  （MISSING = 快照缺这个文件；SIZE = 字节数不符；HASH = **字节数对但内容不同**；
+    COUNT = 清单条目数与快照文件数不符 ⇒ 有文件**没被任何判据覆盖**）
+  ⇒ 快照内容已损坏/被替换。这类损坏「字节总和」判据看不出来，只有 sha256 能抓。
+  处置：① 用新版 deploy/backup.sh${STAGE_FLAG} 重做一份备份再演练；或
+        ② 从可信副本恢复 $OBJ_SNAPSHOT 下对应文件后重跑（并重新核 sha256）。"
+fi
+case "$gate_out" in
+  NOSNAP*)
+    warn "④b 同批次**没有**对象快照（objects-$STAMP 不存在）：
+  本次只恢复了数据库 ⇒ 恢复后 plugin_versions 行都在、但 tarball/图标全丢，市场每个插件都会 404。
+  要么用带 --with-objects 的备份重来，要么手工把对象放回 MinIO 的对应 bucket。"
+    ;;
+  NOMANIFEST*)
+    obj_files="$(printf '%s\n' "$gate_out" | awk -F'\t' '$1 == "NOMANIFEST" {print $3}')"
+    log "④b 清单 objects-$STAMP.json 不在 ⇒ 无法逐对象对账（只报告快照体积）
+  ⇒ 请注意：没有清单就**没有任何内容校验**，恢复对象前先 ls -R 人工核一遍。"
+    ;;
+  *)
+    obj_checked="$(printf '%s\n' "$gate_out" | awk -F'\t' '$1 == "SUMMARY" {print $2}')"
+    obj_legacy="$(printf '%s\n' "$gate_out" | awk -F'\t' '$1 == "SUMMARY" {print $3}')"
+    obj_files="$(printf '%s\n' "$gate_out" | awk -F'\t' '$1 == "SUMMARY" {print $4}')"
+    obj_kb="$(du -sk "$OBJ_SNAPSHOT" 2>/dev/null | awk '{print $1}')"
+    log "①b 同批次对象快照自洽：objects-$STAMP（${obj_files:-?} 个文件 / ${obj_kb:-?} KiB）"
+    if [ "${obj_legacy:-0}" != 0 ]; then
+      # **不许静默降级**：这份清单是加 sha256 之前产的 ⇒ 内容根本没法校。
+      # 把「没校」说成「通过」正是这次要堵的假绿形态。
+      warn "④b **旧清单无内容哈希，内容未校验**（$obj_legacy/${obj_checked:-?} 个对象只有 size，没有 sha256）：
+  这份清单 objects-$STAMP.json 是加 sha256 之前产的 ⇒ 它只能证明「字节数对得上」，
+  **同大小但内容被破坏的对象查不出来**。要真正校内容，用新版 deploy/backup.sh${STAGE_FLAG} 重做一份备份再演练。"
+    elif [ "${obj_checked:-0}" = 0 ]; then
+      # 清单解析出 0 条 = **没有东西可校**，不是「校验通过」。空桶备份时这是正常的，
+      # 而「0 条 vs 快照里一堆文件」已经在上面的 COUNT 判据里判失败了。
+      warn "④b 清单里**解析出 0 个对象**（objects-$STAMP.json 可能为空/损坏）：
+  这不是「对象校验通过」，是**没有对象可校** —— 请重做备份或手工核清单。"
+    else
+      log "④b 对象快照逐对象校验通过：${obj_checked:-0} 个对象（size + sha256 全中；清单条目数 == 快照文件数）"
+    fi
+    ;;
+esac
+
+# ── ② 真恢复的前置三步：停 server → 记镜像引用 → 恢复前基線（全在 DROP 之前）─────────
 # 真恢复（覆盖源库）必须先停应用：DROP DATABASE ... WITH (FORCE) 会强杀连接，
 # 但先停 server 才能保证「不再有新连接进来、也不会在还原中途重新连上」。
+# ⚠️ 能走到这里意味着：参数前提（--stop-server ⇒ 目标库 == 源库）验过了、快照自洽（①b）也验过了。
+#
+# 真恢复中途失败的**自愈**：停过 server、且可能已经 DROP 过 ⇒ 剩下的唯一一件事就是「别让服务停在
+# 停摆状态」。它**不**撤销 DROP（DB 没有跨库事务），只保证「恢复失败」不额外变成「线上全停」。
+# 成功路径（退出码 0）上它什么也不做。
+restore_failure_trap() {
+  local rc=$?
+  [ "${rc:-0}" -eq 0 ] && return 0
+  [ "${RESTORING_LIVE:-0}" = 1 ] || return 0
+  [ "${SERVER_RESTARTED:-0}" = 1 ] && return 0
+  SERVER_RESTARTED=1
+  warn "真恢复在退出码 $rc 上失败 ⇒ 尝试把 server 拉回来（恢复前镜像：${SERVER_IMAGE_BEFORE:-<compose 默认>}）
+  注意：这**不等于**恢复成功 —— 库 $TARGET_DB 的状态由上面的报错决定（可能已被 DROP/还原过）。
+  自愈只保证「服务不会停在停摆状态」；数据面请按报错处置。"
+  if [ -n "${SERVER_IMAGE_BEFORE:-}" ]; then
+    CORUM_IMAGE="$SERVER_IMAGE_BEFORE"
+    export CORUM_IMAGE
+  fi
+  compose_cmd up -d --no-deps server >/dev/null 2>&1 ||
+    warn "自愈失败：server 没起来 —— 手工 docker compose -p $COMPOSE_PROJECT_NAME -f $COMPOSE_FILE up -d --no-deps server"
+}
+
 RESTORING_LIVE=0
-if [ "$STOP_SERVER" = 1 ] && [ "$TARGET_DB" = "$PG_DB" ]; then
+SERVER_IMAGE_BEFORE=''
+SERVER_RESTARTED=0
+RESTORE_BASELINE=''
+if [ "$STOP_SERVER" = 1 ]; then
   RESTORING_LIVE=1
-  log "真恢复路径：先停 server（PG 不动）"
+  # ⑤ 恢复前的镜像引用：必须在 stop **之前**读（`compose ps -q` 只认 running 的容器）。
+  #    为什么不能沿用 compose 的 `corum-cloud:latest`：latest 一漂移，一次灾难恢复就顺手把
+  #    应用版本换掉了 —— 灾难恢复的职责是**把数据还原**，不是升级（升级要单独走发布流程）。
+  cid_before="$(compose_cmd ps -q server 2>/dev/null | head -1 || true)"
+  if [ -n "$cid_before" ]; then
+    SERVER_IMAGE_BEFORE="$(docker inspect --format '{{.Config.Image}}' "$cid_before" 2>/dev/null || true)"
+  fi
+  if [ -n "$SERVER_IMAGE_BEFORE" ]; then
+    log "真恢复路径：先停 server（PG 不动）；恢复前镜像引用 $SERVER_IMAGE_BEFORE（收尾沿用它）"
+  else
+    warn "读不到当前 server 容器的镜像引用 ⇒ 收尾只能用 compose 的默认镜像（${CORUM_IMAGE:-corum-cloud:latest}）。
+  若 latest 已漂移，这次恢复会**顺手换掉应用版本**：恢复后务必核对 docker inspect 的镜像。"
+  fi
   compose_cmd stop server >/dev/null 2>&1 || true
+  trap restore_failure_trap EXIT
+
+  # ④ 恢复前基線（表数 + 每表行数）。为什么必须有它：真恢复里「源库」就是目标库，
+  #    老判据「= 源库 N」比的是同一个库，恒真（缺陷④）。基線必须在 DROP **之前**拍。
+  RESTORE_BASELINE="$(mktemp "${TMPDIR:-/tmp}/corum-restore-baseline-XXXXXX" 2>/dev/null || true)"
+  [ -n "$RESTORE_BASELINE" ] ||
+    die "建不出临时基線文件（TMPDIR 不可写）⇒ 无法证明「恢复前后一致」，在 DROP **之前**中止（业务库未被修改）"
+  if ! baseline_msg="$(restore_baseline_capture psql_in "$PG_DB" "$RESTORE_BASELINE")"; then
+    die "采集恢复前基線失败 ⇒ 无法证明「恢复前后一致」，在 DROP **之前**中止（业务库未被修改；server 已停，收尾会拉回来）：
+$baseline_msg"
+  fi
+  log "④ 恢复前基線已存（$RESTORE_BASELINE）：$(head -1 "$RESTORE_BASELINE" | awk -F'\t' '{print $2" 张表"}') 逐表行数"
 fi
 
 # ── ② 目标库：存在就判空，非空必须 --force ──────────────────────────────────
@@ -195,104 +361,65 @@ done
   die "判据②失败：表数是 $actual_count，要求 $EXPECTED_COUNT（RUNBOOK §6.1 冻结判据）"
 log "② \\dt = $actual_count 张表，与清单一致"
 
-# 源库还在时逐表对行数（这是「与备份时一致」的**可执行**判据）
-src_ok=0
-src_tables="$(psql_in "$PG_DB" -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE'" 2>/dev/null || true)"
-[ "${src_tables:-0}" = "$EXPECTED_COUNT" ] && src_ok=1
-
+# ── ③ 抽查行数：**真恢复比「恢复前基線」，演练比源库** ─────────────────────────
 record_lines=''
-for t in $SAMPLE_TABLES; do
-  got="$(psql_in "$TARGET_DB" -c "SELECT count(*) FROM \"$t\"")"
-  if [ "$src_ok" = 1 ]; then
-    want_n="$(psql_in "$PG_DB" -c "SELECT count(*) FROM \"$t\"")"
-    if [ "$got" = "$want_n" ]; then
-      log "③ 抽查 $t：$got 行（= 源库 $want_n，一致）"
-    else
-      # 两种截然不同的原因，别混成一句话：
-      #   ① 还原后**更少** ⇒ 这个 dump 比源库旧（源库在备份之后又写入了数据）——
-      #      演练口径要求「与**当前**源库逐表相等」，所以演练必须用**刚生成的备份**；
-      #   ② 还原后**更多** ⇒ 真异常（备份内容比源库还新，或还原把数据弄多了）。
-      if [ "$got" -lt "$want_n" ]; then
-        die "判据③失败：$t 还原后 $got 行，源库 $want_n 行 —— **这个 dump 比源库旧**。
+if [ "$RESTORING_LIVE" = 1 ]; then
+  # 真恢复里 `--target-db` 就是源库 ⇒ 老判据「= 源库 N」比的是同一个库，恒真（缺陷④）。
+  # 真正要比的是 DROP **之前**拍下的基線（②段里采的），这里逐表比「恢复后 vs 恢复前」。
+  if ! baseline_diff="$(restore_baseline_compare psql_in "$TARGET_DB" "$RESTORE_BASELINE")"; then
+    die "判据③失败（真恢复）：恢复后的库与**恢复前基線**不一致 —— 这次恢复没有回到恢复前的样子。
+$baseline_diff
+  基線文件 $RESTORE_BASELINE（停 server 之后、DROP 之前拍的：表数 + 每表行数）
+  dump     $DUMP_FILE（STAMP $STAMP）
+  ⇒ 「15 张表齐」不等于恢复成功：结构与行数都必须是恢复前那一刻的样子。
+  处置：① 先确认这份 dump 是不是「出事前那一刻」的（旧 dump 会把数据倒回更早）；
+        ② server 已由失败自愈拉回，但数据面查清之前别当恢复完成；
+        ③ 需要再来一次就重跑本脚本（--target-db $PG_DB --stop-server --force）。"
+  fi
+  log "③ $baseline_diff"
+  while IFS=$'\t' read -r t n; do
+    [ "$t" != '__tables__' ] || continue
+    [ -n "$t" ] || continue
+    record_lines="$record_lines\t$t=$n(pre=$n)"
+  done <"$RESTORE_BASELINE"
+else
+  # 源库还在时逐表对行数（这是「与备份时一致」的**可执行**判据）
+  src_ok=0
+  src_tables="$(psql_in "$PG_DB" -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE'" 2>/dev/null || true)"
+  [ "${src_tables:-0}" = "$EXPECTED_COUNT" ] && src_ok=1
+
+  for t in $SAMPLE_TABLES; do
+    got="$(psql_in "$TARGET_DB" -c "SELECT count(*) FROM \"$t\"")"
+    if [ "$src_ok" = 1 ]; then
+      want_n="$(psql_in "$PG_DB" -c "SELECT count(*) FROM \"$t\"")"
+      if [ "$got" = "$want_n" ]; then
+        log "③ 抽查 $t：$got 行（= 源库 $want_n，一致）"
+      else
+        # 两种截然不同的原因，别混成一句话：
+        #   ① 还原后**更少** ⇒ 这个 dump 比源库旧（源库在备份之后又写入了数据）——
+        #      演练口径要求「与**当前**源库逐表相等」，所以演练必须用**刚生成的备份**；
+        #   ② 还原后**更多** ⇒ 真异常（备份内容比源库还新，或还原把数据弄多了）。
+        if [ "$got" -lt "$want_n" ]; then
+          die "判据③失败：$t 还原后 $got 行，源库 $want_n 行 —— **这个 dump 比源库旧**。
   dump 时间 $STAMP，源库在那之后又写入了数据；而判据③要求「与**当前**源库逐表相等」。
   演练用法：先 deploy/backup.sh 立刻生成一份，再用 --latest 还原它（两者同一时刻才有可比性）。
   真想用旧 dump 验证「备份可还原」，只看判据①②（表数）即可，判据③本就不可比。"
-      fi
-      die "判据③失败：$t 还原后 $got 行，比源库 $want_n 行**还多** —— 真异常（备份内容异常或还原重复写入）。
-  dump 时间 $STAMP；查 pg_restore 日志与目标库 $TARGET_DB 是否有重复数据。"
-    fi
-  else
-    log "③ 抽查 $t：$got 行（源库不可比较：库 $PG_DB 表数 = ${src_tables:-?}）"
-    want_n='n/a'
-  fi
-  record_lines="$record_lines\t$t=$got(src=$want_n)"
-done
-
-# ── ④b 对象快照：恢复 DB 不会恢复对象存储 ────────────────────────────────
-# 这是恢复链上最容易漏的一环：`pg_restore` 让 `plugin_versions` 行都回来了，
-# 但 `plugins/<id>/<ver>/*.tgz` 在 MinIO 里 ——**备份若不含对象本体，恢复后市场每个插件都 404**，
-# 而演练只判 15 张表，照样判绿（2026-11-28 修的假绿）。
-#
-# 2026-11-29 补的第二个假绿（**本次要抓的那一格**）：原来这里只校「字节总和」，
-# 而 ④d 只校「DB 的 tarball_key ⊆ 清单键集合」⇒ **内容被破坏、但大小没变**的 tarball
-# 两条判据都过。现在清单每条带 sha256 ⇒ 逐对象比对，不一致**判失败**（不是 warn）。
-# 旧清单没有 sha256 ⇒ 只能按 size 校，并**明确打印**「旧清单无内容哈希，内容未校验」。
-OBJ_SNAPSHOT="$BACKUP_DIR/objects-$STAMP"
-OBJ_MANIFEST="$BACKUP_DIR/objects-$STAMP.json"
-# 解析后的清单条目（key/size/sha256），④b 与 ④c 共用；临时文件跟备份同目录（脚本对它有写权）
-OBJ_ENTRIES="$BACKUP_DIR/.objects-$STAMP.entries.tsv"
-STAGE_FLAG=''
-[ "$STAGING" = 1 ] && STAGE_FLAG=' --staging'
-if [ -d "$OBJ_SNAPSHOT" ]; then
-  obj_files="$(find "$OBJ_SNAPSHOT" -type f 2>/dev/null | wc -l | tr -d ' ')"
-  obj_kb="$(du -sk "$OBJ_SNAPSHOT" 2>/dev/null | awk '{print $1}')"
-  log "④b 同批次对象快照存在：objects-$STAMP（$obj_files 个文件 / ${obj_kb:-?} KiB）"
-
-  if [ -f "$OBJ_MANIFEST" ]; then
-    manifest_entries "$OBJ_MANIFEST" >"$OBJ_ENTRIES"
-    # 逐对象校验：① 文件在不在 ② 字节数 ③ sha256（清单有才校）
-    if obj_verdict="$(manifest_verify_entries "$OBJ_ENTRIES" "$OBJ_SNAPSHOT")"; then
-      obj_checked="$(printf '%s\n' "$obj_verdict" | awk -F'\t' '$1 == "SUMMARY" {print $2}')"
-      obj_legacy="$(printf '%s\n' "$obj_verdict" | awk -F'\t' '$1 == "SUMMARY" {print $3}')"
-      if [ "${obj_legacy:-0}" != 0 ]; then
-        # **不许静默降级**：这份清单是加 sha256 之前产的 ⇒ 内容根本没法校。
-        # 把「没校」说成「通过」正是这次要堵的假绿形态。
-        warn "④b **旧清单无内容哈希，内容未校验**（$obj_legacy/${obj_checked:-?} 个对象只有 size，没有 sha256）：
-  这份清单 objects-$STAMP.json 是加 sha256 之前产的 ⇒ 它只能证明「字节数对得上」，
-  **同大小但内容被破坏的对象查不出来**。要真正校内容，用新版 deploy/backup.sh${STAGE_FLAG} 重做一份备份再演练。"
-      else
-        if [ "${obj_checked:-0}" = 0 ]; then
-          # 清单解析出 0 条 = **没有东西可校**，不是「校验通过」。空桶备份时这是正常的，
-          # 但快照目录里明明有 $obj_files 个文件 ⇒ 那是清单损坏（解析不出 key），
-          # 而旧口径（字节总和）在这种情况下同样会「相等」——又一处静默通过，所以单独说。
-          warn "④b 清单里**解析出 0 个对象**（objects-$STAMP.json 可能为空/损坏）：
-  快照目录里有 $obj_files 个文件 ⇒ 两者对不上说明清单解析不出对象键。
-  这不是「对象校验通过」，是**没有对象可校** —— 请重做备份或手工核清单。"
-        else
-          log "④b 对象快照逐对象校验通过：${obj_checked:-0} 个对象（size + sha256 全中）"
         fi
+        die "判据③失败：$t 还原后 $got 行，比源库 $want_n 行**还多** —— 真异常（备份内容异常或还原重复写入）。
+  dump 时间 $STAMP；查 pg_restore 日志与目标库 $TARGET_DB 是否有重复数据。"
       fi
     else
-      obj_bad="$(printf '%s\n' "$obj_verdict" | grep -v '^SUMMARY' | head -20 || true)"
-      obj_bad_n="$(printf '%s\n' "$obj_verdict" | awk -F'\t' '$1 == "SUMMARY" {print $4}')"
-      die "④b 对象快照与清单**不一致 —— 判失败**（$obj_bad_n 个对象对不上）：
-$obj_bad
-  清单 $OBJ_MANIFEST
-  快照 $OBJ_SNAPSHOT
-  （MISSING = 快照缺这个文件；SIZE = 字节数不符；HASH = **字节数对但内容不同**）
-  ⇒ 快照内容已损坏/被替换。这类损坏「字节总和」判据看不出来，只有 sha256 能抓。
-  处置：① 用新版 deploy/backup.sh${STAGE_FLAG} 重做一份备份再演练；或
-        ② 从可信副本恢复 $OBJ_SNAPSHOT 下对应文件后重跑（并重新核 sha256）。"
+      log "③ 抽查 $t：$got 行（源库不可比较：库 $PG_DB 表数 = ${src_tables:-?}）"
+      want_n='n/a'
     fi
-  else
-    log "④b 清单 objects-$STAMP.json 不在 ⇒ 无法逐对象对账（只报告快照体积）
-  ⇒ 请注意：没有清单就**没有任何内容校验**，恢复对象前先 ls -R 人工核一遍。"
-  fi
-else
-  warn "④b 同批次**没有**对象快照（objects-$STAMP 不存在）：
-  本次只恢复了数据库 ⇒ 恢复后 plugin_versions 行都在、但 tarball/图标全丢，市场每个插件都会 404。
-  要么用带 --with-objects 的备份重来，要么手工把对象放回 MinIO 的对应 bucket。"
+    record_lines="$record_lines\t$t=$got(src=$want_n)"
+  done
 fi
+
+# ── ④b 对象快照：见 **①b**（2026-11-29 起整块前移到 DROP 之前，这里只剩指针）──────────
+# 为什么挪走：快照自洽与业务库无关，却原先排在 DROP + pg_restore 之后 ⇒ 真恢复时是「先毁后验」。
+# 判据本身（逐对象 size+sha256、清单条目数 == 快照文件数、die 而非 warn）一字未松，只换了位置。
+# OBJ_SNAPSHOT / OBJ_MANIFEST / OBJ_ENTRIES / obj_files 都在 ①b 里就算好了，④d/④c 继续用它们。
 
 # ── ④d **引用完整性**：库里的 tarball_key 必须都能在对象快照里找到 ──────────────
 # 这是「两边都恢复了」之后仍可能坏掉的那一格：`plugin_versions` 行回来了、对象也回来了，
@@ -421,9 +548,29 @@ rm -f "$OBJ_ENTRIES"
 
 # ── ⑤ 收尾 / 记录 ──────────────────────────────────────────────────────────
 RESTORE_HEALTH=skipped
+SERVER_IMAGE_AFTER=''
 if [ "$RESTORING_LIVE" = 1 ]; then
-  log "起 server（真恢复路径收尾）"
+  # ⑤ **沿用恢复前的镜像引用**（不是 compose 的 `corum-cloud:latest`）：
+  # 灾难恢复的职责是把数据还原回来，不是顺手换应用版本。latest 一旦漂移，
+  # 用 `up -d --no-deps server` 起容器就会把线上悄悄换成另一个版本（且没有任何提示）。
+  log "起 server（真恢复路径收尾；镜像引用 ${SERVER_IMAGE_BEFORE:-<compose 默认>}）"
+  if [ -n "$SERVER_IMAGE_BEFORE" ]; then
+    CORUM_IMAGE="$SERVER_IMAGE_BEFORE"
+    export CORUM_IMAGE
+  fi
   compose_cmd up -d --no-deps server >/dev/null 2>&1 || true
+  SERVER_RESTARTED=1
+  # 起完再核一次：compose 的镜像插值若有别的来源（.env / shell），实际起来的可能与上面给的不同。
+  cid_after="$(compose_cmd ps -q server 2>/dev/null | head -1 || true)"
+  if [ -n "$cid_after" ]; then
+    SERVER_IMAGE_AFTER="$(docker inspect --format '{{.Config.Image}}' "$cid_after" 2>/dev/null || true)"
+  fi
+  if [ -n "$SERVER_IMAGE_BEFORE" ] && [ "$SERVER_IMAGE_AFTER" != "$SERVER_IMAGE_BEFORE" ]; then
+    warn "恢复后 server 的镜像引用变了：恢复前 $SERVER_IMAGE_BEFORE → 现在 ${SERVER_IMAGE_AFTER:-?}
+  ⇒ 这次恢复**顺带换了应用版本**（本脚本不该这么做）。查 compose 的 image 插值来源（CORUM_IMAGE / .env），
+  确认这是你要的版本；否则用 deploy/rollback.sh 回到 $SERVER_IMAGE_BEFORE。"
+    RESTORE_HEALTH=image-drift
+  fi
   # healthz 只证明进程活着；**恢复演练恰恰最容易让依赖失配**（DATABASE_URL 指错库、
   # 还原后 corum_app 角色/授权没跟着回来）——那时 healthz 仍是 200、readyz 才是 503。
   # 只等 healthz 会把「恢复演练判绿」变成假绿，而恢复演练本身是最后的安全网。
@@ -432,9 +579,9 @@ if [ "$RESTORING_LIVE" = 1 ]; then
     RESTORE_HEALTH=healthz-failed
   elif ! wait_readyz 120; then
     warn "healthz 绿但 readyz 未绿 —— 进程活着、依赖不可用：查 DATABASE_URL 指向（$TARGET_DB）与 corum_app 角色授权"
-    RESTORE_HEALTH=readyz-failed
+    [ "$RESTORE_HEALTH" = image-drift ] || RESTORE_HEALTH=readyz-failed
   else
-    RESTORE_HEALTH=ok
+    [ "$RESTORE_HEALTH" = image-drift ] || RESTORE_HEALTH=ok
   fi
 fi
 
@@ -468,6 +615,12 @@ printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
   "$actual_count" "$(printf '%b' "$record_lines" | tr '\t\n' ' ;')" "$ELAPSED" "$RESTORE_HEALTH" \
   >>"$DRILL_LOG" 2>/dev/null || warn "写不进 $DRILL_LOG（目录只读？）"
 
+# 恢复前基線用完即删（成功的真恢复路径）；失败路径**留着**供排查 —— 那是有人在看现场的场合。
+# 演练模式不建基線，这里是 no-op。
+if [ "$RESTORING_LIVE" = 1 ] && [ -n "${RESTORE_BASELINE:-}" ] && [ -f "$RESTORE_BASELINE" ]; then
+  rm -f "$RESTORE_BASELINE"
+fi
+
 cat <<EOF
 
 ────────────────────────────────────────────────────────────
@@ -475,8 +628,10 @@ cat <<EOF
    备份     $(basename "$DUMP_FILE")（STAMP $STAMP）
    还原到   $TARGET_DB（项目 $COMPOSE_PROJECT_NAME）
    表数     $actual_count / $EXPECTED_COUNT（15 张齐）
+   一致性   $([ "$RESTORING_LIVE" = 1 ] && echo "与**恢复前基線**逐表比对通过（真恢复里「源库」就是目标库，跟它比是恒真式）" || echo "抽查表与源库逐表相等（演练口径）")
    抽查     $(printf '%b' "$record_lines" | tr '\t' ' ' | sed 's/^ //')
    服务     ${RESTORE_HEALTH}（真恢复路径才探；skipped = 未起 server 的演练库路径）
+   镜像     ${SERVER_IMAGE_AFTER:-${SERVER_IMAGE_BEFORE:-compose 默认}}（真恢复沿用恢复前的引用$([ -n "$SERVER_IMAGE_BEFORE" ] || echo '；⚠️ 恢复前读不到引用，用的是 compose 默认')）
    记录     $DRILL_LOG
    收尾     $CLOSING
 ────────────────────────────────────────────────────────────
