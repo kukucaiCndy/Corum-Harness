@@ -1,3 +1,6 @@
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -7,6 +10,7 @@ import {
 } from '../../src/domains/stats/aggregate.js'
 import type { AppConfig } from '../../src/config.js'
 import { findJob, runJobOnce, type JobLogger } from '../../src/jobs/index.js'
+import { LocalStorage } from '../../src/storage/local.js'
 import { useTestDatabase } from '../helpers/db.js'
 import { createFactory } from '../helpers/factory.js'
 
@@ -32,6 +36,13 @@ import { createFactory } from '../helpers/factory.js'
 const FIXED_NOW = new Date('2026-05-20T12:00:00.000Z')
 const MS_PER_DAY = 24 * 60 * 60 * 1000
 const silentLogger: JobLogger = { info: () => undefined, warn: () => undefined, error: () => undefined }
+
+/**
+ * 这两个 job 都**不碰对象存储**，但 `runJobOnce` 的 `storage` 是必填的
+ * （`auth/purge-due` 匿名化要删头像对象，见 `JobContext.storage`）。给一个指向临时目录的
+ * 真实 local 驱动 ⇒ 装配口不因测试而放宽；本文件不写入任何对象。
+ */
+const storage = new LocalStorage(join(tmpdir(), 'corum-stats-jobs-storage'))
 
 describe('MK‑8 · 聚合回灌（stats/refresh-weekly）与 90 天清理（stats/purge-events）', () => {
   const database = useTestDatabase()
@@ -91,7 +102,7 @@ describe('MK‑8 · 聚合回灌（stats/refresh-weekly）与 90 天清理（sta
   async function runRefresh(now: Date): Promise<{ rows: number; status: string }> {
     const job = findJob('stats/refresh-weekly')
     if (job === undefined) throw new Error('stats/refresh-weekly 未注册')
-    const outcome = await runJobOnce({ sql: database.sql, job, config: testConfig(), logger: silentLogger, now: () => now })
+    const outcome = await runJobOnce({ sql: database.sql, job, config: testConfig(), storage, logger: silentLogger, now: () => now })
     return { rows: outcome.rows, status: outcome.status }
   }
 
@@ -102,6 +113,7 @@ describe('MK‑8 · 聚合回灌（stats/refresh-weekly）与 90 天清理（sta
       sql: database.sql,
       job,
       config: testConfig(),
+      storage,
       logger: silentLogger,
       dryRun,
       now: () => now,
@@ -194,6 +206,7 @@ describe('MK‑8 · 聚合回灌（stats/refresh-weekly）与 90 天清理（sta
       sql: database.sql,
       job: refreshJob,
       config: testConfig(),
+      storage,
       logger: silentLogger,
       dryRun: true,
       now: () => FIXED_NOW,
@@ -285,6 +298,7 @@ describe('MK‑8 · 聚合回灌（stats/refresh-weekly）与 90 天清理（sta
       sql: database.sql,
       job,
       config: { ...testConfig(), retention: { ...testConfig().retention, downloadEventsRetentionDays: 0 } },
+      storage,
       logger: silentLogger,
       now: () => FIXED_NOW,
     })

@@ -1,5 +1,8 @@
 import postgres from 'postgres'
 
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { DEFAULT_GATE_PROFILE, loadConfig, loadEnvFiles, type AppConfig } from '../src/config.js'
@@ -16,6 +19,7 @@ import {
 import { acquireJobLock, jobLockKey } from '../src/jobs/lock.js'
 import { DEFAULT_RATE_LIMITS } from '../src/http/rate-limit.js'
 import { DEFAULT_SECURITY_HEADERS } from '../src/http/security-headers.js'
+import { LocalStorage } from '../src/storage/local.js'
 import { TEST_MONITORING_CONFIG, TEST_UPSTREAM_CONFIG } from './helpers/config.js'
 
 /**
@@ -43,6 +47,13 @@ const silentLogger: JobLogger = {
   warn: () => undefined,
   error: () => undefined,
 }
+
+/**
+ * 本文件的 job 都**不碰对象存储**，但 `runJobOnce` / `createJobScheduler` 的 `storage`
+ * 是必填的（`auth/purge-due` 匿名化要删头像对象，见 `JobContext.storage`）。给一个指向
+ * 临时目录的真实 local 驱动 ⇒ 装配口不因测试而放宽；本文件不写入任何对象。
+ */
+const storage = new LocalStorage(join(tmpdir(), 'corum-jobs-spec-storage'))
 
 /** 测试用的最小 `AppConfig`（只有 jobs 段与 DB 串会被读到）。 */
 function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
@@ -257,13 +268,14 @@ describe.skipIf(!dbProbe.ok)('PostgreSQL：锁、单次执行与调度器', () =
       sql: handle.sql,
       job,
       config,
+      storage,
       logger: silentLogger,
       dryRun: true,
     })
     expect(dry.status).toBe('dry-run')
     expect(dry.dryRun).toBe(true)
 
-    const real = await runJobOnce({ sql: handle.sql, job, config, logger: silentLogger })
+    const real = await runJobOnce({ sql: handle.sql, job, config, storage, logger: silentLogger })
     expect(real.status).toBe('executed')
     // 只读 job ⇒ 两次看到同一个数（幂等口径可判据）
     expect(real.rows).toBe(dry.rows)
@@ -284,6 +296,7 @@ describe.skipIf(!dbProbe.ok)('PostgreSQL：锁、单次执行与调度器', () =
       sql: handle.sql,
       job: exploding,
       config,
+      storage,
       logger: silentLogger,
     })
     expect(outcome.status).toBe('error')
@@ -314,6 +327,7 @@ describe.skipIf(!dbProbe.ok)('PostgreSQL：锁、单次执行与调度器', () =
       sql: handle.sql,
       job,
       config,
+      storage,
       logger: silentLogger,
     })
     await holder?.release()
@@ -336,6 +350,7 @@ describe.skipIf(!dbProbe.ok)('PostgreSQL：锁、单次执行与调度器', () =
     const scheduler = createJobScheduler({
       sql: handle.sql,
       config,
+      storage,
       logger: silentLogger,
       tickIntervalMs: 60,
       jobs: [good, bad],
@@ -362,8 +377,8 @@ describe.skipIf(!dbProbe.ok)('PostgreSQL：锁、单次执行与调度器', () =
     const job = findJob('stats/purge-events')
     expect(job).toBeDefined()
     if (job === undefined) return
-    const first = await runJobOnce({ sql: handle.sql, job, config, logger: silentLogger })
-    const second = await runJobOnce({ sql: handle.sql, job, config, logger: silentLogger })
+    const first = await runJobOnce({ sql: handle.sql, job, config, storage, logger: silentLogger })
+    const second = await runJobOnce({ sql: handle.sql, job, config, storage, logger: silentLogger })
     expect(first.status).toBe('executed')
     expect(second.status).toBe('executed')
     // 90 天窗口内 dev 库没有更早的事件 ⇒ 两次都不该删到行（真删行数的幂等判据）
