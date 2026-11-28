@@ -295,3 +295,74 @@ test('口径：`file:` 支与 pnpm 支用**同一个** profile 目录来源（�
   const linkAt = installBody.indexOf('linkInstallLocalPlugin(')
   assert.ok(beforeAt >= 0 && linkAt >= 0 && beforeAt < linkAt, 'beforeDeps 必须在链接之前抓')
 })
+
+// ── D4：「卸载后立刻重装」时清掉内存里的 disabled 标记 ─────────────────────────
+//
+// 2026-11-29 实测定位（证据 `docs/user-management/desktop/EVIDENCE/reinstall-client-half.md`）：
+// `uninstall()` 会 `entry.update({ disabled: true })` 把 loader 条目打成停用，而 `install()`
+// **从不把它清回来**。于是「卸载 → 立刻重装」时，chokidar 的 2s 稳定窗口把两次写盘合并成
+// 一帧且内容逐字相同 ⇒ dsh-hmr 早退、不重组合 ⇒ 该行 `disabled` 恒 true
+// ⇒ client 侧判据 `fiber !== undefined && !entry.disabled` 不满足 ⇒ **两半都不回来**，
+// 而 install 仍返回 ok:true ⇒ 用户完全无感（实测间隔 300ms 时 13/13 卡死）。
+//
+// 修法 = 装完把那个内存标记清回（等同用户在插件中心「关掉再打开」）。
+
+/** 桩一个「被卸载打成 disabled」的 loader 条目，并记录 update 调用。 */
+function stubDisabledEntry(manager, packageName) {
+  const updates = []
+  const entry = {
+    options: { name: packageName },
+    fiber: undefined,
+    disabled: true,
+    update: async (patch) => { updates.push(patch) },
+  }
+  manager.loader = () => ({ resolve: () => entry, entries: () => [entry] })
+  return { entry, updates }
+}
+
+test('D4：重装时把上一次卸载打上的 disabled 清回（不清则两半都不回来）', async (t) => {
+  const { home, profileDir } = makeHome(t)
+  const src = join(home, 'src', 'relink')
+  const name = makeLocalPlugin(src)
+  const { manager } = makeManager()
+  const { updates } = stubDisabledEntry(manager, name)
+
+  const result = await manager.install(`file:${src}`)
+
+  assert.equal(result.ok, true, `安装应成功：${result.log}`)
+  assert.deepEqual(
+    updates,
+    [{ disabled: null }],
+    '装完必须把 loader 条目的 disabled 清回 null（与 setEnabled(true) 同形）',
+  )
+})
+
+test('D4 正对照：条目本来就没被停用时**不动它**（别每次安装都发一次多余 update）', async (t) => {
+  const { home } = makeHome(t)
+  const src = join(home, 'src', 'fresh')
+  const name = makeLocalPlugin(src)
+  const { manager } = makeManager()
+  const updates = []
+  const entry = { options: { name }, fiber: undefined, disabled: false, update: async (p) => { updates.push(p) } }
+  manager.loader = () => ({ resolve: () => entry, entries: () => [entry] })
+
+  const result = await manager.install(`file:${src}`)
+
+  assert.equal(result.ok, true)
+  assert.deepEqual(updates, [], '本来没停用 ⇒ 不该发 update')
+})
+
+test('D4 边界：首次安装（loader 里还没有该条目，resolve 抛）不该因此失败', async (t) => {
+  const { home } = makeHome(t)
+  const src = join(home, 'src', 'brandnew')
+  makeLocalPlugin(src)
+  const { manager } = makeManager()
+  manager.loader = () => ({
+    resolve: () => { throw new Error('cannot resolve entry') },
+    entries: () => [],
+  })
+
+  const result = await manager.install(`file:${src}`)
+
+  assert.equal(result.ok, true, `首次安装不应因为「loader 里没有条目」而失败：${result.log}`)
+})

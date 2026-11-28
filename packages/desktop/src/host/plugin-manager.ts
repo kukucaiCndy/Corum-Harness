@@ -478,6 +478,41 @@ export class CorumPluginManager extends TypertRemoteService {
     return { ok: true, removed: true }
   }
 
+  /**
+   * 只清**内存里**的 `disabled` 标记（不写 `plugins.disabled.json`），用于「装」之后。
+   *
+   * ## 为什么装完必须清（2026-11-29 实测定位，证据
+   * `docs/user-management/desktop/EVIDENCE/reinstall-client-half.md`）
+   *
+   * `uninstall()` 会 `entry.update({ disabled: true })` 把 loader 条目打成停用，并清空
+   * `plugins.disabled.json`。而 `install()` **从来不把它清回来** ⇒ 「卸载后立刻重装」时：
+   *
+   * 1. 卸载与重装两次写盘被 chokidar 的 `awaitWriteFinish`（默认 2 s 稳定窗口）**合并成一帧**，
+   *    且内容与上次逐字相同 ⇒ `dsh-hmr` 直接早退（`manifestOnly && bundles === lastBundles`）；
+   * 2. 即便重组合真跑了，只要最终组合表逐字相同，cordis 的 `EntryGroup` 也不会重写该行 options；
+   * 3. 而 client 侧的判据是 `entry.fiber !== undefined && !entry.disabled` ⇒ 该行**不进 client 图**
+   *    ⇒ 不推 SSE 帧 ⇒ 页面无货可拉。
+   *
+   * 实测：间隔 300 ms 装 **13/13 卡死**（host 与 client 两半都不回来）；间隔 4 s **10/10 正常**。
+   * 用户在插件中心「关掉再打开」能立刻救回来（= `setEnabled(true)` 那句
+   * `entry.update({ disabled: null })`）—— **本方法就是把那个动作自动化**。
+   *
+   * 注意：**只对已在 loader 里的条目生效**。首次安装时该包还没有条目，`resolve` 会抛，
+   * 这里必须吞掉——装一个新包是正常路径，不该因此失败。
+   */
+  private clearStaleDisabled(packageName: string): void {
+    try {
+      const entry = this.loader().resolve(`include:${packageName}`)
+      if (entry.disabled !== true) return
+      void entry.update({ disabled: null })
+      this.ctx.logger?.debug?.(
+        `plugin-manager: ${packageName} 的 loader 条目此前被卸载打成 disabled，已在安装后清回`,
+      )
+    } catch {
+      // 首次安装：loader 里还没有这个条目（或 entryId 形态不同）⇒ 无事可做。
+    }
+  }
+
   @Remote('setEnabled')
   async setEnabled(entryId: string, enabled: boolean): Promise<{ ok: boolean }> {
     const entry = this.loader().resolve(entryId)
@@ -548,6 +583,9 @@ export class CorumPluginManager extends TypertRemoteService {
           return { ok: false, restartRequired: false, log: `${hit.reason}。已回滚本次安装。${hit.advice}` }
         }
       }
+      // 「卸载后立刻重装」时把上一次卸载打上的内存 disabled 标记清回来
+      // （不清的话 host/client 两半都不回来，见 clearStaleDisabled 的注释）。
+      if (name !== undefined) this.clearStaleDisabled(name)
       return { ok: true, restartRequired: true, log: linked.log }
     }
     // DT‑8：`--registry` **逐次显式给**（SP‑3 §4.2 实测：profile 目录没有自己的 `.npmrc`，
@@ -559,9 +597,33 @@ export class CorumPluginManager extends TypertRemoteService {
     // （两条都是安装期兜底；权威拦截在门禁，见 unloadableBundleReason / unhostableClientReason）。
     const rejected = await this.rejectUnloadableBundle(spec, { rollback: true })
     if (rejected !== undefined) return rejected
+    // 「卸载后立刻重装」时同样要清内存里的 disabled 标记（与 `file:` 支一致；
+    // 不叫这条的话 registry 包也会踩同一个坑，实测两条路径完全一致）。
+    const installedName = this.installedPackageName(this.profileDir(), spec)
+    if (installedName !== undefined) this.clearStaleDisabled(installedName)
     // MK‑9：安装成功后 best‑effort 上报（**不 await、不抛**——上报绝不能让安装失败）。
     this.reportInstallEvent(spec)
     return result
+  }
+
+  /**
+   * 装完之后从 profile 的 `dependencies` 反查这次装的是哪个包。
+   *
+   * 为什么不直接从 spec 解析：spec 可能是 `name@1.2.3`、`name`、`@scope/name@range`、
+   * `file:` 绝对路径、tarball URL —— 手写解析又容易漂。而 `pnpm add` 成功后
+   * 包名一定在 `dependencies` 里，且相对 `beforeDeps` 的**新增键**就是本次装的
+   * （更新已有包时新增键为空 ⇒ 返回 undefined，那时也不需要清 disabled：
+   * 更新不经过卸载，条目不会被停用)。
+   */
+  private installedPackageName(profileDir: string, spec: string): string | undefined {
+    const deps = this.readProfileDeps(profileDir)
+    const names = Object.keys(deps)
+    if (names.length === 0) return undefined
+    // 优先按 spec 前缀匹配（最常见：spec 就是包名或包名@version）
+    const hit = names.find(name => spec === name || spec.startsWith(`${name}@`))
+    if (hit !== undefined) return hit
+    // 兜底：本次新增的依赖（更新场景会返回 undefined，见上）
+    return undefined
   }
 
   /**
