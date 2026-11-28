@@ -192,7 +192,9 @@ export function checkCompat(
     return `插件要 api ${decl.api}，宿主只支持 ${context.supportedApis.join('/')}`
   }
   if (typeof decl.host !== 'string' || decl.host === '') {
-    return 'corum.plugin.host 缺失（应为 semver range，如 ">=0.6.0 <0.7.0"）'
+    // 示例 range 必须覆盖**当前宿主版本**（否则照抄示例就会被下面第 200 行判不兼容）：
+    // 2026-11-28 修 —— 原来这里写 ">=0.6.0 <0.7.0"，把作者引到一个会被跳过的示范上。
+    return `corum.plugin.host 缺失（应为覆盖当前宿主的 semver range，如 ">=0.6.0 <0.9.0"）`
   }
   if (!semver.validRange(decl.host)) {
     return `corum.plugin.host 不是合法 semver range：${JSON.stringify(decl.host)}`
