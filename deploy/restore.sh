@@ -257,6 +257,41 @@ else
   要么用带 --with-objects 的备份重来，要么手工把对象放回 MinIO 的对应 bucket。"
 fi
 
+# ── ④d **引用完整性**：库里的 tarball_key 必须都能在对象快照里找到 ──────────────
+# 这是「两边都恢复了」之后仍可能坏掉的那一格：`plugin_versions` 行回来了、对象也回来了，
+# 但**某个行引用的键在快照里没有** ⇒ 该插件 tarball 永久 404，而表数/行数判据全绿。
+# 2026-11-28 在 staging 实测到真实案例：`drill-plugin@1.0.0`（draft）引用
+# `drill/drill-plugin-1.0.0.tgz`，桶里 stat 报「Object does not exist」。
+# 对比对象是**同批次快照**（不是线上桶）：演练只该回答「这份备份内部自洽吗」。
+if [ -d "$OBJ_SNAPSHOT" ]; then
+  db_keys="$(psql_in "$TARGET_DB" -c "select tarball_key from plugin_versions where tarball_key is not null" 2>/dev/null | sed 's/^ *//;s/ *$//' | grep -v '^$' || true)"
+  key_total="$(printf '%s' "$db_keys" | grep -c . || true)"
+  missing_keys=''
+  missing_n=0
+  while IFS= read -r k; do
+    [ -n "$k" ] || continue
+    if [ ! -f "$OBJ_SNAPSHOT/$k" ]; then
+      missing_n=$((missing_n + 1))
+      [ "$missing_n" -le 3 ] && missing_keys="$missing_keys $k"
+    fi
+  done <<EOF_KEYS
+$db_keys
+EOF_KEYS
+  if [ "${missing_n:-0}" = 0 ]; then
+    log "④d 引用完整性 OK：库内 $key_total 个 tarball_key 全部能在快照里找到"
+  else
+    warn "④d 引用完整性**不通过**：库内 $key_total 个 tarball_key 里有 $missing_n 个在快照里找不到
+  例：$missing_keys
+  ⇒ 这些版本恢复后 tarball 会 404（市场里点下载/安装都失败），但表数与行数判据仍会全绿。
+  成因通常是「当时上传没写完对象就落了行」或「对象被清理过」。核：
+    psql -c \"select p.name,v.version,v.audit_status,v.tarball_key from plugin_versions v
+                join plugins p on p.id=v.plugin_id where v.tarball_key like 'drill/%'\"
+  处置：把对应版本 yank/删除，或补回缺失对象，再重跑本演练。"
+  fi
+else
+  log "④d 跳过引用完整性（没有同批次对象快照）"
+fi
+
 # ── ④c 对象本体**放回** bucket（显式 --restore-objects 才做）─────────────────
 # 为什么默认不做：对象存储没有事务，旧版本被覆盖就回不去；演练不该动线上桶。
 # 真灾难恢复时才需要它 —— 那时「DB 回来了但 tarball 没有」等于市场全 404。
