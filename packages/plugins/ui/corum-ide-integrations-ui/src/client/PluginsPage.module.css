@@ -951,6 +951,13 @@ body[data-ds-dark-theme] .cardLogoLight { display: none; }
   padding-top: calc(8px * var(--corum-density-scale, 1));
 }
 
+/* 「已卸载，重启后移除」待定态：不给按钮，只留一行说明（比画一个禁用按钮诚实）。 */
+.detailHint {
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+  text-align: center;
+}
+
 /* 详情面板的启停开关：与卡片开关同形态，落位在「卸载」右侧。 */
 .detailSwitch {
   flex: none;

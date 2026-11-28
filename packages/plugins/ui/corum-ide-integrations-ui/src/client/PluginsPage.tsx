@@ -644,6 +644,20 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
   const [marketId, setMarketId] = useState<string | null>(null)
   /** 已装 tab 选中的卡片；null = 未选中（详情栏走空态引导）。 */
   const [installedSel, setInstalledSel] = useState<CardRef | null>(null)
+  /**
+   * 本次会话里**卸载成功但还没重启**的条目（按 entryId）。
+   *
+   * 为什么需要它：host 的 `list` RPC 读的是**内存 loader**（`plugin-manager.ts` 的 `list()`
+   * 遍历 `this.loader().entries()`），而卸载只改 profile manifest + node_modules ⇒ 条目要
+   * 重启才从 loader 消失。所以卸载成功后再 `refreshList()`，条目会**原样回来**、卡片继续
+   * 显示成「装好的、可卸载」，与用户刚看到的「已卸载…重启后生效」toast 自相矛盾
+   * （2026-11-28 staging 完整闭环实测）。
+   *
+   * 处理：记进来，卡片改成**「重启后移除」待定态**（禁用操作、状态行写明仍在运行）。
+   * 不伪造「已消失」——插件此刻确实还在跑；也不假装「还能再卸载一次」。
+   * 不持久化：重启后条目本就不在 loader 里，这个集合自然用不到。
+   */
+  const [pendingRemoval, setPendingRemoval] = useState<ReadonlySet<string>>(() => new Set())
   // 已装详情投影（pluginManager/detail，选中条目变化时拉取）。
   const [detail, setDetail] = useState<PluginDetail | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
@@ -785,6 +799,9 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
       return
     }
     setNotice(`已卸载 ${shortName(entry.moduleName)}，重启后生效`)
+    // 记下「已卸载但仍在内存里跑」的条目：否则下面的 refreshList 会把它原样拉回来，
+    // 卡片又显示成可卸载的已装态（见 pendingRemoval 的注释）。
+    setPendingRemoval(prev => new Set(prev).add(entry.entryId))
     if (installedSel?.kind === 'plugin' && installedSel.entryId === entry.entryId) setInstalledSel(null)
     await refreshList()
   }), [withBusy, callRemote, refreshList, installedSel])
@@ -1241,8 +1258,19 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
   /* ── 详情面板 ── */
 
   /** 已安装态的底部操作（市场 tab 的已装卡片用）：居中的「卸载」+ 启停开关。
-      pack-owned 插件禁用卸载（只能整包卸载），停用开关保持可用。 */
+      pack-owned 插件禁用卸载（只能整包卸载），停用开关保持可用。
+      **已卸载待重启**的条目：不给任何操作，只留一句说明（它已不在 profile 里，
+      再点一次卸载没有意义；启停也改不了即将消失的条目）。 */
   const renderInstalledActions = (entry: InstalledEntry): ReactNode => {
+    if (pendingRemoval.has(entry.entryId)) {
+      return (
+        <div className={css.detailActions}>
+          <span className={css.detailHint} data-pending-removal="true">
+            已卸载，重启后移除
+          </span>
+        </div>
+      )
+    }
     const packOwner = ownership.ownerOf('plugins', entry.moduleName)
     return (
       <div className={css.detailActions}>
@@ -1365,7 +1393,11 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
             ['热度', row.weeklyDownloads !== undefined
               ? `周下载 ${heatLabel(row.weeklyDownloads) ?? String(row.weeklyDownloads)}`
               : undefined],
-            ['状态', installedEntry !== null ? (installedEntry.enabled ? '已启用' : '已停用') : undefined],
+            ['状态', installedEntry !== null
+              ? (pendingRemoval.has(installedEntry.entryId)
+                  ? '已卸载，重启后移除（当前仍在运行）'
+                  : (installedEntry.enabled ? '已启用' : '已停用'))
+              : undefined],
           ),
           ['分类', SECTIONS.find(s => s.id === sectionOf(row.name, row.description))?.label ?? '热门'],
         ],
@@ -1381,7 +1413,9 @@ export function PluginsPage({ callRemote, rpc }: PluginsPageProps) {
         version: entry.version,
         author: authorOf(entry.moduleName),
         description: entry.description ?? '—',
-        extras: [['来源', '本地/开发中'], ['状态', entry.enabled ? '已启用' : '已停用']],
+        extras: [['来源', '本地/开发中'], ['状态', pendingRemoval.has(entry.entryId)
+          ? '已卸载，重启后移除（当前仍在运行）'
+          : (entry.enabled ? '已启用' : '已停用')]],
       }, renderInstalledActions(entry))
     }
   }
