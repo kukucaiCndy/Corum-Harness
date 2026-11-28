@@ -92,6 +92,9 @@ async function runPurge(
     sql: harness.database.sql,
     job,
     config: harness.services.config,
+    // 与 app 同一个驱动：`auth/purge-due` 匿名化时要删掉头像对象（`JobContext.storage` 必填）。
+    // 头像文件「真的没了」的判据在 `test/auth/deletion-avatar.spec.ts`（那边往存储里放了真对象）。
+    storage: harness.storage,
     logger: silentLogger,
     dryRun: options.dryRun ?? false,
     // 时钟与 app 同一个 ⇒ 「排期到了」这件事在用例里是确定的，不靠真实时间流逝

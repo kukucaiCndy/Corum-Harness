@@ -1,10 +1,16 @@
-import { beforeAll } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { afterAll, beforeAll } from 'vitest'
 
 import { createClock } from '../../src/domains/auth/clock.js'
 import type { MailQueue } from '../../src/domains/auth/mail-queue.js'
 import type { MailMessage, MemoryMailer } from '../../src/domains/auth/mailer.js'
 import { AUTH_WEB_PATHS, readTokenFromLink } from '../../src/domains/auth/templates.js'
 import type { AuthServices } from '../../src/domains/auth/services.js'
+import type { ObjectStorage } from '../../src/storage/index.js'
+import { LocalStorage } from '../../src/storage/local.js'
 import { useTestApp, type InjectOptions, type TestAppHandle } from '../helpers/app.js'
 import { useTestDatabase, type TestDatabaseHandle } from '../helpers/db.js'
 import {
@@ -55,12 +61,42 @@ export interface AuthHarness {
   readonly clock: TestClockControl
   readonly mailer: MemoryMailer
   readonly mailQueue: MailQueue
+  /**
+   * 本基座的对象存储实例 —— **就是 `buildApp` 拿到的那个**（`useTestApp({ storage })`）。
+   *
+   * 为什么会出现在这里：`auth/purge-due` 现在要删掉注销账户的头像对象，而 `runJobOnce`
+   * 的 `storage` 是必填的（见 `src/jobs/index.ts` 的 `JobContext.storage`）。缺省是临时目录里的
+   * `LocalStorage`（用例之间互不干扰、也不往包的 `var/storage` 里留残渣），
+   * 需要断言「盘上文件真的没了」的用例直接拿它查 `head(key)` / 落盘路径。
+   */
+  readonly storage: ObjectStorage
   factory(): TestFactory
 }
 
-export function useAuthHarness(options: { startMs?: number } = {}): AuthHarness {
+export interface AuthHarnessOptions {
+  startMs?: number
+  /**
+   * 覆盖对象存储（缺省 = 临时目录里的 `LocalStorage`）。
+   * 现有用例都不需要它；留给「删失败也不阻断匿名化」这类要包一层假驱动的用例。
+   */
+  storage?: ObjectStorage
+}
+
+export function useAuthHarness(options: AuthHarnessOptions = {}): AuthHarness {
   const database = useTestDatabase()
-  const api = useTestApp({ database })
+  // 存储**缺省注临时目录**：用例不该往包的 `var/storage` 里写（那是 dev 的落盘点）。
+  // 自己建的自己清（`afterAll` 删目录）；调用方注入的归调用方。
+  let storage: ObjectStorage
+  if (options.storage === undefined) {
+    const root = mkdtempSync(join(tmpdir(), 'corum-auth-storage-'))
+    storage = new LocalStorage(root)
+    afterAll(() => {
+      rmSync(root, { recursive: true, force: true })
+    })
+  } else {
+    storage = options.storage
+  }
+  const api = useTestApp({ database, storage })
 
   let current = options.startMs ?? START_MS
   const clock: TestClockControl = {
@@ -100,6 +136,7 @@ export function useAuthHarness(options: { startMs?: number } = {}): AuthHarness 
   return {
     database,
     api,
+    storage,
     get services(): AuthServices {
       return api.app.auth
     },

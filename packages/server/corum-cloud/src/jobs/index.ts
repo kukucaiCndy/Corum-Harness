@@ -1,6 +1,7 @@
 import type { Sql } from 'postgres'
 
 import type { AppConfig } from '../config.js'
+import type { ObjectStorage } from '../storage/index.js'
 import { authPurgeDueJob } from './auth-purge-due.js'
 import { acquireJobLock, jobLockKey, type JobLockKey, type JobSql } from './lock.js'
 import { statsPurgeEventsJob } from './stats-purge-events.js'
@@ -46,6 +47,17 @@ export interface JobContext {
   readonly config: AppConfig
   /** 与 advisory lock **同一 PG 会话**的执行器（见 lock.ts 的硬约束）。 */
   readonly sql: JobSql
+  /**
+   * 对象存储，**与 HTTP 侧同一个实例**（`buildApp` 注入的那一个）。
+   *
+   * 为什么必填而不是可选：`auth/purge-due` 的匿名化必须删掉对象存储里的头像文件，
+   * 而这个缺口的历史成因正是「job 只拿到 SQL，谁也没把 storage 接进来」——
+   * 可选字段会让「忘了接线」重新变成一个静默的隐私缺口（job 照跑、文件照留）。
+   * 必填 ⇒ 每一个装配点（`src/index.ts` 调度器、`jobs/cli.ts` 手工跑）在编译期被强制交出它。
+   *
+   * 生命周期归**调用方**（与连接池同一个口径）：job 不 `close()` 它。
+   */
+  readonly storage: ObjectStorage
   readonly logger: JobLogger
 }
 
@@ -106,6 +118,8 @@ export interface RunJobOptions {
   readonly sql: Sql
   readonly job: JobDefinition
   readonly config: AppConfig
+  /** 对象存储（与 HTTP 侧同一实例；`auth/purge-due` 用它删头像对象）。必填，理由见 `JobContext.storage`。 */
+  readonly storage: ObjectStorage
   readonly logger: JobLogger
   readonly dryRun?: boolean
   readonly now?: () => Date
@@ -167,6 +181,7 @@ export async function runJobOnce(options: RunJobOptions): Promise<JobRunOutcome>
       now,
       config: options.config,
       sql: session.sql,
+      storage: options.storage,
       logger,
     })
     const rows = Number.isFinite(result.rows) ? result.rows : 0
@@ -231,6 +246,8 @@ export interface TickReport {
 export interface JobSchedulerOptions {
   readonly sql: Sql
   readonly config: AppConfig
+  /** 对象存储（与 HTTP 侧同一实例；必填，理由见 `JobContext.storage`）。 */
+  readonly storage: ObjectStorage
   readonly logger: JobLogger
   /** tick 间隔（毫秒）；缺省走 `resolveTickIntervalMs(config)`。 */
   readonly tickIntervalMs?: number
@@ -305,6 +322,7 @@ export function createJobScheduler(options: JobSchedulerOptions): JobScheduler {
             sql: options.sql,
             job,
             config,
+            storage: options.storage,
             logger,
             dryRun,
             tick,

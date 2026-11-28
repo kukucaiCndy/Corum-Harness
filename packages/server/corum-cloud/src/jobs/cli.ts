@@ -1,5 +1,6 @@
 import { ConfigError, bootstrapConfig } from '../config.js'
 import { createAppDb } from '../db/client.js'
+import { createStorage } from '../storage/index.js'
 import {
   JOB_DEFINITIONS,
   findJob,
@@ -147,12 +148,16 @@ async function main(argv: readonly string[]): Promise<number> {
   const logger = createCliLogger()
   const config = bootstrapConfig()
   const handle = createAppDb(config)
+  // 手工跑与调度器走同一份装配：`auth/purge-due` 要删对象存储里的头像
+  // （不接这块 ⇒ 手工 `job:run` 会留下线上调度不会留的对象）。驱动按 `STORAGE_DRIVER` 装。
+  const storage = createStorage(config)
 
   try {
     const outcome = await runJobOnce({
       sql: handle.sql,
       job,
       config,
+      storage,
       logger,
       dryRun: options.dryRun,
     })
@@ -160,6 +165,7 @@ async function main(argv: readonly string[]): Promise<number> {
     process.stdout.write(`${JSON.stringify(outcome)}\n`)
     return outcome.status === 'error' ? 1 : 0
   } finally {
+    await storage.close()
     await handle.close()
   }
 }

@@ -2,6 +2,7 @@ import { buildApp } from './app.js'
 import { bootstrapConfig, ConfigError, describeConfigSafely } from './config.js'
 import { createAppDb } from './db/client.js'
 import { createJobScheduler, resolveTickIntervalMs } from './jobs/index.js'
+import { createStorage } from './storage/index.js'
 
 /**
  * 进程入口（**jobs worker 的接线点**，architecture.md §4.5 / BE-7）。
@@ -14,7 +15,9 @@ import { createJobScheduler, resolveTickIntervalMs } from './jobs/index.js'
  * 关闭顺序（刻意如此，不可交换；2026-11-26 修正过一轮）：
  *   1. `scheduler.stop()` —— 先停 tick 并等在建的一 tick 收尾，否则关库后仍可能有 SQL 在路上；
  *   2. `app.close()`       —— 再关 HTTP：Fastify 会等在处理的请求落地，**这些请求还要用连接池**；
- *   3. `db.close()`        —— **最后**放掉连接池。
+ *   3. `db.close()`        —— **最后**放掉连接池；
+ *   4. `storage.close()`   —— 对象存储（由本文件建 ⇒ 由本文件关）。排在 `app.close()` 之后：
+ *      在处理的下载/头像请求还要读它（与连接池同一条理由）。
  *   旧顺序是「先 db.close 再 app.close」，等于把仍在处理中的请求的连接池提前抽走
  *   （优雅关闭期间的健康检查 / 下载会拿到已关闭的池）；正确方向是「先停止产生新工作，
  *   再等工作做完，最后撤底层资源」。
@@ -31,8 +34,17 @@ async function main(): Promise<void> {
   // fail-loud：缺键/密钥对不合法在这里就炸（错误信息只有键名，无值）
   const config = bootstrapConfig()
 
+  // 对象存储（BE‑5）：**进程级一个实例**，同时交给 HTTP（头像/插件包）与 job
+  // （`auth/purge-due` 要删掉注销账户的头像对象）。为什么在这里建：
+  // `src/index.ts` 是唯一的运行期装配点，而 `buildApp` 与 `createJobScheduler` 必须拿到
+  // **同一个**驱动 —— 各建一个就等于两个 S3 客户端 + 两套生命周期（测试基座里那两个连接池
+  // 的事故是同一个形态）。注入给 `buildApp` 之后存储的 `close()` 归本文件（`buildApp` 只在
+  // 自己建的时候才负责关）。
+  const storage = createStorage(config)
+
   const app = buildApp({
     config,
+    storage,
     // 对外基址（`PUBLIC_BASE_URL`）。**不传** = 回落到 `http://<HOST>:<PORT>`，而生产
     // 环境下 device-code 的 `verificationUri` 必须是 https ⇒ 装配期直接判死、进程起不来。
     // 传了就把三处同源钉住：device-code 的 verificationUri / 邮件链接 / `avatarUrl`。
@@ -46,6 +58,7 @@ async function main(): Promise<void> {
   const scheduler = createJobScheduler({
     sql: db.sql,
     config,
+    storage,
     logger: app.log,
     tickIntervalMs: resolveTickIntervalMs(config),
   })
@@ -77,6 +90,8 @@ async function main(): Promise<void> {
         app.log.info({}, '优雅关闭：HTTP 已关闭（在处理中的请求已落地）')
         await db.close() // ③ 最后放数据库连接池
         app.log.info({}, '优雅关闭：数据库连接池已关闭')
+        await storage.close() // ④ 对象存储客户端（注入给 buildApp ⇒ 由本文件负责关）
+        app.log.info({}, '优雅关闭：对象存储已关闭')
         clearTimeout(watchdog)
         process.exit(0)
       } catch (error) {
