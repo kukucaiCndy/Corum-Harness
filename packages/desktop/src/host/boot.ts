@@ -69,6 +69,7 @@ import {
 } from './profile-precheck.ts'
 import { runMigrations } from './migrations.ts'
 import { migrateToLinks } from './plugin-link-install.ts'
+import { diagnoseCorumDepDrift } from './corum-dep-drift.ts'
 
 export { BOOT_DIAGNOSTICS_FILENAME }
 
@@ -473,6 +474,26 @@ export async function bootDesktop(): Promise<Context> {
     process.stderr.write(`[corum-desktop] 启动自愈：清掉 ${pruned.length} 个遮住闭包的 profile 副本（老版本残留）\n`)
     for (const path of pruned.slice(0, 10)) process.stderr.write(`[corum-desktop]   · ${path}\n`)
     t('pruneShadowingProfileModules')
+  }
+  // 上面那条 prune 的**诊断**（不动 prune 的判据，也不改任何装载行为）：插件把宿主提供的
+  // `@corum/*` 声明在 `dependencies` 时，副本被清掉后它会**回落到闭包那一份**；闭包版本不满足
+  // 插件声明的 range 时，这次替换是静默的（零症状），所以这里必须有人说话。
+  // 门禁那条同源判据是 `C.1-CORUM-DEP-SHOULD-BE-PEER`（scripts/verify-plugin-spec.mjs，仅
+  // third-party 档）——门禁管「还没发的包」，这里管「已经装到用户机器上的包」。
+  try {
+    for (const drift of diagnoseCorumDepDrift(join(resolveDshHome(), PROFILES_DIR), closurePackages)) {
+      process.stderr.write(
+        `[corum-desktop] ⚠️ 插件依赖位置告警：${drift.plugin} 在 dependencies 里声明 `
+        + `${drift.dependency}@${drift.range}，但宿主闭包里是 ${drift.actual}（不满足该 range）`
+        + `—— 该副本已被自愈清掉，插件实际会加载闭包那一份。`
+        + `正确做法：把它移到 peerDependencies（range 照写）。profile=${drift.profile}\n`,
+      )
+    }
+  } catch (error) {
+    // 诊断永远不许影响启动（读目录/解析 manifest 都可能出意外）。
+    process.stderr.write(
+      `[corum-desktop] 插件依赖位置诊断失败（不影响启动）：${error instanceof Error ? error.message : String(error)}\n`,
+    )
   }
   t('healProfilesModuleFallbackRegistry')
   // 扩展包插件的「实体副本 → 符号链接」修复**每次启动都跑**，不做成一次性迁移。

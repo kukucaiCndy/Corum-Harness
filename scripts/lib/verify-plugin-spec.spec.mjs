@@ -788,3 +788,87 @@ test('A.3-PUBLISH-REGISTRY：repo 档 publishConfig.registry 缺失/非 https �
     false,
   )
 })
+
+// ── C.1-CORUM-DEP-SHOULD-BE-PEER（`@corum/*` 是宿主提供的库，第三方应放 peer） ──
+//
+// 事实来源：`docs/user-management/desktop/EVIDENCE/step7-11-realdep-e2e.md` ——
+// `dependencies: {"@corum/plugin-sdk": "^0.7.0"}` 的第三方插件，装完 SDK **真落地**进
+// `profiles/web/node_modules/@corum/plugin-sdk`，但每次 boot 的 `pruneShadowingProfileModules()`
+// 会把它删掉（三次重启三次复现），插件改从闭包解析。「装了又被 prune、版本可能被闭包
+// 静默替换」这件事**必须有人说话**，所以判 warn（不判 error：装了确实能用，只是不可靠）。
+test('C.1-CORUM-DEP-SHOULD-BE-PEER：third-party 档 @corum/* 在 dependencies ⇒ warn', () => {
+  const dir = makePackage(baselineManifest({
+    dependencies: { '@corum/plugin-sdk': '^0.7.0' },
+  }))
+  const result = verifyPackage(dir, { profile: 'third-party' })
+  assert.deepEqual(result.errors, [], `只是 warn，不该有 error：${JSON.stringify(result.errors)}`)
+  assert.deepEqual(rulesOf(result, 'warn'), ['C.1-CORUM-DEP-SHOULD-BE-PEER'])
+
+  const [hit] = result.warns
+  // 消息必须自己说清三件事：是哪个包哪个 range、为什么不行、正确做法是什么。
+  assert.match(hit.message, /@corum\/plugin-sdk@\^0\.7\.0/, '带包名 + 声明的 range')
+  assert.match(hit.message, /prune/, '说明「装了又被 prune 删掉」')
+  assert.match(hit.message, /静默/, '说明「版本可能被闭包静默替换」')
+  assert.match(hit.message, /peerDependencies/, '给出正确做法')
+})
+
+test('C.1-CORUM-DEP-SHOULD-BE-PEER：多个 / mixed scope 的 dependencies 计数与列举都对', () => {
+  const multi = makePackage(baselineManifest({
+    dependencies: {
+      '@corum/plugin-sdk': '^0.7.0',
+      '@corum/corum-ui-base': '^0.7.0',
+      '@acme/gizmo': '^1.2.3',
+      semver: '^7.6.3',
+    },
+  }))
+  const result = verifyPackage(multi, { profile: 'third-party' })
+  const hits = result.warns.filter(w => w.rule === 'C.1-CORUM-DEP-SHOULD-BE-PEER')
+  assert.equal(hits.length, 1, `同类命中收成 1 条（按包聚合）：${JSON.stringify(result.warns)}`)
+  assert.match(hits[0].message, /2 个/, '只数 @corum/*，非 corum 的第三方依赖不计')
+  assert.equal(rulesOf(result, 'warn').includes('B.5-DSH-IN-DEPS'), false, '@acme/* / semver 不该命中 dsh 判据')
+
+  // 正对照：一条 @corum/* 都没有 ⇒ 该规则完全不出现
+  assert.equal(
+    rulesOf(verifyPackage(makePackage(baselineManifest({
+      dependencies: { '@acme/gizmo': '^1.2.3' },
+    })), { profile: 'third-party' }), 'warn').includes('C.1-CORUM-DEP-SHOULD-BE-PEER'),
+    false,
+  )
+})
+
+test('C.1-CORUM-DEP-SHOULD-BE-PEER 正对照：放 peerDependencies / devDependencies 都不命中', () => {
+  const inPeer = makePackage(baselineManifest({
+    peerDependencies: { '@corum/plugin-sdk': '^0.7.0' },
+  }))
+  const peerResult = verifyPackage(inPeer, { profile: 'third-party' })
+  assert.deepEqual(peerResult.warns, [], `peer 是正确形态，不该有 warn：${JSON.stringify(peerResult.warns)}`)
+  assert.deepEqual(peerResult.errors, [])
+
+  // devDependencies 也不判：那是**构建期**用 SDK 编译，不进安装树、不会被 prune 删。
+  const inDev = makePackage(baselineManifest({
+    devDependencies: { '@corum/plugin-sdk': '^0.7.0' },
+  }))
+  assert.deepEqual(rulesOf(verifyPackage(inDev, { profile: 'third-party' }), 'warn'), [])
+})
+
+test('C.1-CORUM-DEP-SHOULD-BE-PEER：repo 档不判（仓内 workspace:* 是正常的构建期依赖）', () => {
+  const dir = makePackage(repoSafeManifest({
+    dependencies: { '@corum/corum-ui-base': 'workspace:*', '@corum/corum-rpc-client': 'workspace:*' },
+  }))
+  const repo = verifyPackage(dir, { profile: 'repo' })
+  assert.deepEqual(repo.errors, [], `repo 档不该因这条出新 error：${JSON.stringify(repo.errors)}`)
+  assert.equal(
+    rulesOf(repo, 'warn').includes('C.1-CORUM-DEP-SHOULD-BE-PEER'),
+    false,
+    '仓内包用 workspace:* 是正常的构建期依赖（同一棵树 = 同一份源码），不该判',
+  )
+})
+
+test('C.1-CORUM-DEP-SHOULD-BE-PEER：CLI 真输出里能看见（warn 不阻断，--strict 才失败）', () => {
+  const dir = makePackage(baselineManifest({ dependencies: { '@corum/plugin-sdk': '^0.7.0' } }))
+  const plain = runCli([`--profile=third-party`, `--dir=${dir}`])
+  assert.equal(plain.status, 0, `warn 不该让非 strict 失败：\n${plain.stdout}${plain.stderr}`)
+  assert.match(plain.stdout, /C\.1-CORUM-DEP-SHOULD-BE-PEER/)
+  assert.match(plain.stdout, /结论：error 0 \/ warn 1/)
+  assert.equal(runCli([`--profile=third-party`, `--dir=${dir}`, '--strict']).status, 1, '--strict 下这条 warn 应判失败')
+})

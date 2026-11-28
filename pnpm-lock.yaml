@@ -389,14 +389,13 @@ importers:
         version: 7.8.5
 
   examples/hello-plugin:
-    dependencies:
-      '@corum/plugin-sdk':
-        specifier: workspace:*
-        version: link:../../packages/sdk/corum-plugin-sdk
     devDependencies:
       '@corum/plugin-build':
         specifier: workspace:*
         version: link:../../packages/tooling/corum-plugin-build
+      '@corum/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk/corum-plugin-sdk
       '@deepseek-ai/cordis':
         specifier: 4.0.5
         version: 4.0.5(@deepseek-ai/cordis-plugin-include@1.0.10)(@deepseek-ai/cordis-plugin-loader@1.0.6)
@@ -414,17 +413,16 @@ importers:
         version: 6.0.3
 
   examples/region-replacement-plugin:
-    dependencies:
+    devDependencies:
+      '@corum/plugin-build':
+        specifier: workspace:*
+        version: link:../../packages/tooling/corum-plugin-build
       '@corum/plugin-sdk':
         specifier: workspace:*
         version: link:../../packages/sdk/corum-plugin-sdk
       '@corum/plugin-ui-contract':
         specifier: workspace:*
         version: link:../../packages/sdk/corum-plugin-ui-contract
-    devDependencies:
-      '@corum/plugin-build':
-        specifier: workspace:*
-        version: link:../../packages/tooling/corum-plugin-build
       '@deepseek-ai/cordis':
         specifier: 4.0.5
         version: 4.0.5(@deepseek-ai/cordis-plugin-include@1.0.10)(@deepseek-ai/cordis-plugin-loader@1.0.6)

@@ -33,6 +33,7 @@
  * | `B.4-*` exports 形状 / `B.1-*` 双半配对 / `B.7-*` 构建链路 | 判 | **判**（包结构、exports、构建产物是安装成立的前提） |
  * | `C.1-*` `corum.plugin` 兼容声明 | 判 | **判**（第三方插件必须声明 api/host/kind；`kind=bundle` 还必须真有 `dsh.bundle.patch`） |
  * | `C.2-CLIENT-NOT-MODULE-LOADER`（`./client` 产物不是 `__ModuleLoader__.load` 形态） | 判（error） | **判（error）**（装进宿主就是「应用打不开」） |
+ * | `C.1-CORUM-DEP-SHOULD-BE-PEER`（`@corum/*` 写进 `dependencies`） | **不判**（仓内是 `workspace:*` 构建期依赖） | 判（warn，见 §C.1 段） |
  * | `B.5-*` 依赖分层债（warn） | 判（warn） | 判（warn） |
  * | `SEC-9-LIFECYCLE`（preinstall/install/postinstall/prepare） | 判（error） | **判（error）** |
  *
@@ -579,6 +580,40 @@ export function verifyPackage(dir, opts = {}) {
             'window.__ModuleLoader__.load({ id: "<包名>", factory: (require) => { … } })',
         )
       }
+    }
+  }
+
+  // ── C.1：`@corum/*` 是**宿主提供的库**，第三方插件应声明在 peerDependencies ──
+  //
+  // 为什么这不是风格问题（Step 7/11 真机实测，证据
+  // `docs/user-management/desktop/EVIDENCE/step7-11-realdep-e2e.md`）：
+  //   ① 第三方插件把 `@corum/plugin-sdk` 写进 `dependencies` 时，pnpm **真的会**把它装进
+  //      `profiles/<p>/node_modules/@corum/plugin-sdk`（自建 registry 的 packument 已透出
+  //      依赖表，`c937e410`）；
+  //   ② 但每次 boot 的 `pruneShadowingProfileModules()`（packages/desktop/src/host/boot.ts）
+  //      会把这个实体副本当「遮住闭包的残留」删掉——**这条 prune 是正确的、必须保留**：
+  //      两份模块实例会把跨 bundle 单例切成两半（AGENTS 红线 1 / kScope 事故）。
+  //   ③ 删后插件回落到**闭包那一份**。若闭包版本不满足插件声明的 range（闭包 0.8.0、
+  //      插件写 `^0.7.0`），宿主会**静默**用闭包版本加载 —— 零诊断、零提示。
+  // ⇒ 装载来源本来就只有一个（闭包），所以正确声明就是 `peerDependencies`：
+  //   它既不复制副本，也让包管理器在版本不满足时**当场报错**而不是悄悄替换。
+  //
+  // **只在 third-party 档判**：仓内包的 `dependencies: {"@corum/x": "workspace:*"}` 是
+  // 正常的构建期依赖（同一棵树里就是同一份源码，不存在「副本 vs 闭包」之分），
+  // 对它们判这条只会把 58 个包的既存形态全部标红。
+  if (!isRepoProfile) {
+    const corumInDeps = Object.entries(pkg.dependencies ?? {})
+      .filter(([dep]) => dep.startsWith('@corum/'))
+    if (corumInDeps.length > 0) {
+      const listed = corumInDeps.slice(0, 3).map(([dep, range]) => `${dep}@${range}`).join(', ')
+      record(
+        'warn', name, 'C.1-CORUM-DEP-SHOULD-BE-PEER',
+        `dependencies 里有 ${corumInDeps.length} 个宿主提供的 @corum/*（${listed}${corumInDeps.length > 3 ? ' …' : ''}）：` +
+          '这些包已在宿主安装闭包里，声明在 dependencies 会「装了又被每次启动的 prune 删掉」，' +
+          '删后插件回落到闭包那一份——闭包版本不满足你写的 range 时会被**静默替换**（零诊断）。' +
+          '应移到 peerDependencies（range 照写，宿主版本不满足时包管理器会当场报错）；' +
+          'dependencies 只放你自己的第三方依赖。',
+      )
     }
   }
 
