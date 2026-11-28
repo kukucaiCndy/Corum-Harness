@@ -296,7 +296,18 @@ remember_current_image() {
     case "$image_ref" in
       corum-cloud:*)
         PREVIOUS_TAG="${image_ref#corum-cloud:}"
-        docker tag "$image_ref" corum-cloud:previous
+        # **别名必须按项目隔离**（2026-11-29 修）：原先无条件打 `corum-cloud:previous`，
+        # 而这是个**全局 tag**，prod 与 staging 共用 ⇒ **部署 staging 会把 prod 的回滚指针改掉**。
+        # 实测后果：我在 staging 上做负控（先部 step9 再部 step11c）之后，`corum-cloud:previous`
+        # 变成了 step9 的镜像 —— 如果当时 prod 出事、有人照文档「回退到 previous」，就会把
+        # staging 的镜像拉上生产。这与早前修过的「prod/staging 备份混同目录」是同一类跨项目污染。
+        #
+        # `rollback.sh` 本身**不读** 这个 tag（它用 state 里**按项目存**的 PREVIOUS_TAG），
+        # 所以这个别名是给人看的 ⇒ 改它不影响自动回滚，只防止人被骗。
+        local prev_alias='corum-cloud:previous'
+        [ "$COMPOSE_PROJECT_NAME" = "${CORUM_PROJECT:-corum-cloud-prod}" ] || prev_alias="corum-cloud:previous-${COMPOSE_PROJECT_NAME#corum-cloud-}"
+        docker tag "$image_ref" "$prev_alias"
+        [ "$prev_alias" = 'corum-cloud:previous' ] || log "回滚别名（本项目）：$prev_alias（**不动 corum-cloud:previous**，那是 prod 的）"
         log "回滚点：corum-cloud:previous = $PREVIOUS_TAG"
         ;;
       *) warn "当前 server 容器不是本脚本构建的镜像（$image_ref），不记回滚点" ;;

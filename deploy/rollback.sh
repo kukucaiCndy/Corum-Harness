@@ -78,7 +78,7 @@ CURRENT_TAG="${RUNNING_TAG:-$STATE_TAG}"
 
 # 可回退的候选：本地 corum-cloud:* 镜像（排除 latest / previous 这类别名）
 CANDIDATES="$(docker images --format '{{.Tag}}' corum-cloud 2>/dev/null |
-  grep -v -E '^(latest|previous|failed-.*)$' | grep -v '^<none>$' || true)"
+  grep -v -E '^(latest|previous.*|failed-.*)$' | grep -v '^<none>$' || true)"
 
 if [ "$LIST_ONLY" = 1 ]; then
   log "本地 corum-cloud 镜像（tag / 创建时间）："
