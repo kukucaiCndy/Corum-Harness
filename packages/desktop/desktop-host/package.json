@@ -56,6 +56,7 @@
     "@corum/corum-ui-trajectory": "workspace:*",
     "@corum/corum-update-checker": "workspace:*",
     "@corum/corum-web-search": "workspace:*",
+    "@corum/plugin-sdk": "workspace:*",
     "@deepseek-ai/cordis": "^4.0.1",
     "@deepseek-ai/cordis-plugin-group": "^1.0.1",
     "@deepseek-ai/dsh-hmr": "0.2.1-rc.3",

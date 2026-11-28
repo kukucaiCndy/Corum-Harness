@@ -609,11 +609,15 @@ export function verifyPackage(dir, opts = {}) {
       record(
         'warn', name, 'C.1-CORUM-DEP-SHOULD-BE-PEER',
         `dependencies 里有 ${corumInDeps.length} 个宿主提供的 @corum/*（${listed}${corumInDeps.length > 3 ? ' …' : ''}）：` +
-          '宿主安装闭包里通常已有这些包，声明在 dependencies 会被每次启动的 prune 删掉，' +
-          '删后插件回落到闭包那一份——闭包版本不满足你写的 range 时会被**静默替换**（零诊断）。' +
-          '**两种正确写法**：① 确认闭包已提供该版本 ⇒ 移到 peerDependencies（range 照写，' +
-          '版本不满足时包管理器会当场报错）；② 闭包未提供 ⇒ 必须留在 dependencies。' +
-          '拿不准就先用 dependencies（现状可用），并在发布说明里写清依赖的 SDK 版本。',
+          '这些包由宿主安装闭包**保证提供**（宿主侧 `@corum/plugin-sdk` 由 `corum-desktop-host` 显式声明，' +
+          'boot 期 healProfilesModuleFallbackRegistry() 把它链进 $CORUM_HOME/profiles/node_modules，' +
+          '2026-11-28 实测 profile 内 import 解析成功；`@corum/plugin-ui-contract` 由 client 产物内联，' +
+          '不需要运行期解析）。' +
+          '声明在 dependencies 时副本会被每次启动的 prune 删掉，删后插件回落到闭包那一份——' +
+          '闭包版本不满足你写的 range 时会被**静默替换**（零诊断）。' +
+          '**应移到 peerDependencies**（range 照写；版本不满足时包管理器会当场报错），' +
+          '并在 devDependencies 镜像一份供本工程 typecheck/build。' +
+          '依据：docs/PLUGIN-SPEC.md §5 / §8b.2；实测：docs/user-management/server/EVIDENCE/sdk-in-closure.md。',
       )
     }
   }
