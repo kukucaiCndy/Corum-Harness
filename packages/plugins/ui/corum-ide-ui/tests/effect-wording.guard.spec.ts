@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 /**
  * **「安装 / 卸载 / 更新」结果提示与实测时序一致性的文本守卫。**
  *
- * 事实源：`docs/user-management/desktop/EVIDENCE/install-effect-wording.md`（2026-11-28 实测）。
+ * 事实源：`私有仓 Corum-Harness-Project 的 desktop/EVIDENCE/install-effect-wording.md`（2026-11-28 实测）。
  *
  * - 安装：RPC 返回 +5 ms 时 host/client 半都还没有该条目；约 **2.15–2.22 s** 后两者自动热生效
  *   （`fiberPhase:"active"` + client marker），**不需要重启**；唯一要重启的是静态启动表
@@ -52,7 +52,7 @@ describe('安装/卸载/更新结果提示 ⇄ 实测时序', () => {
 
   it('安装提示统一成一句，**不许再按 spec 形态分叉**', () => {
     // 2026-11-29：曾经 `file:` 走「（本地目录），重启后生效」这一支。两条路径的并列实测
-    // （docs/user-management/desktop/EVIDENCE/file-vs-registry-timing.md）证明它们**行为同构**：
+    // （私有仓 Corum-Harness-Project 的 desktop/EVIDENCE/file-vs-registry-timing.md）证明它们**行为同构**：
     // host 半 ≈2.10s(file:) / ≈2.25s(registry) 变 active、client 半同时刻热生效、
     // 启动表两条都只在重启后 +1。所以那一支是假话，已删。
     const notice = read('corum-ide-plugin-manager-ui/src/client/install-notice.ts')

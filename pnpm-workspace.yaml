@@ -13,22 +13,14 @@ packages:
   # 第三方插件的最小可运行样例（P6）。它**不是** corum 自己的插件：
   # 只依赖 @corum/plugin-sdk + @corum/plugin-build，用来证明「第三方能独立写出可挂载插件」。
   - examples/*
-  # 官方云后端（用户管理系统 / 插件市场服务端，见 docs/user-management/）。
+  # 服务端（官方云后端：用户管理系统 / 插件市场）**不在本仓**。
   #
-  # 本组**两个包，两种待遇**（reference/risks-redlines.md X-1，唯一例外就这一个）：
-  #
-  #   - `corum-cloud`（Fastify 服务端）—— **不进桌面构建、不进桌面闭包**：
-  #     ① `packages/desktop/package.json` 的 dependencies **永不**出现 `@corum/corum-cloud`；
-  #     ② 它**不在** `scripts/build-all.mjs` 的构建图里（该脚本逐包点名，不走 `server/*`
-  #        通配），所以既不参与构建，也不产出任何进入 `.app` 的 lib/；
-  #   - `corum-cloud-contract`（wire 类型 + zod schema）—— **X-1 的唯一例外，参与构建
-  #     且允许进桌面**：桌面 `corum-account` / `corum-ui-account` 会 import 它的产物，
-  #     故 `scripts/build-all.mjs` 里**单独点名**了它（写死一个包名，不用 glob）。
-  #     前提条件是 BE-3① 的硬约束：运行时依赖只有 zod、零 Node 内置依赖。
-  #
-  # 共同点：两者都**不进** `scripts/verify-plugin-spec.mjs` 的扫描面（PLUGIN_ROOT 指向
-  # `packages/plugins`，本目录天然不在其中 —— BE-1④ 的断言判据）。
-  - packages/server/*
+  # 2026-12 移仓：`packages/server/*`（`corum-cloud` Fastify 服务端 + `corum-cloud-contract`
+  # wire 契约）的源码已随闭源内容移入私有仓 Corum-Harness-Project，本仓只通过 registry 上的
+  # `0.8.3` 包消费它们。契约包由 `packages/desktop` 直接声明依赖，所以**不需要**在这里收成
+  # 工作区分组，`scripts/build-all.mjs` 也不必再为它留构建例外。
+  # 「目录不存在」由 `scripts/lib/boundary-isolation.spec.mjs` 守 —— 别把 glob 加回来：
+  # 加回来的那一刻，谁把目录拷回来它就静默进了 `pnpm -r typecheck` / `pnpm -r test` 的扫描面。
   # 未来按需扩展的分组（复用官方/社区插件为主，只有差异化的才收录）：
   #   - packages/plugins/context/*
   #   - packages/plugins/workflow/*
@@ -50,15 +42,20 @@ onlyBuiltDependencies:
 #    「为什么这个包必须在本机跑构建」；新增条目 = 给该包的 postinstall 代码在本机执行权
 #    （供应链面），必须单独评审，不能因为「装上就能用」而加。
 #
-# `argon2`（`packages/server/corum-cloud` 依赖）是本清单里**明确批准的唯一供应链例外**：
-#   · 它是 corum-cloud 的口令哈希实现（AUTH-1 定稿 argon2id m=64MiB/t=3/p=1）；
-#   · 它有 N-API prebuild，但**三个平台都有对应预编译产物这件事没有保证**
-#     （linux 的 glibc/musl 档、win32 的新版本档都出现过缺档）；缺 prebuild 时它**只能**
-#     走包自带的 node-gyp 回退 —— 没有 allowBuilds 就是「本机装得动、CI/另一平台装上
-#     但运行即崩」的静默分叉（三平台红线 7 的直接应用）。
+# `argon2`（原 `packages/server/corum-cloud` 的依赖）—— **该依赖已随服务端移出本仓**，
+#   例外**保留待复核**（2026-12 移仓）：
+#   · 现在全仓 lockfile 里**没有任何 `argon2@` 解析结果**（与下面 `fs-ext` 那条同形态），
+#     所以这一行今天**不产生任何效果**；保留的唯一理由是不做「顺手删」的静默变更。
+#   · 为什么先不删：它是 corum-cloud 的口令哈希实现（AUTH-1 定稿 argon2id m=64MiB/t=3/p=1），
+#     而 corum-cloud 现在以 registry 包形态存在 —— 若某个私有包再把它带进依赖树，
+#     没有这行 allowBuilds 就会走「装上但 native 模块没构建」的静默分叉
+#     （linux 的 glibc/musl 档、win32 的新版本档都出现过缺 prebuild），
+#     那正是三平台红线 7 要拦的形态。删它 = 把「预批准」变成「事后报错」，方向相反。
+#   · 它有 N-API prebuild，但**三个平台都有对应预编译产物这件事没有保证**；缺 prebuild 时
+#     它**只能**走包自带的 node-gyp 回退。
 #   · 批准的作用域**只有 argon2 这一个包**：它不会让任何其它依赖或第三方插件包的
 #     lifecycle 脚本获得执行权。
-#   · 桌面侧不受影响：corum-cloud 永不出现在 `packages/desktop` 的依赖里（X-1）。
+#   · 复核方法：确认私有仓的 server 侧安装不再需要本机构建 argon2 后，连同本段注释一起删。
 # `fs-ext` 条目已删除：全仓 lockfile 里没有任何 `fs-ext@` 解析结果（无包，也没有
 # node_modules 实例），留着它只是一条骗人的「已批准」记录。
 allowBuilds:

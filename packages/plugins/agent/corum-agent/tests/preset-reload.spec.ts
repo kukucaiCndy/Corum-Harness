@@ -68,7 +68,7 @@ describe('AgentRegistry.liveAgentsOfProfile — 重挂点名面（2026-09-27）'
  * 造 `ctx.get` 桩：**只认 `'agentPresets'`**，别的服务名返回 undefined。
  *
  * 为什么不能直接写 `get: () => service`（2026-11-29 修的同类判据漏洞，见
- * `docs/user-management/HANDOFF-STATUS.md` §三e）：那样桩**忽略服务名**，被测代码就算
+ * `私有仓 Corum-Harness-Project 的 HANDOFF-STATUS.md` §三e）：那样桩**忽略服务名**，被测代码就算
  * `ctx.get('agentPreset')`（少个 s）也照样拿到服务 ⇒ 判据对「服务名被写错」完全失效。
  * 真 `ctx.get` 对未注册的名字返回 undefined，桩要照这个行为来。
  */

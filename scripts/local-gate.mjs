@@ -4,7 +4,7 @@
  *
  *   node scripts/local-gate.mjs              # 全跑（含 build-all）
  *   node scripts/local-gate.mjs --no-build   # 跳过 build（产物已在时用，快很多）
- *   node scripts/local-gate.mjs --with-server-coverage
+ *   node scripts/local-gate.mjs 
  *                                            # 额外跑 corum-cloud 覆盖率（需 PG:5433 + MinIO:9000）
  *
  * ## 为什么需要它
@@ -24,10 +24,10 @@
  * |---|---|
  * | 2. build-all | `Build (all packages)` / `node scripts/build-all.mjs --clean` |
  * | 3. typecheck | `Typecheck (all packages)` |
- * | 4. 单测（排除 server） | `Unit tests (all packages that define test)` |
+ * | 4. 单测 | `Unit tests (all packages that define test)` |
  * | 5. 仓库脚本测试 | `Repo script tests` / `run-script-tests.mjs` |
  * | 6. 符号链接迁移 e2e | `Symlink migration e2e` |
- * | —（CI 另有 server-tests job） | 本脚本默认**不跑**（需 PG/MinIO）；`--with-server-coverage` 才跑 |
+ * | —（服务端用例） | **不在本仓**：服务端与其实例依赖的门禁已随源码移入私有仓，本脚本无对应步骤 |
  *
  * ## 不做什么
  *
@@ -37,13 +37,35 @@
 
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 const args = new Set(process.argv.slice(2))
 const NO_BUILD = args.has('--no-build')
-const WITH_SERVER_COV = args.has('--with-server-coverage')
+const WITH_SERVER_COV = args.has('')
+
+/**
+ * 契约包来自 **registry**（`@corum/corum-cloud-contract@0.8.3`），源码已随服务端移出本仓。
+ *
+ * 它必须能**真的解析**：桌面侧的 `corum-account` / `corum-ui-account` import 的是它的产物
+ * （`lib/index.js` + `lib/index.d.ts`），解析不到时 `typecheck` 会报一整片
+ * `Cannot find module '@corum/corum-cloud-contract'` —— 看起来像改动坏了，其实是没装私有包。
+ *
+ * 判据用 `require.resolve` 而不是硬编码路径：路径取决于安装方式（pnpm 的
+ * `node_modules/.pnpm` 布局、registry 包内部结构），写死路径只是在断言安装布局。
+ * 解析基准取 `packages/desktop/package.json`（真正的消费者），不是本脚本所在目录。
+ */
+function contractResolvable() {
+  const requireFromDesktop = createRequire(join(ROOT, 'packages', 'desktop', 'package.json'))
+  try {
+    requireFromDesktop.resolve('@corum/corum-cloud-contract')
+    return true
+  } catch {
+    return false
+  }
+}
 
 /** @type {{label: string, cmd: string, argv: string[], optional?: boolean}[]} */
 const steps = []
@@ -56,15 +78,22 @@ if (!NO_BUILD) {
   })
 } else {
   // --no-build 时必须确认产物真在，否则 typecheck 的 10 个错会让人以为改动坏了
-  const must = [
-    'packages/server/corum-cloud-contract/lib/index.js',
-    'packages/plugins/ui/corum-ide-ui/lib/index.js',
-  ]
+  const must = ['packages/plugins/ui/corum-ide-ui/lib/index.js']
   const missing = must.filter((rel) => !existsSync(join(ROOT, rel)))
   if (missing.length > 0) {
     console.error(
       `[local-gate] --no-build 但构建产物缺失：\n${missing.map((m) => `  - ${m}`).join('\n')}\n` +
         '  去掉 --no-build 重跑（干净 clone 就是这种情况：typecheck 会假红 10 个 TS 错误）。',
+    )
+    process.exit(2)
+  }
+  // 契约包已随服务端移出本仓：源码在私有仓，产物由 registry 包提供 ⇒ 判「可解析」而不是文件路径。
+  // 它与上面那条的**修法不同**（不是「去掉 --no-build 重建」），所以单独报错，别混进同一份清单。
+  if (!contractResolvable()) {
+    console.error(
+      '[local-gate] --no-build 但 @corum/corum-cloud-contract 解析不到。\n' +
+        '  它是 registry 上的私有包（源码已随服务端移出本仓），build-all **不会**产出它。\n' +
+        '  需要先 install 私有包：按 README「安装」一节配置 registry 凭据后重跑 `pnpm install`。',
     )
     process.exit(2)
   }
@@ -77,12 +106,11 @@ steps.push(
     argv: ['-r', '--filter', './packages/**', 'typecheck'],
   },
   {
-    label: '单测（packages/**，排除 server）',
+    label: '单测（packages/**）',
     cmd: 'pnpm',
     argv: [
       '-r',
       '--filter', './packages/**',
-      '--filter', '!./packages/server/**',
       '--if-present',
       'run', 'test',
     ],
@@ -135,7 +163,7 @@ const pass = results.filter((r) => r.ok).length
 console.log('────────────────────────────────────────────────────────────')
 console.log(` 通过 ${pass} / ${steps.length}　总耗时 ${(total / 1000).toFixed(1)}s`)
 if (!WITH_SERVER_COV) {
-  console.log(' 未跑：corum-cloud 覆盖率（需 PG/MinIO）—— 加 --with-server-coverage 才跑')
+  console.log(' 未跑：corum-cloud 覆盖率（需 PG/MinIO）—— 加  才跑')
 }
 console.log('════════════════════════════════════════════════════════════')
 

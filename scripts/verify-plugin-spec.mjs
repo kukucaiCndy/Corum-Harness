@@ -51,7 +51,7 @@
  *      ⚠️ 不用裸 `--ignore-scripts`：pnpm 11 的 `remove` 把它当未知选项直接报错
  *      —— `[ERROR] Unknown option: 'ignore-scripts'`，会把卸载拉成「安装失败」。
  *      通用透传写法三条子命令都认，Step 7 实机逐条验过，
- *      见 `docs/user-management/desktop/EVIDENCE/step7-market.md` §SEC-9）；
+ *      见 `私有仓 Corum-Harness-Project 的 desktop/EVIDENCE/step7-market.md` §SEC-9）；
  *   ② profile 的 `pnpm-workspace.yaml` 写 `ignoreScripts: true`
  *      （覆盖「不经 `spawnPnpm` 也在这个目录装包」的路径；pnpm 11 **不读**项目 `.npmrc` 的
  *      `ignore-scripts`，实测是空操作，见 `steps/EVIDENCE/step0-sp1.md` §3.1）。
@@ -62,7 +62,7 @@
  * **合法 semver range**（`semver.validRange` 返回 null 即 error），**并且必须覆盖当前宿主版本**
  * （`C.1-HOST-UNSATISFIED`，见下段）。语法与满足性是两条判据，缺任一条都有实机事故。
  *
- * **`C.1-HOST-UNSATISFIED`（2026-12 P0 缺陷，证据 `docs/user-management/server/EVIDENCE/host-compat-range.md`）**：
+ * **`C.1-HOST-UNSATISFIED`（2026-12 P0 缺陷，证据 `私有仓 Corum-Harness-Project 的 server/EVIDENCE/host-compat-range.md`）**：
  * 原先这里只判 range **语法**，刻意不判「当前宿主是否满足」，理由写在当时的注释里——「`>=999.0.0`
  * 是合法 range（给未来宿主写的插件），拒它是误杀」。这条理由在**门禁的方向**上就错了：
  *   - 宿主 `checkCompat()`（`packages/desktop/src/host/profile-precheck.ts`）用
@@ -92,7 +92,7 @@
  * 缺它等于忘了写进 `files`）。形态口径见 {@link bundlePatchPaths}。
  *
  * **`C.1-BUNDLE-PATCH-NO-INSERT` / `C.1-BUNDLE-PATCH-OVERRIDE-DENIED`（2026-11-28，
- * 幽灵安装 + 供应链越权，证据 `docs/user-management/server/EVIDENCE/bundle-patch-privilege.md`）**：
+ * 幽灵安装 + 供应链越权，证据 `私有仓 Corum-Harness-Project 的 server/EVIDENCE/bundle-patch-privilege.md`）**：
  * 前两条判据保证「有一个 patch 文件」，但**没有判 patch 里写的是什么行**。宿主
  * `applyEntryPatches` 的语义只认两种行 —— `insert:`（新增组件树行）与 id 定向覆盖
  * （改**已存在**的行）。于是两种坏形态都能通过前两条判据：
@@ -389,7 +389,7 @@ export function bundlePatchPaths(rawPatch) {
  * （`id` + `disabled`/`config`/`name`，只能改**已存在**的行）。
  *
  * 为什么门禁必须看 patch 的**内容**（2026-11-28 实测，证据
- * `docs/user-management/server/EVIDENCE/bundle-patch-privilege.md`）：
+ * `私有仓 Corum-Harness-Project 的 server/EVIDENCE/bundle-patch-privilege.md`）：
  *
  * | 形态 | 宿主行为 | 用户可见后果 |
  * |---|---|---|
@@ -774,7 +774,7 @@ export function verifyPackage(dir, opts = {}) {
   // ── C.1：`@corum/*` 是**宿主提供的库**，第三方插件应声明在 peerDependencies ──
   //
   // 为什么这不是风格问题（Step 7/11 真机实测，证据
-  // `docs/user-management/desktop/EVIDENCE/step7-11-realdep-e2e.md`）：
+  // `私有仓 Corum-Harness-Project 的 desktop/EVIDENCE/step7-11-realdep-e2e.md`）：
   //   ① 第三方插件把 `@corum/plugin-sdk` 写进 `dependencies` 时，pnpm **真的会**把它装进
   //      `profiles/<p>/node_modules/@corum/plugin-sdk`（自建 registry 的 packument 已透出
   //      依赖表，`c937e410`）；
@@ -805,7 +805,7 @@ export function verifyPackage(dir, opts = {}) {
           '闭包版本不满足你写的 range 时会被**静默替换**（零诊断）。' +
           '**应移到 peerDependencies**（range 照写；版本不满足时包管理器会当场报错），' +
           '并在 devDependencies 镜像一份供本工程 typecheck/build。' +
-          '依据：docs/PLUGIN-SPEC.md §5 / §8b.2；实测：docs/user-management/server/EVIDENCE/sdk-in-closure.md。',
+          '依据：docs/PLUGIN-SPEC.md §5 / §8b.2；实测：私有仓 Corum-Harness-Project 的 server/EVIDENCE/sdk-in-closure.md。',
       )
     }
   }

@@ -373,7 +373,7 @@ slot 注册协议 —— 任一变更即 `api + 1`。
 ⚠️ `host` 的 range **必须覆盖你目标宿主的版本**：宿主用 `semver.satisfies(hostVersion, host)`
 判，不满足 ⇒ 这个插件进 `skipped[]`（`incompatible`）、**永不加载且零诊断**。曾经本文档与脚手架
 都写 `>=0.6.0 <0.7.0`，而宿主是 0.8.3 ⇒ 按它建出来的插件一个都装不上（P0 事故，证据
-`docs/user-management/server/EVIDENCE/host-compat-range.md`）。门禁 `verify-plugin-spec.mjs` 的
+`私有仓 Corum-Harness-Project 的 server/EVIDENCE/host-compat-range.md`）。门禁 `verify-plugin-spec.mjs` 的
 `C.1-HOST-UNSATISFIED` 现在会拦住这种写法。
 
 ---
