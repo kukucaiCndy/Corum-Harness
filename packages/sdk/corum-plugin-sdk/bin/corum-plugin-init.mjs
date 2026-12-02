@@ -5,7 +5,8 @@
  * ## 为什么要有它（写文档不如给可运行的骨架）
  *
  * 「插件怎么写」这件事最容易死在**开头**：exports 词典、dsh.client 与 ./client 的配对、
- * 三步构建、依赖分层（SDK 在 deps、基座在 peer）、`files` 里必须带 `cordis.patch.yml`……
+ * 三步构建、依赖分层（`@corum/*` 与基座一律 peer + dev 镜像，`dependencies` 里只能是自己的
+ * 第三方库）、`files` 里必须带 `cordis.patch.yml`……
  * 任何一处写错都不是报错，而是「构建过了但装不上 / 装上了但样式全丢 / 装了但看不见」。
  *
  * 骨架把这些**已经踩过的坑**固化下来，开发者（含 Agent）从第一分钟起就在正确形状上。
@@ -20,8 +21,9 @@
  * `--kind k1` = 只有宿主半（注册服务/工具，无 UI）。
  *
  * 两种模式：
- * - **standalone（缺省，第三方用）**：`dependencies` 写真实版本 `^0.6.1`，`tsconfig.json` 自包含
- *   （不 extends 本仓的 `tsconfig.base.json`）—— 生成的是能独立 `pnpm install && pnpm build` 的包；
+ * - **standalone（缺省，第三方用）**：`peerDependencies` 写真实版本 `^0.6.1`、`devDependencies` 放同
+ *   range 镜像，`tsconfig.json` 自包含（不 extends 本仓的 `tsconfig.base.json`）—— 生成的是能独立
+ *   `pnpm install && pnpm build` 的包；
  * - **repo（本仓内用，`--repo`）**：依赖用 `workspace:*`、tsconfig extends 仓库基座，
  *   生成到 `examples/<name>` 直接进 pnpm workspace。
  *
@@ -68,6 +70,20 @@ const slug = name.split('/')[1]
 const camel = slug.replace(/-([a-z0-9])/g, (_, c) => c.toUpperCase())
 const service = `${camel}Service`
 
+/**
+ * 骨架声明的 `corum.plugin.host`（宿主兼容 range）。
+ *
+ * ⚠️ **必须覆盖当前宿主的版本**：宿主 `checkCompat()`（`packages/desktop/src/host/profile-precheck.ts`）
+ * 用 `semver.satisfies(hostVersion, host)` 判，不满足 ⇒ 该 bundle 进 `skipped[]`
+ * （`reason: 'incompatible'`）、不进 layer 栈 ⇒ **插件装了但永远不加载，且零诊断**。
+ * 曾经这里写 `>=0.6.0 <0.7.0`，而宿主已是 0.8.x ⇒ 按它建出来的骨架**一个都装不上**
+ * （2026-12 P0 缺陷；证据 `私有仓 Corum-Harness-Project 的 server/EVIDENCE/host-compat-range.md`）。
+ *
+ * **改宿主大版本（0.8.x → 0.9.x）时，这里必须同步放宽**，并且 `scripts/verify-plugin-spec.mjs`
+ * 的 `C.1-HOST-UNSATISFIED` 会把仓里所有没跟上的包打红（构建期判据，不是运行期才发现）。
+ */
+const HOST_RANGE = '>=0.6.0 <0.9.0'
+
 const files = []
 
 function write(rel, content) {
@@ -78,6 +94,13 @@ function write(rel, content) {
 }
 
 // ── package.json ──────────────────────────────────────────────────────────
+/** 宿主提供的 `@corum/*`：peer 声明 + dev 同 range 镜像（两份共用这一个源头）。 */
+const corumPeer = {
+  '@corum/plugin-sdk': STANDALONE ? '^0.6.1' : 'workspace:*',
+  // 双半插件要注册区域/设置页 ⇒ 需要 UI 契约（k1 不需要）。
+  ...(kind === 'k2' ? { '@corum/plugin-ui-contract': STANDALONE ? '^0.6.0' : 'workspace:*' } : {}),
+}
+
 const manifest = {
   name,
   version: '0.1.0',
@@ -93,7 +116,7 @@ const manifest = {
   ...(kind === 'k2'
     ? { dsh: { client: { platform: 'web', inject: ['@deepseek-ai/dsh-client-ui-slots'] }, bundle: { patch: 'cordis.patch.yml' } } }
     : { dsh: { bundle: { patch: 'cordis.patch.yml' } } }),
-  corum: { plugin: { api: 1, host: '>=0.6.0 <0.7.0', kind: 'bundle' } },
+  corum: { plugin: { api: 1, host: HOST_RANGE, kind: 'bundle' } },
   // ⚠️ `cordis.patch.yml` **必须**在 files 里：漏了它，打包产物就没有挂载层，
   // 启动预检会以 bad-patch 跳过插件（骨架第一版就这么被挡下来过）。
   files: ['lib', 'cordis.patch.yml', 'README.md'],
@@ -102,13 +125,20 @@ const manifest = {
     typecheck: 'tsc -b --pretty false && tsc -p tsconfig.spec.json --noEmit --pretty false',
     test: 'vitest run',
   },
-  dependencies: {
-    '@corum/plugin-sdk': STANDALONE ? '^0.6.1' : 'workspace:*',
-    // 双半插件要注册区域/设置页 ⇒ 必装 UI 契约（k1 不需要）。
-    ...(kind === 'k2' ? { '@corum/plugin-ui-contract': STANDALONE ? '^0.6.0' : 'workspace:*' } : {}),
+  // ⚠️ 依赖分层（GUIDE §1 判据）：`@corum/*` 一律 **peer + dev 镜像**，永远不进 `dependencies`。
+  // - peer = 运行期事实：宿主安装闭包必然含 `@corum/plugin-sdk`（desktop-host 显式依赖它），
+  //   启动期 `healProfilesModuleFallbackRegistry()` 把它链进 profile 的 node_modules ⇒ 可解析；
+  //   `@corum/plugin-ui-contract` 则被**内联**进 client 产物，写 peer 只为「不复制副本 + 版本当场报错」。
+  // - dev 镜像 = 构建期便利：本包自己的 `tsc -b` / `tsdown` 要能解析到它。
+  // - 写 `dependencies` 有害：启动期 `pruneShadowingProfileModules()` 会把这份副本删掉，range 不被
+  //   满足时版本被闭包**静默替换**（零诊断）。
+  peerDependencies: {
+    ...corumPeer,
+    '@deepseek-ai/cordis': '^4.0.1',
+    ...(kind === 'k2' ? { react: '^18.2.0' } : {}),
   },
-  peerDependencies: { '@deepseek-ai/cordis': '^4.0.1', ...(kind === 'k2' ? { react: '^18.2.0' } : {}) },
   devDependencies: {
+    ...corumPeer,
     '@corum/plugin-build': STANDALONE ? '^0.6.0' : 'workspace:*',
     '@deepseek-ai/cordis': '^4.0.1',
     ...(kind === 'k2' ? { '@deepseek-ai/dsh-client-ui-renderer': '^0.1.5-rc.3', '@deepseek-ai/dsh-client-ui-slots': '^0.1.5-rc.3', '@types/react': '~18.3.31', react: '^18.2.0' } : {}),

@@ -8,8 +8,8 @@
  * 1. **`file:` 语义是「复制」，不是「链接」**（隔离工程内实测：`file:` → 实体目录，
  *    `link:` → 符号链接）。于是同一个包在磁盘上出现**两份独立副本**：
  *
- *        <home>/extension-packs/<packId>/plugins-src/<name>/     ← 安装器只写这里
- *        <home>/profiles/web/node_modules/@corum/<name>/         ← 宿主实际 import 这里
+ *        <home>/extension-packs/<packId>/plugins-src/<name>/          ← 安装器只写这里
+ *        <home>/profiles/<profile>/node_modules/@corum/<name>/        ← 宿主实际 import 这里
  *
  *    两份之间**没有任何同步机制**。升级扩展包只更新前者 ⇒ 宿主继续跑旧代码，
  *    而且不报错、版本号还是新的。表现为「装了但没生效，且时灵时不灵」
@@ -22,9 +22,20 @@
  * ## 正确的形态：两条符号链接，零复制
  *
  * ```
- * ① 包本体：profiles/web/node_modules/@corum/<name>  →  extension-packs/<packId>/plugins-src/<name>
+ * ① 包本体：profiles/<profile>/node_modules/@corum/<name>  →  extension-packs/<packId>/plugins-src/<name>
  * ② 依赖面：extension-packs/<packId>/plugins-src/<name>/node_modules  →  profiles/node_modules
  * ```
+ *
+ * ## 路径来源（**本模块不选 profile**）
+ *
+ * ① / manifest / 卸载链接三处都在**profile 目录**里，该路径一律由调用方以 `profileDir`
+ * 传入（单一来源 = `plugin-manager` 的 `profileDir()`，它读 `CORUM_DESKTOP_PROFILE`）。
+ * 本模块**不得**自己拼 `profiles/<name>`：2026-11 之前这里四处硬编码 `profiles/web`，
+ * 于是 `CORUM_DESKTOP_PROFILE` 不是 `web` 时，链接写进 `profiles/web/` 而
+ * `reconcilePlugins` 写进 `profiles/<别的>/` ⇒ 「安装成功但重启永不加载」，且**零报错**。
+ *
+ * ② 是**另一条独立路径**（`profiles/node_modules`，与 profile 目录同级、不随 profile 变），
+ * 只用 `home` 拼，别把它一起改成 profile 目录下的（改了就是「依赖解不到」）。
  *
  * 两条**指向不同目录**，职责也不同，缺一不可：
  *
@@ -108,10 +119,14 @@ function ensureDirSymlink(linkPath: string, target: string): void {
 
 /**
  * 读一个目录里 package.json 的 name（拿包名用来定位 `node_modules/@scope/name`）。
+ *
+ * 导出是因为调用方（`plugin-manager` 的 `file:` 安装支）也要拿包名去跑拒装判据
+ * （D3）—— 同一件事只留这一份实现，别在别处再手抄一段读 manifest 的代码。
+ *
  * @param dir - 包目录
  * @returns 包名；读不到返回 undefined
  */
-function packageNameOf(dir: string): string | undefined {
+export function packageNameOfDir(dir: string): string | undefined {
   try {
     const parsed = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name?: unknown }
     return typeof parsed.name === 'string' && parsed.name !== '' ? parsed.name : undefined
@@ -125,10 +140,14 @@ function packageNameOf(dir: string): string | undefined {
  *
  * 幂等：重复调用不会把已有链接删掉再建（只在目标不同或遇到实体目录时才重建）。
  *
- * @param input - `home`（CORUM_HOME）、`dir`（包真实目录）
+ * @param input - `profileDir`（包链接落在它的 `node_modules` 里）、`home`（**只**用于
+ *   依赖面那条与 profile 同级的 `profiles/node_modules`）、`dir`（包真实目录）
  * @returns 结果；失败时 `ok:false` 且 `log` 说明原因
  */
 export function linkInstallLocalPlugin(input: {
+  /** profile 目录绝对路径：`$CORUM_HOME/profiles/<CORUM_DESKTOP_PROFILE|web>`。 */
+  readonly profileDir: string
+  /** CORUM_HOME（依赖面 `profiles/node_modules` 的锚）。 */
   readonly home: string
   readonly dir: string
 }): LinkInstallResult {
@@ -136,14 +155,14 @@ export function linkInstallLocalPlugin(input: {
   if (!existsSync(join(dir, 'package.json'))) {
     return { ok: false, changed: false, log: `插件目录缺少 package.json：${dir}` }
   }
-  const name = packageNameOf(dir)
+  const name = packageNameOfDir(dir)
   if (name === undefined) {
     return { ok: false, changed: false, log: `插件目录的 package.json 没有 name：${dir}` }
   }
 
-  // ① 包本体：profiles/web/node_modules/<name> → 包目录
-  const webModules = join(input.home, 'profiles', 'web', 'node_modules')
-  const packageLink = join(webModules, name)
+  // ① 包本体：<profileDir>/node_modules/<name> → 包目录
+  const profileModules = join(input.profileDir, 'node_modules')
+  const packageLink = join(profileModules, name)
   try {
     ensureDirSymlink(packageLink, dir)
   } catch (error) {
@@ -151,6 +170,8 @@ export function linkInstallLocalPlugin(input: {
   }
 
   // ② 依赖面：包目录/node_modules → profiles/node_modules
+  // **与 profile 目录无关**（它是 profiles 根下的共享依赖库，换 profile 不变）⇒ 仍按
+  // `home` 拼，绝不能改成 `input.profileDir` 下的路径。
   // 只有该目录上溯确实取不到依赖时才建，避免覆盖包自带 node_modules 的情形。
   const depSource = join(input.home, 'profiles', 'node_modules')
   const depLink = join(dir, 'node_modules')
@@ -169,7 +190,7 @@ export function linkInstallLocalPlugin(input: {
 
   // ③ 把 profile 的 dependencies 记成 link: 语义 —— 否则一次 pnpm install 就会
   // 把链接换回复制（见 recordLinkDependency 的注释）。
-  const recorded = recordLinkDependency(input.home, name, dir)
+  const recorded = recordLinkDependency(input.profileDir, name, dir)
 
   return {
     ok: true,
@@ -185,14 +206,15 @@ export function linkInstallLocalPlugin(input: {
  * 与 `pnpm remove` 的差别：后者会让 pnpm 重算 `node_modules`，可能把别的链接也一并
  * 重排；这里只精确删除指过去的那一条链接。
  *
- * @param input - `home`、`packageName`
+ * @param input - `profileDir`（链接就在它的 `node_modules` 里）、`packageName`
  * @returns 结果
  */
 export function linkUninstallLocalPlugin(input: {
-  readonly home: string
+  /** profile 目录绝对路径（与安装时**同一个**来源，否则删的是另一条链接）。 */
+  readonly profileDir: string
   readonly packageName: string
 }): LinkInstallResult {
-  const packageLink = join(input.home, 'profiles', 'web', 'node_modules', input.packageName)
+  const packageLink = join(input.profileDir, 'node_modules', input.packageName)
   let isLink = false
   try {
     isLink = lstatSync(packageLink).isSymbolicLink()
@@ -219,13 +241,13 @@ export function linkUninstallLocalPlugin(input: {
  *
  * 同时这行也是**卸载与记账**的依据：卸载时按它找到包名，不必猜。
  *
- * @param home - CORUM_HOME
+ * @param profileDir - profile 目录绝对路径（manifest 就在它里面）
  * @param packageName - 包名（`@scope/name` 或 `name`）
  * @param dir - 包真实目录
  * @returns 是否真的改了文件
  */
-export function recordLinkDependency(home: string, packageName: string, dir: string): boolean {
-  const manifestPath = join(home, 'profiles', 'web', 'package.json')
+export function recordLinkDependency(profileDir: string, packageName: string, dir: string): boolean {
+  const manifestPath = join(profileDir, 'package.json')
   if (!existsSync(manifestPath)) return false
   let manifest: Record<string, unknown>
   try {
@@ -248,13 +270,17 @@ export function recordLinkDependency(home: string, packageName: string, dir: str
  * 为什么需要它：老版本用 `pnpm add file:` 装出来的都是实体副本，升级到本方案之后
  * **必须主动换掉**，否则又是「两份副本」——而且更糟：看起来装成功了，实际跑的还是旧副本。
  *
- * @param home - CORUM_HOME
+ * @param input - `home`（`extension-packs` 宿营地的锚）、`profileDir`（要修的那个 profile）
  * @returns 每个被换成链接的包（名 + 目录）；无变化时为空数组
  */
-export function migrateToLinks(home: string): readonly { readonly name: string; readonly dir: string }[] {
-  const webModules = join(home, 'profiles', 'web', 'node_modules')
-  const packsDir = join(home, 'extension-packs')
-  if (!existsSync(packsDir) || !existsSync(webModules)) return []
+export function migrateToLinks(input: {
+  readonly home: string
+  /** profile 目录绝对路径（调用方按 `CORUM_DESKTOP_PROFILE` 解析，本模块不选 profile）。 */
+  readonly profileDir: string
+}): readonly { readonly name: string; readonly dir: string }[] {
+  const profileModules = join(input.profileDir, 'node_modules')
+  const packsDir = join(input.home, 'extension-packs')
+  if (!existsSync(packsDir) || !existsSync(profileModules)) return []
 
   // 收集扩展包宿营地里所有插件目录（plugins-src/<name> 且有 package.json）。
   const byPackageName = new Map<string, string>()
@@ -264,14 +290,14 @@ export function migrateToLinks(home: string): readonly { readonly name: string; 
     for (const name of readdirSync(pluginsSrc)) {
       const dir = join(pluginsSrc, name)
       if (!existsSync(join(dir, 'package.json'))) continue
-      const pkgName = packageNameOf(dir)
+      const pkgName = packageNameOfDir(dir)
       if (pkgName !== undefined) byPackageName.set(pkgName, dir)
     }
   }
 
   const migrated: { name: string; dir: string }[] = []
   for (const [pkgName, dir] of byPackageName) {
-    const link = join(webModules, pkgName)
+    const link = join(profileModules, pkgName)
     let isRealDir = false
     try {
       const st = lstatSync(link)
@@ -281,7 +307,7 @@ export function migrateToLinks(home: string): readonly { readonly name: string; 
     }
     if (!isRealDir) continue
     // 实体副本 ⇒ 换链接 + 记账（linkInstallLocalPlugin 内部会 recordLinkDependency）。
-    const result = linkInstallLocalPlugin({ home, dir })
+    const result = linkInstallLocalPlugin({ home: input.home, profileDir: input.profileDir, dir })
     if (result.ok) migrated.push({ name: pkgName, dir })
   }
   return migrated

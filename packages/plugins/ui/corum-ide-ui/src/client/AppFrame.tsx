@@ -50,6 +50,9 @@ import {
 import { IntegrationsFrame, type IntegrationsSection, type IntegrationsSectionSlot } from './IntegrationsFrame.tsx'
 import { AclElevationDialog } from './AclElevationDialog.tsx'
 import { clearAclElevation } from './acl-elevation.ts'
+// 账户面（DT-5）：档位两源合一 + 用户菜单文案。类型是本地能力接口（红线 3），
+// 状态来自 accountState 服务的 uSES 视图（经 hooks.account 下发），本组件不持有副本。
+import { accountHeadlineOf, accountLabelOf, editionOf, type AccountViewFace } from './account-face.ts'
 import css from './AppFrame.module.css'
 
 /**
@@ -204,7 +207,7 @@ const DEFAULT_AVATAR_SRC = 'corumapp://app/assets/avatars/general-assistant.png'
  * 刻意**不**走网格内新槽（进入网格就会被算进 leafMinSize / collapsedWidth /
  * drop 目标，而它是壳级工作面切换、不是用户可拖拽/可隐藏的区域）。
  */
-function ActivityBar({ face, projectAvailable, sidebarCollapsed, onSelectFace, onSearch, onPlugins, onTestSuite, activityItems, settingsSlot, openSettingsSection, updateApi, updateHeroImageSrc, editorApi }: {
+function ActivityBar({ face, projectAvailable, account, sidebarCollapsed, onSelectFace, onSearch, onPlugins, onTestSuite, activityItems, settingsSlot, openSettingsSection, updateApi, updateHeroImageSrc, editorApi }: {
   /**
    * 当前工作面的**导出值**（= 集成中心打开 ? 'integrations' : sidebarMode）。
    *
@@ -215,6 +218,11 @@ function ActivityBar({ face, projectAvailable, sidebarCollapsed, onSelectFace, o
   face: WorkbenchFace
   /** 项目工作面可用性（`corum.sidebar.project` 槽占用判定）；社区版恒 false。 */
   projectAvailable: boolean
+  /**
+   * 账户状态快照（DT‑5：`hooks.account` 绑定而来，源 = `accountState` 服务的
+   * uSES 视图；服务未装配时为 null）。用户菜单两行文案 + `edition` 的第二数据源。
+   */
+  account: AccountViewFace | null
   /** 侧栏是否收起（决定激活项 tooltip 的展开/收起文案）。 */
   sidebarCollapsed: boolean
   /** 点「任务 / 项目」：切工作面；已是当前工作面时 = 折叠 / 展开侧栏。 */
@@ -254,9 +262,16 @@ function ActivityBar({ face, projectAvailable, sidebarCollapsed, onSelectFace, o
   const projectActive = face === 'project' && projectAvailable
   const integrationsActive = face === 'integrations'
   const testSuiteActive = face === 'testsuite'
-  /** 档位（与原侧栏 footer 同源）：project 槽有 occupant = PRO，空 = 社区版。 */
-  const edition: 'community' | 'pro' = projectAvailable ? 'pro' : 'community'
-  const editionLabel = edition === 'pro' ? 'PRO' : '社区版'
+  /**
+   * 档位（DT‑5② / R‑5：**两套数据源一次性合一**）。
+   *
+   * 旧语义只有一个源：`projectAvailable`（本机扩展包给了 project 工作面 = PRO）。
+   * 现在改成 `editionOf(账户态, projectAvailable)`：云端有 PRO entitlement 时以云端
+   * 为准；已登录但**没查档位**（P0 没有 entitlement 端点）时仍按本机语义显示并**不伪造
+   * PRO**，出处写进徽标 tooltip（`edition.title`）——两种来源在界面上可区分。
+   */
+  const edition = editionOf(account, projectAvailable)
+  const editionLabel = edition.label
 
   /* ── 用户菜单（原侧栏 footer 用户区迁入）──────────────────────────── */
 
@@ -362,10 +377,16 @@ function ActivityBar({ face, projectAvailable, sidebarCollapsed, onSelectFace, o
     setUserMenuOpen(false)
     openSettingsSection('general')
   }
-  /** 点「升级 PRO」：只记日志（购买链路未接入），不假装已升级。 */
+  /**
+   * 点「升级 PRO」（DT‑5③）：**不再只 console.debug**。
+   *
+   * 购买链路仍未接入（定价页属于 P2），所以这里不自造一个假升级流程，而是把用户送到
+   * 唯一能推进此事的界面——账户与用量设置页：未登录时那里就是登录入口；已登录时那里
+   * 展示当前档位与「未查询档位」的如实说明。文案在页内给，不在菜单里假装已开通。
+   */
   const requestUpgrade = (): void => {
     setUserMenuOpen(false)
-    console.debug('[activitybar] 升级 PRO（占位：购买链路未接入）')
+    openSettingsSection('account')
   }
   /**
    * 点「检查更新」：关菜单 + 弹 UpdatePanel。若 updateApi 未装配则记日志降级。
@@ -490,26 +511,30 @@ function ActivityBar({ face, projectAvailable, sidebarCollapsed, onSelectFace, o
 
       {/* 用户菜单（design.pen mmJTb zmFw6）：绝对定位在活动栏内、锚右下向上弹出。
           关闭路径：① 点菜单与触发按钮之外的任意处；② Esc（关闭后焦点还给触发
-          按钮）。菜单项动作沿用原侧栏 footer 的占位/通路：账户与用量/设置 =
-          ctx.layout.openSettingsSection 广播，升级 PRO / 检查更新 = console.debug
-          占位（购买与更新机制均未接入，TODO 同侧栏原状）。 */}
+          按钮）。菜单项动作：账户与用量 / 设置 / 升级 PRO 三处都走
+          ctx.layout.openSettingsSection 广播（DT‑5③：「升级 PRO」不再只写日志，
+          而是打开账户页——未登录时那页就是登录入口）；检查更新仍弹 UpdatePanel。 */}
       {userMenuOpen && (
         <div className={css.railUserMenu} role="menu" aria-label="用户菜单">
-          {/* 菜单头：28px 头像 + 「本机使用 / 未登录」两行 + 档位徽标（edition
-              与侧栏品牌行同源：project 槽有 occupant = PRO，空 = 社区版）。 */}
+          {/* 菜单头：28px 头像 + 「本机使用 | 云端账户 / 未登录 | displayName」两行 +
+              档位徽标。DT‑5①：第二行接账户状态源——未登录恒显示「未登录」，登录后
+              显示 `displayName`；登出时 accountState 先本地回落（乐观），故这里立刻
+              回到「未登录」，没有上一秒名字的残影。 */}
           <div className={css.railUserMenuHead}>
             <span className={css.railUserAvatar}>
               <img className={css.railUserAvatarImg} src={DEFAULT_AVATAR_SRC} alt="" draggable={false} />
             </span>
             <span className={css.railUserMenuName}>
-              <span className={css.railUserMenuTitle}>本机使用</span>
-              <span className={css.railUserMenuSub}>未登录</span>
+              <span className={css.railUserMenuTitle} data-account-headline={accountHeadlineOf(account)}>{accountHeadlineOf(account)}</span>
+              <span className={css.railUserMenuSub} data-account-label={accountLabelOf(account)}>{accountLabelOf(account)}</span>
             </span>
             {/* 与侧栏品牌行同源、**结构也一致**（图标 + 文字，只换图标与配色）：
                 社区版 = 品牌「C」图标，PRO = 星形。两处图标都 14px，两个档位共用同一
-                基线，故在活动栏菜单里社区版与 PRO 的视觉重量相同。 */}
-            <span className={css.railEditionBadge} data-edition={edition}>
-              {edition === 'pro'
+                基线，故在活动栏菜单里社区版与 PRO 的视觉重量相同。
+                `title` = 档位的**出处**（DT‑5②：云端订阅 / 本机扩展包 / 云端已登录但
+                未查询档位）—— 两套数据源不许静默并存，就靠这一句让人看得见。 */}
+            <span className={css.railEditionBadge} data-edition={edition.edition} title={edition.title}>
+              {edition.edition === 'pro'
                 ? <Star className={css.railEditionBadgeIcon} size={14} strokeWidth={2} aria-hidden="true" />
                 : <img className={css.railEditionBadgeIcon} src="corumapp://app/assets/edition-community.png" alt="" aria-hidden="true" />}
               {editionLabel}
@@ -526,7 +551,7 @@ function ActivityBar({ face, projectAvailable, sidebarCollapsed, onSelectFace, o
             <span className={css.railUserMenuLabel}>账户与用量</span>
           </button>
           {/* 「升级 PRO」仅社区版显示（PRO 版已是最高档位）。 */}
-          {edition === 'community' && (
+          {edition.edition === 'community' && (
             <button
               type="button"
               role="menuitem"
@@ -901,7 +926,6 @@ export type AppFrameProps =
   & PropsRuntime<'root'>
   & PropsRenderSlots<
     | 'conversation' | 'details' | 'shell.overlay' | 'sidebar.settings'
-    | 'rightbar'
     | 'corum.sidebar' | 'corum.editor' | 'corum.trajectory' | 'corum.tabStrip' | 'corum.panel'
     // 统一标题栏（2026-09-30）：壳只在**惰性挂载位**里 renderSlot 它（带子的内容
     // 全归 @corum/corum-ui-titlebar 的 occupant）。键名是 root 条目 children 表的
@@ -935,6 +959,14 @@ export type AppFrameProps =
      * 活动栏项目图标置灰 + lock 角标。
      */
     useProjectOccupied: <S>(sel: (occupied: boolean) => S, eq?: (a: S, b: S) => boolean) => S
+    /**
+     * 账户状态选择器 hook（inject `hooks.account` 绑定而来，源 = `accountState`
+     * cordis 服务的 uSES 视图，未装配时快照为 null）。
+     *
+     * DT‑5：用户菜单第二行文案（未登录 ⇄ displayName）与 `edition` 的第二数据源都读它。
+     * 状态变化（未登录↔已登录↔刷新中）由 uSES 直接驱动本组件重渲染——不另存副本。
+     */
+    useAccount: <S>(sel: (a: AccountViewFace | null) => S, eq?: (a: S, b: S) => boolean) => S
     /**
      * 侧栏模式写入（PR2 已建的 `ctx.layout.setSidebarMode` 通路，幂等）——
      * 活动栏点「任务/项目」时直接写它。AppFrame 是纯组件拿不到 cordis 服务，
@@ -1027,7 +1059,7 @@ export type AppFrameProps =
      * ACL 提权引导选择器 hook（inject hooks.aclElevation 绑定而来）。
      * 非-null = 收到 elevation-required 事件，渲染 AclElevationDialog。
      */
-    useAclElevation: <S>(sel: (s: { readonly workspaceRoot: string; readonly message: string; readonly manualCommands: string } | null) => S, eq?: (a: S, b: S) => boolean) => S
+    useAclElevation: <S>(sel: (s: { readonly workspaceRoot: string; readonly manualCommands: string } | null) => S, eq?: (a: S, b: S) => boolean) => S
   }
 
 /** The IDE frame (see module doc). */
@@ -1038,6 +1070,7 @@ export function IdeAppFrame({
   renderSlot,
   useSidebarMode,
   useProjectOccupied,
+  useAccount,
   useChrome,
   useActivityItems,
   setSidebarMode,
@@ -1067,6 +1100,10 @@ export function IdeAppFrame({
   // sidebarModeSnapshot / corum.sidebar.project 槽占用判定），活动栏据此定激活态。
   const sidebarMode = useSidebarMode(m => m)
   const projectAvailable = useProjectOccupied(occupied => occupied)
+  // 账户状态（DT‑5）：源 = `accountState` cordis 服务的 uSES 视图（跨 bundle 单例）。
+  // 未登录 / 已登录 / 刷新中的每次翻转都让本组件重渲染，用户菜单两行文案与 edition
+  // 的第二数据源都直接读这份快照（不另存 state 副本）。
+  const account = useAccount(a => a)
   // ACL 提权引导（corum/acl/elevation-required 事件 → 模块级 observable）：
   // 非-null 时渲染 AclElevationDialog（ConfirmDialog 居中模态，portal 到 body）。
   const aclElevation = useAclElevation(s => s)
@@ -1963,6 +2000,7 @@ export function IdeAppFrame({
         <ActivityBar
           face={testSuiteOpen ? 'testsuite' : (integrationsOpen ? 'integrations' : sidebarMode)}
           projectAvailable={projectAvailable}
+          account={account}
           sidebarCollapsed={sidebarCollapsed}
           onSelectFace={onSelectFace}
           onSearch={onSearchFace}
@@ -2045,15 +2083,6 @@ export function IdeAppFrame({
         )
         : null}
 
-      {/* 官方右栏 dock（ui-sidebar-right 的 RightbarRoot）：让 ui-plan 的「计划·
-          Markdown」卡点击 openResource 后有渲染点。官方 panel 自带
-          position:absolute; right:0 定位，容器只需 position:relative 兜底。 */}
-      {!integrationsOpen && (
-        <div className={css.rightbarCol} data-rightbar-col>
-          {renderSlot('rightbar', {})}
-        </div>
-      )}
-
       {/* Frame-wide floating layer (shell.overlay, 帧内浮层). */}
       <div className={css.overlayLayer} data-shell-overlay>
         {renderSlot('shell.overlay', {})}
@@ -2074,7 +2103,6 @@ export function IdeAppFrame({
       {aclElevation !== null && (
         <AclElevationDialog
           workspaceRoot={aclElevation.workspaceRoot}
-          message={aclElevation.message}
           manualCommands={aclElevation.manualCommands}
           rpcCall={aclRpcCall}
           onClose={clearAclElevation}

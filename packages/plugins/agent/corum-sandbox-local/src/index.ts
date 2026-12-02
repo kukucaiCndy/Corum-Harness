@@ -39,7 +39,7 @@ import type { ConfinedArgv, ConfinedSandboxMode, RunnerFailureRule, SandboxEnfor
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { AclWriteGrant, assertTempRootOutsideWorkspace, registerAclDiagnosisSkill, tempWriteSid, workspaceWriteSid } from '@deepseek-ai/dsh-sandbox-windows-acl'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
-import { tryFixWorkspaceAclWithDiagnostics, AclElevationRequiredError, manualAclFixCommands } from '@corum/corum-platform'
+import { tryFixWorkspaceAcl, AclElevationRequiredError, manualAclFixCommands } from '@corum/corum-platform'
 // 加载 corum-api-remotes 的 cordis 事件增强声明（使 'corum/acl/elevation-required'
 // 进入 keyof Events —— 与 corum-git-core 同款 type-only import，不引入运行时依赖）。
 import type {} from '@corum/corum-api-remotes/corum-events'
@@ -417,26 +417,7 @@ export class LocalSandboxProvider extends SandboxProvider {
         // 修复成功则重试 grant.add；失败则信号化「需要提权」——抛 AclElevationRequiredError
         // 并 emit 'corum/acl/elevation-required' 事件（fail-closed：不挂起等待 UI 修复，
         // agent 可重试；UI 监听事件后弹引导卡调 platform/fixWorkspaceAclElevated）。
-        const fix = tryFixWorkspaceAclWithDiagnostics(workspaceRoot)
-        const fixResult = fix.result
-        // ⚠️ 把修复尝试的现场写进 host.log（issue #244 缺陷 2）。
-        //
-        // 旧实现把三条命令的 stderr 全部丢掉，于是「真的缺权限」与「自动修复跑过但
-        // 失败」对用户是同一句话「需要管理员权限」——而实测后者（含中文的工作区路径
-        // 被 cmd.exe 代码页破坏）根本不需要提权，`icacls /grant` 即可。不记录现场，
-        // 用户和开发者都无从分辨。
-        if (fixResult !== 'fixed' && fix.attempts.length > 0) {
-          this.ctx.logger.warn(
-            `sandbox-local: 非提权 ACL 修复未成功（${fixResult}），工作区 ${workspaceRoot}；`
-            + '以下为各命令的真实结果（若 stderr 提示路径无效/找不到，多半是非 ASCII 路径被 shell 破坏，而非缺权限）：',
-          )
-          for (const attempt of fix.attempts) {
-            this.ctx.logger.warn(
-              `  - ${attempt.command} ${attempt.argv.join(' ')} → 退出码 ${String(attempt.status)}`
-              + `${attempt.stderr === '' ? '' : `；stderr: ${attempt.stderr}`}`,
-            )
-          }
-        }
+        const fixResult = tryFixWorkspaceAcl(workspaceRoot)
         if (fixResult === 'fixed') {
           try { grant.add(workspaceRoot, true) }
           catch (retryError) {
@@ -445,15 +426,10 @@ export class LocalSandboxProvider extends SandboxProvider {
             throw retryError
           }
         } else if (fixResult === 'needs-elevation') {
-          // 非提权修复失败——抛类型化错误 + emit 事件。文案按 failureReason 分叉
-          // （issue #246 / P3 报告）：属主改不动才真需要提权；grant 本身失败时
-          // 报实际失败状态，不再一律「需要管理员权限」误导用户开 UAC。
-          const userMessage = fix.failureReason === 'owner-mismatch'
-            ? '工作区目录属主不是当前用户，需要提权修改属主'
-            : '工作区目录权限修复失败，请查看 host.log 诊断或手动执行修复命令'
+          // 非提权修复失败（UAC 过滤 token 无 SeTakeOwnership）——抛类型化错误 + emit 事件。
           try { grant.dispose() } catch { /* best-effort */ }
-          this.emitAclElevationRequired(workspaceRoot, userMessage)
-          throw new AclElevationRequiredError(workspaceRoot, userMessage)
+          this.emitAclElevationRequired(workspaceRoot)
+          throw new AclElevationRequiredError(workspaceRoot)
         } else {
           // 'unsupported'（非 Windows）——按原逻辑清理并抛错。
           try {
@@ -548,13 +524,13 @@ export class LocalSandboxProvider extends SandboxProvider {
    * @param workspaceRoot - 工作区根目录。
    */
   private readonly elevationNotified = new Set<string>()
-  private emitAclElevationRequired(workspaceRoot: string, userMessage?: string): void {
+  private emitAclElevationRequired(workspaceRoot: string): void {
     if (this.elevationNotified.has(workspaceRoot)) return
     this.elevationNotified.add(workspaceRoot)
     try {
       this.ctx.emit('corum/acl/elevation-required', {
         workspaceRoot,
-        message: userMessage ?? '工作区目录权限不足，需要管理员权限一键修复',
+        message: '工作区目录权限不足，需要管理员权限一键修复',
         manualCommands: manualAclFixCommands(workspaceRoot),
       })
     } catch {

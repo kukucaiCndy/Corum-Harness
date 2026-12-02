@@ -1,6 +1,6 @@
 {
   "name": "@corum/corum-session-archive",
-  "version": "0.8.4",
+  "version": "0.8.3",
   "description": "corum 会话日志归档插件（保存会话日志 ZIP / 导入会话日志 ZIP，走桌面原生桥）",
   "type": "module",
   "dsh": {
@@ -65,7 +65,7 @@
   "corum": {
     "plugin": {
       "api": 1,
-      "host": ">=0.6.0 <0.7.0",
+      "host": ">=0.6.0 <0.9.0",
       "kind": "builtin"
     }
   },

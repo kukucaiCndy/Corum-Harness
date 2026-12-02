@@ -29,6 +29,10 @@
  * 3. patch 文件存在且 YAML 可解析（`loadOverlayPatches` 会抛）
  * 4. `corum.plugin` 兼容：`api` ∈ 宿主支持集 **且** `semver.satisfies(host, decl.host)`
  *    - **无声明 ⇒ 放行 + 记一条 warn**（legacy 兼容，方案明确要求不能因此拒装）
+ * 5. **第三方 bundle 的 patch 至少有一条 `insert:` 行**（`no-insert`，2026-11-28 幽灵安装）：
+ *    id 定向行匹配不到即丢弃 ⇒ 装了永不进 composition ⇒ 用户看不到也卸不掉。
+ *    宿主自带的 bundle（官方基座 + 运行期 bundle）不判 —— 它们本来就靠 id 定向的
+ *    `disabled: true` 抑制行工作（见 {@link isHostOwnBundle}）。
  *
  * @module corum-desktop/host/profile-precheck
  */
@@ -46,12 +50,14 @@ import {
   type ProfileLayer,
 } from '@deepseek-ai/dsh-app-boot'
 import semver from 'semver'
+import { RUNTIME_BUNDLE_NAME } from './runtime-bundle.ts'
+import type { AssemblyFailure } from './assembly-diagnose.ts'
 
 /** 宿主支持的插件 API 大版本集合。删旧版本 = 宣布不再兼容（方案 §C.4）。 */
 export const SUPPORTED_PLUGIN_APIS: readonly number[] = [1]
 
 /** 被跳过的原因（诊断文件与启动页共用这套码）。 */
-export type SkipReason = 'unresolved' | 'not-a-bundle' | 'bad-patch' | 'incompatible'
+export type SkipReason = 'unresolved' | 'not-a-bundle' | 'bad-patch' | 'incompatible' | 'no-insert'
 
 export interface SkippedBundle {
   /** 来自 profile manifest 的包名。 */
@@ -92,6 +98,33 @@ export interface PrecheckResult {
   skipped: SkippedBundle[]
   /** 无 `corum.plugin` 声明但被放行的包（legacy：放行 + 记一条）。 */
   undeclared: string[]
+}
+
+/**
+ * 一个 patch 里的 `insert` **行数**（`insert: []` 算 0 行 —— 它同样进不了组件树）。
+ *
+ * 为什么这条计数决定「这个包能不能装」：宿主 patch 语义只有两种行 —— `insert:`
+ * （新增组件树行）与 id 定向覆盖（只改**已存在**的行，匹配不到即丢弃）。一条 insert
+ * 都没有的第三方 bundle ⇒ 装得上但**永不进 composition**（幽灵安装）：
+ * `__DSH_BOOT__.entries` 不变、「已装」页读 loader 条目 ⇒ 用户既看不到也卸不掉。
+ * 证据：`docs/user-management/server/EVIDENCE/bundle-patch-privilege.md`。
+ */
+function countInsertRows(patches: ProfileLayer['patches']): number {
+  let total = 0
+  for (const patch of patches) {
+    if (Array.isArray(patch.insert)) total += patch.insert.length
+  }
+  return total
+}
+
+/**
+ * 宿主自带的 bundle：官方基座包（`@deepseek-ai/*`）与桌面运行期 bundle。
+ *
+ * 它们的 patch **允许** id 定向覆盖行（宿主改自己的行是本职：运行期 bundle 里就是
+ * 一整排 `disabled: true` 的抑制行），所以「必须带 insert」这条只对第三方 bundle 判。
+ */
+function isHostOwnBundle(packageName: string): boolean {
+  return packageName.startsWith('@deepseek-ai/') || packageName === RUNTIME_BUNDLE_NAME
 }
 
 /**
@@ -167,6 +200,25 @@ export function precheckProfileBundles(options: PrecheckOptions): PrecheckResult
         const layerPatches = loadOverlayPatches(binName, pp)
         allPatches.push(...layerPatches)
       }
+      // 关 5：第三方 bundle 的 patch 必须至少有一条 `insert:` 行（2026-11-28
+      // 幽灵安装）。为什么不能只是「静默丢弃」：这种包今天的行为就是「装得上、盘上
+      // 有、`bundles[]` 里有，但永不进 composition」，而「已装」页读 loader 条目 ⇒
+      // 用户看不到它、也就没有「卸载」按钮。预检把它记进 `skipped[]`，启动页
+      // （boot-diagnostics.json）才有一条人能读的原因。
+      // ⚠️ 只判第三方（{@link isHostOwnBundle}）：宿主自己的运行期 bundle 里就是
+      // 一整排 id 定向的 `disabled: true` 抑制行，判它会直接把宿主判死。
+      if (!isHostOwnBundle(packageName) && countInsertRows(allPatches) === 0) {
+        skipped.push({
+          packageName,
+          reason: 'no-insert',
+          detail: 'patch 里没有任何 insert 行（只有 id 定向 override，匹配不到即丢弃）'
+            + '——它永远不会进 composition：已装列表里看不到、也没有可点的「卸载」。'
+            + '改法：在 patch 里补一条 `- insert:` + `    - id: <插件 id>` + `      name: \'<包名>\'`'
+            + '（不带 id 的 insert 追加到组件树根，不需要知道宿主任何 row id）',
+          declaration,
+        })
+        continue
+      }
       accepted.push({ packageName, packageDir, patchPath: patchPaths[0]!, patchPaths, patches: allPatches })
     } catch (error) {
       skipped.push({ packageName, reason: 'bad-patch', detail: `patch 解析失败：${describe(error)}`, declaration })
@@ -192,7 +244,9 @@ export function checkCompat(
     return `插件要 api ${decl.api}，宿主只支持 ${context.supportedApis.join('/')}`
   }
   if (typeof decl.host !== 'string' || decl.host === '') {
-    return 'corum.plugin.host 缺失（应为 semver range，如 ">=0.6.0 <0.7.0"）'
+    // 示例 range 必须覆盖**当前宿主版本**（否则照抄示例就会被下面第 200 行判不兼容）：
+    // 2026-11-28 修 —— 原来这里写 ">=0.6.0 <0.7.0"，把作者引到一个会被跳过的示范上。
+    return `corum.plugin.host 缺失（应为覆盖当前宿主的 semver range，如 ">=0.6.0 <0.9.0"）`
   }
   if (!semver.validRange(decl.host)) {
     return `corum.plugin.host 不是合法 semver range：${JSON.stringify(decl.host)}`
@@ -293,6 +347,14 @@ export interface BootDiagnostics {
   supportedApis: readonly number[]
   skipped: SkippedBundle[]
   undeclared: string[]
+  /**
+   * 启动后自查发现的**可选条目装配失败**（第三方 bundle 的宿主半不合法时最常见）。
+   *
+   * 为什么要进这个文件：vendor 对可选条目只说 `failed to import`（那时 import 其实成功了），
+   * 真实原因（缺 `apply` / Config schema / apply 内同步抛错）被吞。自查把真因挖出来后必须
+   * **留得住** —— host 进程之后死掉，renderer 仍能从这个文件读到。见 `assembly-diagnose.ts`。
+   */
+  assemblyFailures?: readonly AssemblyFailure[]
 }
 
 /**
@@ -318,6 +380,45 @@ export function clearBootDiagnostics(homeDir: string): void {
   } catch {
     /* 清不掉也不影响启动 */
   }
+}
+
+/**
+ * 把一段诊断**合并**进已有的诊断文件（不存在 / 空 / 损坏都从空开始），**绝不抛**。
+ *
+ * 为什么需要它：预检那份（`skipped` / `undeclared`）写在 `boot()` **之前**（host 若死在那里，
+ * renderer 也还有东西可读）；而装配失败自查只能写在 `boot()` **之后**。两者都要留在
+ * 同一个文件里 —— 后来的那次写入不能把先前的 `skipped` 抹掉。
+ * @param homeDir - `$DSH_HOME`（诊断文件的父目录）。
+ * @param patch - 要覆盖的字段（未给出的键沿用文件里的值）。
+ * @returns 写入的绝对路径；写入失败返回 undefined。
+ */
+export function mergeBootDiagnostics(homeDir: string, patch: Partial<BootDiagnostics>): string | undefined {
+  const path = join(homeDir, BOOT_DIAGNOSTICS_FILENAME)
+  let base: Partial<BootDiagnostics> = {}
+  try {
+    const raw = readFileSync(path, 'utf8')
+    if (raw.trim() !== '') {
+      const parsed: unknown = JSON.parse(raw)
+      // 只接受对象形态；数组/标量视为损坏（干净启动会留下空文件，已在上面的 trim 判掉）。
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        base = parsed as Partial<BootDiagnostics>
+      }
+    }
+  } catch {
+    /* 缺失 / 坏 JSON = 从空开始：诊断文件坏掉不该让启动或诊断本身失败 */
+  }
+  const merged: BootDiagnostics = {
+    generatedAt: patch.generatedAt ?? base.generatedAt ?? new Date().toISOString(),
+    hostVersion: patch.hostVersion ?? base.hostVersion ?? '0.0.0',
+    profileName: patch.profileName ?? base.profileName ?? 'web',
+    supportedApis: patch.supportedApis ?? base.supportedApis ?? SUPPORTED_PLUGIN_APIS,
+    skipped: patch.skipped ?? base.skipped ?? [],
+    undeclared: patch.undeclared ?? base.undeclared ?? [],
+    ...((patch.assemblyFailures ?? base.assemblyFailures) === undefined
+      ? {}
+      : { assemblyFailures: (patch.assemblyFailures ?? base.assemblyFailures) as readonly AssemblyFailure[] }),
+  }
+  return writeBootDiagnostics(homeDir, merged)
 }
 
 /**

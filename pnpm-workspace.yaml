@@ -13,6 +13,14 @@ packages:
   # 第三方插件的最小可运行样例（P6）。它**不是** corum 自己的插件：
   # 只依赖 @corum/plugin-sdk + @corum/plugin-build，用来证明「第三方能独立写出可挂载插件」。
   - examples/*
+  # 服务端（官方云后端：用户管理系统 / 插件市场）**不在本仓**。
+  #
+  # 2026-12 移仓：`packages/server/*`（`corum-cloud` Fastify 服务端 + `corum-cloud-contract`
+  # wire 契约）的源码已随闭源内容移入私有仓 Corum-Harness-Project，本仓只通过 registry 上的
+  # `0.8.3` 包消费它们。契约包由 `packages/desktop` 直接声明依赖，所以**不需要**在这里收成
+  # 工作区分组，`scripts/build-all.mjs` 也不必再为它留构建例外。
+  # 「目录不存在」由 `scripts/lib/boundary-isolation.spec.mjs` 守 —— 别把 glob 加回来：
+  # 加回来的那一刻，谁把目录拷回来它就静默进了 `pnpm -r typecheck` / `pnpm -r test` 的扫描面。
   # 未来按需扩展的分组（复用官方/社区插件为主，只有差异化的才收录）：
   #   - packages/plugins/context/*
   #   - packages/plugins/workflow/*
@@ -28,11 +36,33 @@ onlyBuiltDependencies:
   - '@deepseek-ai/dsh-subprocess-local'
   - '@google/genai'
   - esbuild
+# 允许执行 install/lifecycle 脚本的包清单（pnpm 11 的显式白名单）。
+#
+# ⚠️ 这是**逐包点名的例外清单，不是「允许插件脚本」的通用开关**。每个条目都要能回答
+#    「为什么这个包必须在本机跑构建」；新增条目 = 给该包的 postinstall 代码在本机执行权
+#    （供应链面），必须单独评审，不能因为「装上就能用」而加。
+#
+# `argon2`（原 `packages/server/corum-cloud` 的依赖）—— **该依赖已随服务端移出本仓**，
+#   例外**保留待复核**（2026-12 移仓）：
+#   · 现在全仓 lockfile 里**没有任何 `argon2@` 解析结果**（与下面 `fs-ext` 那条同形态），
+#     所以这一行今天**不产生任何效果**；保留的唯一理由是不做「顺手删」的静默变更。
+#   · 为什么先不删：它是 corum-cloud 的口令哈希实现（AUTH-1 定稿 argon2id m=64MiB/t=3/p=1），
+#     而 corum-cloud 现在以 registry 包形态存在 —— 若某个私有包再把它带进依赖树，
+#     没有这行 allowBuilds 就会走「装上但 native 模块没构建」的静默分叉
+#     （linux 的 glibc/musl 档、win32 的新版本档都出现过缺 prebuild），
+#     那正是三平台红线 7 要拦的形态。删它 = 把「预批准」变成「事后报错」，方向相反。
+#   · 它有 N-API prebuild，但**三个平台都有对应预编译产物这件事没有保证**；缺 prebuild 时
+#     它**只能**走包自带的 node-gyp 回退。
+#   · 批准的作用域**只有 argon2 这一个包**：它不会让任何其它依赖或第三方插件包的
+#     lifecycle 脚本获得执行权。
+#   · 复核方法：确认私有仓的 server 侧安装不再需要本机构建 argon2 后，连同本段注释一起删。
+# `fs-ext` 条目已删除：全仓 lockfile 里没有任何 `fs-ext@` 解析结果（无包，也没有
+# node_modules 实例），留着它只是一条骗人的「已批准」记录。
 allowBuilds:
   '@deepseek-ai/dsh-subprocess-local': true
   '@google/genai': true
+  argon2: true
   esbuild: true
-  fs-ext: true
   koffi: true
   node-pty: true
   protobufjs: true
@@ -453,9 +483,11 @@ overrides:
   '@deepseek-ai/cosmokit': '1.8.6'
   '@deepseek-ai/dsh-hmr': '0.2.1-rc.3'
   '@deepseek-ai/schemastery': '3.18.5'
-  # zod 必须钉死到官方基线 4.4.3：官方 dsh-v0.2.1-rc.3 全量包固定 zod@4.4.3，
-  # 而 corum 自有包用 ^4.6.7 会解析到 4.6.7，两者 internal 类型（$ZodCheck 等）
-  # 在 exactOptionalPropertyTypes: true 下不兼容（TS2379）。统一钉 4.4.3 消除冲突。
+  # zod 必须钉死到官方基线 4.4.3：官方 dsh-v0.2.1-rc.3 全量包固定 zod@4.4.3。
+  # 当初 corum 自有包用 ^4.6.7 会解析到 4.6.7，两者 internal 类型（$ZodCheck 等）
+  # 在 exactOptionalPropertyTypes: true 下不兼容（TS2379）；自有包已随之统一钉 4.4.3
+  # （2026-11-29 核过：13 个包全部是 4.4.3 或 ^4.4.3，没有声明被违反）。
+  # ⇒ 想升 zod 只能整条基座一起升，别局部改。
   'zod': '4.4.3'
 
   # ⚠️ Electron **必须钉死**（2026-10-09 实测事故，台账 bug.credentials-keychain-acl-tied-to-electron-cdhash）：
@@ -479,3 +511,14 @@ overrides:
 #   - node-addon-* 11 条（corum 装配 node-addon-system → 若启用冷却需补齐）
 #   - claude-agent-sdk 6 条（若 corum 装配则保留）
 #   - electron@44.7.0 1 条（corum 钉 43.4.1 → 不加）
+
+  # ── 安全补丁（2026-11-29，依 `server/EVIDENCE/dependency-audit-20261129.md`）─────
+  # 打包产物里实测有受影响版本：`undici 8.11.2`（含 TLS 证书校验绕过，经官方
+  # `dsh-http-proxy` 引入）、`zod 4.4.3`（超大集合校验耗尽内存）。
+  # 这里**区间限定**：只把命中漏洞区间的实例顶到修复版，不动 6.x/7.x 的 undici
+  # （那些没有被这些 advisory 覆盖，无差别顶版本会破坏它们的 API 兼容）。
+  'undici@>=8.0.0 <8.12.2': '8.12.4'
+  # ⚠️ `zod` **故意不在这里升**：本文件下方那条全局 `'zod': '4.4.3'` 是有意为之
+  # （官方基线全量钉 4.4.3；升一侧会让两边的 `$ZodCheck` 内部类型在
+  #  exactOptionalPropertyTypes 下不兼容 ⇒ TS2379）。所以 zod 的修复属**基座升级项**，
+  # 局部 override 会把编译搞坏，不要试。

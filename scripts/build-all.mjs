@@ -102,6 +102,8 @@ function readPackages() {
     if (!existsSync(groupDir)) continue
     for (const name of readdirSync(groupDir)) dirs.push(join(groupDir, name))
   }
+  // 闭源契约包（@corum/corum-cloud-contract）已移出本仓，改由 registry 提供，
+  // 其 lib 随 tarball 分发 ⇒ 本仓不再需要把它收进构建图。
   for (const pkgDir of dirs) {
     const manifest = join(pkgDir, 'package.json')
     if (!existsSync(manifest)) continue

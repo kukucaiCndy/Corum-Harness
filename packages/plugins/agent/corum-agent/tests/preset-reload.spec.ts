@@ -64,22 +64,34 @@ describe('AgentRegistry.liveAgentsOfProfile — 重挂点名面（2026-09-27）'
   })
 })
 
+/**
+ * 造 `ctx.get` 桩：**只认 `'agentPresets'`**，别的服务名返回 undefined。
+ *
+ * 为什么不能直接写 `get: () => service`（2026-11-29 修的同类判据漏洞，见
+ * `私有仓 Corum-Harness-Project 的 HANDOFF-STATUS.md` §三e）：那样桩**忽略服务名**，被测代码就算
+ * `ctx.get('agentPreset')`（少个 s）也照样拿到服务 ⇒ 判据对「服务名被写错」完全失效。
+ * 真 `ctx.get` 对未注册的名字返回 undefined，桩要照这个行为来。
+ */
+function ctxWith(service: unknown): { get: (name: string) => unknown } {
+  return { get: (name: string) => (name === 'agentPresets' ? service : undefined) }
+}
+
 describe('preset-reload — 能力接口 + 特性检测（2026-09-27）', () => {
   it('服务缺失 / 没有 recompose ⇒ face 为 undefined（老宿主保持既有行为）', () => {
-    expect(agentPresetReloadFace({ get: () => undefined } as never)).toBeUndefined()
-    expect(agentPresetReloadFace({ get: () => ({}) } as never)).toBeUndefined()
-    expect(agentPresetReloadFace({ get: () => ({ recompose: 'not-a-function' }) } as never)).toBeUndefined()
+    expect(agentPresetReloadFace(ctxWith(undefined) as never)).toBeUndefined()
+    expect(agentPresetReloadFace(ctxWith({}) as never)).toBeUndefined()
+    expect(agentPresetReloadFace(ctxWith({ recompose: 'not-a-function' }) as never)).toBeUndefined()
   })
 
   it('有 recompose ⇒ 取到能力面', () => {
     const recompose = async (): Promise<void> => {}
-    expect(agentPresetReloadFace({ get: () => ({ recompose }) } as never)?.recompose).toBe(recompose)
+    expect(agentPresetReloadFace(ctxWith({ recompose }) as never)?.recompose).toBe(recompose)
   })
 
   it('★ 能力可用：以 (agentCtx, presetId) 调用一次，返回 true', async () => {
     const calls: unknown[][] = []
     const agentCtx = new Context()
-    const ctx = { get: () => ({ recompose: async (...args: unknown[]) => { calls.push(args) } }) }
+    const ctx = ctxWith({ recompose: async (...args: unknown[]) => { calls.push(args) } })
     const ok = await reloadAgentPreset(ctx as never, agentCtx, 'conductor-lead', () => {})
     expect(ok).toBe(true)
     expect(calls).toHaveLength(1)
@@ -89,7 +101,7 @@ describe('preset-reload — 能力接口 + 特性检测（2026-09-27）', () => 
 
   it('★ 能力不可用：不调用、返回 false（绝不假装成功）', async () => {
     let called = false
-    const ctx = { get: () => ({ recompose: undefined, marker: () => { called = true } }) }
+    const ctx = ctxWith({ recompose: undefined, marker: () => { called = true } })
     expect(await reloadAgentPreset(ctx as never, new Context(), 'p', () => {})).toBe(false)
     expect(called).toBe(false)
   })
@@ -102,7 +114,7 @@ describe('preset-reload — 能力接口 + 特性检测（2026-09-27）', () => 
       standing: new Map([['conductor-lead', Promise.resolve({ scope: { dispose: async () => { order.push('dispose-old') } } })]]),
       recompose: async () => { order.push('recompose') },
     }
-    const ctx = { get: () => service }
+    const ctx = ctxWith(service)
     const ok = await reloadAgentPreset(ctx as never, new Context(), 'conductor-lead', () => {})
     expect(ok).toBe(true)
     expect(order).toEqual(['dispose-old', 'recompose'])
@@ -113,7 +125,7 @@ describe('preset-reload — 能力接口 + 特性检测（2026-09-27）', () => 
   it('没有旧常驻挂载 ⇒ 不销毁任何东西，照常重挂', async () => {
     const order: string[] = []
     const service = { standing: new Map<string, Promise<{ scope?: { dispose?: () => Promise<unknown> } }>>(), recompose: async () => { order.push('recompose') } }
-    const ctx = { get: () => service }
+    const ctx = ctxWith(service)
     expect(await reloadAgentPreset(ctx as never, new Context(), 'p', () => {})).toBe(true)
     expect(order).toEqual(['recompose'])
   })
@@ -125,7 +137,7 @@ describe('preset-reload — 能力接口 + 特性检测（2026-09-27）', () => 
       standing: new Map([['p', Promise.resolve({ scope: { dispose: async () => { throw new Error('busy') } } })]]),
       recompose: async () => { recomposed = true },
     }
-    const ctx = { get: () => service }
+    const ctx = ctxWith(service)
     expect(await reloadAgentPreset(ctx as never, new Context(), 'p', m => warns.push(m))).toBe(true)
     expect(recomposed).toBe(true)
     expect(warns.join(' ')).toContain('busy')
@@ -133,7 +145,7 @@ describe('preset-reload — 能力接口 + 特性检测（2026-09-27）', () => 
 
   it('★ 重挂抛错：不抛给调用方，进 warn 通道，返回 false', async () => {
     const warns: string[] = []
-    const ctx = { get: () => ({ recompose: async () => { throw new Error('mount failed') } }) }
+    const ctx = ctxWith({ recompose: async () => { throw new Error('mount failed') } })
     const ok = await reloadAgentPreset(ctx as never, new Context(), 'p1', message => warns.push(message))
     expect(ok).toBe(false)
     expect(warns).toHaveLength(1)

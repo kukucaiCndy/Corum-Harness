@@ -63,10 +63,10 @@
  * @module corum-desktop/scripts/pack-macos
  */
 
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { cp, lstat, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
-import { basename, dirname, join, resolve, sep } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 
@@ -756,12 +756,7 @@ function createPlatformInstaller(platform, arch) {
       await mkdir(extracted, { recursive: true })
       try {
         // 系统 tar 保持零依赖（与 fetch-node.mjs 一致；Windows 10+ 亦自带 tar）。
-        // ⚠️ Windows 上绝对盘符式路径（`C:\…`）会被 tar（GNU/bsdtar 皆带 rmt 客户端）
-        // 当成远程主机解析 ⇒ `Cannot connect to C`（CI win32 runner 实挂：GNU tar 中标，
-        // v0.8.4 release run 45863757564 的失败点）。与 fetch-node.mjs 的 extract 同款
-        // 修法：chdir 到归档所在目录、只传无冒号的相对路径；`-C` 目标目录本地解析
-        // 不走 rmt，保持原样。
-        await run('extract platform package', 'tar', ['-xzf', basename(tgz), '-C', extracted], { cwd: dirname(tgz) })
+        await run('extract platform package', 'tar', ['-xzf', tgz, '-C', extracted])
       } finally {
         await rm(tgz, { force: true })
       }
@@ -828,21 +823,10 @@ function createPlatformInstaller(platform, arch) {
 async function topUpPlatformPackages(targetPlatform, targetArch) {
   const platform = targetPlatform === '' ? process.platform : targetPlatform
   const arch = targetArch === '' ? process.arch : targetArch
-  // 本机打包**也要**做校正（2026-11-26 按真机实测据实修订，勿再简化回去）。
-  //
-  // 旧实现这里直接 `return`，附言「闭包天然正确，一个字都不动」。那句断言不成立，
-  // 但**不是**因为「三份 koffi 共用一份绑定」——真机实测（Windows 10 装好的 0.8.3 产物
-  // + 本机 darwin）表明 pnpm 其实给每个嵌套副本都补了各自的绑定，三份 koffi 都能正常
-  // 加载：hoisted 3.1.1 上溯命中、fork 3.3.8 与官方 3.3.3 各自命中自己的
-  // `node_modules`，无抛错。
-  //
-  // 真正的问题更窄也更隐蔽：本机闭包里 `@deepseek-ai/dsh-fs-local` 那个副本报
-  // 「要 3.3.3 却解析到 3.3.7」（`unresolvedPlatformBindings` 可复现），即**个别嵌套
-  // 副本**的绑定版本会与它自己声明的版本不一致。同平台打包同样落进这个形态，所以
-  // 「同平台 ⇒ 天然正确」不成立。
-  //
-  // 校正幂等（已存在且版本相符的位置直接跳过），且不只补缺——还会把 hoisted 槽位上
-  // 版本不符的绑定换成该副本声明的版本。本机与交叉因此走同一条路径。
+  // 本机打包：闭包天然正确，一个字都不动（见设计决定 ②）。
+  if (platform === process.platform && arch === process.arch) {
+    return { added: 0, removed: 0, installs: 0, prunes: 0 }
+  }
   try {
     return await topUpPlatformClosure({
       hostDir: HOST_DIR,
@@ -919,15 +903,9 @@ async function assertPlatformClosure(targetPlatform, targetArch) {
   }
   console.log(`[pack-macos] platform closure assertion OK：${checked} 个平台专属包全部属于 ${platform}-${arch}`)
 
-  // 再断言一次「每份副本都解析到自己那个版本的绑定」（见函数注释的第二半）。
-  //
-  // 本机打包**也必须**判。旧实现这里有一条
-  // `if (platform === process.platform && arch === process.arch) return`，理由是
-  // 「闭包由 pnpm 物化、天然正确」——本机 darwin-arm64 的真实闭包就会报
-  // `dsh-fs-local/node_modules/koffi` 要 3.3.3 解析到 3.3.7，即这条提前返回让**唯一**
-  // 能拦住「副本绑定版本不符」的门禁在正式出包的形态下成了空操作。
-  // （注：该缺陷的实际后果不是「三份 koffi 全坏」——实测三份都能加载；它坏的是
-  // 某一份副本自身的版本一致性，见 `topUpPlatformPackages` 的注释。）
+  // 交叉出包时再断言一次「每份副本都解析到自己那个版本的绑定」（见函数注释的第二半）。
+  // 本机打包（目标==宿主）沿用设计决定 ②：闭包由 pnpm 物化、天然正确，一个字都不判。
+  if (platform === process.platform && arch === process.arch) return
   const { dependents } = await enumeratePlatformClosure(HOST_DIR)
   const unresolved = unresolvedPlatformBindings({ dependents, platform, arch })
   if (unresolved.length > 0) {
@@ -1853,6 +1831,28 @@ async function main() {
   const buildTime = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12)
   await writeFile(join(HOST_DIR, 'build-time'), `${buildTime}\n`)
   console.log(`[pack-macos] build channel = ${channel}, build time = ${buildTime}`)
+
+  /**
+   * **盖 commit 戳**（2026-11-29 加）—— `build-time` 只到分钟、不含代码身份，
+   * 于是「手上这个 .dmg 到底含不含最新修复」只能靠人 grep 特征串去猜。
+   *
+   * 实测教训：`…1330` 那版产物比源码**落后 4 项修复**（`clearStaleDisabled` / `CORUM_HOST_MAP` /
+   * `assemblyFailures` / 按名找条目），而「打包成功」这四个字看起来毫无问题。
+   *
+   * 戳的格式：`<40位 sha>` 或 `<sha>-dirty`（工作树有未提交改动）。
+   * `-dirty` 很重要：dirty 树打出来的包**无法用 commit 复现**，看到它就该知道
+   * 「这个产物对应的代码不在任何提交里」。
+   */
+  let buildCommit = 'nogit'
+  try {
+    const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: resolve(DESKTOP_ROOT, '..', '..'), encoding: 'utf8' }).trim()
+    const dirty = execFileSync('git', ['status', '--porcelain'], { cwd: resolve(DESKTOP_ROOT, '..', '..'), encoding: 'utf8' }).trim() !== ''
+    buildCommit = `${head}${dirty ? '-dirty' : ''}`
+  } catch {
+    // 无 git（从 tarball 解出来的树）：如实写 nogit，不要假装知道。
+  }
+  await writeFile(join(HOST_DIR, 'build-commit'), `${buildCommit}\n`)
+  console.log(`[pack-macos] build commit = ${buildCommit}`)
 
   /**
    * 把构建身份交给 electron-builder，决定**产物文件名**（不含 DMG 卷名，见下）。

@@ -19,25 +19,20 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// mock @corum/corum-platform：tryFixWorkspaceAclWithDiagnostics 可控返回，
-// AclElevationRequiredError 保留真类型。
-//
-// 桩的是**带诊断**的那个（issue #244 缺陷 2）：生产代码走它以便把每条命令的
-// stderr 写进 host.log。旧版只桩 `tryFixWorkspaceAcl`，改名后桩不上 ⇒ 真函数被调用 ⇒
-// 非 Windows 上返回 'unsupported' ⇒ 走不到 needs-elevation 分支（6 例假红）。
+// mock @corum/corum-platform：tryFixWorkspaceAcl 可控返回，AclElevationRequiredError 保留真类型。
 vi.mock('@corum/corum-platform', () => ({
-  tryFixWorkspaceAclWithDiagnostics: vi.fn(),
+  tryFixWorkspaceAcl: vi.fn(),
   AclElevationRequiredError: class AclElevationRequiredError extends Error {
     readonly workspaceRoot: string
     readonly userMessage: string
-    constructor(workspaceRoot: string, userMessage?: string) {
-      super(`工作区目录权限不足${userMessage === undefined ? '，需要管理员权限一键修复' : `：${userMessage}`}：${workspaceRoot}`)
+    constructor(workspaceRoot: string) {
+      super(`工作区目录权限不足，需要管理员权限一键修复：${workspaceRoot}`)
       this.name = 'AclElevationRequiredError'
       this.workspaceRoot = workspaceRoot
-      this.userMessage = userMessage ?? '工作区目录权限不足，需要管理员权限一键修复'
+      this.userMessage = '工作区目录权限不足，需要管理员权限一键修复'
     }
   },
-  manualAclFixCommands: vi.fn(() => 'icacls "C:\\ws" /grant "testuser:(OI)(CI)F" /T /C /Q\ntakeown /f "C:\\ws" /r /d y'),
+  manualAclFixCommands: vi.fn(() => 'takeown /f "C:\\ws" /r /d y\nicacls "C:\\ws" /grant "testuser:(OI)(CI)F" /T /C /Q'),
 }))
 
 // mock AclWriteGrant：create 返回一个 add 会抛错的假 grant（触发 fail-then-fix 路径）。
@@ -54,7 +49,7 @@ vi.mock('@deepseek-ai/dsh-sandbox-windows-acl', () => ({
   workspaceWriteSid: vi.fn(() => 'S-1-2-3-ws'),
 }))
 
-import { tryFixWorkspaceAclWithDiagnostics, AclElevationRequiredError } from '@corum/corum-platform'
+import { tryFixWorkspaceAcl, AclElevationRequiredError } from '@corum/corum-platform'
 import { AclWriteGrant } from '@deepseek-ai/dsh-sandbox-windows-acl'
 import { LocalSandboxProvider } from '../src/index.ts'
 import type { Context } from '@deepseek-ai/cordis'
@@ -99,7 +94,7 @@ function makeProvider(): { provider: LocalSandboxProvider; emitSpy: ReturnType<t
 }
 
 beforeEach(() => {
-  vi.mocked(tryFixWorkspaceAclWithDiagnostics).mockReturnValue({ result: 'needs-elevation', attempts: [], failureReason: 'owner-mismatch' })
+  vi.mocked(tryFixWorkspaceAcl).mockReturnValue('needs-elevation')
 })
 
 afterEach(() => {
@@ -166,9 +161,8 @@ describe('sandbox-local emitAclElevationRequired —— 事件 emit', () => {
       expect(aclCalls.length).toBeGreaterThanOrEqual(1)
       const payload = aclCalls[0][1]
       expect(payload.workspaceRoot).toContain('C:\\ws')
-      // issue #246：文案按 failureReason 分叉——owner-mismatch 时说属主问题（真需要提权）。
-      expect(payload.message).toContain('属主')
-      expect(payload.manualCommands).toContain('icacls')
+      expect(payload.message).toContain('权限不足')
+      expect(payload.manualCommands).toContain('takeown')
     })
   })
 

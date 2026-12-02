@@ -1,6 +1,6 @@
 {
   "name": "@corum/corum-ui-approval",
-  "version": "0.8.4",
+  "version": "0.8.3",
   "description": "corum 定制版审批呈现层（fork 官方 dsh-client-ui-approval）：scoped Remote Event waterfall 上的审批 composer takeover + pendingInteractions 数据通路。首版与官方行为完全一致，后续重构 ApprovalPanel 为 corum 审批卡。",
   "type": "module",
   "dsh": {
@@ -74,7 +74,7 @@
   "corum": {
     "plugin": {
       "api": 1,
-      "host": ">=0.6.0 <0.7.0",
+      "host": ">=0.6.0 <0.9.0",
       "kind": "builtin"
     }
   },

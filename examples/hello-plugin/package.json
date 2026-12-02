@@ -26,19 +26,30 @@
       "patch": "cordis.patch.yml"
     }
   },
+  "corum": {
+    "plugin": {
+      "api": 1,
+      "host": ">=0.6.0 <0.9.0",
+      "kind": "bundle"
+    }
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "README.md"
+  ],
   "scripts": {
     "build": "tsc -b && tsdown && corum-inline-css",
     "typecheck": "tsc -b --pretty false"
   },
-  "dependencies": {
-    "@corum/plugin-sdk": "workspace:*"
-  },
   "peerDependencies": {
+    "@corum/plugin-sdk": "workspace:*",
     "@deepseek-ai/cordis": "^4.0.1",
     "react": "^18.2.0"
   },
   "devDependencies": {
     "@corum/plugin-build": "workspace:*",
+    "@corum/plugin-sdk": "workspace:*",
     "@deepseek-ai/cordis": "^4.0.1",
     "@types/react": "~18.3.31",
     "react": "^18.2.0",

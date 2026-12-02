@@ -3863,3 +3863,248 @@ body[data-ds-dark-theme] .btnDeleteGhost {
   font-weight: 700;
   color: var(--dsw-alias-state-error-primary);
 }
+
+/* ── 账户与用量分区（DT-6）────────────────────────────────────────────
+ * 账户页的专用排布：横向表单行、设备码块、notice/error/ok 三种状态条、
+ * 「我的发布」的两级列表。字体与颜色全部走既有 token（不新引硬编码值）。
+ * ------------------------------------------------------------------------- */
+
+/* 行内表单（邮箱+密码+按钮 / 旧密+新密+按钮）：允许换行，窄窗不破版。 */
+.accountInlineForm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  max-width: 100%;
+}
+
+/* 竖排块（device-code 等待态 / 改密区 / 注销确认区）。 */
+.accountStack {
+  display: flex;
+  flex-direction: column;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  padding: calc(10px * var(--corum-density-scale, 1)) 2px;
+}
+
+/* 设备码块：左侧标签 + 右侧等宽大字（用户要照着念给浏览器）。 */
+.accountCode {
+  display: flex;
+  align-items: baseline;
+  gap: calc(10px * var(--corum-density-scale, 1));
+}
+
+.accountCodeLabel {
+  font-family: var(--corum-ui-font-family, 'Inter', -apple-system, sans-serif);
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* 等宽（设备码 / 邮箱 / 版本号 / URL 原文）。 */
+.accountMono {
+  font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-primary);
+  letter-spacing: 0.02em;
+  word-break: break-all;
+}
+
+/* 按钮组。 */
+.accountActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  padding: calc(4px * var(--corum-density-scale, 1)) 2px;
+  justify-content: flex-end;
+}
+
+/* 三种状态条：提示（中性）/ 失败 / 成功。 */
+.accountNotice {
+  font-family: var(--corum-ui-font-family, 'Inter', -apple-system, sans-serif);
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+  line-height: 1.6;
+}
+
+.accountError {
+  font-family: var(--corum-ui-font-family, 'Inter', -apple-system, sans-serif);
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-state-error-primary);
+  line-height: 1.6;
+}
+
+.accountOk {
+  font-family: var(--corum-ui-font-family, 'Inter', -apple-system, sans-serif);
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-state-success-primary, var(--dsw-alias-label-secondary));
+  line-height: 1.6;
+}
+
+/* 「我的发布」/ 设备列表（两级：插件 → 版本）。 */
+.accountList {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px * var(--corum-density-scale, 1));
+  list-style: none;
+  margin: 0;
+  padding: calc(4px * var(--corum-density-scale, 1)) 2px calc(8px * var(--corum-density-scale, 1));
+}
+
+.accountListItem {
+  display: flex;
+  flex-direction: column;
+  gap: calc(4px * var(--corum-density-scale, 1));
+  padding: calc(8px * var(--corum-density-scale, 1)) calc(12px * var(--corum-density-scale, 1));
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 12px;
+  background: var(--corum-glass-2);
+}
+
+.accountListName {
+  font-family: var(--corum-ui-font-family, 'Inter', -apple-system, sans-serif);
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+/* 单个版本行（版本号 + 审核态 + 驳回理由）。 */
+.accountVersion {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  padding-left: calc(8px * var(--corum-density-scale, 1));
+  border-left: 1px solid var(--corum-glass-border);
+}
+
+/* ── 「我的发布」审核态徽标（DT-10②）───────────────────────────────────
+ * 六态**必须各自可辨识**：底色 + 描边 + 文案三样一起变，不靠单一色相区分
+ * （色弱与深色主题下单一色相会糊成一片）。
+ *   draft     灰、虚描边、无底纹（最弱：还没提交）
+ *   submitted 品牌色 + 淡底纹（信息态：等审核）
+ *   reviewing 橙 + 淡底纹（进行中）
+ *   approved  绿 + 淡底纹（成功）
+ *   rejected  红 + 淡底纹（失败，配驳回理由块）
+ *   yanked    灰蓝、虚描边 + 淡底纹（下架：既非成功也非失败，故用中性色 + 虚线）
+ * ------------------------------------------------------------------------- */
+
+/* 徽标公共骨架（与 Badge.module.css 的 padding/半径同尺）。 */
+.accountBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: calc(2px * var(--corum-density-scale, 1)) calc(7px * var(--corum-density-scale, 1));
+  border-radius: 6px;
+  border: 1px solid var(--corum-glass-border);
+  font-family: var(--corum-ui-font-family, 'Inter', -apple-system, sans-serif);
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* 最新版本标记（中性，不与审核态抢色）。 */
+.accountBadgeLatest {
+  composes: accountBadge;
+  border-color: var(--corum-glass-border-active);
+  color: var(--dsw-alias-brand-text);
+}
+
+.auditDraft {
+  composes: accountBadge;
+  border-style: dashed;
+  color: var(--dsw-alias-label-dimmed);
+}
+
+.auditSubmitted {
+  composes: accountBadge;
+  border-color: var(--corum-glass-border-active);
+  color: var(--dsw-alias-brand-text);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent);
+}
+
+.auditReviewing {
+  composes: accountBadge;
+  border-color: var(--dsw-alias-state-warn-primary);
+  color: var(--dsw-alias-state-warn-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 10%, transparent);
+}
+
+.auditApproved {
+  composes: accountBadge;
+  border-color: var(--dsw-alias-state-success-primary);
+  color: var(--dsw-alias-state-success-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 12%, transparent);
+}
+
+.auditRejected {
+  composes: accountBadge;
+  border-color: var(--dsw-alias-state-error-primary);
+  color: var(--dsw-alias-state-error-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent);
+}
+
+.auditYanked {
+  composes: accountBadge;
+  border-style: dashed;
+  color: var(--dsw-alias-label-secondary);
+  background: color-mix(in srgb, var(--dsw-alias-label-secondary) 10%, transparent);
+}
+
+/* 驳回理由原文（MK‑14⑤ / DT‑10③）：保留换行与空白，逐字展示，绝不截断。
+ * 这里是「作者唯一的必达通道」，截断就等于吞掉理由。 */
+.accountRejectReason {
+  flex: 1 1 100%;
+  margin: calc(2px * var(--corum-density-scale, 1)) 0 0;
+  padding: calc(6px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+  border-left: 2px solid var(--dsw-alias-state-error-primary);
+  border-radius: 0 8px 8px 0;
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent);
+  font-family: var(--corum-ui-font-family, 'Inter', -apple-system, sans-serif);
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  line-height: 1.6;
+  color: var(--dsw-alias-label-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.accountRejectLabel {
+  font-weight: 600;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+/* 空态（DT‑10④）：一句实话 + 一条去发布文档的出口，不放假按钮。 */
+.accountEmpty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  padding: calc(10px * var(--corum-density-scale, 1)) calc(12px * var(--corum-density-scale, 1));
+  border: 1px dashed var(--corum-glass-border);
+  border-radius: 12px;
+  background: var(--corum-glass-1);
+}
+
+.accountDocLink {
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+  font-family: var(--corum-ui-font-family, 'Inter', -apple-system, sans-serif);
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-brand-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.accountDocLink:hover {
+  color: var(--dsw-alias-brand-primary);
+}
+
+/* 打不开系统浏览器时的降级：把地址原文摆出来（可手抄），不静默失败。 */
+.accountDocUrl {
+  font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-secondary);
+  word-break: break-all;
+}

@@ -1,6 +1,6 @@
 {
   "name": "@corum/corum-preset-modules",
-  "version": "0.8.4",
+  "version": "0.8.3",
   "description": "Agent 预设模块化（P0）：模块格式导出/导入 + MCP 前置依赖探测。纯函数库（不注册 cordis 服务），RPC 端点挂在 @corum/corum-agent 上。",
   "type": "module",
   "exports": {
@@ -39,7 +39,7 @@
   "corum": {
     "plugin": {
       "api": 1,
-      "host": ">=0.6.0 <0.7.0",
+      "host": ">=0.6.0 <0.9.0",
       "kind": "builtin"
     }
   },

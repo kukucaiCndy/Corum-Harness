@@ -435,6 +435,26 @@
     - id: corum-update-checker
       name: '@corum/corum-update-checker'
 
+    # 云端账户（用户管理系统 Step 6 / DT‑1 + DT‑2）：host 半 provide cordis 服务
+    # `account`（`/api/account/<method>` 八方法：authStart / authPoll / authStatus /
+    # signOut / refresh / getProfile / updateProfile / changePassword）。出网在 host
+    # 进程发出（无 CORS、token 不进渲染层）；云端 token 落 corum-credentials-local 的
+    # 两条 ref（`enc:v1:` 密文），刷新在 modifyRecord 锁内完成。
+    # ⚠️ 行 id 必须是**短 id**（不含 `/`）：client bundle 的 URL 是
+    # `/plugins/<行 id>/client.js`，用包名当 id 会 404（corum-ollama 行的教训）。
+    # 与官方/既有插件**无服务名冲突**（加本行前 `grep 'account' cordis*.yml` = 0 命中），
+    # 故不需要 disabled 行压制官方侧（红线 5 的 filter 陷阱不涉及）。
+    - id: corum-account
+      name: '@corum/corum-account'
+
+    # 云端账户 UI 半（DT‑3）：provide 渲染层的 `accountState` 服务（provide + inject
+    # + uSES 快照源，**不是** window 全局——红线 1）；活动栏用户菜单（DT‑5）与设置中心
+    # 「账户与用量」分区（DT‑6）读同一份状态。
+    # ⚠️ 本行只服务 client 半（`dsh.client`）；它的宿主半是一个空 apply 的占位，
+    # 真正的账户 host 逻辑在上一条 corum-account 行（结构同 corum-ui-model-ask）。
+    - id: corum-ui-account
+      name: '@corum/corum-ui-account'
+
     # Fork #9 完整 seam 服务（取代上方禁用的官方 subagent 行）：
     # 服务名 'subagents' 不变（fork 的 SubagentRuntime super(ctx,'subagents')
     # 与官方一致），官方 provider 行（spawn/fork）与 tool-subagent-control

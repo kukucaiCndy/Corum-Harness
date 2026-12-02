@@ -30,7 +30,13 @@ function fixture() {
   return { root, anchorDir, anchor: join(anchorDir, 'package.json'), profileDir }
 }
 
-function writeBundle(ctx, name, { patch = 'cordis.patch.yml', patchBody = '[]\n', compat } = {}) {
+/**
+ * 合规 patch 的默认形态：一条**不带 id** 的 `insert:` 行（追加到组件树根）。
+ * 关 5（`no-insert`，2026-11-28 幽灵安装）要求第三方 bundle 至少有这一行。
+ */
+const INSERT_PATCH = "- insert:\n    - id: fixture-row\n      name: '@fixture/good'\n"
+
+function writeBundle(ctx, name, { patch = 'cordis.patch.yml', patchBody = INSERT_PATCH, compat } = {}) {
   const dir = join(ctx.anchorDir, 'node_modules', name)
   mkdirSync(dir, { recursive: true })
   // `patch: null` = 刻意「不声明 dsh.bundle」（`undefined` 会落回默认值，测不出关 2）
@@ -44,7 +50,7 @@ function writeBundle(ctx, name, { patch = 'cordis.patch.yml', patchBody = '[]\n'
 function writeProfile(ctx, bundles) {
   writeFileSync(
     join(ctx.profileDir, 'package.json'),
-    JSON.stringify({ name: 'web', dsh: { profile: { bundles } }, corum: { marker: 'keep-me' } }),
+    JSON.stringify({ name: 'web', dsh: { profile: { bundles, patchReload: 'live' } } }),
   )
 }
 
@@ -112,6 +118,66 @@ test('关 4：api 不在支持集 / host 不满足 ⇒ skipped[incompatible]', (
   assert.deepEqual(result.skipped.map(s => s.reason), ['incompatible', 'incompatible'])
   assert.match(result.skipped[0].detail, /api 2/)
   assert.match(result.skipped[1].detail, /0\.7\.0/)
+  rmSync(ctx.root, { recursive: true, force: true })
+})
+
+test('关 5：第三方 bundle 的 patch 没有 insert 行 ⇒ skipped[no-insert]（幽灵安装，2026-11-28）', () => {
+  const ctx = fixture()
+  // staging 实测的形态：patch 全文只有 `- id: X / disabled: false`
+  writeBundle(ctx, '@fixture/ghost-install', {
+    patchBody: '- id: ghost-install\n  disabled: false\n',
+    compat: { api: 1, host: '>=0.6.0 <0.7.0', kind: 'bundle' },
+  })
+  // `insert: []` 同样进不了组件树 ⇒ 同判
+  writeBundle(ctx, '@fixture/empty-insert', {
+    patchBody: '- insert: []\n',
+    compat: { api: 1, host: '>=0.6.0 <0.7.0', kind: 'bundle' },
+  })
+  writeProfile(ctx, ['@fixture/ghost-install', '@fixture/empty-insert'])
+  const result = precheckProfileBundles({
+    binName: 'test', profileDir: ctx.profileDir, installAnchor: ctx.anchor, hostVersion: HOST_VERSION,
+  })
+  assert.equal(result.accepted.length, 0, '没有 insert 的包不该被接受（它的 patch 一行也进不了组合）')
+  assert.deepEqual(result.skipped.map(s => s.reason), ['no-insert', 'no-insert'])
+  // 原因要人能读：说清「看不到 / 卸不掉」与正确写法（启动页直接展示这段文字）
+  assert.match(result.skipped[0].detail, /永远不会进 composition/)
+  assert.match(result.skipped[0].detail, /卸载/)
+  assert.match(result.skipped[0].detail, /- insert:/)
+  rmSync(ctx.root, { recursive: true, force: true })
+})
+
+test('关 5 正对照：带 insert 行的第三方包 / 宿主自带的 id 定向 patch 都照常接受', () => {
+  const ctx = fixture()
+  writeBundle(ctx, '@fixture/with-insert', { compat: { api: 1, host: '>=0.6.0 <0.7.0', kind: 'bundle' } })
+  // 官方基座包与运行期 bundle 靠 id 定向的 disabled 行工作：必须放行，否则宿主自己就被判死。
+  writeBundle(ctx, '@deepseek-ai/dsh-base', { patchBody: '- id: whatever\n  disabled: true\n' })
+  writeBundle(ctx, 'corum-desktop-runtime', { patchBody: '- id: whatever\n  disabled: true\n' })
+  writeProfile(ctx, ['@fixture/with-insert', '@deepseek-ai/dsh-base', 'corum-desktop-runtime'])
+  const result = precheckProfileBundles({
+    binName: 'test', profileDir: ctx.profileDir, installAnchor: ctx.anchor, hostVersion: HOST_VERSION,
+  })
+  assert.deepEqual(
+    result.accepted.map(b => b.packageName),
+    ['@fixture/with-insert', '@deepseek-ai/dsh-base', 'corum-desktop-runtime'],
+  )
+  assert.equal(result.skipped.length, 0)
+  rmSync(ctx.root, { recursive: true, force: true })
+})
+
+test('关 5 与 loadProfileWithSkip 串联：幽灵包进 skipped[] 并被排除出 layer 栈', () => {
+  const ctx = fixture()
+  writeBundle(ctx, '@fixture/ghost-install', { patchBody: '- id: ghost-install\n  disabled: true\n' })
+  writeBundle(ctx, '@fixture/good', { compat: { api: 1, host: '>=0.6.0 <0.7.0', kind: 'bundle' } })
+  writeProfile(ctx, ['@fixture/good', '@fixture/ghost-install'])
+  const result = loadProfileWithSkip({
+    binName: 'test', profileName: 'web', installAnchor: ctx.anchor, hostVersion: HOST_VERSION, home: ctx.root,
+  })
+  assert.equal(result.filtered, true, '有 skip 时必须走自建 layer 栈（把幽灵包剔出去）')
+  assert.deepEqual(result.profile.layers.map(layer => layer.packageName), ['@fixture/good'])
+  assert.deepEqual(result.skipped.map(s => s.reason), ['no-insert'])
+  // 官方 Profile.skippedBundles 投影同样带上原因（启动页从诊断文件读这条）
+  assert.equal(result.profile.skippedBundles.length, 1)
+  assert.match(result.profile.skippedBundles[0].reason, /no-insert/)
   rmSync(ctx.root, { recursive: true, force: true })
 })
 
@@ -190,12 +256,11 @@ test('诊断文件：写入可读、内容含 skipped 明细', () => {
 })
 
 test('removeBundleFromManifest：摘掉目标包、保留其余、不改入参', () => {
-  const manifest = { name: 'web', dsh: { profile: { bundles: ['a', 'bad', 'b'] } }, corum: { marker: 'keep-me' } }
+  const manifest = { name: 'web', dsh: { profile: { bundles: ['a', 'bad', 'b'], patchReload: 'live' } } }
   const result = removeBundleFromManifest(manifest, 'bad')
   assert.equal(result.removed, true)
   assert.deepEqual(result.manifest.dsh.profile.bundles, ['a', 'b'])
-  // 无关字段必须原样保留（旧夹具用的是已废弃的 patchReload，见 issue #244 缺陷 3）
-  assert.equal(result.manifest.corum.marker, 'keep-me')
+  assert.equal(result.manifest.dsh.profile.patchReload, 'live')
   // 入参一字未动（纯函数）
   assert.deepEqual(manifest.dsh.profile.bundles, ['a', 'bad', 'b'])
 })

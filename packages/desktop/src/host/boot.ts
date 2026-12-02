@@ -54,7 +54,7 @@ export { publishRuntimeBundle, extractInsertBlocks, RUNTIME_BUNDLE_NAME } from '
 export type { RuntimeBundleResult, RuntimeInsertRow } from './runtime-bundle.ts'
 import { migrateKvStoreAtBoot } from '@corum/corum-agent'
 import { loadExtensionEntries, extensionPatches } from '@corum/corum-extension-pack'
-import { CorumPluginManager, DISABLED_FILENAME, isCorePluginEntry } from './plugin-manager.ts'
+import { CorumPluginManager, DISABLED_FILENAME, ensureProfileIgnoreScripts, isCorePluginEntry } from './plugin-manager.ts'
 import { CorumExtensionManager } from './extension-manager.ts'
 import { CorumFsService } from './corum-fs.ts'
 import { CorumTerminalService } from './corum-terminal.ts'
@@ -63,12 +63,20 @@ import { CorumReviewService } from './corum-review.ts'
 import {
   loadProfileWithSkip,
   writeBootDiagnostics,
+  mergeBootDiagnostics,
   clearBootDiagnostics,
   SUPPORTED_PLUGIN_APIS,
   BOOT_DIAGNOSTICS_FILENAME,
 } from './profile-precheck.ts'
 import { runMigrations } from './migrations.ts'
 import { migrateToLinks } from './plugin-link-install.ts'
+import { diagnoseCorumDepDrift } from './corum-dep-drift.ts'
+import {
+  diagnoseAssemblyFailures,
+  formatAssemblyFailure,
+  type AssemblyFailure,
+  type LoaderEntryLike,
+} from './assembly-diagnose.ts'
 
 export { BOOT_DIAGNOSTICS_FILENAME }
 
@@ -190,13 +198,6 @@ const TELEMETRY_ROW_ID = 'session-telemetry-otel'
 const PROFILE_ROOT_CONFIG = `# dsh profile root — an empty entry list. The tree is composed as patches:
 # each bundle in package.json's dsh.profile.bundles, then cordis.patch.yml, then any
 # --patch overlays. Edit cordis.patch.yml, not this file.
-#
-# In cordis.patch.yml: a bare top-level row ({ id, name }) only OVERRIDES an existing
-# entry by id — if no entry has that id it is DROPPED without any user-visible error.
-# To add a NEW plugin, wrap it in an \`insert:\` block:
-#   - insert:
-#       - id: my-plugin
-#         name: some-package
 []
 `
 
@@ -456,6 +457,56 @@ function loadExtensionPatches(home: string): PatchOptions[] {
 }
 
 /**
+ * 启动后自查：**可选条目装配失败**的真因诊断。
+ *
+ * 为什么必须自己查（2026-11-28 实测，`docs/user-management/server/EVIDENCE/third-party-import-failure.md`）：
+ * 第三方 bundle 的宿主半缺 `apply` 时 `import()` 是成功的，失败发生在 cordis 装配，
+ * 而 vendor 那条错误被 `startupLogs` 吞掉（只有**必需**条目失败才抛 `StartupError`），
+ * 最后只剩一行字面量 `failed to import` —— 方向完全是错的。这里在 boot 完成后按
+ * `fiber === undefined` 找出可疑条目，自己复现「import + 静态装配判定」并点名真因。
+ *
+ * 三条边界（都是红线）：
+ * - **绝不抛**：自查本身出错只落一行 stderr，绝不影响启动（诊断不能反过来弄死应用）；
+ * - **只读**：不改 `disabled` 行的过滤语义，也不碰必需条目的失败语义（那条由 boot() 抛）；
+ * - **不调用第三方 `apply`**：只做静态形状判定 + 命名空间键打印（见 assembly-diagnose.ts）。
+ *
+ * @param ctx - `boot()` 返回的已 settled 根上下文。
+ * @returns 诊断记录（空数组 = 没有可疑条目；异常也返回空数组）。
+ */
+export async function reportAssemblyFailures(ctx: Context): Promise<AssemblyFailure[]> {
+  try {
+    // ctx.loader 由 @deepseek-ai/cordis-plugin-loader 扩充；形状按 LoaderEntryLike 收窄。
+    const entries = [...(ctx.loader.entries() as Iterable<LoaderEntryLike>)]
+    const failures = await diagnoseAssemblyFailures(entries)
+    if (failures.length === 0) return []
+    for (const failure of failures) {
+      const text = formatAssemblyFailure(NAME, failure)
+      process.stderr.write(`${text}\n`)
+      try {
+        ctx.logger.warn(text)
+      } catch {
+        // 日志通道异常不影响启动：stderr 那一行已经足够诊断。
+      }
+    }
+    // 落盘：预检那份（skipped）写在 boot 之前，这里必须**合并**而不是覆盖。
+    const path = mergeBootDiagnostics(resolveDshHome(), {
+      generatedAt: new Date().toISOString(),
+      hostVersion: desktopVersion(),
+      profileName: profileName(),
+      supportedApis: SUPPORTED_PLUGIN_APIS,
+      assemblyFailures: failures,
+    })
+    if (path !== undefined) process.stderr.write(`[corum-desktop] 装配失败诊断：${path}\n`)
+    return failures
+  } catch (error) {
+    process.stderr.write(
+      `[corum-desktop] 装配失败自查本身出错（不影响启动）：${error instanceof Error ? error.message : String(error)}\n`,
+    )
+    return []
+  }
+}
+
+/**
  * Boot the desktop surface: resolve the profile, stack its patch layers plus
  * the desktop overlay, mount the tree, and return the settled context.
  * @returns the settled root context with the desktop transport services.
@@ -481,6 +532,26 @@ export async function bootDesktop(): Promise<Context> {
     for (const path of pruned.slice(0, 10)) process.stderr.write(`[corum-desktop]   · ${path}\n`)
     t('pruneShadowingProfileModules')
   }
+  // 上面那条 prune 的**诊断**（不动 prune 的判据，也不改任何装载行为）：插件把宿主提供的
+  // `@corum/*` 声明在 `dependencies` 时，副本被清掉后它会**回落到闭包那一份**；闭包版本不满足
+  // 插件声明的 range 时，这次替换是静默的（零症状），所以这里必须有人说话。
+  // 门禁那条同源判据是 `C.1-CORUM-DEP-SHOULD-BE-PEER`（scripts/verify-plugin-spec.mjs，仅
+  // third-party 档）——门禁管「还没发的包」，这里管「已经装到用户机器上的包」。
+  try {
+    for (const drift of diagnoseCorumDepDrift(join(resolveDshHome(), PROFILES_DIR), closurePackages)) {
+      process.stderr.write(
+        `[corum-desktop] ⚠️ 插件依赖位置告警：${drift.plugin} 在 dependencies 里声明 `
+        + `${drift.dependency}@${drift.range}，但宿主闭包里是 ${drift.actual}（不满足该 range）`
+        + `—— 该副本已被自愈清掉，插件实际会加载闭包那一份。`
+        + `正确做法：把它移到 peerDependencies（range 照写）。profile=${drift.profile}\n`,
+      )
+    }
+  } catch (error) {
+    // 诊断永远不许影响启动（读目录/解析 manifest 都可能出意外）。
+    process.stderr.write(
+      `[corum-desktop] 插件依赖位置诊断失败（不影响启动）：${error instanceof Error ? error.message : String(error)}\n`,
+    )
+  }
   t('healProfilesModuleFallbackRegistry')
   // 扩展包插件的「实体副本 → 符号链接」修复**每次启动都跑**，不做成一次性迁移。
   //
@@ -491,7 +562,12 @@ export async function bootDesktop(): Promise<Context> {
   // 这条修复的条件本来就**随时可能出现**（任何时刻导入扩展包），所以它属于
   // 「每次启动都跑」的修复。幂等性由 migrateToLinks 保证：只处理实体目录，
   // 已是链接的直接跳过；`link:` 记账防一次 pnpm install 把链接换回复制。
-  migrateToLinks(resolveDshHome())
+  // 修的是**当前 profile**（`CORUM_DESKTOP_PROFILE`）那一份：与 `ensureProfileIgnoreScripts` /
+  // `runMigrations` 同一个解析方式，别让本函数自己再选一次 profile。
+  migrateToLinks({
+    home: resolveDshHome(),
+    profileDir: join(resolveDshHome(), PROFILES_DIR, profileName()),
+  })
   // 升级迁移：跑注册的迁移步骤（幂等、已执行的跳过），必须在 loadProfile 之前。
   // 新增迁移只需在 migrations.ts 的 MIGRATIONS 数组末尾追加一条。
   // （rc3 适配：main 的第一条迁移 migrate-remove-stale-runtime-bundle 不适用——
@@ -508,6 +584,16 @@ export async function bootDesktop(): Promise<Context> {
     supportedApis: SUPPORTED_PLUGIN_APIS,
   })
   let loaded = loadProfileWithSkip(loadOptions())
+  // SEC‑9 第二层（保险）的**每次启动兜底**：profile 的 pnpm-workspace.yaml 里缺
+  // `ignoreScripts: true` 就补上（幂等：有则一个字不动）。
+  //
+  // 为什么不是一次性迁移（与下面 `migrateToLinks` 同一条教训）：profile 目录可能在
+  // 任何时刻被重建（换 `CORUM_DESKTOP_PROFILE`、用户删掉 profile 重装），而要求「该目录
+  // 里装任何包都不跑 lifecycle 脚本」的条件**随时可能重新成立**；一次性迁移会在第一条
+  // 无关的 boot 上把 id 记成已执行，之后新的 profile 永远补不上。本函数只有
+  // 「读一个键 + 追加一行」的成本，放在这里比一条会静默失效的迁移可靠。
+  // 时机在 `loadProfile` 之后：首次启动时 profile 目录是它建的。
+  ensureProfileIgnoreScripts(join(resolveDshHome(), PROFILES_DIR, profileName()))
   // 干净启动必须清掉上一次留下的诊断，否则「旧错误」就一直是「当前错误」——
   // 启动页读的是这个文件，留着它就等于永远报同一条。
   if (loaded.skipped.length === 0) clearBootDiagnostics(resolveDshHome())
@@ -792,6 +878,10 @@ export async function bootDesktop(): Promise<Context> {
   )
   process.stderr.write(`[corum-desktop] boot 计时：config-tree 挂载完成 +${Date.now() - bootT0}ms\n`)
   t('boot() config-tree')
+  // 启动后自查：可选条目「装配失败」的真因（vendor 只打印 `failed to import`，那时 import 其实成功）。
+  // 放在 boot() 之后、bridge 发 ready 之前：此时所有条目都已 settled，fiber 状态才是终态。
+  await reportAssemblyFailures(ctx)
+  t('reportAssemblyFailures')
   // boot() 返回 ctx 后启动 extension watcher（loader 这时才可用）。
   // 见 extension-manager.ts 的 attach 注释：watcher 不崩 host，失败只记 stderr。
   if (extensionManager !== undefined) extensionManager.attach(ctx)

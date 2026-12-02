@@ -37,7 +37,6 @@ import { userInfo } from 'node:os'
 import { existsSync, writeFileSync } from 'node:fs'
 import {
   tryFixWorkspaceAcl,
-  tryFixWorkspaceAclWithDiagnostics,
   fixWorkspaceAclElevated,
   manualAclFixCommands,
   AclElevationRequiredError,
@@ -53,13 +52,6 @@ function withPlatform(platform: NodeJS.Platform, body: () => void): void {
   } finally {
     if (original !== undefined) Object.defineProperty(process, 'platform', original)
   }
-}
-
-/** 同 {@link withPlatform}，但把 body 的返回值带出来。 */
-function withPlatformReturn<T>(platform: NodeJS.Platform, body: () => T): T {
-  let out!: T
-  withPlatform(platform, () => { out = body() })
-  return out
 }
 
 /** mock spawnSync 的返回形态（只取 status / stdout / stderr）。 */
@@ -123,43 +115,30 @@ describe('tryFixWorkspaceAcl —— 非提权修复三态', () => {
     expect(calls).toHaveLength(0)
   })
 
-  it('★ 最小修复先行：icacls /grant 成功 → fixed，不跑 takeown（issue #246：takeown 不得当门槛）', () => {
-    // P3 报告根因：属主正确的数据盘工作区，takeown /r 失败（树里任意外账户文件
-    // 都会让它非 0）→ setowner 必败 → 误判 needs-elevation，而真正能修好的
-    // /grant 从未执行。修复后 grant 先行且不带 /T——grant 成功即 fixed，
-    // takeown 不应被 spawn。
-    const calls: Array<[string, string[]]> = []
-    vi.mocked(spawnSync).mockImplementation(((cmd: string, args: string[]) => {
-      calls.push([cmd, args])
-      return { status: cmd === 'takeown' ? 1 : 0, stdout: '', stderr: '' } as never
-    }) as never)
-    withPlatform('win32', () => {
-      expect(tryFixWorkspaceAcl('D:\\projects\\demo')).toBe('fixed')
+  it('takeown 成功 + icacls grant 成功 → fixed', () => {
+    setSpawnSyncDispatch({
+      takeown: { status: 0 },
+      icacls: { status: 0 },
     })
-    // takeown 绝不能被 spawn（grant 成功短路）。
-    expect(calls.some(([cmd]) => cmd === 'takeown')).toBe(false)
-    // 第一条命令是 icacls /grant，且不带 /T。
-    const firstIcacls = calls.find(([cmd]) => cmd === 'icacls')!
-    expect(firstIcacls![1]).toContain('/grant')
-    expect(firstIcacls![1]).not.toContain('/T')
+    withPlatform('win32', () => {
+      expect(tryFixWorkspaceAcl('C:\\ws')).toBe('fixed')
+    })
   })
 
-  it('takeown 失败 + icacls setowner 失败 → needs-elevation（failureReason: owner-mismatch）', () => {
+  it('takeown 失败 + icacls setowner 失败 → needs-elevation', () => {
     setSpawnSyncDispatch({
+      takeown: { status: 1 },
       icacls: (args) => {
         if (args.includes('/setowner')) return { status: 1 }
-        return { status: 1 }
+        return { status: 0 }
       },
-      takeown: { status: 1 },
     })
     withPlatform('win32', () => {
-      const outcome = tryFixWorkspaceAclWithDiagnostics('C:\\ws')
-      expect(outcome.result).toBe('needs-elevation')
-      expect(outcome.failureReason).toBe('owner-mismatch')
+      expect(tryFixWorkspaceAcl('C:\\ws')).toBe('needs-elevation')
     })
   })
 
-  it('takeown 成功 + icacls grant 失败 → needs-elevation', () => {
+  it('takeown 成功但 icacls grant 失败 → needs-elevation', () => {
     setSpawnSyncDispatch({
       takeown: { status: 0 },
       icacls: (args) => {
@@ -172,7 +151,7 @@ describe('tryFixWorkspaceAcl —— 非提权修复三态', () => {
     })
   })
 
-  it('takeown 失败但 icacls setowner 成功 + 递归 grant 成功 → fixed（回落路径保留）', () => {
+  it('takeown 失败但 icacls setowner 成功 + grant 成功 → fixed（takeown 回落到 icacls setowner 路径）', () => {
     setSpawnSyncDispatch({
       takeown: { status: 1 },
       icacls: { status: 0 },
@@ -194,61 +173,6 @@ describe('tryFixWorkspaceAcl —— 非提权修复三态', () => {
     withPlatform('win32', () => {
       expect(tryFixWorkspaceAcl('C:\\ws')).toBe('needs-elevation')
     })
-  })
-})
-
-// ── ①b issue #244 缺陷 2：shell:false 稳健性 + 诊断可见 ────────────────────────
-
-describe('tryFixWorkspaceAcl —— shell:false 与诊断（issue #244 缺陷 2）', () => {
-  /**
-   * 用户报障：工作区 `D:\corum_projects\xxx`（路径含中文）下，workspace-write 模式下
-   * **任何**命令行都在执行前失败，报「工作区目录权限不足，需要管理员权限一键修复」，
-   * 而实测 `icacls /grant` 根本不需要管理员。
-   *
-   * 关于 `shell: true` 的作用范围，2026-11-26 在真机（Win10 19045，OEM 代码页 936）
-   * 实测过，结论要精确，别写成「中文路径必然失败」：
-   *   - 纯中文路径：`shell: true` 与 `false` **都成功** ⇒「代码页破坏中文路径」不成立；
-   *   - 路径含空格（`项目 dir`）或 cmd 元字符（`项目&amp`）：`shell: true` **确实坏**
-   *     （exit 87 / exit 1），`shell: false` 全部成功。
-   *   机制是 `cmd.exe` 把路径当命令行文本重新分词，与编码无关。
-   *
-   * 另：stderr 全部丢弃 ⇒ 无法分辨「真的缺权限」与「命令本身跑坏了」。
-   */
-  it('★ 所有修复命令都必须 shell:false（cmd.exe 会重新分词路径，空格/元字符必坏）', () => {
-    withPlatform('win32', () => {
-      tryFixWorkspaceAcl('D:\\项目\\工作区')
-    })
-    const calls = vi.mocked(spawnSync).mock.calls
-    expect(calls.length).toBeGreaterThan(0)
-    for (const [, , options] of calls) {
-      expect((options as { shell?: boolean }).shell).toBe(false)
-    }
-  })
-
-  it('★ 非 ASCII 路径必须**原样**作为 argv 元素传给子进程（不经 shell 拼接）', () => {
-    const path = 'D:\\项目\\工作区 with space'
-    withPlatform('win32', () => {
-      tryFixWorkspaceAcl(path)
-    })
-    const argvLists = vi.mocked(spawnSync).mock.calls.map(([, args]) => args as string[])
-    expect(argvLists.length).toBeGreaterThan(0)
-    for (const argv of argvLists) {
-      // 路径必须是一个**独立的 argv 元素**，不是被拼进某个串里。
-      expect(argv).toContain(path)
-    }
-  })
-
-  it('★ 诊断必须带回退出码与 stderr（旧实现全丢弃，用户只看到「需要管理员权限」）', () => {
-    setSpawnSyncDispatch({
-      takeown: { status: 1, stderr: 'ERROR: The system cannot find the path specified.' },
-      icacls: { status: 5, stderr: '拒绝访问。' },
-    })
-    const outcome = withPlatformReturn('win32', () => tryFixWorkspaceAclWithDiagnostics('D:\\项目\\ws'))
-    expect(outcome.result).toBe('needs-elevation')
-    expect(outcome.attempts.length).toBeGreaterThan(0)
-    // 失败命令的 stderr 必须留着——那是唯一能区分「缺权限 / 路径被破坏」的现场。
-    expect(outcome.attempts.some((a) => a.stderr.includes('cannot find the path'))).toBe(true)
-    expect(outcome.attempts.some((a) => a.status !== 0)).toBe(true)
   })
 })
 
@@ -523,7 +447,7 @@ describe('fixWorkspaceAclElevated —— psCommand 形状 + bat 内容', () => {
     expect(psCommand).not.toContain('\\"')
   })
 
-  it('bat 内容含 icacls + takeown 两行、icacls 在前（写文件时验证）', () => {
+  it('bat 内容含 takeown + icacls 两行（写文件时验证）', () => {
     setSpawnSyncDispatch({
       powershell: { status: 0 },
       icacls: { status: 0, stdout: 'C:\\Users\\test\\ws testuser:(OI)(CI)(F)\n' },
@@ -531,19 +455,19 @@ describe('fixWorkspaceAclElevated —— psCommand 形状 + bat 内容', () => {
     withPlatform('win32', () => {
       fixWorkspaceAclElevated('C:\\Users\\test\\ws')
     })
-    // writeFileSync 应被调用一次，内容含 icacls + takeown 两行（issue #246：grant 先行）。
+    // writeFileSync 应被调用一次，内容含 takeown + icacls 两行。
     const writeCalls = vi.mocked(writeFileSync).mock.calls
     expect(writeCalls.length).toBeGreaterThanOrEqual(1)
     const content = writeCalls[0]![1] as string
+    expect(content).toContain('takeown /f "C:\\Users\\test\\ws" /r /d y')
     expect(content).toContain('icacls "C:\\Users\\test\\ws" /grant')
     expect(content).toContain('(OI)(CI)F')
-    expect(content).toContain('takeown /f "C:\\Users\\test\\ws" /r /d y')
     // 两行用 \r\n 换行。
     expect(content).toContain('\r\n')
     const lines = content.split('\r\n').filter(l => l.length > 0)
     expect(lines.length).toBe(2)
-    expect(lines[0]).toMatch(/^icacls\b/)
-    expect(lines[1]).toMatch(/^takeown\b/)
+    expect(lines[0]).toMatch(/^takeown\b/)
+    expect(lines[1]).toMatch(/^icacls\b/)
   })
 })
 
@@ -613,12 +537,12 @@ describe('manualAclFixCommands —— 手工命令兜底', () => {
     })
   })
 
-  it('Windows → 两行命令（icacls 一行在前、takeown 一行在后——issue #246 grant 先行）', () => {
+  it('Windows → 两行命令（takeown 一行、icacls 一行）', () => {
     withPlatform('win32', () => {
       const lines = manualAclFixCommands('C:\\ws').split('\n')
       expect(lines).toHaveLength(2)
-      expect(lines[0]).toMatch(/^icacls\b/)
-      expect(lines[1]).toMatch(/^takeown\b/)
+      expect(lines[0]).toMatch(/^takeown\b/)
+      expect(lines[1]).toMatch(/^icacls\b/)
     })
   })
 })

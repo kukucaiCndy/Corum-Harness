@@ -14,7 +14,7 @@ cd my-plugin && pnpm install && pnpm build                       # 构建出 lib
 ```
 
 生成的是**已经符合全部硬约束**的骨架：`exports` 词典、`dsh.client`↔`./client` 配对、三步构建、
-依赖分层（SDK 进 `dependencies`、官方基座进 `peerDependencies`）、`files` 带 `cordis.patch.yml`、
+依赖分层（§1 的 `peerDependencies` 口径：`@corum/*` 与官方基座一律 peer）、`files` 带 `cordis.patch.yml`、
 `corum.plugin` 兼容声明。你不用记这些，改业务即可。
 
 `--kind k1` 只生成宿主半（无 UI）。✅ 生成后 `pnpm build` 通过、`pnpm test` 通过（骨架自带冒烟测试）。
@@ -25,14 +25,39 @@ cd my-plugin && pnpm install && pnpm build                       # 构建出 lib
 
 | 包 | 装在哪 | 管什么 |
 |---|---|---|
-| `@corum/plugin-sdk` | `dependencies` | **运行时唯一入口**：`definePlugin` / `Context` / `defineAgentTool` + `registerAgentTool` / `readSessionFacts` / `cdp-targets`（CDP 目标配置校验与路径解析）/ 客户端侧 `@corum/plugin-sdk/client` |
-| `@corum/plugin-ui-contract` | `dependencies` | **允许碰的 UI 面**：右侧区域覆盖 + 设置 ›「扩展」里加一页；以及槽键白名单 |
+| `@corum/plugin-sdk` | `peerDependencies`（+ `devDependencies` 镜像） | **运行时唯一入口**：`definePlugin` / `Context` / `defineAgentTool` + `registerAgentTool` / `readSessionFacts` / `cdp-targets`（CDP 目标配置校验与路径解析）/ 客户端侧 `@corum/plugin-sdk/client` |
+| `@corum/plugin-ui-contract` | `peerDependencies`（+ `devDependencies` 镜像） | **允许碰的 UI 面**：右侧区域覆盖 + 设置 ›「扩展」里加一页；以及槽键白名单 |
 | `@corum/plugin-build` | `devDependencies` | **构建契约**：`definePluginBundle`（banner/footer/externals/CSS 内联）+ `corum-inline-css` bin |
 
-官方基座（`@deepseek-ai/*`）与 `react` 一律 `peerDependencies`（由宿主提供），并镜像进
-`devDependencies`（保本包自己的 typecheck 能解析）。
+`@corum/*` 与官方基座（`@deepseek-ai/*`）、`react` 一律 `peerDependencies`（由宿主提供），并镜像进
+`devDependencies`（保本包自己的 typecheck / build 能解析）。`dependencies` 只放**你自己的**第三方库。
 
-✅ 判据：`cordis` / `dsh-client-ui-*` 只出现在 peer+dev；`@corum/plugin-sdk` 只在 dependencies。
+**为什么 `@corum/*` 能写 peer（2026-11-28 实测，取代旧口径）**：宿主启动时
+`healProfilesModuleFallbackRegistry()`（`packages/desktop/src/host/boot.ts`）沿安装闭包的
+`dependencies` + `peerDependencies` 做 BFS，为**闭包里每个包**在 `$CORUM_HOME/profiles/node_modules/`
+建符号链接。`@corum/plugin-sdk` 由宿主安装包 `corum-desktop-host` **显式声明**为依赖（不再靠
+`corum-cdp-router` 之类的内部插件传递进来），因此**必然**在闭包里 —— 这一点必须成立，因为宿主半的产物
+把 SDK 保持为裸 `import "@corum/plugin-sdk"`（不内联），运行期只能从 profile 解析它。真解析实验：
+在 `profiles/web/node_modules/<任意探测目录>/` 里 `import('@corum/plugin-sdk')` 成功拿到
+`defineAgentTool` 等导出。
+
+`@corum/plugin-ui-contract` 走的是另一条路：它只被**客户端半**使用，client 产物会把它**内联**进
+bundle（`lib/client.js` 里是 `//#region …/corum-plugin-ui-contract/lib/index.js`，不是裸 import），
+所以运行期**不需要**从 profile 解析它 —— 写 peer 是为了「不复制副本 + 版本不满足时当场报错」。
+
+反过来把 `@corum/*` 写进 `dependencies` 才有害：副本会被启动期 `pruneShadowingProfileModules()`
+当「遮住闭包的实体副本」删掉（两份模块实例会切断跨 bundle 单例），删后插件回落到闭包那一份 ——
+你写的 range 不被满足时版本被**静默替换**（零诊断）。
+
+> ✅ **已收口（2026-11-28，脚手架对齐）**：`corum-plugin-init` 两种形态（standalone / `--repo`）生成的
+> 骨架现在都按本节写 —— `@corum/plugin-sdk`（k2 还有 `@corum/plugin-ui-contract`）在 `peerDependencies`
+> 声明、`devDependencies` 放**同 range 镜像**，`dependencies` 里不再有任何 `@corum/*`
+> （`scripts/verify-plugin-guide.mjs` 会真跑脚手架生成 k1/k2 并断言这三条，含一条「`@corum/*`
+> 不得出现在 `dependencies`」的通用断言）。`examples/hello-plugin` / `examples/region-replacement-plugin`
+> 本来就是该形态，现已与脚手架输出一致，偏差登记撤销。
+
+✅ 判据：`cordis` / `dsh-client-ui-*` / `@corum/*` **只出现在 peer + dev 镜像**，不出现于 `dependencies`
+（`node -e "const p=require('./package.json');console.log(p.dependencies)"` 一眼可查）。
 
 ---
 
@@ -267,10 +292,13 @@ j.dsh.profile.bundles.push("@you/my-plugin");fs.writeFileSync("package.json",JSO
 cd ~/.corum/profiles/web && pnpm add @you/my-plugin
 ```
 
-插件自己的依赖同理：`@corum/plugin-sdk` / `@corum/plugin-ui-contract` 进 `dependencies`，
-`@corum/plugin-build` 进 `devDependencies`，**不需要任何 overrides**。
-（本仓 2026-10-20 用干净工程实测：`pnpm add @corum/plugin-sdk` → `npx corum-plugin-init` →
-`pnpm install && pnpm build && pnpm test` 全通。）
+插件自己的依赖同理：`@corum/plugin-sdk` / `@corum/plugin-ui-contract` 进 `peerDependencies`
+（再镜像进 `devDependencies`，供本工程 typecheck/build），`@corum/plugin-build` 进 `devDependencies`，
+**不需要任何 overrides** —— 宿主闭包保证含 `@corum/plugin-sdk`（见 §1）；契约包只进 client 产物
+（内联），不参与运行期解析。
+（本仓 2026-10-20 干净工程实测：`npx corum-plugin-init` → `pnpm install && pnpm build && pnpm test` 全通；
+2026-11-28 复核：profile 内 `import('@corum/plugin-sdk')` 成功 ⇒ peer 可解析，旧的「peer ⇒
+`ERR_MODULE_NOT_FOUND`」说法已推翻。）
 
 ---
 
@@ -301,7 +329,8 @@ cd ~/.corum/profiles/web && pnpm add @you/my-plugin
 | 样式全丢（裸 UI） | 构建漏了 `corum-inline-css` 这一步 | 用 `definePluginBundle` 的三步 build，别手写 |
 | 工具注册了但 Agent 不用 | 名字/描述没写「什么时候该调」；或注册晚于回合 | 描述里写清触发条件；注册放 `apply` 里同步执行 |
 | 工具报 `INVALID_TOOL_OUTPUT` | `output.schema` 声明与实际返回不一致（常见于 `additionalProperties: false`） | 同步改 schema |
-| `ERR_MODULE_NOT_FOUND` 装载失败 | `@corum/plugin-sdk` 被写进 `peerDependencies` | 挪到 `dependencies`（宿主只链安装闭包进 profile） |
+| `ERR_MODULE_NOT_FOUND` 装载失败 | 宿主安装闭包里没有这个包（**不是**因为写了 `peerDependencies` —— `@corum/plugin-sdk` 由宿主安装包显式声明，闭包必含） | 先确认闭包确实有它：`ls ~/.corum/profiles/node_modules/@corum/`；自己的**第三方**库才是 `dependencies` 该放的东西 |
+| 依赖装了但被静默换成别的版本 | `@corum/*` 写进了 `dependencies`：副本被启动期 prune 删掉，回落到闭包那一份 | 挪到 `peerDependencies`（range 照写）+ 镜像 `devDependencies`；见 §1 的实测依据 |
 | 两份基座实例 / 运行期静默炸 | 把 `@deepseek-ai/*` 写进 `dependencies` | 挪进 `peerDependencies` 并镜像 dev（`docs/fork-delta.md §18.1` 的事故形态） |
 | RPC 调用报 `unexpected "sessionId"` | `@Remote` 参数用对象/本地 interface（SRC 解析不出字段表） | 用**扁平标识符**参数 |
 | 改了 host 半但没生效 | host 插件不热更 | 重启应用 |
@@ -316,7 +345,8 @@ cd ~/.corum/profiles/web && pnpm add @you/my-plugin
    新插件一律 `npx corum-plugin-init` 生成，不要手写 package.json。
 2. **只用两处 UI**：区域覆盖（`corum.editor` / `corum.trajectory` / `corum.panel`）与
    `settings.section`。白名单外的槽、布局写入面（`showRegion` 等）**一律不许碰**。
-3. **依赖分层不许改**：`@corum/plugin-sdk` → dependencies；`@deepseek-ai/*` + `react` → peer + dev 镜像。
+3. **依赖分层不许改**：`@corum/*`（含 `@corum/plugin-sdk` / `@corum/plugin-ui-contract`）+ `@deepseek-ai/*` + `react`
+   → **peer + dev 镜像**；`dependencies` 只放你自己的第三方库。
 4. **交付前跑三门禁**：`pnpm typecheck`、`pnpm test`、`pnpm build`；改的是本仓插件时再加
    `node scripts/verify-plugin-spec.mjs` 与 `node scripts/verify-plugin-ui-surface.mjs`。
 
@@ -332,13 +362,19 @@ cd ~/.corum/profiles/web && pnpm add @you/my-plugin
 ## 8. 版本与兼容
 
 ```jsonc
-"corum": { "plugin": { "api": 1, "host": ">=0.6.0 <0.7.0", "kind": "bundle" } }
+"corum": { "plugin": { "api": 1, "host": ">=0.6.0 <0.9.0", "kind": "bundle" } }
 ```
 
 启动预检会校验：包可解析 / 有 `dsh.bundle.patch` / patch 可读 / 兼容声明满足。
 任一条不过 ⇒ **该插件被跳过、其余照常启动**，并在启动页与诊断文件里给出精确原因。
 `api` 覆盖四件事：`definePlugin`/`defineClientPlugin` 签名、`corum.plugin` 语义、公开层导出面、
 slot 注册协议 —— 任一变更即 `api + 1`。
+
+⚠️ `host` 的 range **必须覆盖你目标宿主的版本**：宿主用 `semver.satisfies(hostVersion, host)`
+判，不满足 ⇒ 这个插件进 `skipped[]`（`incompatible`）、**永不加载且零诊断**。曾经本文档与脚手架
+都写 `>=0.6.0 <0.7.0`，而宿主是 0.8.3 ⇒ 按它建出来的插件一个都装不上（P0 事故，证据
+`私有仓 Corum-Harness-Project 的 server/EVIDENCE/host-compat-range.md`）。门禁 `verify-plugin-spec.mjs` 的
+`C.1-HOST-UNSATISFIED` 现在会拦住这种写法。
 
 ---
 

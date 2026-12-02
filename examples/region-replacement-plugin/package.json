@@ -36,7 +36,7 @@
   "corum": {
     "plugin": {
       "api": 1,
-      "host": ">=0.6.0 <0.7.0",
+      "host": ">=0.6.0 <0.9.0",
       "kind": "bundle"
     }
   },
@@ -50,11 +50,9 @@
     "typecheck": "tsc -b --pretty false",
     "test": "vitest run"
   },
-  "dependencies": {
-    "@corum/plugin-sdk": "workspace:*",
-    "@corum/plugin-ui-contract": "workspace:*"
-  },
   "peerDependencies": {
+    "@corum/plugin-sdk": "workspace:*",
+    "@corum/plugin-ui-contract": "workspace:*",
     "@deepseek-ai/cordis": "^4.0.1",
     "@deepseek-ai/dsh-client-ui-renderer": "^0.2.1-rc.3",
     "@deepseek-ai/dsh-client-ui-slots": "^0.2.1-rc.3",
@@ -62,6 +60,8 @@
   },
   "devDependencies": {
     "@corum/plugin-build": "workspace:*",
+    "@corum/plugin-sdk": "workspace:*",
+    "@corum/plugin-ui-contract": "workspace:*",
     "@deepseek-ai/cordis": "^4.0.1",
     "@deepseek-ai/dsh-client-ui-renderer": "^0.2.1-rc.3",
     "@deepseek-ai/dsh-client-ui-slots": "^0.2.1-rc.3",

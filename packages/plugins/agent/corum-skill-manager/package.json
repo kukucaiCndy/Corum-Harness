@@ -1,6 +1,6 @@
 {
   "name": "@corum/corum-skill-manager",
-  "version": "0.8.4",
+  "version": "0.8.3",
   "description": "corum Skill 管理插件：导入 / 删除 / 版本追踪 / 绑定 skill，管理 ~/.dsh/skills/ 全局目录",
   "type": "module",
   "exports": {
@@ -37,7 +37,7 @@
   "corum": {
     "plugin": {
       "api": 1,
-      "host": ">=0.6.0 <0.7.0",
+      "host": ">=0.6.0 <0.9.0",
       "kind": "builtin"
     }
   },

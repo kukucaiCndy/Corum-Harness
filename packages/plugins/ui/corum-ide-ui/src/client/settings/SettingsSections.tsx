@@ -25,6 +25,7 @@ import { SessionManagementSection } from './sections/SettingsSessionManagementSe
 import { HooksSection } from './sections/SettingsHooksSection.tsx'
 import { AgentPresetsSection } from './sections/SettingsAgentPresetsSection.tsx'
 import { AccountSection } from './sections/SettingsAccountSection.tsx'
+import { PluginCenterSection } from './sections/SettingsPluginCenterSection.tsx'
 import { PolishSection } from './sections/SettingsPolishSection.tsx'
 import { AdvancedSection } from './sections/SettingsAdvancedSection.tsx'
 
@@ -145,6 +146,15 @@ export const SECTION_DEFS: SectionDef[] = [
   //   占槽 corum.integrations.mcp / corum.integrations.skills（声明权归 PR4 的集成中心骨架）。
   //   ⚠️ 不要恢复本两行：设置中心不再持有这两个分区，恢复会造出第二份入口与第二份 RPC 面。
   //   （AI 润色 ai-polish 是设置域能力，留在本文件原位不动。）
+  // ➕ 插件中心（order 145 = 原 extensions 腾出的位）：**纯入口页**，只有一枚
+  //   「打开插件中心」按钮 → `SectionNavContext.close() + openPluginManager()`，
+  //   打开 corum-ide-plugin-manager-ui 的 body 级浮层（市场检索 + 后端分类 chips
+  //   + 视图管理）。2026-11 补的既存 UI 缺口：本壳只持触发面、从不渲染浮层，而
+  //   2026-10-03 删掉原「插件管理」分区后**没有任何 section 消费该触发面** ⇒ 浮层
+  //   在本构建里点不开（证据 docs/user-management/desktop/EVIDENCE/step7-market.md §7 缺口 2）。
+  //   ⚠️ 与上方被删的 extensions 分区**不是一回事**：本页不列已装插件、不调
+  //   pluginManager RPC（那仍是集成中心「插件」页的唯一面）⇒ 不会造出第二份 RPC 消费面。
+  { id: 'plugin-center', order: 145, label: 'nav.pluginCenter', navGroup: 'extensions', Component: PluginCenterSection },
   // fork（corum）：AI 润色配置（2026-09-09 重建；导航 id 沿用历史值 ai-polish）。
   { id: 'ai-polish', order: 165, label: 'nav.aiPolish', navGroup: 'extensions', Component: PolishSection },
   { id: 'advanced', order: 170, label: 'nav.advanced', navGroup: 'advanced', Component: AdvancedSection },

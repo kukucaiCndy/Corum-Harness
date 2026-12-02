@@ -258,6 +258,13 @@ pnpm verify:plugin-guide
 
 欢迎通过 Issue 反馈问题与建议。
 
+## 贡献（供应链基线，SEC‑8）
+
+- **lockfile 必须进仓**：CI 用 `pnpm install --frozen-lockfile`（是判据不是提速），锁文件漂移即红。
+- **依赖漏洞门禁**：CI 跑 `pnpm audit --audit-level=high`，有高危漏洞即阻断合并（服务端依赖树的专项审计随服务端移出本仓，见私有仓 Corum-Harness-Project）。
+- **新增依赖需在 PR 描述说明理由**：为什么需要、是否有更轻的替代、是否引入 lifecycle 脚本（第三方包脚本在客户端被 `--config.ignore-scripts=true` + `pnpm-workspace.yaml: ignoreScripts:true` 双层阻断，见 Step 7 SEC‑9）。
+- **密钥不入库**：JWT / DB / 对象存储 / SMTP / `IP_HASH_SALT` 全走 env 或 secret（`.env.example` 只给占位与生成方式）。**JWT 密钥轮换工具 `scripts/rotate-jwt-key.mjs` 属私有仓**（它服务于服务端，已随服务端移出本仓）。
+
 ## 许可证
 
 [Apache License 2.0](LICENSE)。
