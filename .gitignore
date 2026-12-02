@@ -4,11 +4,18 @@ lib/
 # **源码**（如 smoke-guards.mjs —— 冲烟隔离守卫，必须入库）。故把它白名单回来。
 !scripts/lib/
 !scripts/lib/**
+# 同理：`deploy/lib/` 是**部署脚本的公共源码**（common.sh —— compose 形态判定 / env 准入 /
+# 发布主路径），不是构建产物。OPS-1 的部署件必须入库，否则服务器上跑不到它。
+!deploy/lib/
+!deploy/lib/**
 build/
 dist/
 *.tsbuildinfo
 .DS_Store
 .env
+# `.env.local` = 本机 dev 栈秘密（docs/user-management/server/：PG 密码 / JWT 私钥 /
+# IP_HASH_SALT / MinIO 凭据）。任何层级一律不入库，防误提交泄漏。
+.env.local
 
 # corum MCP tool npm cache (chrome-devtools-mcp 拉取隔离)
 .npm-cache-mcp/

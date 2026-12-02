@@ -18,6 +18,9 @@
  * ## 约束
  *   - 本包不 value-import corum-ide-integrations-ui（跨 bundle）；搜索/安装
  *     逻辑就地投影，经 `useIntegrationsRpc()` → `pluginManager/search`、`install`。
+ *   - **更新**（`pluginManager/update`）在此提供：已装版本读一次 `pluginManager/list`
+ *     （检索结果只带 `installed: boolean`，比不出「市场版本 > 已装版本」），
+ *     版本判定走共享基座 `@corum/corum-ui-base/client` 的 `isNewerVersion`（与插件页同一份）。
  *   - 不在此卸载（卸载在各自已装页）；详情面板的操作按类型分派。
  *
  * @module corum-ide-integrations-pages-ui/client/MarketPage
@@ -25,30 +28,52 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Blocks, BrainCircuit, Cpu, FlaskConical, KeyRound, LoaderCircle, Package,
-  Palette, Puzzle, Route, Search, Server, ServerCog, SquareTerminal, WandSparkles, X,
+  Palette, Puzzle, RefreshCw, Route, Search, Server, ServerCog, SquareTerminal, WandSparkles, X,
 } from 'lucide-react'
 import { useIntegrationsRpc } from './face.tsx'
 import type { CorumRpcCall } from '@corum/corum-rpc-client/client'
 import {
-  buildMosaic, MosaicTileBody, MosaicWall, mosaicStyles, mosaicTileClass, useMosaicColumns, tintForName,
+  buildMosaic, isNewerVersion, MosaicTileBody, MosaicWall, mosaicStyles, mosaicTileClass, useMosaicColumns, tintForName,
   type MosaicItemHint, type MosaicSize,
 } from '@corum/corum-ui-base/client'
+import { ReviewsPanel } from './ReviewsPanel.tsx'
 import css from './MarketPage.module.css'
 
 /* ── 数据投影（与 host plugin-manager.ts 的 wire 形状对齐）────────────────── */
 
-/** pluginManager.search 的一条结果（npm registry 候选）。 */
-interface SearchResult {
+/**
+ * pluginManager.search 的一条结果（**自建市场源**候选；契约 `searchResultSchema` 的 12 字段）。
+ *
+ * 前 7 个字段自 npm search 时代就有，后 5 个是 DT‑8 换源后**只追加**的。
+ * 字段名一个都不许改：三处 UI 各有一份同名 interface（X‑3）。
+ *
+ * **VF‑2②（X‑3 的收口）**：本 interface 与 `@corum/corum-cloud-contract` 的 `SearchResult`
+ * 必须**双向可赋值**，判据在本包 `tests/search-result.contract.spec.ts`（两条
+ * `expectTypeOf(...).toExtend(...)`）。两处细节是那条断言能成立的前提：
+ *  · 可空字段写 `?: T | undefined`（与 `z.infer` 的产物逐字一致；`exactOptionalPropertyTypes`
+ *    下少了 `| undefined` 时「契约 → 本页」不可赋值，TS2375）；
+ *  · `changelog` 用**可变**数组（`readonly T[]` 不能赋给契约的 `T[]`，TS2322）。
+ */
+export interface SearchResult {
   readonly name: string
   readonly version: string
-  readonly description?: string
+  readonly description?: string | undefined
   readonly installed: boolean
-  readonly date?: string
-  readonly weeklyDownloads?: number
-  readonly score?: number
+  readonly date?: string | undefined
+  readonly weeklyDownloads?: number | undefined
+  readonly score?: number | undefined
+  /** 发布者真值（自建源 `users.publisher_name`；缺省时按包域反推）。 */
+  readonly publisher?: string | undefined
+  readonly license?: string | undefined
+  readonly changelog?: Array<{ readonly version: string; readonly date: string; readonly note: string }> | undefined
+  /** 星级均值 0-5。 */
+  readonly rating?: number | undefined
+  /** 可见评论数。 */
+  readonly reviewCount?: number | undefined
 }
 
-/** pluginManager.install 的结果（restartRequired = 需重启 host 生效）。 */
+/** pluginManager.install / update 的结果。`restartRequired` 见 PluginsPage 同名注释：
+ * 它是「建议重启以刷新静态启动表」，不是「不重启就不生效」。 */
 interface InstallResult {
   readonly ok: boolean
   readonly restartRequired: boolean
@@ -64,10 +89,13 @@ interface MarketTile {
   readonly name: string
   readonly version: string
   readonly description?: string
+  /** 作者：自建源 `publisher` 真值优先（缺省按包域反推）。 */
   readonly author: string
   readonly installed: boolean
   readonly weeklyDownloads?: number
   readonly date?: string
+  /** 许可证（自建源真值；缺省不渲染）。 */
+  readonly license?: string
 }
 
 /* ── 展示常量 ─────────────────────────────────────────────────────────────── */
@@ -92,7 +120,7 @@ const NO_SOURCE_KINDS: ReadonlySet<MarketKind> = new Set(['skill', 'mcp', 'pack'
 /** 搜索防抖时长（毫秒）。 */
 const SEARCH_DEBOUNCE_MS = 350
 
-/** 作者名：npm 结果不带 publisher 字段，按包域反推。 */
+/** 作者名兜底：结果行没有 `publisher` 真值时按包域反推（换源前的老口径）。 */
 function authorOf(moduleName: string): string {
   if (moduleName.startsWith('@corum/')) return 'corum'
   if (moduleName.startsWith('@deepseek-ai/')) return 'deepseek-ai'
@@ -141,13 +169,17 @@ function typeLabelOf(kind: MarketKind): string {
 
 /* ── 主组件 ───────────────────────────────────────────────────────── */
 
-export function MarketPage() {
+/**
+ * @param props.onOpenAccount - 「去登录」的能力（打开设置中心账户页）。缺席时评分区只显示
+ *   文字引导（`设置 → 账户`），不静默失败（DT‑9③）。
+ */
+export function MarketPage({ onOpenAccount }: { onOpenAccount?: () => boolean } = {}) {
   const rpc = useIntegrationsRpc()
   if (rpc === null) return <p className={css.hintText}>RPC 服务未就绪。</p>
-  return <MarketView rpc={rpc} />
+  return <MarketView rpc={rpc} {...(onOpenAccount === undefined ? {} : { onOpenAccount })} />
 }
 
-function MarketView({ rpc }: { rpc: CorumRpcCall }) {
+function MarketView({ rpc, onOpenAccount }: { rpc: CorumRpcCall; onOpenAccount?: () => boolean }) {
   const [sortTab, setSortTab] = useState<SortTab>('recommended')
   const [query, setQuery] = useState('')
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all')
@@ -157,9 +189,24 @@ function MarketView({ rpc }: { rpc: CorumRpcCall }) {
   const [searchError, setSearchError] = useState<string | null>(null)
   const [searching, setSearching] = useState(false)
 
-  // 安装态：按包名记 busy；notice 为结果提示。
+  // 安装/更新态：按包名记 busy；notice 为结果提示。
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set())
   const [notice, setNotice] = useState<string | null>(null)
+
+  /**
+   * 已装版本（包名 → version）：来自 `pluginManager/list`。
+   *
+   * 为什么市场页要读已装清单：检索结果只带一个 `installed: boolean`，**没有已装版本**
+   * —— 而「更新至 X」这个入口必须比出「市场版本 > 已装版本」。没有它就无从判断，
+   * 故挂载读一次本机清单（本机 RPC，不打 registry）；读不到 ⇒ 不出更新入口
+   * （fail-closed，不猜版本、不给错误的更新动作）。
+   */
+  const [installedVersions, setInstalledVersions] = useState<ReadonlyMap<string, string>>(() => new Map())
+  /**
+   * 本会话里**已点过更新、还没重启**的包（按包名）。重启前 loader 里仍是旧版本，
+   * 不给这一个就不算「已更新」—— 再给按钮只会让用户重复点（同 PluginsPage 的 pendingUpdate）。
+   */
+  const [pendingUpdate, setPendingUpdate] = useState<ReadonlySet<string>>(() => new Set())
 
   // 选中态：null = 未选中（详情栏走空态引导）。
   const [selectedName, setSelectedName] = useState<string | null>(null)
@@ -210,19 +257,44 @@ function MarketView({ rpc }: { rpc: CorumRpcCall }) {
     void runSearch(query)
   }, [cancelPending, runSearch, query])
 
-  /* ── 安装 ── */
+  /* ── 安装 / 更新 ── */
+
+  /** 读本机已装清单的版本（更新入口的比对基准；失败静默，等价于「没有可更新版本」）。 */
+  const refreshInstalled = useCallback(async () => {
+    try {
+      const snapshot = await rpc<{ entries: ReadonlyArray<{ moduleName: string; version?: string }> }>(
+        'pluginManager', 'list', {},
+      )
+      const map = new Map<string, string>()
+      for (const entry of snapshot.entries) {
+        if (entry.version !== undefined && entry.version.trim() !== '') map.set(entry.moduleName, entry.version)
+      }
+      setInstalledVersions(map)
+    } catch {
+      // 已装版本读不到 ⇒ 不出更新入口（宁可少一个按钮，也不给错误的更新动作）。
+    }
+  }, [rpc])
+
+  // 挂载读一次已装版本（与检索同批，不额外打 registry）。
+  useEffect(() => { void refreshInstalled() }, [refreshInstalled])
 
   const onInstall = useCallback((tile: MarketTile) => {
     void (async () => {
       setBusy(prev => new Set(prev).add(tile.name))
       setNotice(null)
       try {
-        const result = await rpc<InstallResult>('pluginManager', 'install', { spec: tile.name })
+        // DT‑8⑤：装 `name@version`（用户点的是哪一版就装哪一版；裸名会装 dist-tags.latest，
+        // 而市场磁贴上显示的是结果行给的版本 —— 两处不一致就是静默装错版本）。
+        // registry 由 host 侧 `install` 显式带 `--registry`（SP‑3：profile 目录无自己的 .npmrc）。
+        const result = await rpc<InstallResult>('pluginManager', 'install', { spec: `${tile.name}@${tile.version}` })
         if (!result.ok) {
           setNotice(`安装失败：${result.log ?? '未知错误'}`)
           return
         }
-        setNotice(`已安装 ${shortName(tile.name)}，重启后生效`)
+        // 措辞按实测（EVIDENCE/install-effect-wording.md）：装完约 2.2 s 内 host 半与 client 半
+        // 就自动热生效、**不需要重启**；唯一真的要重启的只有静态启动表（`__DSH_BOOT__.entries`）。
+        // 故只说「重启后出现在启动列表」，不说「重启后生效」——后者会让用户以为插件现在没在工作。
+        setNotice(`已安装 ${shortName(tile.name)}。重启后出现在启动列表。`)
         // 标记已安装 + 刷新 results。
         setResults(prev => prev?.map(r => (r.name === tile.name ? { ...r, installed: true } : r)) ?? prev)
       } catch (e) {
@@ -232,6 +304,40 @@ function MarketView({ rpc }: { rpc: CorumRpcCall }) {
       }
     })()
   }, [rpc])
+
+  /**
+   * 更新（市场详情的「更新至 {latest}」主按钮）：`pluginManager/update` 的形参是
+   * **单标量 spec**（`<name>@<version>`），与 install 同形。
+   * 失败**不静默**：把 host 的 `log`（pnpm 的真实原因 / 「产物不可加载」的判据）原样显示。
+   * 成功**不伪造已生效**：记 `pendingUpdate`，按钮转「已更新 · 待重启生效」。
+   */
+  const onUpdate = useCallback((tile: MarketTile) => {
+    void (async () => {
+      setBusy(prev => new Set(prev).add(tile.name))
+      setNotice(null)
+      try {
+        const result = await rpc<InstallResult>('pluginManager', 'update', { spec: `${tile.name}@${tile.version}` })
+        if (!result.ok) {
+          setNotice(`更新失败：${result.log ?? '未知错误'}`)
+          return
+        }
+        // 更新与安装**不同**（实测：同目录 §更新时序）：client 半在 ~113 ms 内就换成新产物，
+        // 但 host 半的 fiber 一次都没重建（5 s @30 ms 采样零状态变化）⇒ 运行中的宿主仍是旧代码。
+        // 两句分开说，避免把「界面已换新」说成矛盾的两头。
+        setNotice(`已更新到 ${tile.version}。界面已换新，宿主侧重启后生效。`)
+        setPendingUpdate(prev => new Set(prev).add(tile.name))
+        // 刷新读到的**是**新版本：host 侧 `update` 成功后会清掉 `pkgCache`（plugin-manager.ts
+        // 的 `invalidatePkgCache`，2026-11-28 修）⇒ `list.version` 即刻变成新值，这一行不再
+        // 读到旧版本。`pendingUpdate` 与它不冲突：它挡的是「同一会话里再点一次更新」，
+        // 因为宿主半要重启才换代码，重复点没有意义。
+        await refreshInstalled()
+      } catch (e) {
+        setNotice(`更新失败：${e instanceof Error ? e.message : String(e)}`)
+      } finally {
+        setBusy(prev => { const next = new Set(prev); next.delete(tile.name); return next })
+      }
+    })()
+  }, [rpc, refreshInstalled])
 
   /* ── 视图投影 ── */
 
@@ -243,10 +349,12 @@ function MarketView({ rpc }: { rpc: CorumRpcCall }) {
       name: r.name,
       version: r.version,
       ...(r.description !== undefined ? { description: r.description } : {}),
-      author: authorOf(r.name),
+      // 作者：自建源给了 `publisher` 真值就优先用它；缺省才按包域反推（不编造）。
+      author: r.publisher !== undefined && r.publisher !== '' ? r.publisher : authorOf(r.name),
       installed: r.installed,
       ...(r.weeklyDownloads !== undefined ? { weeklyDownloads: r.weeklyDownloads } : {}),
       ...(r.date !== undefined ? { date: r.date } : {}),
+      ...(r.license !== undefined ? { license: r.license } : {}),
     }))
   }, [results])
 
@@ -481,7 +589,12 @@ function MarketView({ rpc }: { rpc: CorumRpcCall }) {
                 tile={selected}
                 busy={busy.has(selected.name)}
                 notice={notice}
+                rpc={rpc}
+                installedVersion={installedVersions.get(selected.name)}
+                updatePending={pendingUpdate.has(selected.name)}
+                {...(onOpenAccount === undefined ? {} : { onOpenAccount })}
                 onInstall={() => onInstall(selected)}
+                onUpdate={() => onUpdate(selected)}
                 onDismissNotice={() => setNotice(null)}
               />
             )}
@@ -509,13 +622,41 @@ function DetailEmpty() {
 
 /* ── 详情面板 ── */
 
-function MarketDetail({ tile, busy, notice, onInstall, onDismissNotice }: {
+/**
+ * 更新提示的标题（inline 结果块的表头）：安装与更新共用这一块，标题必须说实话
+ * —— 「已更新到 1.0.1」却写「安装结果」会让用户以为是刚装的（DT‑8 同一纪律）。
+ * @param notice - 结果提示原文。
+ * @returns 表头文案。
+ */
+function noticeTitle(notice: string): string {
+  if (notice.includes('更新失败')) return '更新失败'
+  if (notice.includes('安装失败')) return '安装失败'
+  if (notice.includes('已更新')) return '更新结果'
+  return '安装结果'
+}
+
+function MarketDetail({
+  tile, busy, notice, rpc, installedVersion, updatePending, onOpenAccount, onInstall, onUpdate, onDismissNotice,
+}: {
   tile: MarketTile
   busy: boolean
   notice: string | null
+  rpc: CorumRpcCall
+  /** 本机已装版本（`pluginManager/list`）；缺省 = 对不上条目 ⇒ 不给更新入口。 */
+  installedVersion?: string | undefined
+  /** 本会话已点过更新、待重启生效。 */
+  updatePending: boolean
+  /** 「去登录」的能力（设置中心账户页）；返回 false = 壳没有该导航能力。 */
+  onOpenAccount?: () => boolean
   onInstall: () => void
+  onUpdate: () => void
   onDismissNotice: () => void
 }) {
+  /* 更新入口的判据只有一条：市场版本 > 已装版本（`isNewerVersion` 比不清时恒 false）。
+     版本比不出来 / 已更新待重启 ⇒ 退回原来的「已安装」态，绝不显示一个会比出错的按钮。 */
+  const updateTarget = tile.kind === 'plugin' && !updatePending && isNewerVersion(tile.version, installedVersion)
+    ? tile.version
+    : null
   const heat = heatLabel(tile.weeklyDownloads)
   return (
     <>
@@ -527,13 +668,12 @@ function MarketDetail({ tile, busy, notice, onInstall, onDismissNotice }: {
       </div>
       <div className={css.detailBody}>
         <div>
-          {/* 安装结果 inline 提示 */}
+          {/* 安装/更新结果 inline 提示 */}
           {notice !== null && (
-            <div className={notice.includes('失败') ? css.outcomeError : css.outcomeOk}>
+            <div data-outcome={notice.includes('失败') ? 'error' : 'ok'}
+              className={notice.includes('失败') ? css.outcomeError : css.outcomeOk}>
               <div className={css.outcomeHead}>
-                <span className={css.outcomeTitle}>
-                  {notice.includes('失败') ? '安装失败' : '安装结果'}
-                </span>
+                <span className={css.outcomeTitle}>{noticeTitle(notice)}</span>
                 <button type="button" className={css.outcomeClose} onClick={onDismissNotice} aria-label="关闭提示">
                   <X size={13} />
                 </button>
@@ -582,7 +722,27 @@ function MarketDetail({ tile, busy, notice, onInstall, onDismissNotice }: {
 
         <div>
           <div className={css.detailActions}>
-            {tile.kind === 'plugin' && (
+            {/* 插件类三态：可更新（主按钮「更新至 X」）/ 已更新待重启 / 未装或已装（原件）。
+                更新态**取代**「已安装」那枚禁用按钮 —— 已安装不是用户此刻要的动作。 */}
+            {tile.kind === 'plugin' && updateTarget !== null && (
+              <button
+                type="button"
+                className={`${css.actionBtn} ${css.actionPrimary}`}
+                data-action="update"
+                disabled={busy}
+                title={busy ? '更新中…' : `更新到 ${updateTarget}`}
+                onClick={onUpdate}
+              >
+                {busy ? <LoaderCircle size={13} className={css.spin} /> : <RefreshCw size={13} />}
+                {busy ? '更新中…' : `更新至 ${updateTarget}`}
+              </button>
+            )}
+            {tile.kind === 'plugin' && updateTarget === null && updatePending && (
+              <span className={css.hintText} data-pending-update="true">
+                已更新，待重启生效
+              </span>
+            )}
+            {tile.kind === 'plugin' && updateTarget === null && !updatePending && (
               <button
                 type="button"
                 className={`${css.actionBtn} ${tile.installed ? '' : css.actionPrimary}`}
@@ -618,6 +778,15 @@ function MarketDetail({ tile, busy, notice, onInstall, onDismissNotice }: {
           </div>
         </div>
       </div>
+
+      {/* DT‑9：评分与评论（只有插件类有评论：另外三类没有市场源，也就没有插件行可评） */}
+      {tile.kind === 'plugin' && (
+        <ReviewsPanel
+          rpc={rpc}
+          pluginName={tile.name}
+          {...(onOpenAccount === undefined ? {} : { onOpenAccount })}
+        />
+      )}
     </>
   )
 }

@@ -81,6 +81,8 @@ import {
 } from './settings/sections/useSessionArchiveCapability.tsx'
 import { AppearanceSection } from './settings/sections/SettingsAppearanceSection.tsx'
 import { CorumRpcContext, CorumSettingsContext, EditorDisplayPrefsContext, FontPrefsContext, NotificationPrefsContext, type CorumSettingsFace, type EditorDisplayPrefsService } from './settings/shared.tsx'
+import { AccountFaceContext } from './settings/shared.tsx'
+import { accountStateOf, type AccountFace } from './account-face.ts'
 import { SettingsSectionHost } from './settings/SettingsSectionHost.tsx'
 import { en as settingsEn, zh as settingsZh, type SettingsKey } from './settings-locales.ts'
 import type {
@@ -336,7 +338,11 @@ export interface TitlebarOwnerProps {
 
 /** Required services (cordis fiber inject). `locale` feeds the settings shell's
  *  dictionaries + nav-label thunk resolution. */
-export const inject = ['slots', 'theme', 'locale', 'connection', 'remote', 'remote.settings', 'configForms', 'corumNavigation', 'sessions', 'notifications', 'fontPrefs', 'editorDisplayPrefs']
+export const inject = ['slots', 'theme', 'locale', 'connection', 'remote', 'remote.settings', 'configForms', 'corumNavigation', 'sessions', 'notifications', 'fontPrefs', 'editorDisplayPrefs',
+  // 云端账户状态（DT-3 / DT-5）：由 @corum/corum-ui-account 提供。**经 inject 声明**
+  // 拿服务（红线 4：不在未装配的服务上 `ctx.get`）；活动栏用户菜单与设置中心账户页
+  // 读同一份跨 bundle 单例快照（红线 1）。
+  'accountState']
 
 /**
  * Client plugin body: provide ctx.layout, stack the glass token layer, then
@@ -678,6 +684,10 @@ export function apply(ctx: ClientContext): void {
               getSnapshot: () => ctx.slots.entriesOfSlot('corum.sidebar.project').length > 0,
               subscribe: (fn: () => void) => ctx.slots.subscribe('corum.sidebar.project', fn),
             },
+            // 账户状态源（DT-5）：直接转发 `accountState` 服务的 uSES 视图，
+            // **不复制、不缓存**——服务那边每变一次引用就变，AppFrame 经 uSES 重渲染。
+            // 用户菜单第二行文案（未登录 ⇄ displayName）与 edition 的第二数据源都读它。
+            account: accountStateOf(ctx).view,
             // ACL 提权引导源（同包模块级 observable，见 acl-elevation.ts）：
             // apply 订阅事件写 state，AppFrame 经 useSyncExternalStore 读，
             // 有值时渲染 AclElevationDialog。
@@ -1013,6 +1023,11 @@ export function apply(ctx: ClientContext): void {
     // connection.rpc.call 通道，与 makeCorumRpcCall 同契约；不用 ctx.remote——
     // 见 PROGRESS §4 「ctx.remote 命名空间代理」坑）。
     const corumRpc = makeCorumRpcCall(ctx.get('connection') as ConnectionHandle)
+    // 账户面（DT-6）：把 `accountState` cordis 服务**原样**下发给账户与用量分区——
+    // 服务本身是跨 bundle 单例（红线 1），故账户页与活动栏用户菜单读同一份状态；
+    // 组件不持 ctx（与 CorumRpcContext 同构的下发模式）。类型是壳本地能力接口
+    // （`account-face.ts`，红线 3），与实现包无耦合。
+    const accountFace: AccountFace = accountStateOf(ctx)
     // 「子 Agent」section 的 settings 面（describe 镜像读 + remote.settings.mutate 写；
     // 经 CorumSettingsContext 下发——service 消费走 inject 声明（红线 4），
     // 组件不直接持 ctx，保持与 CorumRpcContext 同构的下发模式）。
@@ -1146,7 +1161,9 @@ export function apply(ctx: ClientContext): void {
             <NotificationPrefsContext.Provider value={notificationsSvc}>
               <FontPrefsContext.Provider value={fontPrefsSvc}>
                 <EditorDisplayPrefsContext.Provider value={editorDisplayPrefsSvc}>
-                  <SettingsSectionHost {...props} render={def.Component} />
+                  <AccountFaceContext.Provider value={accountFace}>
+                    <SettingsSectionHost {...props} render={def.Component} />
+                  </AccountFaceContext.Provider>
                 </EditorDisplayPrefsContext.Provider>
               </FontPrefsContext.Provider>
             </NotificationPrefsContext.Provider>

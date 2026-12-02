@@ -38,9 +38,11 @@ UI 面的**可碰范围**由 `@corum/plugin-ui-contract` 定义（右侧区域�
 
 | 位置 | 放什么 |
 |---|---|
-| `dependencies` | `@corum/plugin-sdk`（**不能**放 peer：宿主只把安装闭包链进 profile） |
-| `peerDependencies` | `@deepseek-ai/*` 官方基座、`react`（由宿主提供） |
-| `devDependencies` | `@corum/plugin-build`、`tsdown`、`typescript`、官方基座的 dev 镜像 |
+| `dependencies` | **只放你自己的第三方库**；`@corum/*` 与官方基座一律**不进**（会被启动期 `pruneShadowingProfileModules()` 剪掉、版本静默替换） |
+| `peerDependencies` | `@corum/plugin-sdk`（k2 还有 `@corum/plugin-ui-contract`）、`@deepseek-ai/*` 官方基座、`react`（由宿主提供） |
+| `devDependencies` | `@corum/plugin-build`、`tsdown`、`typescript`、以及上面每个 peer 的**同 range 镜像**（本包 typecheck/build 要解析到） |
+
+口径正文见 `GUIDE.md` §1（判据由 `scripts/verify-plugin-guide.mjs` 真跑脚手架断言）。
 
 ## CLI
 

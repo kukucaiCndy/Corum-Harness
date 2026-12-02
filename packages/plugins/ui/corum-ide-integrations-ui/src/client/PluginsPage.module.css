@@ -688,6 +688,33 @@ body[data-ds-dark-theme] .cardLogoLight { display: none; }
 }
 .detailBtnPrimary:hover { border-color: var(--corum-glass-border-active); }
 
+/* 更新按钮（已装详情底行）：品牌实色的主操作 —— 与「配置」的玻璃底区分开档次。
+   形态与 .detailBtnPrimary 逐项同源，只换底色 / 字色 / hover（尺寸一改两处同改）。 */
+.detailBtnUpdate {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(8px * var(--corum-density-scale, 1)) calc(20px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  border: 0;
+  border-radius: calc(8px * var(--corum-density-scale, 1));
+  background: var(--dsw-alias-brand-primary);
+  color: var(--corum-label-on-brand);
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+}
+.detailBtnUpdate:hover { filter: brightness(1.1); }
+.detailBtnUpdate:disabled { opacity: .6; cursor: default; filter: none; }
+
+/* 「市场已有新版本」提示行（已装详情作者行下方）：品牌字色，不作按钮。 */
+.detailUpdateHint {
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-brand-primary);
+}
+
 .detailBtnDanger {
   display: inline-flex;
   align-items: center;
@@ -949,6 +976,13 @@ body[data-ds-dark-theme] .cardLogoLight { display: none; }
   justify-content: center;
   gap: calc(10px * var(--corum-density-scale, 1));
   padding-top: calc(8px * var(--corum-density-scale, 1));
+}
+
+/* 「已卸载，重启后移除」待定态：不给按钮，只留一行说明（比画一个禁用按钮诚实）。 */
+.detailHint {
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+  text-align: center;
 }
 
 /* 详情面板的启停开关：与卡片开关同形态，落位在「卸载」右侧。 */

@@ -18,6 +18,12 @@
  * @module corum-desktop/host/bridge
  */
 
+// ⚠️ 必须排在**第一个** import：ESM 按声明顺序求值，`CORUM_HOST_MAP` 的 dns 覆盖
+// 要赶在任何可能捕获 `dns.lookup` 的模块之前（见 host-map-boot.ts 的模块注释）。
+// 打包态没有其它 host 侧解析覆盖通道（`--host-resolver-rules` 只管渲染层、
+// `NODE_OPTIONS` 被 Electron 剔除、`HOSTALIASES` macOS 不支持），这里是唯一一处。
+import { HOST_MAP } from './host-map-boot.ts'
+import { announceHostMap } from './host-map.ts'
 import { createInterface } from 'node:readline'
 import { dirname, join, normalize, resolve, sep } from 'node:path'
 import { readFile, stat, mkdir, writeFile } from 'node:fs/promises'
@@ -198,6 +204,9 @@ async function main(): Promise<void> {
   await reapStaleHost()
   await recordHostPid()
   const ctx = await bootDesktop()
+  // 内测/调试用的解析覆盖：stderr 那行在模块求值期就已写出，这里补一条长期日志
+  // （ctx.logger 是 host 唯一持久化的日志载体）。未启用时本调用是空操作。
+  announceHostMap(HOST_MAP, ctx.logger)
   // The official web transport rows are enabled by the desktop overlay: the
   // webserver binds loopback on an ephemeral port, and the connection row owns
   // the /api gateway + browser-session authentication. Read both back to build

@@ -5,6 +5,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@corum/corum-account": "workspace:*",
     "@corum/corum-agent": "workspace:*",
     "@corum/corum-api-remotes": "workspace:*",
     "@corum/corum-artgen": "workspace:*",
@@ -38,6 +39,7 @@
     "@corum/corum-tool-subagent": "workspace:*",
     "@corum/corum-tools": "workspace:*",
     "@corum/corum-ui-approval": "workspace:*",
+    "@corum/corum-ui-account": "workspace:*",
     "@corum/corum-ui-chat": "workspace:*",
     "@corum/corum-ui-commit-card": "workspace:*",
     "@corum/corum-ui-conversation": "workspace:*",
@@ -54,6 +56,7 @@
     "@corum/corum-ui-trajectory": "workspace:*",
     "@corum/corum-update-checker": "workspace:*",
     "@corum/corum-web-search": "workspace:*",
+    "@corum/plugin-sdk": "workspace:*",
     "@deepseek-ai/cordis": "^4.0.1",
     "@deepseek-ai/cordis-plugin-group": "^1.0.1",
     "@deepseek-ai/dsh-hmr": "0.2.1-rc.3",

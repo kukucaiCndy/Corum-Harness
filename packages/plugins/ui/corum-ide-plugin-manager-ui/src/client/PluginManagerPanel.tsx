@@ -20,9 +20,12 @@
  * 所有色值走本包 --pm-* 变量（design.pen variables 的深/浅双值，见 module.css），
  * 组件内不出现裸 hex。
  *
- * 数据面：pluginManager.search 检索 npm registry（chips = 预设关键词，输入防抖
- * 300ms 自动检索）、pluginManager.install 安装、pluginManager.list 只用于
- * header 的已安装计数；安装成功后提示重启（restartHost bridge），不做免重启热载。
+ * 数据面（Step 7 换源）：`pluginManager.search` 检索**自建市场源**
+ * （`{CORUM_CLOUD_BASE_URL}/api/v1/market/search`；空关键词 = 后端默认排序）、
+ * 分类 chips 来自 `corumAccount/marketCategories`（云端 M‑f，后端不可达回落到写死表）、
+ * `pluginManager.install` 装 `name@version`（host 侧显式带 `--registry`）、
+ * `pluginManager.list` 只用于 header 的已安装计数；安装成功后提示重启
+ * （restartHost bridge），不做免重启热载。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
@@ -32,19 +35,36 @@ import {
 } from 'lucide-react'
 import { getAllRegisteredSlots, getSlotMeta } from '@corum/corum-ui-base/client'
 import css from './PluginManagerPanel.module.css'
+import { installSuccessNotice } from './install-notice.ts'
 
-/** 检索结果行（Host 侧 pluginManager.search 的 wire 形状）。 */
+/**
+ * 检索结果行（Host 侧 `pluginManager.search` 的 wire 形状 = 契约 `searchResultSchema` 的 12 字段）。
+ *
+ * 换源自建后端（DT‑8）后**只追加**了后 5 个字段；前 7 个字段名一个都没改 ——
+ * 同包/跨包还有两份同名 interface（MarketPage / PluginsPage），任何改名都会让
+ * 其中一处静默失真（X‑3）。
+ */
 interface PluginSearchResult {
   readonly name: string
   readonly version: string
   readonly description?: string
   readonly installed: boolean
-  /** 发布/最后更新日期（ISO 字符串，Host 取自 npm search 的 package.date）。 */
+  /** 发布/最后更新日期（ISO 字符串，Host 取自自建源的版本创建时刻）。 */
   readonly date?: string
-  /** 周下载量（Host 取自 npm search object.downloads.weekly）。 */
+  /** 周下载量（Host 取自自建源的下载事件计数）。 */
   readonly weeklyDownloads?: number
-  /** 综合评分 0-1（Host 取自 npm search object.score.final）。 */
+  /** 综合评分 0-1（Host 取自自建源的加权分）。 */
   readonly score?: number
+  /** 发布者真值（自建源 `users.publisher_name`）。 */
+  readonly publisher?: string
+  /** 许可证原文。 */
+  readonly license?: string
+  /** 更新日志（检索结果可能缺省）。 */
+  readonly changelog?: ReadonlyArray<{ readonly version: string; readonly date: string; readonly note: string }>
+  /** 星级均值 0-5。 */
+  readonly rating?: number
+  /** 可见评论数。 */
+  readonly reviewCount?: number
 }
 
 /** pluginManager.list 的返回投影：本浮层只用条目总数（header 的「已安装 N」）。 */
@@ -52,7 +72,8 @@ interface PluginListSnapshot {
   readonly entries: readonly unknown[]
 }
 
-/** 变更类操作的结果（restartRequired = 需重启 host 生效）。 */
+/** 变更类操作的结果。`restartRequired` 是「建议重启刷新静态启动表」；
+ * host/client 半约 2 秒内自动热生效（实测见 install-notice.ts 的文件头）。 */
 interface MutationResult {
   readonly ok: boolean
   readonly restartRequired: boolean
@@ -73,6 +94,15 @@ export interface PluginManagerPanelProps {
   onClose: () => void
   /** pluginManager 命名空间的 RPC caller（0.1.2 起走官方 connection.rpc）。 */
   callRemote: <T>(method: string, args: Record<string, unknown>) => Promise<T>
+  /**
+   * 分类 chips 的数据源（DT‑8④）：`corumAccount/marketCategories` → 云端 M‑f。
+   *
+   * **必须是注入的函数而不是本包直连**：分类在云端、渲染层不能直 fetch（后端无 CORS +
+   * token 只在 host），而把 `@corum/corum-ui-account` 的 client 值 import 进本 bundle 会
+   * 在 dsh 的内联机制下变成第二份副本（红线 2/3）⇒ 由挂载点（`index.tsx`，本就持
+   * `connection`）提供这一个窄函数。
+   */
+  fetchCategories: () => Promise<readonly MarketCategoryEntry[]>
 }
 
 /** 桌面 preload 桥的窄化面（红线 3：本地能力接口，不 import 壳实现包）。 */
@@ -111,17 +141,42 @@ const ADD_ENTRY_PLACEHOLDER: Readonly<Record<'local' | 'url', string>> = {
   url: 'npm 支持的 URL，如 https://github.com/me/plugin.git 或 tarball 地址',
 }
 
-/** 分类 chip（design.pen：推荐 / Agent / 工具 / 主题 / 检索 / 终端）。 */
+/**
+ * 分类 chips 的后端投影（M‑f `GET /market/categories` 的元素）。
+ *
+ * 本地窄拷贝而不是从 `@corum/corum-ui-account` / 契约包拉类型：渲染层与 host 之间只有
+ * wire（红线 3），多出来的字段结构类型会忽略，少一个就在本包编译期红。
+ */
+interface MarketCategoryEntry {
+  readonly id: string
+  readonly label: string
+  readonly count: number
+}
+
+/**
+ * 分类 chip。
+ *
+ * `id/label/count` = 后端 `GET /market/categories` 的真值（M‑f）；`query` 是**本地的**
+ * 「chip → 检索词」映射（DT‑8⑦：`search` RPC 入参形状冻结，不给它加 `category` 入参，
+ * chip 仍然只是「填一个关键词并检索」）。`count` 缺省 = 没有后端数据（回落表）。
+ */
 interface Category {
   readonly id: string
   readonly label: string
-  /** chips 即预设检索关键词（已定映射）。 */
+  /** chips 即预设检索关键词（已定映射；后端分类 id 也会落到这张表上）。 */
   readonly query: string
+  /** 该分类下公开可见的插件数（只有后端真值才有）。 */
+  readonly count?: number
 }
 
-/** 六枚分类 chip 与它们的预设检索词。 */
-const CATEGORIES: readonly Category[] = [
-  { id: 'recommend', label: '推荐', query: 'corum plugin' },
+/**
+ * 后端不可达时的**回落写死表**（DT‑8④：回落且不白屏）。
+ *
+ * 「推荐」没有后端 id（`categoryIdSchema` 里没有 `recommend`）——它是本地的「默认排序」
+ * 视图，`query` 为空串 ⇒ host 打 `GET /market/search` 不带 `q`，后端按默认排序返回全量。
+ */
+const FALLBACK_CATEGORIES: readonly Category[] = [
+  { id: 'recommend', label: '推荐', query: '' },
   { id: 'agent', label: 'Agent', query: 'agent' },
   { id: 'tool', label: '工具', query: 'tool' },
   { id: 'theme', label: '主题', query: 'theme' },
@@ -129,8 +184,39 @@ const CATEGORIES: readonly Category[] = [
   { id: 'terminal', label: '终端', query: 'terminal' },
 ]
 
-/** 初始选中「推荐」并自动检索一次（挂载即检索该关键词）。 */
-const INITIAL_CATEGORY = CATEGORIES[0] as Category
+/** 后端分类 id → 预设检索词（后端没有查询词概念，映射留在 UI 侧）。 */
+const CHIP_QUERY: Readonly<Record<string, string>> = {
+  agent: 'agent',
+  tool: 'tool',
+  theme: 'theme',
+  search: 'search',
+  terminal: 'terminal',
+  other: 'plugin',
+}
+
+/** 「推荐」chip（本地、无后端 id）：永远排第一。 */
+const RECOMMEND_CATEGORY = FALLBACK_CATEGORIES[0] as Category
+
+/**
+ * 把后端分类数组拼成 chips：`[推荐] + 后端顺序`。
+ * @param categories - `marketCategories()` 的结果（可能为空）。
+ * @returns 至少含「推荐」的 chip 列表；空输入即回落表。
+ */
+function chipsOf(categories: readonly MarketCategoryEntry[]): readonly Category[] {
+  const rest = categories
+    .filter(item => item.id !== RECOMMEND_CATEGORY.id)
+    .map(item => ({
+      id: item.id,
+      label: item.label,
+      query: CHIP_QUERY[item.id] ?? item.label,
+      count: item.count,
+    }))
+  if (rest.length === 0) return FALLBACK_CATEGORIES
+  return [RECOMMEND_CATEGORY, ...rest]
+}
+
+/** 初始选中「推荐」并自动检索一次（空关键词 ⇒ 后端默认排序）。 */
+const INITIAL_CATEGORY = RECOMMEND_CATEGORY
 
 /** 输入防抖时长（毫秒）。 */
 const SEARCH_DEBOUNCE_MS = 300
@@ -172,13 +258,15 @@ function formatScore(score?: number): string | null {
 
 /** 插件中心浮层主体（插件市场 + 视图管理次级入口）。 */
 export function PluginManagerPanel({
-  subscribeGrid, getHiddenSnapshot, isRegionSlot, onSetRegionHidden, onClose, callRemote,
+  subscribeGrid, getHiddenSnapshot, isRegionSlot, onSetRegionHidden, onClose, callRemote, fetchCategories,
 }: PluginManagerPanelProps) {
   const [view, setView] = useState<BodyView>('market')
 
   // 市场检索态：query 是输入框值，results 是最近一次检索结果。
   const [query, setQuery] = useState(INITIAL_CATEGORY.query)
   const [category, setCategory] = useState(INITIAL_CATEGORY.id)
+  /** 分类 chips：默认回落写死表；后端可用时换成真值（含 `count`）。 */
+  const [chips, setChips] = useState<readonly Category[]>(FALLBACK_CATEGORIES)
   const [sort, setSort] = useState<SortMode>('latest')
   const [sortOpen, setSortOpen] = useState(false)
   const [results, setResults] = useState<readonly PluginSearchResult[] | null>(null)
@@ -266,7 +354,23 @@ export function PluginManagerPanel({
     }
   }, [callRemote])
 
-  // 挂载即检索一次「推荐」关键词（chips 初始选中态）。
+  // 挂载即拉一次分类真值（M‑f）。失败**静默回落**到写死表：分类是装饰性导航，
+  // 后端不可达时它不该比「市场检索本身报错」更响，也绝不能把面板挂白。
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      try {
+        const rows = await fetchCategories()
+        if (cancelled) return
+        setChips(chipsOf(rows))
+      } catch {
+        // 后端不可达 / 未登录 / 未装 account 插件：保持回落表（不 setNotice）。
+      }
+    })()
+    return () => { cancelled = true }
+  }, [fetchCategories])
+
+  // 挂载即检索一次「推荐」（空关键词 ⇒ 后端默认排序的第一页）。
   useEffect(() => { void runSearch(INITIAL_CATEGORY.query) }, [runSearch])
 
   /** 输入变化：防抖 300ms 后检索当前文本。 */
@@ -287,14 +391,25 @@ export function PluginManagerPanel({
     void runSearch(item.query)
   }, [cancelPending, runSearch])
 
-  const onInstall = useCallback((name: string) => withBusy(`install:${name}`, async () => {
-    const result = await callRemote<MutationResult>('install', { spec: name })
+  /**
+   * 装一条检索结果。
+   *
+   * spec = **`name@version`**（DT‑8⑤）：后端 registry 里同一个包可以有多个 approved 版本，
+   * 只给裸名会让 pnpm 装 `dist-tags.latest`——用户点的那一行他看到的版本可能不是它。
+   * 版本号由结果行给死，安装与显示因此对齐。
+   */
+  const onInstall = useCallback((row: PluginSearchResult) => withBusy(`install:${row.name}`, async () => {
+    const spec = `${row.name}@${row.version}`
+    const result = await callRemote<MutationResult>('install', { spec })
     if (!result.ok) {
       setNotice(`安装失败：${result.log ?? 'unknown error'}`)
       return
     }
-    setNotice(`已安装 ${name}，重启后生效`)
-    setResults(prev => prev?.map(r => (r.name === name ? { ...r, installed: true } : r)) ?? prev)
+    // 措辞按实测（EVIDENCE/install-effect-wording.md）：装完约 2.2 s 内 host 半与 client 半
+    // 就自动热生效、**不需要重启**；唯一真的要重启的只有静态启动表（`__DSH_BOOT__.entries`）。
+    // 走同一个纯函数：市场卡装的是 registry 包，文案与手填栏一致（两处措辞漂移过）。
+    setNotice(installSuccessNotice(row.name))
+    setResults(prev => prev?.map(r => (r.name === row.name ? { ...r, installed: true } : r)) ?? prev)
     await refreshCount()
   }), [withBusy, refreshCount, callRemote])
 
@@ -321,7 +436,9 @@ export function PluginManagerPanel({
           setNotice(`安装失败：${result.log ?? '未知错误'}`)
           return
         }
-        setNotice(`已安装 ${spec}，重启后生效`)
+        // 走同一个纯函数（spec 一定是 `file:`）⇒ 文案与其它两处安装入口一致，
+        // 不再有「这句话少个（本地目录）」的漂移。
+        setNotice(installSuccessNotice(spec))
         await refreshCount()
       })
     })()
@@ -337,7 +454,10 @@ export function PluginManagerPanel({
         setNotice(`安装失败：${result.log ?? '未知错误'}`)
         return
       }
-      setNotice(`已安装 ${spec}，重启后生效`)
+      // 这一栏手填 spec 可能是 registry 包（`pnpm add`，实测约 2.2 s 内自动热生效）也可能是
+      // `file:` 目录（`linkInstallLocalPlugin` 只建符号链接、**不碰 loader**，确实要重启）。
+      // 两种情况分开说，避免对 `file:` 也承诺「不用重启」。
+      setNotice(installSuccessNotice(spec))
       setAddSpec('')
       setAddSource(null)
       await refreshCount()
@@ -501,14 +621,16 @@ export function PluginManagerPanel({
               </div>
             )}
 
-            {/* cats FQRAU：六枚分类 chip = 预设检索关键词 */}
+            {/* cats FQRAU：分类 chip（后端 M‑f 真值；不可达时回落写死表）
+                `data-count` = 后端给的公开可见插件数（缺失 = 回落表），便于核对数据源。 */}
             <div className={css.chips} role="group" aria-label="插件分类">
-              {CATEGORIES.map(item => (
+              {chips.map(item => (
                 <button
                   key={item.id}
                   type="button"
                   className={css.chip}
                   data-active={category === item.id || undefined}
+                  data-count={item.count === undefined ? undefined : String(item.count)}
                   aria-pressed={category === item.id}
                   onClick={() => { onPickCategory(item) }}
                 >{item.label}</button>
@@ -545,7 +667,7 @@ export function PluginManagerPanel({
                   className={css.installBtnLg}
                   data-installed={featured.installed || undefined}
                   disabled={featured.installed || busy.has(`install:${featured.name}`)}
-                  onClick={() => { void onInstall(featured.name) }}
+                  onClick={() => { void onInstall(featured) }}
                 >{featured.installed ? '已安装' : '安装'}</button>
               </div>
             )}
@@ -602,7 +724,7 @@ function CloseButton({ onClose }: { onClose: () => void }) {
 function MarketCard({ row, busy, onInstall }: {
   row: PluginSearchResult
   busy: boolean
-  onInstall: (name: string) => void
+  onInstall: (row: PluginSearchResult) => void
 }) {
   const weekly = formatWeekly(row.weeklyDownloads)
   const score = formatScore(row.score)
@@ -619,7 +741,7 @@ function MarketCard({ row, busy, onInstall }: {
           className={css.installBtn}
           data-installed={row.installed || undefined}
           disabled={row.installed || busy}
-          onClick={() => { onInstall(row.name) }}
+          onClick={() => { onInstall(row) }}
         >{row.installed ? '已安装' : '安装'}</button>
       </div>
       {row.description !== undefined && row.description !== '' && (
@@ -643,6 +765,19 @@ function MarketCard({ row, busy, onInstall }: {
       )}
       <div className={css.mktMeta}>
         <span className={css.monoVer}>v{row.version}</span>
+        {/* 发布者：自建源真值（`users.publisher_name`）。缺省时整段不渲染（不编造作者）。 */}
+        {row.publisher !== undefined && row.publisher !== '' && (
+          <>
+            <span className={css.metaSep}>·</span>
+            <span className={css.metaDim}>{row.publisher}</span>
+          </>
+        )}
+        {row.license !== undefined && row.license !== '' && (
+          <>
+            <span className={css.metaSep}>·</span>
+            <span className={css.metaDim}>{row.license}</span>
+          </>
+        )}
         {date !== null && (
           <>
             <span className={css.metaSep}>·</span>

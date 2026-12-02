@@ -63,7 +63,7 @@
  * @module corum-desktop/scripts/pack-macos
  */
 
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { cp, lstat, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve, sep } from 'node:path'
@@ -1853,6 +1853,28 @@ async function main() {
   const buildTime = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12)
   await writeFile(join(HOST_DIR, 'build-time'), `${buildTime}\n`)
   console.log(`[pack-macos] build channel = ${channel}, build time = ${buildTime}`)
+
+  /**
+   * **盖 commit 戳**（2026-11-29 加）—— `build-time` 只到分钟、不含代码身份，
+   * 于是「手上这个 .dmg 到底含不含最新修复」只能靠人 grep 特征串去猜。
+   *
+   * 实测教训：`…1330` 那版产物比源码**落后 4 项修复**（`clearStaleDisabled` / `CORUM_HOST_MAP` /
+   * `assemblyFailures` / 按名找条目），而「打包成功」这四个字看起来毫无问题。
+   *
+   * 戳的格式：`<40位 sha>` 或 `<sha>-dirty`（工作树有未提交改动）。
+   * `-dirty` 很重要：dirty 树打出来的包**无法用 commit 复现**，看到它就该知道
+   * 「这个产物对应的代码不在任何提交里」。
+   */
+  let buildCommit = 'nogit'
+  try {
+    const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: resolve(DESKTOP_ROOT, '..', '..'), encoding: 'utf8' }).trim()
+    const dirty = execFileSync('git', ['status', '--porcelain'], { cwd: resolve(DESKTOP_ROOT, '..', '..'), encoding: 'utf8' }).trim() !== ''
+    buildCommit = `${head}${dirty ? '-dirty' : ''}`
+  } catch {
+    // 无 git（从 tarball 解出来的树）：如实写 nogit，不要假装知道。
+  }
+  await writeFile(join(HOST_DIR, 'build-commit'), `${buildCommit}\n`)
+  console.log(`[pack-macos] build commit = ${buildCommit}`)
 
   /**
    * 把构建身份交给 electron-builder，决定**产物文件名**（不含 DMG 卷名，见下）。

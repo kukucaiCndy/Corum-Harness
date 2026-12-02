@@ -1,0 +1,48 @@
+{
+  "name": "@corum/corum-account",
+  "version": "0.8.4",
+  "description": "云端账户 host 半（用户管理系统 Step 6 / DT-1 + DT-2 + DT-6）：account/* 十三方法 Typert Remote 面（authStart/authPoll/authStatus/signOut/refresh/getProfile/updateProfile/changePassword + login/listSessions/deleteAccount/cancelDeletion/listMyPlugins）、出网基址可配置的 15s 超时 fetch、统一信封不抛；云端 token 落 corum-credentials-local 的两条 ref（enc:v1 密文），刷新在 modifyRecord 锁内完成",
+  "type": "module",
+  "types": "lib/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/types/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "build": "tsc -b && tsdown",
+    "typecheck": "tsc -b --pretty false",
+    "test": "node --experimental-strip-types --test"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.1",
+    "@deepseek-ai/dsh-credentials": "^0.2.1-rc.3",
+    "@deepseek-ai/dsh-typert-protocol": "^0.2.1-rc.3"
+  },
+  "devDependencies": {
+    "@corum/corum-cloud-contract": "0.8.3",
+    "@corum/plugin-build": "workspace:*",
+    "@deepseek-ai/cordis": "^4.0.1",
+    "@deepseek-ai/dsh-credentials": "^0.2.1-rc.3",
+    "@deepseek-ai/dsh-typert-protocol": "^0.2.1-rc.3",
+    "@types/node": "^22.20.0",
+    "tsdown": "^0.22.14",
+    "typescript": "^6.0.3"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org"
+  },
+  "files": [
+    "lib"
+  ],
+  "corum": {
+    "plugin": {
+      "api": 1,
+      "host": ">=0.6.0 <0.9.0",
+      "kind": "builtin"
+    }
+  }
+}

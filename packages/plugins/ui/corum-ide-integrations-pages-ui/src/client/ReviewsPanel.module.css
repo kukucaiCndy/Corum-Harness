@@ -1,0 +1,339 @@
+/*
+ * ReviewsPanel —— 市场详情栏的评分与评论（Step 7 · DT‑9）。
+ *
+ * token 口径与 MarketPage.module.css 一致：--corum-glass-1/2/3、--corum-glass-border、
+ * --dsw-alias-label-primary/secondary/tertiary、--dsw-alias-state-*、--dsw-alias-brand-primary。
+ * 禁止裸 hex（星级用 brand 色派生，不用金色常量——主题切换时它能跟着走）。
+ */
+
+.panel {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: calc(10px * var(--corum-density-scale, 1));
+  padding: 0 calc(18px * var(--corum-density-scale, 1)) calc(18px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+}
+
+/* ── 头部 ─────────────────────────────────────────────────────────── */
+
+.head {
+  display: flex;
+  align-items: baseline;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  padding-top: calc(10px * var(--corum-density-scale, 1));
+  border-top: 1px solid var(--corum-glass-border);
+}
+.title {
+  margin: 0;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+.count {
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* ── 聚合：平均分 + 分布 ───────────────────────────────────────────── */
+
+.summary {
+  display: flex;
+  gap: calc(16px * var(--corum-density-scale, 1));
+  align-items: center;
+  padding: calc(10px * var(--corum-density-scale, 1)) calc(12px * var(--corum-density-scale, 1));
+  border-radius: calc(10px * var(--corum-density-scale, 1));
+  background: var(--corum-glass-2);
+}
+.averageBlock {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: calc(64px * var(--corum-density-scale, 1));
+}
+.average {
+  font-size: calc(22px * var(--corum-ui-font-scale, 1));
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--dsw-alias-label-primary);
+}
+.averageHint {
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+.distribution {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: calc(3px * var(--corum-density-scale, 1));
+}
+.distRow {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--corum-density-scale, 1));
+}
+.distStar {
+  flex: none;
+  width: calc(20px * var(--corum-density-scale, 1));
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+.distTrack {
+  flex: 1;
+  min-width: 0;
+  height: calc(5px * var(--corum-density-scale, 1));
+  border-radius: 999px;
+  background: var(--corum-glass-1);
+  overflow: hidden;
+}
+.distBar {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--dsw-alias-brand-primary);
+  transition: width .2s;
+}
+.distValue {
+  flex: none;
+  width: calc(20px * var(--corum-density-scale, 1));
+  text-align: right;
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 状态行 ───────────────────────────────────────────────────────── */
+
+.loading {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--corum-density-scale, 1));
+  margin: 0;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+.spin { animation: reviewsSpin 1s linear infinite; }
+@keyframes reviewsSpin { to { transform: rotate(360deg); } }
+
+.loadError {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--corum-density-scale, 1));
+  padding: calc(8px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+  border-radius: calc(8px * var(--corum-density-scale, 1));
+  background: color-mix(in srgb, var(--dsw-alias-state-error) 14%, transparent);
+  color: var(--dsw-alias-state-error);
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+}
+.loadError span { flex: 1; min-width: 0; }
+
+/* ── 写入区 ───────────────────────────────────────────────────────── */
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: calc(8px * var(--corum-density-scale, 1));
+}
+.starPicker {
+  display: flex;
+  align-items: center;
+  gap: calc(2px * var(--corum-density-scale, 1));
+}
+.starBtnOn,
+.starBtnOff {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(2px * var(--corum-density-scale, 1));
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  transition: transform .12s, color .12s;
+}
+.starBtnOn { color: var(--dsw-alias-brand-primary); }
+.starBtnOff { color: var(--dsw-alias-label-tertiary); }
+.starBtnOn:hover,
+.starBtnOff:hover { transform: scale(1.12); }
+.starHint {
+  margin-left: calc(8px * var(--corum-density-scale, 1));
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.textarea {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: calc(58px * var(--corum-density-scale, 1));
+  resize: vertical;
+  padding: calc(8px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+  border: 1px solid var(--corum-glass-border);
+  border-radius: calc(8px * var(--corum-density-scale, 1));
+  background: var(--corum-glass-2);
+  color: var(--dsw-alias-label-primary);
+  font-family: inherit;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  line-height: 1.55;
+}
+.textarea:focus {
+  outline: none;
+  border-color: var(--corum-glass-border-active);
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--corum-density-scale, 1));
+}
+.spacer { flex: 1; }
+.guide {
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+.linkBtn {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--dsw-alias-brand-primary);
+  font-family: inherit;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  cursor: pointer;
+  text-decoration: underline;
+}
+.submitBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(5px * var(--corum-density-scale, 1));
+  height: calc(26px * var(--corum-density-scale, 1));
+  padding: 0 calc(12px * var(--corum-density-scale, 1));
+  border: 1px solid var(--corum-glass-border);
+  border-radius: calc(8px * var(--corum-density-scale, 1));
+  background: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-brand-text, #fff);
+  font-family: inherit;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity .15s;
+}
+.submitBtn:disabled { opacity: .45; cursor: not-allowed; }
+.deleteBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(4px * var(--corum-density-scale, 1));
+  height: calc(26px * var(--corum-density-scale, 1));
+  padding: 0 calc(10px * var(--corum-density-scale, 1));
+  border: 1px solid var(--corum-glass-border);
+  border-radius: calc(8px * var(--corum-density-scale, 1));
+  background: transparent;
+  color: var(--dsw-alias-state-error);
+  font-family: inherit;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  cursor: pointer;
+}
+.deleteBtn:disabled { opacity: .45; cursor: not-allowed; }
+
+.authorNote {
+  margin: 0;
+  padding: calc(8px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+  border-radius: calc(8px * var(--corum-density-scale, 1));
+  background: var(--corum-glass-2);
+  color: var(--dsw-alias-label-secondary);
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  line-height: 1.55;
+}
+.authorNote code {
+  font-family: var(--corum-font-mono, ui-monospace, monospace);
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* ── 提示条 ───────────────────────────────────────────────────────── */
+
+.noticeHint,
+.noticeError,
+.noticeOk {
+  margin: 0;
+  padding: calc(7px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+  border-radius: calc(8px * var(--corum-density-scale, 1));
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  line-height: 1.5;
+}
+.noticeHint {
+  background: var(--corum-glass-2);
+  color: var(--dsw-alias-label-secondary);
+}
+.noticeError {
+  background: color-mix(in srgb, var(--dsw-alias-state-error) 14%, transparent);
+  color: var(--dsw-alias-state-error);
+}
+.noticeOk {
+  background: color-mix(in srgb, var(--dsw-alias-state-success, var(--dsw-alias-brand-primary)) 16%, transparent);
+  color: var(--dsw-alias-state-success, var(--dsw-alias-brand-primary));
+}
+
+/* ── 评论列表 ─────────────────────────────────────────────────────── */
+
+.empty {
+  margin: 0;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.item {
+  display: flex;
+  flex-direction: column;
+  gap: calc(4px * var(--corum-density-scale, 1));
+  padding: calc(8px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+  border: 1px solid var(--corum-glass-border);
+  border-radius: calc(8px * var(--corum-density-scale, 1));
+  background: var(--corum-glass-1);
+}
+.itemHead {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--corum-density-scale, 1));
+}
+.author {
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+.mineBadge {
+  padding: 0 calc(5px * var(--corum-density-scale, 1));
+  border-radius: 999px;
+  border: 1px solid var(--corum-glass-border);
+  background: var(--corum-glass-2);
+  font-size: calc(9.5px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-brand-primary);
+}
+.staticStars {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+.staticStarOn { color: var(--dsw-alias-brand-primary); }
+.staticStarOff { color: var(--dsw-alias-label-tertiary); opacity: .45; }
+.date {
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.itemBody {
+  margin: 0;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  line-height: 1.6;
+  color: var(--dsw-alias-label-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
