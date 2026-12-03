@@ -47,12 +47,18 @@ import {
   readChangelog, openChangelogInEditor,
 } from './update/update-api.ts'
 // 集成中心（PR4）：全屏独占工作面的面板本体（壳内渲染，不走网格/槽座位）。
-import { IntegrationsFrame, type IntegrationsSection, type IntegrationsSectionSlot } from './IntegrationsFrame.tsx'
+// PR 公开降级：页签集合按**真实 occupant** 派生（currentAvailableSections /
+// resolveIntegrationsSection 是这两个判据的唯一实现点）。
+import {
+  IntegrationsFrame, currentAvailableSections,
+  type IntegrationsOccupied, type IntegrationsSection, type IntegrationsSectionSlot,
+} from './IntegrationsFrame.tsx'
 import { AclElevationDialog } from './AclElevationDialog.tsx'
 import { clearAclElevation } from './acl-elevation.ts'
 // 账户面（DT-5）：档位两源合一 + 用户菜单文案。类型是本地能力接口（红线 3），
-// 状态来自 accountState 服务的 uSES 视图（经 hooks.account 下发），本组件不持有副本。
-import { accountHeadlineOf, accountLabelOf, editionOf, type AccountViewFace } from './account-face.ts'
+// 状态来自 **可选的** accountState 服务（经 hooks.account / hooks.accountFace 下发，
+// 见 account-source.ts）——本组件不持有副本，也不假装服务一定存在。
+import { accountHeadlineOf, accountLabelOf, editionOf, type AccountFace, type AccountViewFace } from './account-face.ts'
 import css from './AppFrame.module.css'
 
 /**
@@ -207,7 +213,7 @@ const DEFAULT_AVATAR_SRC = 'corumapp://app/assets/avatars/general-assistant.png'
  * 刻意**不**走网格内新槽（进入网格就会被算进 leafMinSize / collapsedWidth /
  * drop 目标，而它是壳级工作面切换、不是用户可拖拽/可隐藏的区域）。
  */
-function ActivityBar({ face, projectAvailable, account, sidebarCollapsed, onSelectFace, onSearch, onPlugins, onTestSuite, activityItems, settingsSlot, openSettingsSection, updateApi, updateHeroImageSrc, editorApi }: {
+function ActivityBar({ face, projectAvailable, account, accountAvailable, sidebarCollapsed, onSelectFace, onSearch, onPlugins, onTestSuite, activityItems, settingsSlot, openSettingsSection, updateApi, updateHeroImageSrc, editorApi }: {
   /**
    * 当前工作面的**导出值**（= 集成中心打开 ? 'integrations' : sidebarMode）。
    *
@@ -223,6 +229,16 @@ function ActivityBar({ face, projectAvailable, account, sidebarCollapsed, onSele
    * uSES 视图；服务未装配时为 null）。用户菜单两行文案 + `edition` 的第二数据源。
    */
   account: AccountViewFace | null
+  /**
+   * 账户**服务**是否装配（`hooks.accountFace` 派生：`face !== null`）。
+   *
+   * 与 `account` 的区别必须保留：服务缺席 ⇒ `face === null`（公开独立版恒此格），
+   * 而「服务在、快照为空」理论上不会发生但语义不同——所以不可用 `account === null`
+   * 顶替。`false` 时账户相关的两个菜单项（账户与用量 / 升级 PRO）**整项不渲染**：
+   * 公开发行里没有账户服务，点进去只会是空页（用户口径：不要入口，不是禁用按钮）。
+   * 本机菜单（设置 / 检查更新）与菜单头文案照旧（`accountLabelOf` 等已按 null 降级）。
+   */
+  accountAvailable: boolean
   /** 侧栏是否收起（决定激活项 tooltip 的展开/收起文案）。 */
   sidebarCollapsed: boolean
   /** 点「任务 / 项目」：切工作面；已是当前工作面时 = 折叠 / 展开侧栏。 */
@@ -541,17 +557,22 @@ function ActivityBar({ face, projectAvailable, account, sidebarCollapsed, onSele
             </span>
           </div>
           <div className={css.railUserMenuDivider} />
-          <button
-            type="button"
-            role="menuitem"
-            className={css.railUserMenuItem}
-            onClick={openAccount}
-          >
-            <User className={css.railUserMenuIcon} size={14} strokeWidth={2} aria-hidden="true" />
-            <span className={css.railUserMenuLabel}>账户与用量</span>
-          </button>
-          {/* 「升级 PRO」仅社区版显示（PRO 版已是最高档位）。 */}
-          {edition.edition === 'community' && (
+          {/* 账户相关入口（公开独立版降级）：`accountAvailable === false` 时
+              **整项不渲染**——没有账户服务就没有账户页，留着一个点开是空白的入口
+              等于假控件。本机菜单（检查更新 / 设置）不受影响，照旧在下面。 */}
+          {accountAvailable && (
+            <button
+              type="button"
+              role="menuitem"
+              className={css.railUserMenuItem}
+              onClick={openAccount}
+            >
+              <User className={css.railUserMenuIcon} size={14} strokeWidth={2} aria-hidden="true" />
+              <span className={css.railUserMenuLabel}>账户与用量</span>
+            </button>
+          )}
+          {/* 「升级 PRO」仅社区版显示（PRO 版已是最高档位）+ 账户服务在场时。 */}
+          {accountAvailable && edition.edition === 'community' && (
             <button
               type="button"
               role="menuitem"
@@ -969,6 +990,23 @@ export type AppFrameProps =
      */
     useAccount: <S>(sel: (a: AccountViewFace | null) => S, eq?: (a: S, b: S) => boolean) => S
     /**
+     * 账户**服务**选择器 hook（inject `hooks.accountFace` 绑定而来，源 =
+     * `account-source.ts` 的可选面；服务未装配时快照恒 `null`）。
+     *
+     * 为什么不从 `useAccount` 推：服务缺席与「服务在但快照为空」是两件事，前者
+     * 要隐藏账户入口、后者不该隐藏。公开独立版里没有 `accountState` 服务，
+     * 这条 hook 让壳能如实表达它。
+     */
+    useAccountFace: <S>(sel: (f: AccountFace | null) => S, eq?: (a: S, b: S) => boolean) => S
+    /**
+     * 集成中心五槽占用态选择器 hook（inject `hooks.integrationsOccupied` 绑定而来，
+     * 源 = 五个 `corum.integrations.*` 槽的实时占用判定）。
+     *
+     * 子导航只显示 `true` 的页签：正式发行五包齐 ⇒ 五页签；公开独立版只有本地
+     * 三个内容包 ⇒ 三页签（不显示点开是空白的页签）。
+     */
+    useIntegrationsOccupied: <S>(sel: (o: IntegrationsOccupied) => S, eq?: (a: S, b: S) => boolean) => S
+    /**
      * 侧栏模式写入（PR2 已建的 `ctx.layout.setSidebarMode` 通路，幂等）——
      * 活动栏点「任务/项目」时直接写它。AppFrame 是纯组件拿不到 cordis 服务，
      * 与 setTheme / attachGridActions 同一「inject 面反向注入」模式。
@@ -1072,6 +1110,8 @@ export function IdeAppFrame({
   useSidebarMode,
   useProjectOccupied,
   useAccount,
+  useAccountFace,
+  useIntegrationsOccupied,
   useChrome,
   useActivityItems,
   setSidebarMode,
@@ -1105,6 +1145,17 @@ export function IdeAppFrame({
   // 未登录 / 已登录 / 刷新中的每次翻转都让本组件重渲染，用户菜单两行文案与 edition
   // 的第二数据源都直接读这份快照（不另存 state 副本）。
   const account = useAccount(a => a)
+  // 账户**服务**是否在场（公开独立版降级）：`accountState` 缺席时恒 false ⇒
+  // 用户菜单不渲染「账户与用量 / 升级 PRO」（见 ActivityBar 的同名 prop 注释）。
+  // 用选择器取布尔值而不是把整个 face 传下去：用户菜单只关心「有没有」。
+  const accountAvailable = useAccountFace(f => f !== null)
+  // 集成中心五槽占用态（PR 公开降级）：只显示**有 occupant** 的页签。占用态由
+  // 五个 `corum.integrations.*` 槽的实时注册决定；派生出的页签数组见下方 useMemo。
+  const integrationsOccupied = useIntegrationsOccupied(o => o)
+  const availableIntegrationSections = useMemo(
+    () => currentAvailableSections(integrationsOccupied),
+    [integrationsOccupied],
+  )
   // ACL 提权引导（corum/acl/elevation-required 事件 → 模块级 observable）：
   // 非-null 时渲染 AclElevationDialog（ConfirmDialog 居中模态，portal 到 body）。
   const aclElevation = useAclElevation(s => s)
@@ -2002,6 +2053,7 @@ export function IdeAppFrame({
           face={testSuiteOpen ? 'testsuite' : (integrationsOpen ? 'integrations' : sidebarMode)}
           projectAvailable={projectAvailable}
           account={account}
+          accountAvailable={accountAvailable}
           sidebarCollapsed={sidebarCollapsed}
           onSelectFace={onSelectFace}
           onSearch={onSearchFace}
@@ -2054,6 +2106,11 @@ export function IdeAppFrame({
         {integrationsOpen && (
           <IntegrationsFrame
             section={integrationsSection}
+            // 页签集合 = 真实 occupant（公开独立版只有本地三页；正式五包齐时为原五页）。
+            // 选中项失效（occupant 卸载 / 默认值不在集合里）由 frame 内的
+            // resolveIntegrationsSection 派生出第一个可用项——不回写这里的 state，
+            // 从而没有「点击 → setState → 失效 → 再 setState」的循环。
+            availableSections={availableIntegrationSections}
             onSelectSection={setIntegrationsSection}
             onClose={onCloseIntegrations}
             renderSlot={renderSlot}

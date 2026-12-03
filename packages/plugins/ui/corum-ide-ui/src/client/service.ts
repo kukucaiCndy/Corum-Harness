@@ -130,6 +130,32 @@ export interface DetailsSource {
 }
 
 /**
+ * 插件中心「有 occupant」的只读能力源（公开独立版降级用）。
+ *
+ * ## 为什么入口要跟着能力走
+ *
+ * 插件中心（`corum-ide-plugin-manager-ui`）不是槽位 occupant，而是**对
+ * `LayoutController.openPluginManager` 的订阅方**：它 apply 时调
+ * `ctx.layout.onOpenPluginManager(listener)` 认领信号。而设置中心的「插件中心」
+ * 入口页（`plugin-center` section）只做一件事——调这一条触发面。
+ *
+ * 公开发行组合里没有那个包 ⇒ 没有订阅方 ⇒ 点进去只会得到一个「点了没反应」的
+ * 入口（用户口径：**不要入口**，不是「禁用按钮」）。所以壳需要一份「此刻是否
+ * 有订阅方」的只读判据，设置壳据此把整行导航项过滤掉。
+ *
+ * ## 判据来源（不是 window 全局，不是轮询）
+ *
+ * 唯一写点 = `onOpenPluginManager` 的订阅/反订阅（`#pluginManagerSubscribers`
+ * 的计数）。真值随 occupant 的 apply / 卸载即时翻转，经 uSES 通知界面；
+ * 红线 1：跨 bundle 共享状态是本 cordis 服务字段，不是 window 全局。
+ */
+export interface PluginManagerAvailabilitySource {
+  /** `true` = 有 occupant 认领插件中心信号（入口才出现）。 */
+  getSnapshot(): boolean
+  subscribe(listener: () => void): () => void
+}
+
+/**
  * 官方 `openRightbar(track, fullscreen)` 的能力声明：corum 的 details 抽屉
  * **只有一种呈现**——docked 列（占一格宽、固定 DETAILS_DEFAULT），没有覆盖整帧
  * 的 fullscreen 形态。见 `ILayout.openRightbar` 的语义说明。
@@ -396,6 +422,13 @@ export interface ILayout {
    */
   onOpenPluginManager(listener: () => void): () => void
   /**
+   * 插件中心「当前有没有 occupant 认领」的只读能力源（uSES）。
+   *
+   * 设置壳据此过滤「插件中心」导航行：公开发行组合里没有插件中心包 ⇒ 没有
+   * 入口（不是禁用的假按钮）。写点只有 `onOpenPluginManager` 的订阅/反订阅。
+   */
+  pluginManagerAvailability(): PluginManagerAvailabilitySource
+  /**
    * 打开分栏视图（跨 bundle 打开 API）：经 grid actions 置 pending payload +
    * 通知已挂载的 occupant 监听者 + 确保槽在网格可见。照 openPluginManager 的
    * pending 缓冲/认领全链路（service → grid actions → AppFrame → renderGridSlot）。
@@ -534,6 +567,19 @@ export class LayoutController implements ILayout {
   #chromeListeners = new Set<() => void>()
   /** AppFrame 接线前到达的插件中心订阅（attachGrid 时补进 grid actions）。 */
   #pendingPluginManagerListeners = new Set<() => void>()
+  /**
+   * 插件中心订阅者的**活跃计数标记集**（每个已注册 listener 一个唯一 symbol）。
+   *
+   * 为什么不能直接用 `#pendingPluginManagerListeners.size`：grid 接线后订阅被
+   * 转交给 grid actions，本集合随即清空，而「有没有 occupant」跟接线时序无关。
+   * 故另持一份与接线无关的标记集——`onOpenPluginManager` 增、返回的退订函数减，
+   * `pluginManagerAvailability()` 读它（公开独立版降级判据）。
+   */
+  #pluginManagerSubscribers = new Set<symbol>()
+  /** 插件中心能力变化的 uSES 订阅者集。 */
+  #pluginManagerAvailabilityListeners = new Set<() => void>()
+  /** 上一次广播出去的能力值（只在语义翻转时通知订阅者）。 */
+  #pluginManagerAvailable = false
   /** AppFrame 接线前到达的「新建任务表单」订阅（attachGrid 时补进 grid actions）。 */
   #pendingNewTaskListeners = new Set<() => void>()
   /** AppFrame 接线前到达的分栏视图订阅（attachGrid 时补进 grid actions，照 #pendingPluginManagerListeners）。 */
@@ -731,14 +777,52 @@ export class LayoutController implements ILayout {
   }
 
   onOpenPluginManager(listener: () => void): () => void {
+    // 能力标记（入口可见性判据，见 #pluginManagerSubscribers 的说明）：与
+    // 「信号送到哪里」无关，**先登记再接线**——两者必须同进同出。
+    const token = Symbol('open-plugin-manager-subscriber')
+    this.#pluginManagerSubscribers.add(token)
+    this.#notifyPluginManagerAvailability()
     // AppFrame 未挂载（grid actions 未接线）时队列缓冲：插件 apply 早于
     // AppFrame 挂载是合法时序（cordis 激活序不定），接线后补订阅并照常
     // 认领 pending——不能让 #requireGrid 把插件 activate 打崩。
-    if (this.#grid === undefined) {
-      this.#pendingPluginManagerListeners.add(listener)
-      return () => { this.#pendingPluginManagerListeners.delete(listener) }
+    const grid = this.#grid
+    if (grid === undefined) this.#pendingPluginManagerListeners.add(listener)
+    const disposeUpstream = grid === undefined
+      ? (): void => { this.#pendingPluginManagerListeners.delete(listener) }
+      : grid.onOpenPluginManager(listener)
+    let disposed = false
+    return () => {
+      // 幂等：反订阅两次不会把计数减成负数，也不会重复广播。
+      if (disposed) return
+      disposed = true
+      disposeUpstream()
+      this.#pluginManagerSubscribers.delete(token)
+      this.#notifyPluginManagerAvailability()
     }
-    return this.#grid.onOpenPluginManager(listener)
+  }
+
+  /**
+   * 插件中心「有没有 occupant 认领」的只读能力源（uSES 契约）。
+   *
+   * 快照是不变量（`boolean`），引用稳定性天然满足；`subscribe` 只登记/退订，
+   * 真实翻转由 {@link #notifyPluginManagerAvailability} 广播。
+   */
+  pluginManagerAvailability(): PluginManagerAvailabilitySource {
+    return {
+      getSnapshot: () => this.#pluginManagerSubscribers.size > 0,
+      subscribe: (listener) => {
+        this.#pluginManagerAvailabilityListeners.add(listener)
+        return () => { this.#pluginManagerAvailabilityListeners.delete(listener) }
+      },
+    }
+  }
+
+  /** 订阅数变化时通知（快照语义未变则静默，避免无意义重渲染）。 */
+  #notifyPluginManagerAvailability(): void {
+    const available = this.#pluginManagerSubscribers.size > 0
+    if (available === this.#pluginManagerAvailable) return
+    this.#pluginManagerAvailable = available
+    for (const listener of [...this.#pluginManagerAvailabilityListeners]) listener()
   }
 
   // ── 分栏视图跨 bundle 打开 API（2026-11）──────────────────────────────

@@ -199,29 +199,12 @@ export function accountHeadlineOf(view: AccountViewFace | null): string {
   return view !== null && view.status === 'signedIn' ? '云端账户' : '本机使用'
 }
 
-/* ── 取服务（**不改全局 Context 声明**）────────────────────────────────── */
+/* ── 取服务：见 `account-source.ts`（可选源）──────────────────────────── */
 
-/** 带 `accountState` 的最小 context 形状（只为本文件的类型断言用）。 */
-interface AccountStateSeat {
-  readonly accountState: AccountFace
-}
-
-/**
- * 取 `accountState` 服务实例（红线 3 的收窄手法）。
- *
- * **为什么不用 `declare module '@deepseek-ai/cordis'` 扩 Context**：实现包
- * （`@corum/corum-ui-account`）已经给同一个属性名做过一次声明合并，两处类型不同名同形
- * 会让任何**同时**看到两份声明的程序报 2717／2403（「Subsequent property declarations
- * must have the same type」）。壳只需要「它用到的那一窄面」，于是把类型断言关在本函数里，
- * 谁的声明都不会与它冲突。仓内同款：`ctx.get('corumEditor') as CorumEditorCapable`。
- *
- * **仍然先 inject 再取**（红线 4）：`inject: ['accountState']` 在 `index.tsx` 的
- * `inject` 数组里，cordis 保证本壳激活时服务已就位、并保证激活时序
- * （`connection` → 账户插件 → 本壳）。
- *
- * @param ctx - 已 inject `accountState` 的 client context。
- * @returns 账户面（本壳窄化的那一份）。
- */
-export function accountStateOf(ctx: object): AccountFace {
-  return (ctx as unknown as AccountStateSeat).accountState
-}
+// 本文件**刻意不提供**「直接读 `ctx.<服务属性>`」的 helper（历史上曾有一个，已随公
+// 开发行降级删除）：那种写法按「服务已在顶层 inject 里」的前提直接读属性，而顶层
+// inject 已不再声明账户服务（声明即硬依赖，缺 `@corum/corum-ui-account` 的发行组合
+// 整个壳不激活）。服务缺席时它返回 `undefined` 却把返回类型写成 `AccountFace`，
+// 是典型的假非空签名。
+// 唯一通路 = `createOptionalAccountSource(ctx)`：严格 `reflect.get` + `internal/service`
+// 事件重读，缺席即 null（两个面都如实降级）。

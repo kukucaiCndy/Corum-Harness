@@ -17,7 +17,7 @@
  * slots 到达；打开状态与 active section id 是组件本地 viewing state；
  * onboarding 协调器在空 Hero 事实激活期间挂载恰好一个有序 registrant。
  */
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import clsx from 'clsx'
 import {
@@ -28,11 +28,28 @@ import {
 import type { SettingsRootComponentProps, SettingsSectionRow } from './shell-contract.ts'
 // Type-only: pulls `useSessions` into GlobalStandardProps (0.1.2 起由 ui-session 声明)。
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
-import { SectionNavContext } from './settings/shared.tsx'
+import { AccountFaceContext, SectionNavContext } from './settings/shared.tsx'
+import type { AccountFace } from './account-face.ts'
 import type { SettingsKey } from './settings-locales.ts'
 import { NAV_GROUP_BY_ID, type SettingsNavGroup } from './settings/SettingsSections.tsx'
 import { OPEN_SETTINGS_SECTION_EVENT } from './service.ts'
 import css from './SettingsShell.module.css'
+
+/**
+ * 公开独立版降级：`plugin-center` 这一行**只在**插件中心 occupant 在场时出现。
+ *
+ * 为什么按 id 过滤整行（而不是禁用入口页里的按钮）：本页只持「打开插件中心」的
+ * 触发面（`layout.openPluginManager()`），而那个浮层由 `corum-ide-plugin-manager-ui`
+ * 这个**可选包**渲染。公开发行组合里没有它 ⇒ 没有订阅方 ⇒ 点进去必然毫无反应。
+ * 用户口径是「不要入口」，故整行过滤，连占位都不留。
+ *
+ * 注册（SECTION_DEFS → settings.section 槽）不动：占槽逻辑与入口可见性解耦，
+ * 需要该入口的发行版不受影响。
+ */
+const PLUGIN_CENTER_SECTION_ID = 'plugin-center'
+
+/** 账户页 section id（`openSettingsSection('account')` 的目标）。 */
+const ACCOUNT_SECTION_ID = 'account'
 
 /* ── 导航分组定义（设计稿 nav: secA/B/C/D/E/F）───────────────────────── */
 
@@ -120,6 +137,11 @@ type PanelProps = {
   onClose: () => void
   /** 「发现更多插件」触发（inject 面下发，直通 LayoutController.openPluginManager）。 */
   onOpenPluginManager: () => void
+  /**
+   * 当前账户面（`useAccountFace` 选择器读出的服务实例；`null` = 服务未装配）。
+   * 由面板包 `AccountFaceContext.Provider` 下发给设置页（账户与用量那一页读它）。
+   */
+  accountFace: AccountFace | null
   t: (key: string) => string
 }
 
@@ -127,7 +149,7 @@ type PanelProps = {
  * The modal layer: full-viewport mask + centered panel.
  * Close paths: header button, mask click, Escape (mounted only while open).
  */
-function SettingsPanel({ rows, renderSlot, activeId, onSelect, onClose, onOpenPluginManager, t }: PanelProps) {
+function SettingsPanel({ rows, renderSlot, activeId, onSelect, onClose, onOpenPluginManager, accountFace, t }: PanelProps) {
   // Entries can unmount underneath the requested id, so the render-time
   // projection falls back to the first row when the id is gone.
   const active = rows.find(r => r.id === activeId)?.id ?? rows[0]?.id
@@ -230,7 +252,12 @@ function SettingsPanel({ rows, renderSlot, activeId, onSelect, onClose, onOpenPl
             {/* section 操作面（openSection 切换 + close 关面板）经 context 下发，
                 不走 slot owner props（slot 契约不含这些）。 */}
             <SectionNavContext.Provider value={{ openSection: onSelect, close: onClose, openPluginManager: onOpenPluginManager }}>
-              {active !== undefined && renderSlot('settings.section', { close: onClose }, { only: active })}
+              {/* 账户面就在这里下发（而不是在 index.tsx 的 section 注册处）：只有
+                  「当前真实实例」有意义，服务晚装 / 换实例时随重渲染自动生效；
+                  未装配时 value=null ⇒ 账户页走既有 null 降级（不渲染假控件）。 */}
+              <AccountFaceContext.Provider value={accountFace}>
+                {active !== undefined && renderSlot('settings.section', { close: onClose }, { only: active })}
+              </AccountFaceContext.Provider>
             </SectionNavContext.Provider>
           </div>
         </div>
@@ -247,7 +274,10 @@ function SettingsPanel({ rows, renderSlot, activeId, onSelect, onClose, onOpenPl
  * @returns the settings shell element tree.
  */
 export function SettingsShell(props: SettingsRootComponentProps) {
-  const { wide, useSections, useOnboardingSteps, useSessions, renderSlot, openPluginManager } = props
+  const {
+    wide, useSections, useOnboardingSteps, useSessions, useAccountFace, usePluginManagerAvailable,
+    renderSlot, openPluginManager,
+  } = props
   const [open, setOpen] = useState(false)
   const [activeId, setActiveId] = useState<string | undefined>(undefined)
   const [completedOnboarding, setCompletedOnboarding] = useState<ReadonlySet<string>>(() => new Set())
@@ -260,18 +290,40 @@ export function SettingsShell(props: SettingsRootComponentProps) {
     setOpen(true)
   }, [])
 
+  // 账户服务（可选）：快照为实例或 null（公开独立版恒 null）。
+  // 用它做两件事：① 下发给账户页（见 SettingsPanel 的 Provider）；② 决定
+  // 「'account' 页回跳」要不要打开面板（服务缺席时那一页没有内容可看）。
+  const accountFace = useAccountFace(f => f)
+  // 插件中心 occupant 能力：false ⇒ 「插件中心」导航行整项不出现（公开发行组合）。
+  const pluginManagerAvailable = usePluginManagerAvailable(available => available)
+
   // 监听壳「打开设置某 section」事件（如插件中心入口 → 扩展面板）。
   // OPEN_SETTINGS_SECTION_EVENT 是一次性触发信号（detail=section id），合法 window 用法。
   useEffect(() => {
     const handler = (e: Event): void => {
       const id = (e as CustomEvent<string>).detail
-      if (typeof id === 'string' && id !== '') openSection(id)
+      if (typeof id !== 'string' || id === '') return
+      // 账户页回跳（活动栏「账户与用量」/「升级 PRO」）在**没有账户服务**时不开面板：
+      // 那页没有账户面可渲染，打开只会露出一个空壳。普通设置页（'general' 等）照旧打开。
+      if (id === ACCOUNT_SECTION_ID && accountFace === null) return
+      openSection(id)
     }
     window.addEventListener(OPEN_SETTINGS_SECTION_EVENT, handler)
     return () => { window.removeEventListener(OPEN_SETTINGS_SECTION_EVENT, handler) }
-  }, [openSection])
+  }, [openSection, accountFace])
 
-  const rows = useSections(s => s)
+  const allRows = useSections(s => s)
+  /**
+   * 导航行 = 账本投影 - 能力缺席的入口。
+   *
+   * 只过滤 `plugin-center`：它是**纯触发面**（打开可选包渲染的浮层），没有
+   * occupant 时无内容可给。其余行一律不动（它们的 section 由本壳自己注册，
+   * 内容永远在场）。派生而非改写状态：能力翻转时行列表随之增减，无 setState 循环。
+   */
+  const rows = useMemo(
+    () => (pluginManagerAvailable ? allRows : allRows.filter(row => row.id !== PLUGIN_CENTER_SECTION_ID)),
+    [allRows, pluginManagerAvailable],
+  )
   const onboardingSteps = useOnboardingSteps(s => s)
   const onboardingActive = useSessions(state =>
     state.phase === 'ready'
@@ -317,6 +369,7 @@ export function SettingsShell(props: SettingsRootComponentProps) {
           onSelect={setActiveId}
           onClose={close}
           onOpenPluginManager={openPluginManager}
+          accountFace={accountFace}
           t={t}
         />,
         document.body,
