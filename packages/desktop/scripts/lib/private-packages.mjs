@@ -733,9 +733,11 @@ function packageNameOf(specifier) {
 /**
  * 递归收集一个目录下的 JS 文件。
  * @param {string} dir - 目录。
- * @param {(file: string, base: string) => void} visit - 回调。
+ * @param {(file: string, base: string, relative: string) => void} visit - 回调；
+ *   `relative` 是相对**起始扫描根**的 POSIX 路径（如 `types/client/index.js`）。
+ * @param {string} [prefix] - 内部用：已累积的相对前缀。
  */
-function walkJsFiles(dir, visit) {
+function walkJsFiles(dir, visit, prefix = '') {
   /** @type {import('node:fs').Dirent[]} */
   let items
   try {
@@ -745,22 +747,47 @@ function walkJsFiles(dir, visit) {
   }
   for (const item of items) {
     const full = join(dir, item.name)
+    const relative = prefix === '' ? item.name : `${prefix}/${item.name}`
     if (item.isDirectory()) {
-      walkJsFiles(full, visit)
+      walkJsFiles(full, visit, relative)
       continue
     }
     if (!item.isFile()) continue
     if (!/\.(?:js|mjs|cjs)$/.test(item.name)) continue
-    visit(full, item.name)
+    visit(full, item.name, relative)
   }
+}
+
+/**
+ * 这个 `lib/**` 相对路径是不是**渲染层半边**的产物。
+ *
+ * 两种形态都要认（缺一种就会误报，2026-12-03 实测）：
+ *   1. `client.js` / `client.mjs` —— tsdown 打出来的浏览器 bundle（原本就排除）；
+ *   2. `types/client/**` —— `tsc -b` 的 client 半**中间产物**。UI 包的 tsconfig 是
+ *      `outDir: "lib/types"`，于是 client 半的编译结果落在 `lib/types/client/*.js`，
+ *      `npm pack` 会把它们一起发出去。它们只是 tsdown 的输入、**运行期不加载**
+ *      （`exports["./client"]` 指向 `lib/client.js`），但里面的 `react` / `react-dom`
+ *      是**渲染宿主**提供的（`PLATFORM_SEED`），不是 host 闭包的依赖。
+ *
+ * 实测背景：`@corum/corum-ide-plugin-manager-ui` 的宿主半是一个零 import 的 no-op
+ * （`lib/index.js` 只有 `const name/inject/apply`），却因为 `lib/types/client/*.js`
+ * 里的 `react` 被闭包校验判成「缺运行依赖」⇒ 正式构建（B 线）直接红。判据原意是
+ * 「宿主半运行期解析不到的包必须 fail loud」，扫到渲染层产物是**采样面错**，不是缺包。
+ *
+ * @param {string} relative - `lib/` 下的相对路径。
+ * @returns {boolean} 属于渲染层半边时为 true（不参与宿主半判据）。
+ */
+function isClientHalfPath(relative) {
+  // `client.js` 由调用方的 basename 判定覆盖；这里认目录段：`client/…`。
+  return relative.split('/').slice(0, -1).includes('client')
 }
 
 /**
  * 取一个包**宿主半**在运行时真正 import 的裸包集合。
  *
- * 只扫 `lib/**` 下除 `client.*` 以外的 JS：`client.js` 是浏览器 bundle，它的外部
- * 依赖（react / dsh-client-* 等）由**渲染宿主**提供，跟 host 闭包无关，拿它做判据
- * 会误报（正是「不强行安装 react」的那条要求）。
+ * 只扫 `lib/**` 下除**渲染层半边**以外的 JS（两种形态见 {@link isClientHalfPath}）：
+ * 浏览器 bundle 及其 tsc 中间产物的外部依赖（react / dsh-client-* 等）由**渲染宿主**
+ * 提供，跟 host 闭包无关，拿它做判据会误报（正是「不强行安装 react」的那条要求）。
  *
  * 扫的是**构建产物**而不是源码：`import type` 在编译后消失，源码扫描会把纯类型依赖
  * 误判成运行依赖。
@@ -776,8 +803,8 @@ export function hostRuntimeDependencies(dir) {
     if (specifier.startsWith('#')) return // package.json imports 字段
     names.add(packageNameOf(specifier))
   }
-  walkJsFiles(join(dir, 'lib'), (file, base) => {
-    if (/^client\./.test(base)) return
+  walkJsFiles(join(dir, 'lib'), (file, base, relative) => {
+    if (/^client\./.test(base) || isClientHalfPath(relative)) return
     const source = readFileSync(file, 'utf8')
     for (const match of source.matchAll(/\bfrom\s*['"]([^'"]+)['"]/g)) record(match[1])
     for (const match of source.matchAll(/\brequire\(\s*['"]([^'"]+)['"]\s*\)/g)) record(match[1])

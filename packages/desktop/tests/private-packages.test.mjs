@@ -661,6 +661,40 @@ describe('依赖闭包：缺运行依赖必须 fail loud，不静默漏包', () 
     )
   })
 
+  it('client 半的 tsc 中间产物（lib/types/client/**）里的 react 不算宿主依赖；同目录的宿主半照旧判', () => {
+    // 真实产物形态：UI 包的 tsconfig 是 `outDir: "lib/types"`，于是 client 半的编译结果
+    // 落在 `lib/types/client/*.js` 并随 npm pack 一起发出去（运行期不加载，只被 tsdown 当输入）。
+    // 这里必须不判 —— 否则「渲染宿主提供的 react」会让正式构建直接红（2026-12-03 实测：
+    // @corum/corum-ide-plugin-manager-ui 宿主半是零 import 的 no-op，却因此判成缺 react）。
+    const uiPackage = packageDir(ideUi, {
+      extraFiles: {
+        'lib/types/client/PluginsPage.js': "import React from 'react'\nimport { createRoot } from 'react-dom/client'\nexport default React\n",
+        'lib/types/client/index.js': "export { default } from './PluginsPage'\n",
+      },
+    })
+    assert.doesNotThrow(() => assertDependencyClosure({
+      packages: [uiPackage],
+      hostNodeModules: makeHostClosure(),
+      satisfies: looseSatisfies,
+    }))
+
+    // 反向对照：排除面不能扩大到「整个 lib/types」——宿主半的中间产物缺包仍然要 fail loud。
+    const hostHalfBroken = packageDir(ideUi, {
+      extraFiles: {
+        'lib/types/client/PluginsPage.js': "import React from 'react'\n",
+        'lib/types/host-extra.js': "import { z } from 'some-missing-dep'\nexport default z\n",
+      },
+    })
+    assert.throws(
+      () => assertDependencyClosure({
+        packages: [hostHalfBroken],
+        hostNodeModules: makeHostClosure(),
+        satisfies: looseSatisfies,
+      }),
+      /some-missing-dep[\s\S]*必须扩展 staging install/,
+    )
+  })
+
   it('默认 satisfies 用根已有的 semver（^0.2.1-rc.3 这种预发布范围能判）', (context) => {
     let semverAvailable = true
     try {
