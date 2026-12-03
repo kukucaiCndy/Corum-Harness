@@ -321,31 +321,39 @@ async function materializeDeployWorkspace() {
  */
 async function pruneClosureDeadWeight() {
   const PRUNE_EXT = new Set(['.ts', '.mts', '.tsx', '.cts', '.map'])
-  // 四个私有包（正式构建才有）**保留 `.d.ts`**：它们的 `exports.types` 指向
-  // `lib/types/**/*.d.ts`，是这批包唯一的类型面（`tsc` 与插件作者读的就是它）。
-  // 其余包的判定逻辑**不动**（这条豁免只认这四个包目录，不扩大到别的包）。
+  // 四个私有包（正式构建才有）**整目录跳过减重**，一条文件都不删。
+  //
+  // 为什么是整目录而不是「只保留 .d.ts」：这四个包的目录摘要（`digestPackageDirectory`）
+  // 是写进 `private-packages.json` 台账的**契约**，而落地后的硬断言要求
+  // 「实际摘要 == 台账摘要」（证明写进去的就是校验过的那份）。任何减法都会让这条断言失真:
+  //   · `.map`（6 个）、`README.md`（1 个）实测都被删过 ⇒ B 线在出包前断言处全红
+  //     「产物摘要与台账不符」（2026-12-03 实测，四个包全中）；
+  //   · `.d.ts` 此前已单独豁免（`exports.types` 指过去），但豁免一项、漏一项的形态
+  //     注定还会再漏（下一次是 `.md`），故改成**结构性豁免**：私有包不进减重。
+  // 代价可忽略：四个包合计约 1MB 量级，且它们本来就是「原样搬运 tarball 内容」的产物。
+  // 其余包（含其他 `@corum/*`）的判定逻辑**不动**。
   const privateDirs = new Set(
     [...PRIVATE_PACKAGE_NAMES].map((name) => join(HOST_DIR, 'node_modules', ...name.split('/'))),
   )
   let files = 0
   let bytes = 0
-  let keptDeclarations = 0
-  async function walk(dir, inNodeModules, inPrivatePackage) {
+  let skippedPrivate = 0
+  async function walk(dir, inNodeModules) {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const path = join(dir, entry.name)
       const meta = await lstat(path)
       if (meta.isSymbolicLink()) continue // 软链由 materializeSymlinks 专管，这里不跟不删
       if (meta.isDirectory()) {
-        await walk(path, inNodeModules || entry.name === 'node_modules', inPrivatePackage || privateDirs.has(path))
+        if (privateDirs.has(path)) {
+          skippedPrivate += 1
+          continue
+        }
+        await walk(path, inNodeModules || entry.name === 'node_modules')
         continue
       }
       if (!meta.isFile()) continue
       const dot = entry.name.lastIndexOf('.')
       const ext = dot >= 0 ? entry.name.slice(dot).toLowerCase() : ''
-      if (inPrivatePackage && ext === '.ts' && entry.name.endsWith('.d.ts')) {
-        keptDeclarations += 1
-        continue
-      }
       const pruneMd = inNodeModules && ext === '.md'
       if (!PRUNE_EXT.has(ext) && !pruneMd) continue
       const size = (await stat(path)).size
@@ -354,12 +362,12 @@ async function pruneClosureDeadWeight() {
       bytes += size
     }
   }
-  await walk(HOST_DIR, false, false)
+  await walk(HOST_DIR, false)
   console.log(
     `[pack-macos] 闭包减重：删 ${files} 个死重文件（${(bytes / 1048576).toFixed(0)}MB：源码/声明/maps/文档，运行时不加载）`
-    + (keptDeclarations > 0 ? `；四个私有包保留 ${keptDeclarations} 个 .d.ts（它们的 exports.types 指过去）` : ''),
+    + (skippedPrivate > 0 ? `；四个私有包整目录跳过（${skippedPrivate} 个：摘要台账以「原样搬运」为准，不做减重）` : ''),
   )
-  return { files, bytes, keptDeclarations }
+  return { files, bytes, skippedPrivate }
 }
 
 /**
