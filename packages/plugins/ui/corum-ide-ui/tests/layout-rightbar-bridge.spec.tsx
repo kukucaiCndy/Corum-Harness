@@ -22,9 +22,29 @@
  * 真实 `createLayoutStore().create()`（官方 `@deepseek-ai/dsh-client-store` 引擎）
  * + 真实 `LayoutController`。没有任何手写 mock store——`attachPanels` 收到的就是
  * 引擎烘焙后的 bound actions，与 AppFrame 运行时拿到的同一形态。
+ *
+ * ## 2026-11-13 追加：右栏**渲染契约**（历史缺陷：右栏整块渲染不出）
+ *
+ * 官方 `ui-sidebar-right` 的 `RightbarRoot({ usePanelInfo, useViews, ...props })`
+ * 一旦拿到 undefined 就抛 `TypeError: usePanelInfo is not a function`。本文件后半
+ * 用**真实静态渲染**（`renderToStaticMarkup` + 官方同名解构形态的假 RightbarRoot）
+ * 钉住三件事：
+ *   ① `LayoutController.panelInfo`（= 壳 provide 进标准面的**唯一**数据源）能直接
+ *      当 uSES 选择器钩子用，官方 `activePanelId === null` 判据得 `true`；
+ *   ② owner 面（`rightbarOwnerProps`）给出官方三格真实几何（不是 `undefinedpx`）；
+ *   ③ 反向对照：**不传 usePanelInfo 就抛**——证明 ①② 的绿不是假绿；
+ *   ④ 源码不变式：AppFrame 用 `rightbarOwnerProps(frameWidth)` 渲染右栏（不是 `{}`），
+ *      index.tsx 用 `provideRoot({ hooks: { panelInfo } })` 交出同一源，且**两处都不
+ *      自造 views 源**（owner 面优先级最高，自造等于覆盖真源 ⇒ 空右栏）。
  */
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { createElement, useSyncExternalStore } from 'react'
+import type { ReactNode } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { LayoutController } from '../src/client/service.ts'
+import { rightbarOwnerProps } from '../src/client/rightbar-owner.ts'
 import { DETAILS_DEFAULT, createLayoutStore } from '../src/client/stores.ts'
 
 /**
@@ -245,5 +265,128 @@ describe('LayoutController — 未 attach（boot 前 / 纯单元）', () => {
     const ctrl = new LayoutController()
     ctrl.reportDetailsOpen(true)
     expect(ctrl.detailsSnapshot().getSnapshot()).toEqual({ open: true })
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 右栏**渲染契约**（2026-11-13：TypeError: usePanelInfo is not a function）
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** uSES 快照源（框架给宿主的是**裸**源，钩子由框架合成——与运行时同形）。 */
+interface SnapshotSource<T> {
+  getSnapshot(): T
+  subscribe(fn: () => void): () => void
+}
+
+/**
+ * 把裸快照源合成成官方形态的**选择器钩子**（与渲染器 `observableHook` 同语义）。
+ * @param source - 裸源（getSnapshot + subscribe）。
+ * @returns `useXxx(selector)` 形态的选择器钩子。
+ */
+function bindSelectorHook<T>(source: SnapshotSource<T>) {
+  return function useBound<S>(selector: (value: T) => S): S {
+    const read = (): S => selector(source.getSnapshot())
+    return useSyncExternalStore(source.subscribe, read, read)
+  }
+}
+
+/** 官方 `SidebarSessionViewSnapshot` 的最小同形面（本壳只用 sessionId）。 */
+interface FakeView {
+  readonly sessionId: string
+}
+
+/** 官方 `RightbarRoot` 的 props 里本文件关心的那部分（签名与 d.ts 一致）。 */
+interface FakeRightbarRootProps {
+  usePanelInfo: (selector: (info: { activePanelId: string | null }) => boolean) => boolean
+  useViews: (selector: (views: readonly FakeView[]) => readonly FakeView[]) => readonly FakeView[]
+  width: number
+  viewportWidth: number
+  canShow: boolean
+}
+
+/**
+ * 官方 `RightbarRoot` 的同形假件：**照抄它的解构与调用**（0.2.1-rc.3
+ * `lib/client.js` 的 `function RightbarRoot({ usePanelInfo, useViews, ...props })`）。
+ * 传 undefined 就抛同一句 `usePanelInfo is not a function`——这就是反向对照。
+ * @param props - 官方 props 面的假件。
+ * @returns 右栏 DOM（每个 view 一支，宽度写成官方那支 `width px`）。
+ */
+function FakeOfficialRightbarRoot(props: FakeRightbarRootProps): ReactNode {
+  const { usePanelInfo, useViews } = props
+  const visible = usePanelInfo(info => info.activePanelId === null)
+  const views = useViews(value => value)
+  return createElement(
+    'div',
+    {
+      'data-fake-rightbar': '',
+      'data-visible': String(visible),
+      'data-can-show': String(props.canShow),
+      'data-viewport': `${props.viewportWidth}px`,
+    },
+    views.map(view => createElement('div', {
+      key: view.sessionId,
+      'data-view': view.sessionId,
+      // 官方 RightbarSeat 就是这样拼的：`--dsh-sidebar-width: ${width}px`。
+      'data-width': `${props.width}px`,
+    })),
+  )
+}
+
+describe('rightbar 渲染契约 — 官方 RightbarRoot 拿到的必须是真钩子 + 真几何', () => {
+  it('★壳 provide 的 panelInfo 源当钩子用：activePanelId===null ⇒ visible=true，且不抛', () => {
+    const ctrl = new LayoutController()
+    const views: SnapshotSource<readonly FakeView[]> = {
+      getSnapshot: () => [{ sessionId: 'sess-a' }],
+      subscribe: () => () => {},
+    }
+    const html = renderToStaticMarkup(createElement(FakeOfficialRightbarRoot, {
+      ...rightbarOwnerProps(1400),
+      usePanelInfo: bindSelectorHook(ctrl.panelInfo),
+      useViews: bindSelectorHook(views),
+    }))
+    expect(html, '会话子树必须渲染（不是空右栏）').toContain('data-view="sess-a"')
+    expect(html, 'panelInfo 判据：中央主面板恒 Conversation ⇒ 右栏可见').toContain('data-visible="true"')
+    // 官方几何：1400 * 0.45 = 630，落在 [300, 1400*0.7] 内。
+    expect(html, '面板宽必须是真实像素（此前是 undefinedpx）').toContain('data-width="630px"')
+    expect(html).toContain('data-viewport="1400px"')
+    expect(html).toContain('data-can-show="true"')
+  })
+
+  it('★反向对照：不给 usePanelInfo 就是原缺陷形态（渲染直接抛 TypeError）', () => {
+    const views: SnapshotSource<readonly FakeView[]> = {
+      getSnapshot: () => [{ sessionId: 'sess-a' }],
+      subscribe: () => () => {},
+    }
+    expect(() => renderToStaticMarkup(createElement(FakeOfficialRightbarRoot, {
+      ...rightbarOwnerProps(1400),
+      // 缺 usePanelInfo —— 正是 IDE 模式禁用 ui-layout 后标准面缺席的形态。
+      usePanelInfo: undefined as never,
+      useViews: bindSelectorHook(views),
+    }))).toThrow(/usePanelInfo is not a function/)
+  })
+
+  it('owner 面口径 = 官方 computeColumns 右列段（容不下则 width=0 / canShow=false）', () => {
+    expect(rightbarOwnerProps(0), '未测量').toEqual({ width: 0, viewportWidth: 0, canShow: false })
+    expect(rightbarOwnerProps(Number.NaN), '非数按未测量').toEqual({ width: 0, viewportWidth: 0, canShow: false })
+    // 600 - 400 = 200 < 300 ⇒ 容不下。
+    expect(rightbarOwnerProps(600)).toEqual({ width: 0, viewportWidth: 600, canShow: false })
+    // 700：available=300、pref=315，但 `min(available, …)` 收在 300（官方同式）。
+    expect(rightbarOwnerProps(700)).toEqual({ width: 300, viewportWidth: 700, canShow: true })
+    // 1000：pref=450（上限 700）⇒ 450。
+    expect(rightbarOwnerProps(1000)).toEqual({ width: 450, viewportWidth: 1000, canShow: true })
+    // 3000：pref=1350（上限 2100、下限 300）⇒ 1350。
+    expect(rightbarOwnerProps(3000)).toEqual({ width: 1350, viewportWidth: 3000, canShow: true })
+  })
+
+  it('★源码不变式：AppFrame 传 owner 面、index.tsx 交出 panelInfo、两处都不自造 views', () => {
+    const frame = readFileSync(join(import.meta.dirname, '../src/client/AppFrame.tsx'), 'utf8')
+    expect(frame, '右栏必须由 rightbarOwnerProps 给几何').toContain("renderSlot('rightbar', rightbarOwnerProps(frameWidth))")
+    expect(frame, '不得退回空 owner 面').not.toMatch(/renderSlot\('rightbar',\s*\{\s*\}\)/)
+
+    const plugin = readFileSync(join(import.meta.dirname, '../src/client/index.tsx'), 'utf8')
+    expect(plugin, 'panelInfo 必须 provide 进标准面（官方同一数据源）')
+      .toContain('provideRoot({ hooks: { panelInfo: layout.panelInfo } })')
+    // views 是 ui-sidebar-right 自己的 inject 面；owner 面优先级最高，自造即覆盖真源。
+    expect(frame + plugin, '不得自造 views 源').not.toContain('useViews:')
   })
 })

@@ -93,6 +93,8 @@ import type {
   SettingsGeneralItemOwnerProps, SettingsHeaderOwnerProps, SettingsOnboardingOwnerProps,
 } from '@deepseek-ai/dsh-client-ui-settings/client'
 import './ide-layout.ts' // 副作用：注册 IDE 业务槽位（corum.*）
+// 官方 rightbar 槽的 owner 面（局部接口，红线 3：不 import 官方布局实现包）。
+import type { RightbarOwnerFace } from './rightbar-owner.ts'
 import './theme.css'
 
 export { LayoutController } from './service.ts'
@@ -149,10 +151,14 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
      * corum 壳保留自己的 details 抽屉（工具调用详情），但官方 ui-plan 的
      * 「计划·Markdown」卡点击后调 `ctx.sidebarRight.openResource(planAddress(…))`，
      * 该通路需要一个**可见的 rightbar 渲染点**才能把计划预览 tab 挂出来。
-     * 此槽声明让 AppFrame 能 `renderSlot('rightbar', {})`，官方 ui-sidebar-right
+     * 此槽声明让 AppFrame 能 `renderSlot('rightbar', owner)`，官方 ui-sidebar-right
      * 的 panel 自带 `position:absolute; right:0` 定位（见其 DisclosureRow.module.css）。
+     *
+     * owner 面 = 官方 `RightbarOwnerProps` 的三格（width / viewportWidth / canShow，
+     * 局部接口见 rightbar-owner.ts）；此前这里没有 owner 声明、调用点传 `{}`，
+     * 官方面板宽就成了 `undefinedpx`。
      */
-    'rightbar': { kind: 'single'; scope: 'root' }
+    'rightbar': { kind: 'single'; scope: 'root'; owner: RightbarOwnerFace }
     // ── Settings child slots (declared by this shell's sidebar.settings occupant;
     //    same keys/contracts as official ui-settings-general so feature
     //    registrants — corum-ui-settings-models, official ui-settings-plugins —
@@ -762,8 +768,32 @@ export function apply(ctx: ClientContext): void {
         }
       },
     }, IdeAppFrame)
+    /**
+     * 官方右栏的**标准面**（2026-11-13，历史缺陷：右栏整块渲染不出）。
+     *
+     * 官方 `dsh-client-ui-layout` 在 minimal 模式用
+     * `ctx.slots.provideRoot({ hooks: { panelInfo } })` 把“中央主面板选择”快照源
+     * 交给标准面；框架据此给**每个** root 作用域 occupant 合成 `usePanelInfo`
+     * 选择器钩子（官方 AppFrame / DocumentTitle / 右栏 RightbarRoot 都靠它）。
+     * IDE 模式 ui-layout 被禁用（`packages/desktop/cordis.ide.patch.yml`）⇒ 该源
+     * 随之缺席 ⇒ 官方 ui-sidebar-right 的 `RightbarRoot({ usePanelInfo, useViews })`
+     * 解构出的 usePanelInfo 是 undefined，每次渲染抛
+     * `TypeError: usePanelInfo is not a function`（A/B 两线各 4 条 console error，
+     * 右栏里的「计划·Markdown」预览根本没有挂载点）。
+     *
+     * 修法照抄官方同一数据源：本服务早已有 panelInfo 面（官方语义：中央主面板
+     * 选择恒 null = Conversation；frozen 引用、subscribe 永不广播，见
+     * `LayoutController.panelInfo`），把它 provide 回标准面即可。
+     *
+     * **`views` 不在此列**：它是 ui-sidebar-right 自己 register 时声明的 inject 面
+     * （`hooks.views`），由框架注入成 `useViews`。owner props 的优先级最高
+     * （renderEntry 里 `...kit, ...injected, ...ownerProps`），在这里或 owner 面
+     * 再传一份等于**覆盖真源**——右栏会渲染出空列表（换一种假绿），故不传。
+     */
+    const disposePanelInfoStandard = ctx.slots.provideRoot({ hooks: { panelInfo: layout.panelInfo } })
     return () => {
       disposeRegistration()
+      disposePanelInfoStandard()
       void disposeTokens()
       offAccent()
       void disposeAccent()

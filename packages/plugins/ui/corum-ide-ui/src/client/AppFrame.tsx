@@ -55,6 +55,9 @@ import {
 } from './IntegrationsFrame.tsx'
 import { AclElevationDialog } from './AclElevationDialog.tsx'
 import { clearAclElevation } from './acl-elevation.ts'
+// 官方 rightbar 槽的 owner 面（= 官方布局包 RightbarOwnerProps 的同语义局部接口，
+// 见该文件头：壳此前传 `{}` ⇒ 官方面板宽成 `undefinedpx`）。
+import { rightbarOwnerProps } from './rightbar-owner.ts'
 // 账户面（DT-5）：档位两源合一 + 用户菜单文案。类型是本地能力接口（红线 3），
 // 状态来自 **可选的** accountState 服务（经 hooks.account / hooks.accountFace 下发，
 // 见 account-source.ts）——本组件不持有副本，也不假装服务一定存在。
@@ -1178,6 +1181,9 @@ export function IdeAppFrame({
   // 会话标题/空态判定（isHero）已随会话段迁往 session-bar.tsx：那里由槽 occupant
   // 直接读 `useSessions` 投影（槽是会话作用域，自带 sessionId），本组件不再需要。
   const frameRef = useRef<HTMLDivElement | null>(null)
+  // 帧宽（px，0 = 未测量）：右栏 owner 面的唯一几何来源（见下方 measure effect
+  // 与 rightbar-owner.ts）。只在整数值变化时才 setState，resize 不抖引用。
+  const [frameWidth, setFrameWidth] = useState(0)
   // 网格变更订阅：插件中心面板的区域显隐列经 useSyncExternalStore 读
   // gridRef 投影；任何隐藏相关变更后调 notifyGridListeners() 刷新。
   const notifyGridListeners = useRef<() => void>(() => {})
@@ -1207,18 +1213,29 @@ export function IdeAppFrame({
   }, [panels.details, reportDetailsOpen])
 
   // Track the frame's own box (grid rescale source).
+  //
+  // 同时把帧宽镜像进 state：官方 `rightbar` 槽的 owner 面要求
+  // `width / viewportWidth / canShow`（见 rightbar-owner.ts），而右栏面板宽是
+  // 由帧宽算出来的，必须随窗口尺寸重渲染（官方 AppFrame 同样把帧宽写进 store）。
   useEffect(() => {
     const el = frameRef.current
     if (el === null) return
     let raf: number | null = null
+    const measure = (): void => {
+      const rect = el.getBoundingClientRect()
+      frameBox.current = { width: Math.round(rect.width), height: Math.round(rect.height) }
+      const width = Math.round(rect.width)
+      setFrameWidth(prev => (prev === width ? prev : width))
+    }
     const observer = new ResizeObserver(() => {
       raf ??= requestAnimationFrame(() => {
         raf = null
-        const rect = el.getBoundingClientRect()
-        frameBox.current = { width: Math.round(rect.width), height: Math.round(rect.height) }
+        measure()
       })
     })
     observer.observe(el)
+    // 首帧立即量一次：否则右栏 owner 面在「从未 resize」的窗口里恒为 0 宽。
+    measure()
     return () => {
       observer.disconnect()
       if (raf !== null) cancelAnimationFrame(raf)
@@ -2143,10 +2160,13 @@ export function IdeAppFrame({
 
       {/* 官方右栏 dock（ui-sidebar-right 的 RightbarRoot）：让 ui-plan 的「计划·
           Markdown」卡点击 openResource 后有渲染点。官方 panel 自带
-          position:absolute; right:0 定位，容器只需 position:relative 兜底。 */}
+          position:absolute; right:0 定位，容器只需 position:relative 兜底。
+          owner 面必须是官方的三格（width / viewportWidth / canShow）——
+          RightbarRoot 把它下发给 RightbarSeat，那里直接拼 `--dsh-sidebar-width:
+          ${width}px`（传 {} ⇒ `undefinedpx`，面板无宽）。 */}
       {!integrationsOpen && (
         <div className={css.rightbarCol} data-rightbar-col>
-          {renderSlot('rightbar', {})}
+          {renderSlot('rightbar', rightbarOwnerProps(frameWidth))}
         </div>
       )}
 
