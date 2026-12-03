@@ -290,9 +290,12 @@ export interface PluginManagerMutationResult {
  *
  * `installed` 是**唯一由 host 覆盖**的字段（服务端恒 false，它不知道本机装了什么）。
  *
- * **VF‑2②（X‑3 的收口）**：本 interface 与 `@corum/corum-cloud-contract` 的 `SearchResult`
- * 必须**双向可赋值**，判据在 `tests/search-result.contract.spec.ts`（两条
- * `expectTypeOf(...).toExtend(...)`）。两处细节是那条断言能成立的前提：
+ * **VF‑2②（X‑3 的收口）**：本 interface 曾与 `@corum/corum-cloud-contract` 的 `SearchResult`
+ * 双向可赋值，判据在 `tests/search-result.contract.spec.ts`（两条 `expectTypeOf(...).toExtend(...)`）。
+ * ⚠️ 2026-12 仓库拆分：契约包已移出本仓（进私有仓），**那份判据文件已随私有侧迁走并删除**
+ * —— 本仓不再有 `@corum/corum-cloud-contract` 依赖，无法再断言「与契约同源」。
+ * 形状约束仍然成立，改动本 interface 时请去私有仓跑那条判据（同一个 VF‑2②）。两处细节
+ * 是那条断言能成立的前提：
  *  · 可空字段写 `?: T | undefined`（与 `z.infer` 的产物逐字一致；`exactOptionalPropertyTypes`
  *    下少了 `| undefined` 时「契约 → 本 interface」不可赋值，TS2375）；
  *  · `changelog` 用**可变**数组（`readonly T[]` 不能赋给契约的 `T[]`，TS2322）。
@@ -346,8 +349,9 @@ const FIBER_PHASE = {
  * 所以每个字段都是 `?:` 且在 `search()` 里逐个 `typeof` 守卫 —— 服务端多给/少给字段都不该
  * 让 host 崩。于是它与契约的 `MarketSearchResponse` 只有**一个方向**可赋值：
  * 契约的产物（必填字段全在）能赋给本 interface，反过来不行（少了必填性）。
- * 判据在 `tests/search-result.contract.spec.ts`：`toExtend`（契约 → 本 interface）+ 行字段
- * **键集相等**（`toEqualTypeOf`，双向「不许多、不许少」）。
+ * 判据原在 `tests/search-result.contract.spec.ts`：`toExtend`（契约 → 本 interface）+ 行字段
+ * **键集相等**（`toEqualTypeOf`，双向「不许多、不许少」）。⚠️ 该判据文件已随契约包
+ * 一起迁到私有仓（2026-12 仓库拆分），本仓只保留形状本身与上面的 `typeof` 守卫。
  *
  * 可空字段写 `?: T | undefined`：与契约 `z.infer` 的产物一致（`exactOptionalPropertyTypes`
  * 下「缺键」与「显式 undefined」是两个形状，少了 `| undefined` 时上面那条 `toExtend` 会红）。

@@ -13,21 +13,17 @@ packages:
   # 第三方插件的最小可运行样例（P6）。它**不是** corum 自己的插件：
   # 只依赖 @corum/plugin-sdk + @corum/plugin-build，用来证明「第三方能独立写出可挂载插件」。
   - examples/*
-  # 官方云后端（用户管理系统 / 插件市场服务端，见 docs/user-management/）。
-  #
-  # 本组**两个包，两种待遇**（reference/risks-redlines.md X-1，唯一例外就这一个）：
-  #
-  #   - `corum-cloud`（Fastify 服务端）—— **不进桌面构建、不进桌面闭包**：
-  #     ① `packages/desktop/package.json` 的 dependencies **永不**出现 `@corum/corum-cloud`；
-  #     ② 它**不在** `scripts/build-all.mjs` 的构建图里（该脚本逐包点名，不走 `server/*`
-  #        通配），所以既不参与构建，也不产出任何进入 `.app` 的 lib/；
-  #   - `corum-cloud-contract`（wire 类型 + zod schema）—— **X-1 的唯一例外，参与构建
-  #     且允许进桌面**：桌面 `corum-account` / `corum-ui-account` 会 import 它的产物，
-  #     故 `scripts/build-all.mjs` 里**单独点名**了它（写死一个包名，不用 glob）。
-  #     前提条件是 BE-3① 的硬约束：运行时依赖只有 zod、零 Node 内置依赖。
-  #
-  # 共同点：两者都**不进** `scripts/verify-plugin-spec.mjs` 的扫描面（PLUGIN_ROOT 指向
-  # `packages/plugins`，本目录天然不在其中 —— BE-1④ 的断言判据）。
+  # ⚠️ 曾经还有一组 `packages/server/*`（官方云后端：Fastify 服务端 + 编译期契约包）。
+  # 2026-12 仓库拆分第二轮后，**这一组整体不在本仓**（含 `corum-cloud-contract`）：
+  #   · 边界判据：`scripts/lib/boundary-isolation.spec.mjs` 的 FORBIDDEN_PATHS
+  #     （`packages/server` 与 `packages/server/corum-cloud-contract` 都列为禁入路径）；
+  #   · 构建图：`scripts/build-all.mjs` 已删除对契约包的单独点名，本仓构建图里
+  #     没有任何 `packages/server` 条目；
+  #   · 依赖面：`packages/desktop` 与 `packages/desktop/desktop-host` 不再声明这四个
+  #     云插件包，`pages-ui` 也不再声明契约包 devDependency。
+  # 下面这一行**故意不写**（写成 `- packages/server/*` 会让边界守卫的 workspace 断言变红）：
+  #   # - packages/server/*
+
   # 未来按需扩展的分组（复用官方/社区插件为主，只有差异化的才收录）：
   #   - packages/plugins/context/*
   #   - packages/plugins/workflow/*
