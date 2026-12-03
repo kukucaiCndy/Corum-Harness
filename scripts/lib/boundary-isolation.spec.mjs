@@ -10,7 +10,7 @@
  *
  * 判据换成**边界**：这些路径在本树里**不存在**。它守的是移仓的**不可回退性** ——
  * 一次 `git checkout` / 一次误合并 / 一次「先拷回来改改」都会让闭源内容（Fastify 服务端、
- * pg/drizzle 迁移、部署脚本、用户管理系统文档、6 个闭源插件包源码）以源码形态重新进入
+ * pg/drizzle 迁移、部署脚本、用户管理系统文档、4 个闭源插件包源码）以源码形态重新进入
  * 公开仓的构建图与发布面。那种回退不会让任何现有门禁变红：`verify-plugin-spec.mjs` 只扫
  * `packages/plugins`（它也不认识这些新名字的依赖面），`tsc` 更不会替你判「这个目录不该在这」。
  *
@@ -41,11 +41,12 @@ const ROOT = join(HERE, '..', '..')
  *
  * `why` 会出现在失败信息里 —— 断言红的时候必须能直接读出「这东西现在归哪里」。
  */
-// 闭源集（用户 2026-12 方案 A 拍板）：
+// 闭源集（用户 2026-12 拍板；2026-12 仓库拆分第二轮扩到 6 个包）：
 //   后端 packages/server/**、运维 deploy/**、台账 docs/user-management/**、
-//   两个 account 包（登录/鉴权 host + 账户 UI）、编译期契约包。
-// **不含**市场类三个包（corum-ide-integrations-ui / -pages-ui / corum-ide-plugin-manager-ui）
-// —— 它们在 origin/main 上本来就是公开包，按方案 A 保持公开。
+//   编译期契约包（corum-cloud-contract）、四个云插件包
+//   （account host/UI 两半 + 集成中心「插件」页 + 插件中心面板）。
+// **不含** corum-ide-integrations-pages-ui —— 它只保留 MCP/Skills/Extensions 三页，
+// 市场页（MarketPage / ReviewsPanel）与 `corum.integrations.market` 槽已随私有包移出。
 const FORBIDDEN_PATHS = [
   {
     rel: 'packages/server',
@@ -71,34 +72,25 @@ const FORBIDDEN_PATHS = [
     rel: 'packages/plugins/ui/corum-ui-account',
     why: '闭源包，源码在私有仓 Corum-Harness-Project；发布后由 registry 上的 @corum/corum-ui-account 提供',
   },
+  {
+    rel: 'packages/plugins/ui/corum-ide-integrations-ui',
+    why: '闭源包（集成中心「插件」内容页 + 市场页），源码在私有仓 Corum-Harness-Project；发布后由 registry 上的 @corum/corum-ide-integrations-ui 提供',
+  },
+  {
+    rel: 'packages/plugins/ui/corum-ide-plugin-manager-ui',
+    why: '闭源包（插件中心面板），源码在私有仓 Corum-Harness-Project；发布后由 registry 上的 @corum/corum-ide-plugin-manager-ui 提供',
+  },
 ]
 
 /** 已移除、不得回到 workspace 声明的分组 glob（去掉行首 `- ` 与行尾注释后比对）。 */
-/**
- * 豁免开关能放过的范围：**只限两个 account 包目录**（它们是待发布到 registry 的普通插件）。
- * `packages/server` / `deploy` / `docs/user-management` / 契约包**永不放行** ——
- * 那些是真·闭源实现，任何时候出现在公开树都算越界。
- */
-function CLOSED_PLUGIN_PATHS_ONLY() {
-  return (rel) => rel === 'packages/plugins/agent/corum-account' || rel === 'packages/plugins/ui/corum-ui-account'
-}
 const FORBIDDEN_WORKSPACE_GLOBS = ['packages/server/*', 'deploy', 'deploy/*']
 
 describe('边界：闭源/私有内容不在开源主仓的树里', () => {
   it('每个移出的路径都真的不存在（不是「存在但没被引用」）', () => {
-    // 验证态豁免：发布流水线尚未产出可安装的 registry 版本时，闭源包会被**临时**留在
-    // 工作区里以便编译/测试。这条豁免只能由本机显式设置环境变量开启，**CI 永不设置**，
-    // 因此推送前的边界仍由 CI 强制。开启时大声打印，避免被当成"已合规"。
-    const allowTemp = process.env.BOUNDARY_ALLOW_TEMP_CLOSED === '1'
-    if (allowTemp) {
-      console.warn(
-        '[boundary-isolation] ⚠ 验证态豁免已开启（BOUNDARY_ALLOW_TEMP_CLOSED=1）：' +
-          '闭源包暂时留在工作区，**最终提交前必须移除**。CI 不设此变量。',
-      )
-    }
-    const exemptable = CLOSED_PLUGIN_PATHS_ONLY()
-    const effectivePaths = allowTemp ? FORBIDDEN_PATHS.filter(({ rel }) => !exemptable(rel)) : FORBIDDEN_PATHS
-    const offenders = effectivePaths
+    // 2026-12 仓库拆分第二轮：**临时豁免机制（BOUNDARY_ALLOW_TEMP_CLOSED）已删除**。
+    // 六个闭源包已由 registry 上的 tarball/正式版本提供，公开树不再需要「先拷回来好编译」
+    // 这条通道；留着它等于给「悄悄把闭源内容搬回公开树」留一个环境变量后门。
+    const offenders = FORBIDDEN_PATHS
       .filter(({ rel }) => existsSync(join(ROOT, rel))).map(
       ({ rel, why }) => `  - ${rel} —— ${why}`,
     )

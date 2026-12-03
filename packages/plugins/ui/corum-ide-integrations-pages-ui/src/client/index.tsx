@@ -7,6 +7,12 @@
  * 设置中心的 `SettingsMcpSection` / `SettingsSkillsSection`，PR6 按信息架构调整
  * 「移出设置中心、成为集成中心的内容页」；ExtensionsPage 是 P5b 新增页。
  *
+ * ⚠️ 2026-12 仓库拆分：**市场页（`MarketPage` + `ReviewsPanel`）已移出本包**，
+ * 随私有插件包 `corum-ide-integrations-ui` 一起进私有仓 —— 市场页的产品面（磁贴
+ * 市场 + 评分评论 + 登录引导）与私有后端强耦合，不属于公开框架。骨架侧
+ * `corum.integrations.market` 槽的**声明**仍留在 `@corum/corum-ide-ui`（那是壳的
+ * 契约面），公开树里没有 occupant ⇒ 该页签按「真实 occupant」判据自动不显示。
+ *
  * ## 挂载（PR4 已落地 ⇒ live 代码）
  *
  * 集成中心的**骨架（面板头 + 子导航 + 五个内容子槽的声明）由
@@ -45,14 +51,12 @@ import { makeCorumRpcCall } from '@corum/corum-rpc-client/client'
 import { McpPage } from './McpPage.tsx'
 import { SkillsPage } from './SkillsPage.tsx'
 import { ExtensionsPage } from './ExtensionsPage.tsx'
-import { MarketPage } from './MarketPage.tsx'
 import { IntegrationsRpcContext } from './face.tsx'
 import { INTEGRATIONS_PAGE_SLOTS } from './slots.ts'
 
 export { McpPage } from './McpPage.tsx'
 export { SkillsPage } from './SkillsPage.tsx'
 export { ExtensionsPage } from './ExtensionsPage.tsx'
-export { MarketPage } from './MarketPage.tsx'
 export { IntegrationsRpcContext, useIntegrationsRpc, GlassButton } from './face.tsx'
 export { INTEGRATIONS_PAGE_SLOTS } from './slots.ts'
 export type { IntegrationsPageOwnerProps } from './slots.ts'
@@ -64,41 +68,14 @@ export type { IntegrationsPageOwnerProps } from './slots.ts'
 export const inject = ['slots', 'connection']
 
 /**
- * `ctx.layout` 的**可选能力面**（本包只用一个动作：打开设置中心的某个 section）。
- *
- * 为什么是能力探测而不是 `inject`：市场页在**没有 IDE 壳 layout**的组合里也应该能
- * 渲染（评论区本身不依赖它）；把它写成硬依赖会让整页因为「少了导航能力」而不装配。
- * 这与 `corum-ide-sidebar-ui/src/client/index.ts` 的 `distillArchiveLayout` 同一手法。
- */
-interface OpenSettingsCapableLayout {
-  openSettingsSection(id: string): void
-}
-
-/**
- * 取「打开设置中心账户页」的能力（**每次点击现取**，不冻结在 apply 时刻）。
- *
- * `layout` 由 IDE 壳在它自己的 apply 里 `ctx.reflect.provide`，与本插件的装配先后
- * 不由本插件决定 ⇒ 探测必须发生在使用点。返回值表示「这次点击是否真的处理了」：
- * `false` 时调用方要给出文字引导 —— 一个点了没反应的「去登录」比没有按钮更糟。
- *
- * @param ctx - client root context。
- * @returns `() => boolean`（true = 已打开设置中心）。
- */
-function openAccountSettingsOf(ctx: ClientContext): () => boolean {
-  return () => {
-    const layout = ctx.get('layout') as OpenSettingsCapableLayout | undefined
-    const open = layout?.openSettingsSection
-    if (typeof open !== 'function') return false
-    open.call(layout, 'account')
-    return true
-  }
-}
-
-/**
- * Client plugin body：把两个内容页挂进集成中心骨架声明的槽。
+ * Client plugin body：把三个内容页挂进集成中心骨架声明的槽。
  *
  * 页面组件本身不接 cordis——RPC 面经 `IntegrationsRpcContext` 下发（与它们
  * 迁出前经设置壳 `CorumRpcContext` 取值的形态同构）。
+ *
+ * 市场页（`corum.integrations.market`）**不在这里注册**：该页已随
+ * `corum-ide-integrations-ui` 进私有仓。骨架仍声明该槽，公开树无 occupant，
+ * 壳的「按真实 occupant 判可用性」逻辑会把它从子导航里去掉。
  *
  * @param ctx - client root context.
  */
@@ -132,16 +109,4 @@ export function apply(ctx: ClientContext): void {
       </IntegrationsRpcContext.Provider>
     ),
   )), 'ide-integrations: 集成中心扩展包页')
-  // 市场页（P5e）：真实磁贴市场 + 详情栏的评分与评论（DT‑9）。
-  // `onOpenAccount` = 「去登录」的落点（设置中心账户页）。壳不具备该能力时点击返回 false，
-  // 评分区随即显示文字引导（`设置 → 账户`），仍然不静默失败。
-  const openAccount = openAccountSettingsOf(ctx)
-  ctx.effect(() => ctx.slots.inject(INTEGRATIONS_PAGE_SLOTS.market, () => ctx.slots.register(
-    { name: INTEGRATIONS_PAGE_SLOTS.market },
-    () => (
-      <IntegrationsRpcContext.Provider value={rpc}>
-        <MarketPage onOpenAccount={openAccount} />
-      </IntegrationsRpcContext.Provider>
-    ),
-  )), 'ide-integrations: 集成中心市场页')
 }

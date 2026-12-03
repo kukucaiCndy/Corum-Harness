@@ -55,26 +55,11 @@ if (!NO_BUILD) {
     argv: ['scripts/build-all.mjs'],
   })
 } else {
-  // --no-build 时必须确认产物真在，否则 typecheck 的 10 个错会让人以为改动坏了
-  // 契约包（@corum/corum-cloud-contract）已移出本仓，改由 registry 提供，
-  // 它不再是本仓构建产物 ⇒ 只检查「桌面侧能否解析到它」，缺了说明没装私有包。
+  // --no-build 时必须确认产物真在，否则 typecheck 的 10 个错会让人以为改动坏了。
+  // 2026-12 仓库拆分第二轮：`contractResolvable` 判据已删除 —— 契约包
+  // （@corum/corum-cloud-contract）不再被桌面 / pages-ui 依赖，本仓也没有任何包
+  // import 它，再拿「能否 resolve 到它」当门禁前置只会卡住没连私有 registry 的人。
   const must = ['packages/plugins/ui/corum-ide-ui/lib/index.js']
-  let contractResolvable = false
-  try {
-    const { createRequire } = await import('node:module')
-    const req = createRequire(join(ROOT, 'packages/desktop/package.json'))
-    req.resolve('@corum/corum-cloud-contract')
-    contractResolvable = true
-  } catch {
-    contractResolvable = false
-  }
-  if (!contractResolvable) {
-    console.error(
-      '[local-gate] 解析不到 @corum/corum-cloud-contract —— 它是私有 registry 包（不是本仓产物）：\n' +
-        '  先 `pnpm install` 装上它（需要能访问私有 registry）。',
-    )
-    process.exit(2)
-  }
   const missing = must.filter((rel) => !existsSync(join(ROOT, rel)))
   if (missing.length > 0) {
     console.error(

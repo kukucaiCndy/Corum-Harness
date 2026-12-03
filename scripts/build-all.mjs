@@ -102,23 +102,10 @@ function readPackages() {
     if (!existsSync(groupDir)) continue
     for (const name of readdirSync(groupDir)) dirs.push(join(groupDir, name))
   }
-  // `packages/server/**` 里的 **唯一例外**（X-1，见 reference/risks-redlines.md §10.2）：
-  // 只点名 `corum-cloud-contract`，**不要把整个 `packages/server` 或 `corum-cloud` 收进来**。
-  //
-  // 为什么它必须进：该包是「云端 wire 类型 + zod schema」的唯一载体，桌面侧
-  // `corum-account` / `corum-ui-account` 要 import 它的**产物**（`lib/index.js`）。
-  // 漏掉它 ⇒ 全新 checkout 上桌面构建报 `Cannot find module '@corum/corum-cloud-contract'`
-  // ——与 2026-10-20 `@corum/plugin-build` 那次是同一类缺陷（`tsc -b` 只按 project
-  // references 增量，不会替你补建）。
-  // 为什么它安全：该包运行时依赖只有 zod、零 Node 内置依赖（BE-3①），打包闭包不会
-  // 因此被拖进 Fastify/pg/drizzle。
-  //
-  // 为什么**不能**按目录 glob：`packages/server/corum-cloud` 是 Fastify 服务端
-  // （`nodenext` + `dist/`，见它的 tsconfig 注释），把它收进构建图会让 `--clean`
-  // 删它的产物、把服务端包拖进桌面构建链 ⇒ 直接违反 X-1 的硬约束。
-  // 故这里逐个点名，写死一个包，不写 `server/*`。
-  const contractDir = join(ROOT, 'packages', 'server', 'corum-cloud-contract')
-  if (existsSync(join(contractDir, 'package.json'))) dirs.push(contractDir)
+  // 2026-12 仓库拆分第二轮：`packages/server/corum-cloud-contract` 的点名已删除。
+  // 契约包已整体移出本仓（见 scripts/lib/boundary-isolation.spec.mjs 的 FORBIDDEN_PATHS），
+  // 桌面与 pages-ui 都不再依赖它 ⇒ 本仓构建图里不再有任何 `packages/server` 条目。
+  // 若要恢复「按下标点单一 server 包」的做法，先把契约包搬回公开树并撤回那条边界断言。
   for (const pkgDir of dirs) {
     const manifest = join(pkgDir, 'package.json')
     if (!existsSync(manifest)) continue

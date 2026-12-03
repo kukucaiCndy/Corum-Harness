@@ -294,7 +294,7 @@ const FORK_TO_OFFICIAL = {
     note: 'fork-delta §14',
   },
 
-  // ── UI group (15) ──
+  // ── UI group (13) ──
   '@corum/corum-ide-explorer-ui': {
     officialPkg: null,
     officialPath: null,
@@ -309,26 +309,12 @@ const FORK_TO_OFFICIAL = {
     corumOnly: false,
     note: '待确认官方对应',
   },
-  '@corum/corum-ide-integrations-ui': {
-    officialPkg: null,
-    officialPath: null,
-    mapping: 'needs-mapping',
-    corumOnly: false,
-    note: '待确认官方对应',
-  },
   '@corum/corum-ide-panel-bottom-ui': {
     officialPkg: null,
     officialPath: null,
     mapping: 'needs-mapping',
     corumOnly: false,
     note: '待确认官方对应',
-  },
-  '@corum/corum-ide-plugin-manager-ui': {
-    officialPkg: null,
-    officialPath: null,
-    mapping: 'needs-mapping',
-    corumOnly: false,
-    note: '可能对应 packages/client/ui-plugin-manager，待确认',
   },
   '@corum/corum-ide-sidebar-ui': {
     officialPkg: null,

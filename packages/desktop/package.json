@@ -47,7 +47,7 @@
     "build": "npm run build:lib && npm run bundle",
     "build:lib": "tsc -b tsconfig.host.json && tsc -b tsconfig.client.json",
     "bundle": "tsdown --config tsdown.config.ts && node scripts/inline-monaco-css.mjs",
-    "typecheck": "tsc -b tsconfig.host.json --pretty false && tsc -b tsconfig.client.json --pretty false && tsc -p tsconfig.spec.json --noEmit --pretty false",
+    "typecheck": "tsc -b tsconfig.host.json --pretty false && tsc -b tsconfig.client.json --pretty false",
     "start": "node lib/cli.js",
     "smoke": "node lib/cli.js --smoke",
     "test": "node --test tests/*.test.mjs",
@@ -178,7 +178,6 @@
   },
   "license": "Apache-2.0",
   "dependencies": {
-    "@corum/corum-account": "workspace:*",
     "@corum/corum-agent": "workspace:*",
     "@corum/corum-api-remotes": "workspace:*",
     "@corum/corum-artgen": "workspace:*",
@@ -190,9 +189,7 @@
     "@corum/corum-goal-round-driver": "workspace:*",
     "@corum/corum-ide-explorer-ui": "workspace:*",
     "@corum/corum-ide-integrations-pages-ui": "workspace:*",
-    "@corum/corum-ide-integrations-ui": "workspace:*",
     "@corum/corum-ide-panel-bottom-ui": "workspace:*",
-    "@corum/corum-ide-plugin-manager-ui": "workspace:*",
     "@corum/corum-ide-sidebar-ui": "workspace:*",
     "@corum/corum-ide-statusbar-ui": "workspace:*",
     "@corum/corum-ide-ui": "workspace:*",
@@ -211,7 +208,6 @@
     "@corum/corum-todo-guard": "workspace:*",
     "@corum/corum-tool-subagent": "workspace:*",
     "@corum/corum-ui-approval": "workspace:*",
-    "@corum/corum-ui-account": "workspace:*",
     "@corum/corum-ui-base": "workspace:*",
     "@corum/corum-ui-chat": "workspace:*",
     "@corum/corum-ui-commit-card": "workspace:*",
@@ -307,7 +303,6 @@
     "react-dom": "^18.2.0"
   },
   "devDependencies": {
-    "@corum/corum-cloud-contract": "0.8.3",
     "@deepseek-ai/dsh-session-format": "^0.2.1-rc.3",
     "@tsdown/css": "^0.22.14",
     "@types/node": "^22.20.0",

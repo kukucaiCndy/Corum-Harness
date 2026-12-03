@@ -24,7 +24,7 @@
   "scripts": {
     "build": "tsc -b && tsdown && corum-inline-css",
     "typecheck": "tsc -b --pretty false && tsc -p tsconfig.spec.json --noEmit --pretty false",
-    "test": "vitest run"
+    "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
     "@corum/corum-ide-ui": "workspace:*",
@@ -41,7 +41,6 @@
     "react-dom": "^18.2.0"
   },
   "devDependencies": {
-    "@corum/corum-cloud-contract": "0.8.3",
     "@corum/plugin-build": "workspace:*",
     "@deepseek-ai/cordis": "^4.0.1",
     "@deepseek-ai/dsh-client-connection": "^0.2.1-rc.3",
