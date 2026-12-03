@@ -481,8 +481,14 @@ test('C.1-HOST-UNSATISFIED：宿主版本未知 ⇒ **跳过**该判据（不崩
 test('C.1-HOST-UNSATISFIED：基准版本读自本仓 desktop 包，且现行 range 覆盖它', () => {
   // 基准不是手填的常量：它读 `packages/desktop/package.json` 的 version（= 运行期
   // `desktopVersion()` 的同一个事实源）；读不到时 `hostVersion()` 返回 null（降级）。
+  // 判据已搬进 `@corum/plugin-spec-verifier`：**仓库根不再是包的位置**，必须显式传
+  // （缺省是 `process.cwd()`，那条语义由下一条断言单独钉住）。
   const desktopVersion = JSON.parse(readFileSync(join(ROOT, 'packages', 'desktop', 'package.json'), 'utf8')).version
-  assert.equal(hostVersion(), desktopVersion)
+  assert.equal(hostVersion(ROOT), desktopVersion)
+  // 降级路径：仓库根里没有 `packages/desktop` ⇒ null（不是抛错、不是假版本号）。
+  // 这条同时钉住「repoRoot 说了算」：同一个进程里换根就读到不同的值。
+  assert.equal(hostVersion(join(tmpdir(), 'corum-spec-no-such-root')), null)
+  assert.notEqual(hostVersion(ROOT), null)
   // 这条断言就是「宿主升 0.x 大版本时必须同步抬上界」的机械提醒：它红了 = 58 个插件包的
   // `corum.plugin.host`（+ 脚手架 HOST_RANGE + examples）要一起改，不是把这条断言删掉。
   assert.ok(

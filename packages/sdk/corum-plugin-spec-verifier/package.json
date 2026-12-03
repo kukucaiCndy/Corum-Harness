@@ -1,0 +1,41 @@
+{
+  "name": "@corum/plugin-spec-verifier",
+  "version": "0.1.0",
+  "description": "corum 插件包规范的验收器 / 发布门禁（独立 Node 工具包，零 corum 运行时）：一个包目录或一整棵仓库的包结构、exports、构建链路（红线 6）、生命周期脚本（SEC-9）、corum.plugin 兼容声明、bundle patch 行形态、client 半装载形态（__ModuleLoader__.load）全判，两档 profile（repo / third-party）。同时是可 import 的库与 CLI（corum-plugin-spec）。",
+  "type": "module",
+  "exports": {
+    ".": "./index.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.mjs",
+    "bin",
+    "README.md"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org"
+  },
+  "bin": {
+    "corum-plugin-spec": "./bin/corum-plugin-spec.mjs"
+  },
+  "dependencies": {
+    "semver": "7.8.5"
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kukucaiCndy/Corum-Harness.git",
+    "directory": "packages/sdk/corum-plugin-spec-verifier"
+  },
+  "keywords": [
+    "corum",
+    "plugin",
+    "spec",
+    "verifier",
+    "gate"
+  ]
+}

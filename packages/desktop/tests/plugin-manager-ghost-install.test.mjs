@@ -225,8 +225,13 @@ test('幽灵安装⑥b：正对照 —— 纯 insert 与 @corum/@deepseek-ai 的
 })
 
 test('幽灵安装⑦：宿主侧判据与门禁同源（门禁里的两条规则名与形态判据都还在）', () => {
-  // 两份实现（`.mjs` 门禁 + `.ts` 安装兜底）必须同时改：任一侧被单独改动时至少有一条测试红。
-  const gate = readFileSync(new URL('../../../scripts/verify-plugin-spec.mjs', import.meta.url), 'utf8')
+  // 两份实现（门禁 + `.ts` 安装兜底）必须同时改：任一侧被单独改动时至少有一条测试红。
+  // 门禁的实现主体在 `@corum/plugin-spec-verifier`（`scripts/verify-plugin-spec.mjs` 只是
+  // 薄兼容转发，判据不在那里），所以这里钉的是**包里的实现**。
+  const gate = readFileSync(
+    new URL('../../../packages/sdk/corum-plugin-spec-verifier/index.mjs', import.meta.url),
+    'utf8',
+  )
   assert.match(gate, /C\.1-BUNDLE-PATCH-NO-INSERT/, '门禁规则名不得漂移')
   assert.match(gate, /C\.1-BUNDLE-PATCH-OVERRIDE-DENIED/, '第三方越权判据的规则名不得漂移')
   assert.match(gate, /export function bundlePatchShape/, '门禁的行形态判据不得漂移')

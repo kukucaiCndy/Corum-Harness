@@ -41,6 +41,11 @@ import { readSync } from 'node:fs'
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+// 规则表 / 清单的**唯一事实源**（`packages/sdk/corum-plugin-spec-verifier`）：`NEVER_PUBLISH`
+// 只 import、不重抄。这套清单（顶替官方包名的 fork + 测试占位）同时也是规范门禁
+// `NOT_PUBLISHED` / `A.2-TEST-PLACEHOLDER` 的同一事实 —— 两处各改一半时，门禁与发布会给出
+// **相反**的判断，而那种漂移只在真发布时炸，代价是「半套版本」。
+import { NEVER_PUBLISH } from '@corum/plugin-spec-verifier'
 
 const ROOT = resolve(import.meta.dirname, '..')
 /** `--via=npm` 时 pnpm pack 的产物目录（CI 里用临时目录即可）。 */
@@ -79,19 +84,13 @@ const PUBLIC_LAYER = new Set([
   '@corum/plugin-sdk',
   '@corum/plugin-ui-contract',
   '@corum/plugin-build',
+  // 规范验收器 / 发布门禁：第三方在**自己工程里**跑 `corum-plugin-spec` 就能验收包
+  // （不必克隆本仓）。它同时是**规则表的唯一事实源**（`NEVER_PUBLISH` 也从这里来），
+  // 所以必须与 SDK 同层公开。
+  '@corum/plugin-spec-verifier',
   '@corum/corum-ui-base',
   '@corum/corum-rpc-client',
   '@corum/corum-platform',
-])
-
-/** 永不发布：顶替官方包名的 fork（发出去会让第三方装到两个包，方案 §F.1）、测试占位、构建工具已单列。 */
-const NEVER_PUBLISH = new Set([
-  '@corum/corum-tools',
-  '@corum/corum-fs-local',
-  '@corum/corum-ui-renderer',
-  '@corum/corum-ide-test-conversation-ui',
-  '@corum/corum-ide-test-sidebar-ui',
-  '@corum/corum-ide-test-statusbar-ui',
 ])
 
 function fail(message) {

@@ -184,9 +184,13 @@ test('缺陷 C⑤：update 同判但不回滚（更新前那个版本是用户�
 })
 
 test('缺陷 C⑥：宿主侧判据与门禁同源（门禁脚本里那条规则名与形态判据都还在）', () => {
-  // 两份实现（`.mjs` 门禁 + `.ts` 安装兜底）必须同时改：这里钉住门禁那侧的规则名与判据，
-  // 任一侧被单独改动时至少有一条测试红。
-  const gate = readFileSync(new URL('../../../scripts/verify-plugin-spec.mjs', import.meta.url), 'utf8')
+  // 两份实现（门禁 + `.ts` 安装兜底）必须同时改：这里钉住门禁那侧的规则名与判据，
+  // 任一侧被单独改动时至少有一条测试红。门禁的实现主体在
+  // `@corum/plugin-spec-verifier`（`scripts/verify-plugin-spec.mjs` 只是薄兼容转发）。
+  const gate = readFileSync(
+    new URL('../../../packages/sdk/corum-plugin-spec-verifier/index.mjs', import.meta.url),
+    'utf8',
+  )
   assert.match(gate, /C\.2-CLIENT-NOT-MODULE-LOADER/, '门禁规则名不得漂移')
   assert.match(gate, /window\\s\*\\\.\\s\*__ModuleLoader__\\s\*\\\.\\s\*load\\s\*\\\(/, '门禁的形态判据不得漂移')
   // 两者都必须是「包含该调用」而不是「以它开头」（inline-css 前缀会把它推到文件中部）。
