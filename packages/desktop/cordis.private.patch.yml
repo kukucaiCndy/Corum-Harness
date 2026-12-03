@@ -1,0 +1,51 @@
+# 正式构建（B 线）专属的 patch 层：**四个私有包的行定义**（唯一一处）。
+#
+# ## 这个文件什么时候会被读到
+#
+# 只有一种情况：本次构建显式给了私有 tarball 目录，即
+#
+#     node packages/desktop/scripts/pack.mjs <platform> --private-packages-dir=/abs/dir
+#     # 或 CORUM_PRIVATE_PACKAGES_DIR=/abs/dir（pack:host 子进程通道）
+#
+# 打包链在**正式模式**下把它复制进 host 运行时目录（`Resources/host/cordis.private.patch.yml`），
+# `boot.ts` 随后「文件存在才追加」进 `publishRuntimeBundle` 的 patch 层栈。
+#
+# **公开默认构建**（不带任何参数）不复制、也不加载它 ⇒ 这四行根本不存在 ⇒ 不会出现
+# 「找不到 @corum/corum-account」之类的 console error。两条线跑的是同一份公开源码，
+# 区别只在「有没有这个文件」—— B 线**不需要**在运行时改任何 yml。
+#
+# ## 为什么行定义集中在这一层
+#
+# 行定义（`insert`）是 append 语义、不按 id 去重，只能出现在**一层**里，而且必须在
+# profile patch 之前（否则设置中心写这些插件的任何 ns 都会被官方守卫拒掉，见
+# `src/host/runtime-bundle.ts` 头注释）。所以：`insert` 在这里（→ 运行期 bundle 层），
+# 覆盖行（`disabled` / `config`）仍留在 `cordis.patch.yml` / `cordis.ide.patch.yml`
+# 的 overlay 层。
+#
+# ## 这四个包是什么
+#
+#   · @corum/corum-account            云端账户 host 半（provide cordis 服务 `account`）
+#   · @corum/corum-ui-account         云端账户 UI 半（渲染层 accountState 服务）
+#   · @corum/corum-ide-integrations-ui  集成中心「插件」内容页
+#   · @corum/corum-ide-plugin-manager-ui 插件中心面板
+#
+# 它们闭源、以 `npm pack` 产物（`.tgz`）形式随正式构建分发；身份（name/version）、
+# 安全解包与依赖闭包由 `scripts/lib/private-packages.mjs` 校验。
+#
+# ## 红线
+#
+#   · **不要把这几行加回 `cordis.patch.yml` / `cordis.ide.patch.yml`**：公开产物会因此
+#     要求闭源包，host 启动时模块解析一路失败到 exit 1。
+#   · **不要在这里写 `disabled` / `config` 覆盖行**：覆盖行属于 overlay 层，混进来会被
+#     `pickOverrideRows` 剔掉（且 `publishRuntimeBundle` 只搬 insert 块）。
+#   · 行 id 必须是**短 id**（不含 `/`）：client bundle 的 URL 是
+#     `/plugins/<行 id>/client.js`，拿包名当 id 会 404。
+- insert:
+    - id: corum-account
+      name: '@corum/corum-account'
+    - id: corum-ui-account
+      name: '@corum/corum-ui-account'
+    - id: ide-plugin-manager
+      name: '@corum/corum-ide-plugin-manager-ui'
+    - id: ide-integrations
+      name: '@corum/corum-ide-integrations-ui'

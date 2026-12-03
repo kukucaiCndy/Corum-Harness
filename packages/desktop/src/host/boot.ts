@@ -144,6 +144,24 @@ const DESKTOP_PATCH = join(PACKAGE_ROOT, 'cordis.patch.yml')
 const IDE_PATCH = join(PACKAGE_ROOT, 'cordis.ide.patch.yml')
 
 /**
+ * 正式构建（B 线）专属的 patch 层：**四个私有云的插件行定义**。
+ *
+ * 与上面三个 patch 层的关键区别：**它是可选的**。公开默认构建（不带
+ * `--private-packages-dir` 的 `pack`）不会把它复制进 host 运行时目录 ⇒ 文件不存在
+ * ⇒ 这一层不被追加（见下方 `layers.patchFiles` 的 `existsSync` 守卫）。
+ *
+ * 为什么用「文件存在与否」而不是环境变量/flag 做判据：`publishRuntimeBundle` 对
+ * `layers.patchFiles` 里的每个路径都 `readFileSync`，**缺文件必抛**。判据只能是
+ * 「文件在不在」，不能是「这次构建是不是正式包」——后者在运行期拿不到（装到用户机器上
+ * 之后没有打包参数了）。于是 A/B 两条线跑同一份代码、同一套 boot 逻辑，区别只落在
+ * 打包期「复制不复制这一份文件」。
+ *
+ * ⚠️ 不要把它并进 `cordis.patch.yml`：那样公开产物会要求闭源包，host 启动时
+ * 模块解析一路失败到 exit 1。详见 `scripts/lib/private-packages.mjs` 头注释。
+ */
+const PRIVATE_PATCH = join(PACKAGE_ROOT, 'cordis.private.patch.yml')
+
+/**
  * The corum preset overlay: overrides the four official preset declarations'
  * `config.plugins` with corum delegation (three @corum/corum-tool-subagent
  * instances + corum providers) and inserts the corum-only `conductor` preset.
@@ -651,6 +669,11 @@ export async function bootDesktop(): Promise<Context> {
         DESKTOP_PATCH,
         PRESETS_PATCH,
         ...(mode === 'ide' ? [IDE_PATCH] : []),
+        // 正式构建（B 线）才有这个文件：四个私有云插件的行定义。公开默认构建里
+        // 文件不存在 ⇒ 这一层不追加 ⇒ 那四行根本不存在（不报缺包、不留 console error）。
+        // ⚠️ 只按「文件存在」判，不按 disabled/mode 过滤——`disabled` 行有双重职责，
+        // 过滤它们会让官方包和 fork 同时注册同一个 cordis 服务名（AGENTS 红线 5）。
+        ...(existsSync(PRIVATE_PATCH) ? [PRIVATE_PATCH] : []),
         ...comboOverlays.files,
       ],
       extraRows: comboOverlays.rows.flatMap(row => row.insert ?? []).flatMap(entry => (
