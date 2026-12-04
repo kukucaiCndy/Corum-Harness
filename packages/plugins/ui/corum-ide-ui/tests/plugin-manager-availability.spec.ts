@@ -20,12 +20,13 @@
 
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it, vi } from 'vitest'
 
 import { LayoutController } from '../src/client/service.ts'
 
-const CLIENT = new URL('../src/client/', import.meta.url).pathname
+const CLIENT = fileURLToPath(new URL('../src/client/', import.meta.url))
 const read = (rel: string): string => readFileSync(join(CLIENT, rel), 'utf8')
 
 describe('LayoutController —— 插件中心 occupant 能力源', () => {

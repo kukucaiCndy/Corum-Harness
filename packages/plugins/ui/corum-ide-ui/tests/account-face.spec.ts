@@ -13,6 +13,7 @@
 
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
 
@@ -24,7 +25,7 @@ import {
   type AccountViewFace,
 } from '../src/client/account-face.ts'
 
-const CLIENT = new URL('../src/client/', import.meta.url).pathname
+const CLIENT = fileURLToPath(new URL('../src/client/', import.meta.url))
 
 /** 一份已登录快照。 */
 function signedIn(tier: 'unknown' | 'community' | 'pro', displayName = '甲'): AccountViewFace {

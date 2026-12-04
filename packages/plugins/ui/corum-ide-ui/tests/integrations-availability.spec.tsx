@@ -22,6 +22,7 @@
 
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
@@ -153,7 +154,7 @@ describe('IntegrationsFrame —— 子导航只列可用页签（真实 props �
 })
 
 describe('接线守卫 —— 页签集合来自真实槽占用，不是写死的五项', () => {
-  const CLIENT = new URL('../src/client/', import.meta.url).pathname
+  const CLIENT = fileURLToPath(new URL('../src/client/', import.meta.url))
   const read = (rel: string): string => readFileSync(join(CLIENT, rel), 'utf8')
 
   it('index.tsx 的 hooks.integrationsOccupied 读五个槽的真实占用', () => {

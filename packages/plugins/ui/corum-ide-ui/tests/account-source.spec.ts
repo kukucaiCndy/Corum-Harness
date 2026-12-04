@@ -24,6 +24,7 @@
 
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it, vi } from 'vitest'
 
@@ -33,7 +34,7 @@ import {
 } from '../src/client/account-source.ts'
 import type { AccountFace, AccountViewFace } from '../src/client/account-face.ts'
 
-const CLIENT = new URL('../src/client/', import.meta.url).pathname
+const CLIENT = fileURLToPath(new URL('../src/client/', import.meta.url))
 
 /** 服务名：与实现包的 `ACCOUNT_STATE_SERVICE` 逐字一致（这里只为构造事件）。 */
 const SERVICE = 'accountState'
