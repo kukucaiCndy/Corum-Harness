@@ -115,11 +115,12 @@ jobs:
         # 一致），新增 spec 无需改清单。
         run: node scripts/run-script-tests.mjs
 
-      # 符号链接迁移 e2e（migrateToLinks：扩展包插件「实体副本 → 符号链接」）。
-      # 它此前**没有任何调用者**（2026-11-29 审计 `scripts/verify-*` 时发现）—— 一条能跑、
-      # 3.9 秒、零外部依赖的活验证，却从不执行。这条迁移机制现在仍在用，值得进 CI。
-      - name: Symlink migration e2e
-        run: node scripts/verify-symlink-migration-e2e.mjs
+      # ⚠️ `scripts/verify-symlink-migration-e2e.mjs` 是**本机打包验收**工具，不属于 CI：
+      # 它硬编码本机 .app 路径（`packages/desktop/dist/mac-arm64/Corum.app/...`）与产物自带
+      # Node，用产物级 bridge 做「老用户升级」端到端验证。CI gate 不产 .app（只有 build/host
+      # 闭包，没有 electron-builder 外壳），Node 二进制路径不存在 ⇒ spawnSync 直接
+      # exit=null（2026-12-04 本 PR 的 gate 红因）。它的正确调用点 = 本机发布验收
+      # （`corum-instance.sh` 打包后 / `local-gate`），不进 CI gate。
 
   # ── 三平台测试（红线 7 的门禁化）────────────────────────────────────────────
   # 起因（2026-10-20，PR #106 复核）：它的 5 个 desktop 测试**在 macOS 上必挂**
