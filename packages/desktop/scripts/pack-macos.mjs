@@ -63,7 +63,7 @@
  * @module corum-desktop/scripts/pack-macos
  */
 
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { cp, lstat, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve, sep } from 'node:path'
@@ -77,6 +77,18 @@ import {
   topUpPlatformClosure,
   unresolvedPlatformBindings,
 } from './platform-closure.mjs'
+import {
+  EXPECTED_PRIVATE_PACKAGES,
+  PRIVATE_PATCH_FILENAME,
+  PRIVATE_PACKAGE_NAMES,
+  PRIVATE_RECORD_FILENAME,
+  assertPrivatePackageLayout,
+  compilePrivatePackages,
+  installPrivatePackages,
+  parsePrivatePackagesDir,
+  privateDependencyRanges,
+  withoutPrivatePackages,
+} from './lib/private-packages.mjs'
 
 const root = resolve(import.meta.dirname, '..', '..', '..')
 /** desktop 包根（脚本位置推导——2026-09 全局重命名后 packages/shell 已不存在）。 */
@@ -137,6 +149,25 @@ function resolveTargetArch() {
 
 const CORUM_TARGET_PLATFORM = resolveTargetPlatform()
 const CORUM_TARGET_ARCH = resolveTargetArch()
+
+/**
+ * 本次构建是不是**正式构建**（B 线），以及私有 tarball 目录在哪。
+ *
+ * 判据只有「有没有显式参数」（`--private-packages-dir=` / `CORUM_PRIVATE_PACKAGES_DIR`）：
+ *
+ *   - 没有 ⇒ **公开默认构建（A 线）**：闭包里不放四个私有云插件，
+ *     `cordis.private.patch.yml` 不复制 ⇒ `boot.ts` 不加载它 ⇒ 四行根本不存在；
+ *   - 有 ⇒ **正式构建（B 线）**：解包四个 `.tgz` 进闭包、复制并加载那份 patch，
+ *     `writeHostManifest` 合并精确 `0.1.0` 依赖。
+ *
+ * 两条线跑的是**同一份代码**，区别就落在这一个判据上（B 线不需要运行期改任何 yml）。
+ * 解析失败一律 fail loud —— 静默退化成 A 线会把正式包打成公开包。
+ * 机制与校验的细节见 `./lib/private-packages.mjs` 头注释。
+ */
+const PRIVATE_PACKAGES = parsePrivatePackagesDir(process.argv.slice(2), process.env)
+
+/** 私有包解包 staging（`build/` 下，绝不在 host 目录里留半成品）。 */
+const PRIVATE_STAGING = join(DESKTOP_ROOT, 'build', '.private-packages-staging')
 
 /** 宿主运行时的 staging 目录 */
 const HOST_DIR = join(DESKTOP_ROOT, 'build', 'host')
@@ -290,14 +321,33 @@ async function materializeDeployWorkspace() {
  */
 async function pruneClosureDeadWeight() {
   const PRUNE_EXT = new Set(['.ts', '.mts', '.tsx', '.cts', '.map'])
+  // 四个私有包（正式构建才有）**整目录跳过减重**，一条文件都不删。
+  //
+  // 为什么是整目录而不是「只保留 .d.ts」：这四个包的目录摘要（`digestPackageDirectory`）
+  // 是写进 `private-packages.json` 台账的**契约**，而落地后的硬断言要求
+  // 「实际摘要 == 台账摘要」（证明写进去的就是校验过的那份）。任何减法都会让这条断言失真:
+  //   · `.map`（6 个）、`README.md`（1 个）实测都被删过 ⇒ B 线在出包前断言处全红
+  //     「产物摘要与台账不符」（2026-12-03 实测，四个包全中）；
+  //   · `.d.ts` 此前已单独豁免（`exports.types` 指过去），但豁免一项、漏一项的形态
+  //     注定还会再漏（下一次是 `.md`），故改成**结构性豁免**：私有包不进减重。
+  // 代价可忽略：四个包合计约 1MB 量级，且它们本来就是「原样搬运 tarball 内容」的产物。
+  // 其余包（含其他 `@corum/*`）的判定逻辑**不动**。
+  const privateDirs = new Set(
+    [...PRIVATE_PACKAGE_NAMES].map((name) => join(HOST_DIR, 'node_modules', ...name.split('/'))),
+  )
   let files = 0
   let bytes = 0
+  let skippedPrivate = 0
   async function walk(dir, inNodeModules) {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const path = join(dir, entry.name)
       const meta = await lstat(path)
       if (meta.isSymbolicLink()) continue // 软链由 materializeSymlinks 专管，这里不跟不删
       if (meta.isDirectory()) {
+        if (privateDirs.has(path)) {
+          skippedPrivate += 1
+          continue
+        }
         await walk(path, inNodeModules || entry.name === 'node_modules')
         continue
       }
@@ -313,8 +363,11 @@ async function pruneClosureDeadWeight() {
     }
   }
   await walk(HOST_DIR, false)
-  console.log(`[pack-macos] 闭包减重：删 ${files} 个死重文件（${(bytes / 1048576).toFixed(0)}MB：源码/声明/maps/文档，运行时不加载）`)
-  return { files, bytes }
+  console.log(
+    `[pack-macos] 闭包减重：删 ${files} 个死重文件（${(bytes / 1048576).toFixed(0)}MB：源码/声明/maps/文档，运行时不加载）`
+    + (skippedPrivate > 0 ? `；四个私有包整目录跳过（${skippedPrivate} 个：摘要台账以「原样搬运」为准，不做减重）` : ''),
+  )
+  return { files, bytes, skippedPrivate }
 }
 
 /**
@@ -613,7 +666,21 @@ async function topUpCorumPackagesFromWorkspace() {
   const top = join(HOST_DIR, 'node_modules')
   let added = 0
   const missing = []
+  const skippedPrivate = []
   for (const [name] of declared) {
+    // ⚠️ 四个私有包**不走工作区补包**，走 tarball（见 stagePrivatePackagesIntoClosure）。
+    //
+    // desktop-host/package.json 里它们仍写着 `workspace:*`（那是「从工作区源码补进闭包」
+    // 的旧通道），但对这两条线都不对：
+    //   · **A 线（公开默认构建）**：闭包里根本不该有它们 —— 若让工作区副本进来，
+    //     公开产物就会带上闭源代码（边界事故，与「公开包里没有这四个云插件」直接冲突）；
+    //   · **B 线（正式构建）**：它们必须来自本次 `--private-packages-dir` 指定的那批
+    //     tarball，混进工作区副本就是**混源**（`installPrivatePackages` 会以「同名包已存在」
+    //     直接拒绝，这里根本不给它制造这个局面的机会）。
+    if (PRIVATE_PACKAGE_NAMES.has(name)) {
+      skippedPrivate.push(name)
+      continue
+    }
     const dest = join(top, name)
     if (existsSync(dest)) continue
     // 从 desktop-host 自己的安装目录解析（它是 workspace 链接，dereference 物化）。
@@ -633,10 +700,67 @@ async function topUpCorumPackagesFromWorkspace() {
     added += 1
   }
   if (added > 0) console.log(`[pack-macos] closure top-up: +${added} @corum package(s) from the workspace install`)
+  if (skippedPrivate.length > 0) {
+    console.log(
+      `[pack-macos] 跳过 ${skippedPrivate.length} 个私有包的工作区补包（由 tarball 或「不装」决定）：${skippedPrivate.join(', ')}`,
+    )
+  }
   if (missing.length > 0) {
     throw new Error(`pack-macos: 闭包仍缺 ${missing.length} 个 @corum 包（boot 时模块解析会被劫持到工作区）：${missing.slice(0, 10).join(', ')}`)
   }
   return added
+}
+
+/**
+ * **正式构建（B 线）**：把 `--private-packages-dir` 里的四个 `.tgz` 装进 host 闭包。
+ *
+ * 位置是刻意的：**在 workspace top-up 之后、dedupe/prune/闭包断言之前**——
+ *   - 之后：依赖闭包校验要能看到 top-up 补齐的公开框架包（ui-base / rpc / ide-ui / lucide…）；
+ *   - 之前：dedupe/prune 与最终断言看到的就是最终产物（否则断言与实际出包不一致）。
+ *
+ * 做的事（细节在 `./lib/private-packages.mjs`，那里是纯函数、有单测）：
+ *   ① 发现目录里**恰好四个** `.tgz`；身份/版本读归档内的 `package/package.json`
+ *      （不凭文件名），版本必须精确等于清单里的 `0.1.0`；
+ *   ② 自带 tar 解析解包到 staging（不走系统 `tar`：Windows 上 `C:\…` 会被当远程主机，
+ *      且符号链接/`..`/反斜杠这些逃逸形态必须自己判）；
+ *   ③ 校验产物：宿主入口、`dsh.client` + client bundle 的 ModuleLoader 调用、
+ *      无生命周期脚本；
+ *   ④ 依赖闭包：目标包之间的边按 `0.1.0` 校验，其余依赖必须在 host 闭包里存在且
+ *      版本满足 —— 缺一个就 fail loud（绝不静默漏包）；
+ *   ⑤ 写进 `HOST_DIR/node_modules/@corum/<name>`，**同名已存在一律拒绝**（同版也拒绝：
+ *      同版也可能是工作区副本/上次残留，混源之后就说不清装进去的是哪批 tarball）；
+ *   ⑥ 落盘后复核 name/version/摘要，并写一份 `private-packages.json` 台账
+ *      （只有 name/version/sha256，不含私有目录路径）。
+ *
+ * A 线（公开默认构建）直接返回空数组：不进闭包、不写台账。
+ *
+ * @returns {Promise<Array<{ name: string, version: string, tarballSha256: string, digest: string }>>}
+ */
+async function stagePrivatePackagesIntoClosure() {
+  if (!PRIVATE_PACKAGES.enabled) return []
+  const hostNodeModules = join(HOST_DIR, 'node_modules')
+  const records = compilePrivatePackages({
+    dir: PRIVATE_PACKAGES.dir,
+    stagingRoot: PRIVATE_STAGING,
+    hostNodeModules,
+  })
+  try {
+    const installed = installPrivatePackages({ packages: records, hostNodeModules })
+    await writeFile(
+      join(HOST_DIR, PRIVATE_RECORD_FILENAME),
+      `${JSON.stringify({ packages: installed }, null, 2)}\n`,
+    )
+    for (const record of installed) {
+      console.log(
+        `[pack-macos] 私有包 ${record.name}@${record.version} → host 闭包`
+        + `（tarball sha256 ${record.tarballSha256.slice(0, 12)}…，产物摘要 ${record.digest.slice(0, 12)}…）`,
+      )
+    }
+    return installed
+  } finally {
+    // staging 只活到落盘复核完；它可能几十 MB，别留在 build/ 里。
+    await rm(PRIVATE_STAGING, { recursive: true, force: true })
+  }
 }
 
 async function deployHost() {
@@ -695,6 +819,10 @@ async function deployHost() {
     if (platformSync.added > 0 || platformSync.removed > 0) {
       console.log(`[pack-macos] 闭包平台校正：+${platformSync.added} 目标平台包 / -${platformSync.removed} 宿主平台包`)
     }
+    // 正式构建（B 线）才有的四步：解包 → 校验产物 → 依赖闭包 → 写进闭包并复核。
+    // 放在 top-up **之后**（依赖闭包校验要看到公开框架包），dedupe/prune/断言**之前**
+    // （后续步骤与最终断言看到的就是最终产物）。A 线在这里是空操作。
+    await stagePrivatePackagesIntoClosure()
   await dedupeClosureNodeModules()
   // 闭包减重放在断言**之前**：它按扩展名删文件、同样会改动目录集合，
   // 而下面那条断言的意义正是「校验最终产物」（与 dedupe 同理，见其注释）。
@@ -977,6 +1105,11 @@ async function cleanupBrokenSymlinks(dir) {
 async function writeHostManifest() {
   const shell = JSON.parse(await readFile(join(DESKTOP_ROOT, 'package.json'), 'utf8'))
   const deployRoot = JSON.parse(await readFile(join(DEPLOY_ROOT, 'package.json'), 'utf8'))
+  // 四个私有包在 desktop-host 里仍是 `workspace:*`（旧的工作区补包通道）。两条线都
+  // 不能照抄：A 线闭包里根本没有它们（`workspace:*` 等于对外宣称不存在的依赖），
+  // B 线要用**精确 `0.1.0`**（与本次 tarball 同一批产物，可对账）。故先剔掉、再按线加。
+  const dependencies = withoutPrivatePackages(deployRoot.dependencies)
+  if (PRIVATE_PACKAGES.enabled) Object.assign(dependencies, privateDependencyRanges())
   const manifest = {
     name: shell.name,
     description: shell.description,
@@ -987,7 +1120,7 @@ async function writeHostManifest() {
     main: shell.main,
     dsh: shell.dsh,
     exports: shell.exports,
-    dependencies: deployRoot.dependencies,
+    dependencies,
   }
   await writeFile(join(HOST_DIR, 'package.json'), JSON.stringify(manifest, null, 2) + '\n')
 }
@@ -1007,6 +1140,21 @@ async function copyDesktopArtifacts() {
   // → HOST_DIR/presets.patch.yml. A missing file makes loadOverlayPatches throw
   // → host bridge exit 1. Ship it beside the other desktop patches.
   await cp(join(DESKTOP_ROOT, 'presets.patch.yml'), join(HOST_DIR, 'presets.patch.yml'), { dereference: true })
+  // 私有云插件的行定义层：**只有正式构建（B 线）才复制**。
+  //
+  // A 线不复制 ⇒ `boot.ts` 的 `existsSync(PRIVATE_PATCH)` 为假 ⇒ 这一层不进
+  // `publishRuntimeBundle` 的 patchFiles ⇒ 那四行不存在（不存在「装了但加载失败」
+  // 的 console error）。这是 A/B 共用同一份公开源码的关键：B 线**不需要**在运行期改 yml。
+  if (PRIVATE_PACKAGES.enabled) {
+    const privatePatchSource = join(DESKTOP_ROOT, PRIVATE_PATCH_FILENAME)
+    if (!existsSync(privatePatchSource)) {
+      throw new Error(
+        `pack-macos: 正式构建（带了私有包目录）但缺 ${PRIVATE_PATCH_FILENAME}（${privatePatchSource}）`
+        + ' —— 四个插件的行定义只在那一份文件里，缺了包进闭包也不会被装载',
+      )
+    }
+    await cp(privatePatchSource, join(HOST_DIR, PRIVATE_PATCH_FILENAME), { dereference: true })
+  }
   await writeHostManifest()
   // fork #14（@corum/corum-fs-local）在闭包里必须带上：官方 `dsh-fs-sandbox`（桌面 base
   // 真正的 ctx.fs provider）是它的子类，靠 pnpm-workspace.yaml 的
@@ -1255,6 +1403,25 @@ async function copyDesktopArtifacts() {
   const presetsPatchRaw = readFileSync(stagedPresetsPatch, 'utf8')
   if (presetsPatchRaw.trim() === '' || !presetsPatchRaw.includes('- id:') && !presetsPatchRaw.includes('- insert:')) {
     throw new Error(`pack-macos: presets.patch.yml at ${stagedPresetsPatch} is empty or malformed — boot.ts would fail to compose preset overlays`)
+  }
+  // 私有包布局的**出包前硬断言**（两条线各判各的，见 assertPrivatePackageLayout 的注释）：
+  //   · A 线（公开默认构建）：四个包 / 台账 / patch 文件一个都不许出现在 host 目录；
+  //   · B 线（正式构建）：台账在场 + 四个 manifest 的 name/version/入口/dsh.client 形态
+  //     全部复核 + **产物摘要等于台账里记的那份**（证明 prune/dedupe 没误伤、
+  //     写进去的就是校验过的那份）。
+  // 位置在最后：前面还有 prune / dedupe / materializeSymlinks 会改目录集合，
+  // 断言的对象必须是**最终产物**。
+  const verifiedPrivatePackages = assertPrivatePackageLayout({
+    enabled: PRIVATE_PACKAGES.enabled,
+    hostRoot: HOST_DIR,
+    hostNodeModules: join(HOST_DIR, 'node_modules'),
+  })
+  if (verifiedPrivatePackages.length > 0) {
+    console.log(
+      `[pack-macos] 私有包布局断言 OK：${verifiedPrivatePackages.map((record) => `${record.name}@${record.version}`).join(' / ')}`,
+    )
+  } else {
+    console.log('[pack-macos] 公开默认构建：四个私有云插件均不在闭包内（断言通过）')
   }
   // 前端 dist 独立 staging（electron-builder extraResources 用），不进 host。
   await rm(DIST_DIR, { recursive: true, force: true })
@@ -1821,6 +1988,19 @@ async function assertVcRedistStaged() {
 const SKIP_APP = process.argv.includes('--skip-app')
 
 async function main() {
+  // 一开头就把「这是哪条线」说清楚：A/B 的差别全在这一个判据上，日志必须先给出它，
+  // 否则事后从产物上分辨不出这次打包该不该有四个云插件（公开包与正式包版本号相同）。
+  if (PRIVATE_PACKAGES.enabled) {
+    console.log(
+      `[pack-macos] 正式构建（B 线）：私有包目录 ${PRIVATE_PACKAGES.dir}（来源 ${PRIVATE_PACKAGES.source}）\n`
+      + `            将装进闭包：${EXPECTED_PRIVATE_PACKAGES.map((entry) => `${entry.name}@${entry.version}`).join(', ')}`,
+    )
+  } else {
+    console.log(
+      '[pack-macos] 公开默认构建（A 线）：不含四个私有云插件（不给 --private-packages-dir 就是这条线）\n'
+      + `            未装进闭包：${EXPECTED_PRIVATE_PACKAGES.map((entry) => entry.name).join(', ')}`,
+    )
+  }
   await assertVcRedistStaged()
   await assertUiPluginStylesInlined()
   await deployHost()
@@ -1853,6 +2033,28 @@ async function main() {
   const buildTime = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12)
   await writeFile(join(HOST_DIR, 'build-time'), `${buildTime}\n`)
   console.log(`[pack-macos] build channel = ${channel}, build time = ${buildTime}`)
+
+  /**
+   * **盖 commit 戳**（2026-11-29 加）—— `build-time` 只到分钟、不含代码身份，
+   * 于是「手上这个 .dmg 到底含不含最新修复」只能靠人 grep 特征串去猜。
+   *
+   * 实测教训：`…1330` 那版产物比源码**落后 4 项修复**（`clearStaleDisabled` / `CORUM_HOST_MAP` /
+   * `assemblyFailures` / 按名找条目），而「打包成功」这四个字看起来毫无问题。
+   *
+   * 戳的格式：`<40位 sha>` 或 `<sha>-dirty`（工作树有未提交改动）。
+   * `-dirty` 很重要：dirty 树打出来的包**无法用 commit 复现**，看到它就该知道
+   * 「这个产物对应的代码不在任何提交里」。
+   */
+  let buildCommit = 'nogit'
+  try {
+    const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: resolve(DESKTOP_ROOT, '..', '..'), encoding: 'utf8' }).trim()
+    const dirty = execFileSync('git', ['status', '--porcelain'], { cwd: resolve(DESKTOP_ROOT, '..', '..'), encoding: 'utf8' }).trim() !== ''
+    buildCommit = `${head}${dirty ? '-dirty' : ''}`
+  } catch {
+    // 无 git（从 tarball 解出来的树）：如实写 nogit，不要假装知道。
+  }
+  await writeFile(join(HOST_DIR, 'build-commit'), `${buildCommit}\n`)
+  console.log(`[pack-macos] build commit = ${buildCommit}`)
 
   /**
    * 把构建身份交给 electron-builder，决定**产物文件名**（不含 DMG 卷名，见下）。

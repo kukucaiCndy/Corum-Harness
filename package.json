@@ -32,7 +32,8 @@
     "pack": "pnpm --filter corum-desktop run pack",
     "pack:linux": "pnpm --filter corum-desktop run pack:linux",
     "pack:win": "pnpm --filter corum-desktop run pack:win",
-    "release": "node scripts/release.mjs"
+    "release": "node scripts/release.mjs",
+    "gate:local": "node scripts/local-gate.mjs"
   },
   "license": "Apache-2.0",
   "dependencies": {
@@ -42,6 +43,8 @@
     "micromark-extension-math": "^3.1.0"
   },
   "devDependencies": {
-    "@electron/asar": "^4.3.1"
+    "@corum/plugin-spec-verifier": "workspace:*",
+    "@electron/asar": "^4.3.1",
+    "semver": "7.8.5"
   }
 }

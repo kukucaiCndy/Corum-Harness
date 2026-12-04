@@ -96,6 +96,7 @@
 
 ## Key Documents (read as needed)
 
+- `docs/user-management/README.md` — **用户管理系统 + 插件市场后端执行地图**（`steps/` 13 个执行单元 + `reference/` 参考单元；**新会话续做这条工作线从这里进**；状态/资源/待补见地图 §6；算术自检 `docs/user-management/tools/check-plan.py`）。
 - **`corum-dev-conventions` 技能** — 本文件与 `docs/dev-conventions.md` 的**可执行投影**
   （红线 / 改动工作流 / 已付学费的坑 / 证据标准 / 协作纪律），编写源已迁至独立扩展包仓
   `corum-dev-preset/skills/corum-dev-conventions/SKILL.md`，随 `corum-dev` 扩展包安装。

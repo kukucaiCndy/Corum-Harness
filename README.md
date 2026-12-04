@@ -90,6 +90,40 @@ pnpm shell:smoke    # 冒烟启动
 ./scripts/verify-fork-drift.sh
 ```
 
+### 打包的两条线：公开默认构建 / 正式构建
+
+打包只有一个入口，**给不给参数的差别就是两条线**（跑的是同一份源码）：
+
+```sh
+# A 线：公开默认构建 —— 不含四个私有云插件（账户 / 集成中心插件页 / 插件中心）
+node packages/desktop/scripts/pack.mjs darwin
+
+# B 线：正式构建 —— 显式传入四个私有包的 .tgz 目录（绝对路径）
+node packages/desktop/scripts/pack.mjs darwin --private-packages-dir=/abs/dir-with-four-tgz
+```
+
+B 线的目录里必须**恰好**是这四个 tarball（`npm pack` 产物，版本精确 `0.1.0`）：
+
+| 包 | 作用 |
+| --- | --- |
+| `@corum/corum-account@0.1.0` | 云端账户 host 半（`account` 服务） |
+| `@corum/corum-ui-account@0.1.0` | 云端账户 UI 半（渲染层 `accountState`） |
+| `@corum/corum-ide-integrations-ui@0.1.0` | 集成中心「插件」内容页 |
+| `@corum/corum-ide-plugin-manager-ui@0.1.0` | 插件中心面板 |
+
+- **无参数 = A 线**：闭包里没有这四个包，`cordis.private.patch.yml` 不复制、不加载 ⇒
+  不会出现「找不到包」的 console error（不是加载失败，是根本没有那四行）。
+- **有参数 = B 线**：解包进 host 闭包、复制并加载 `cordis.private.patch.yml`、
+  host manifest 合并精确 `0.1.0` 依赖。
+- 安全性/身份/依赖闭包都在打包期校验：身份读包内 `package.json`（不凭文件名）、
+  拒绝路径穿越与符号链接、缺运行依赖直接失败。
+  完整说明（校验项、排练命令、失败处置）见
+  [packages/desktop/PACKAGING-PRIVATE-PACKAGES.md](packages/desktop/PACKAGING-PRIVATE-PACKAGES.md)。
+
+> 四个闭源包的源码不在本仓库（见下方「开源范围」）。正式发布所用的 tarball 由私有仓构建。
+> 排练（只跑闭包与断言、不出 .app）：
+> `node packages/desktop/scripts/pack-macos.mjs --platform=darwin --arch=arm64 --skip-app --private-packages-dir=/abs/dir`
+
 ---
 
 ## 仓库结构
@@ -257,6 +291,13 @@ pnpm verify:plugin-guide
 > **0.2.1-rc3 升级**：阶段0（备份与真实基线） ✅ 完成（远程经 PR #155）——fork-drift 真实 N=3，完整备份已建立，远程回滚点经 PR 合并完成。升级文档见 [`docs/UPGRADE-0.2.1-rc3.md`](docs/UPGRADE-0.2.1-rc3.md)。
 
 欢迎通过 Issue 反馈问题与建议。
+
+## 贡献（供应链基线，SEC‑8）
+
+- **lockfile 必须进仓**：CI 用 `pnpm install --frozen-lockfile`（是判据不是提速），锁文件漂移即红。
+- **依赖漏洞门禁**：CI 跑 `pnpm audit --audit-level=high` + `scripts/audit-server-deps.mjs`（按 server 包前缀判 high/critical），有高危漏洞即阻断合并。
+- **新增依赖需在 PR 描述说明理由**：为什么需要、是否有更轻的替代、是否引入 lifecycle 脚本（第三方包脚本在客户端被 `--config.ignore-scripts=true` + `pnpm-workspace.yaml: ignoreScripts:true` 双层阻断，见 Step 7 SEC‑9）。
+- **密钥不入库**：JWT 私钥 / DB / 对象存储 / SMTP / `IP_HASH_SALT` 全走 env 或 secret（`.env.example` 只给占位与生成方式）；JWT 轮换用 `scripts/rotate-jwt-key.mjs`（多 kid 并存，旧钥转仅验签）。
 
 ## 许可证
 

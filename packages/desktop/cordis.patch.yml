@@ -435,6 +435,19 @@
     - id: corum-update-checker
       name: '@corum/corum-update-checker'
 
+    # ── 云端账户两行（corum-account / corum-ui-account）**不在这里** ──────────────
+    #
+    # 它们是私有包（闭源，源码在独立仓；正式构建才带）。行定义已整体搬到
+    # `cordis.private.patch.yml`，理由与机制见那份文件与本包
+    # `scripts/lib/private-packages.mjs` 的头注释。
+    #
+    # 公开默认构建（`node scripts/pack.mjs <platform>`，不带参数）**不复制、不加载**
+    # 那份文件 ⇒ 这两行根本不存在 ⇒ 不会出现「找不到 @corum/corum-account」的
+    # console error（不是「装了但加载失败」，是根本没有行）。
+    #
+    # ⚠️ 不要为了「让它能跑」把行定义加回这里：那样公开产物会要求闭源包，
+    # 而 host 启动时的模块解析会一路失败到 exit 1。
+
     # Fork #9 完整 seam 服务（取代上方禁用的官方 subagent 行）：
     # 服务名 'subagents' 不变（fork 的 SubagentRuntime super(ctx,'subagents')
     # 与官方一致），官方 provider 行（spawn/fork）与 tool-subagent-control

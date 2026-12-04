@@ -9,6 +9,7 @@
 import type {
   HostObservable, InjectFace, PropsRenderSlots, PropsRuntime,
 } from '@deepseek-ai/dsh-client-ui-slots'
+import type { AccountFace } from './account-face.ts'
 
 /** One nav row projected from a settings.section registration's options. */
 export interface SettingsSectionRow {
@@ -35,6 +36,18 @@ export type SettingsRootInjected = {
     sections: HostObservable<readonly SettingsSectionRow[]>
     /** settings.onboarding ledger projected into coordinator order. */
     onboardingSteps: HostObservable<readonly SettingsOnboardingStep[]>
+    /**
+     * 账户服务**可选源**（`account-source.ts` 的 face 面）：快照为服务实例或
+     * `null`（未装配）。壳据此把当前 face 下发给账户与用量分区，并决定
+     * 「'account' 页回跳」是否打开设置面板——公开独立版没有该服务时恒 `null`。
+     */
+    accountFace: HostObservable<AccountFace | null>
+    /**
+     * 插件中心「有没有 occupant 认领」的能力源（`LayoutController
+     * .pluginManagerAvailability`）：`false` ⇒ 设置壳把「插件中心」导航行整项
+     * 过滤掉（公开发行组合里没有插件中心包 ⇒ 不出现入口，不是禁用按钮）。
+     */
+    pluginManagerAvailable: HostObservable<boolean>
   }
   /** Locale binder for the settings namespace (search/scope/close labels). */
   t: (key: string) => string

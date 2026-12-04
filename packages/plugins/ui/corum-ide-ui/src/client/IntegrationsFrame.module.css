@@ -230,3 +230,12 @@
   flex: none;
   min-height: 0;
 }
+
+/* 空态说明（一个内容子槽都没有 occupant 时）：如实说明「当前构建没装集成内容」，
+   不白屏、不放假入口。字号/色值沿用面板内的次级文案口径。 */
+.emptyNote {
+  margin: 0;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  line-height: 1.6;
+  color: var(--dsw-alias-label-tertiary);
+}

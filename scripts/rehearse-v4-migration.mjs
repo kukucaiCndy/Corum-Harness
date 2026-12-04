@@ -51,6 +51,7 @@ import {
 import { existsSync, constants as fsConstants } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -206,7 +207,7 @@ async function copySourceToTemp(sourceHome, tempHome) {
  * @param {string} filename - 如 `session.v2.jsonl.zstd` 或 `session.jsonl.zstd`（v0）。
  * @returns {number} 版本号，如 2；v0 文件返回 0。
  */
-function parseSessionVersion(filename) {
+export function parseSessionVersion(filename) {
   const match = filename.match(/^session\.v(\d+)\.jsonl/)
   if (match) return parseInt(match[1], 10)
   // session.jsonl(.zstd) = v0
@@ -901,7 +902,21 @@ async function main() {
   // 不删除临时 home（供后续 CDP 验证）
 }
 
-await main().catch((error) => {
-  logErr(`[rehearse] 致命错误: ${error.stack ?? error}`)
-  process.exit(1)
-})
+// ── 只在**直接执行**时跑 main ────────────────────────────────────────────────
+//
+// 为什么加这个判断（2026-11-29）：本脚本顶层 `await main()` 有副作用（起 cordis、
+// 读 `~/.corum`、写临时 home），所以原来**不能 import** ⇒ 单测只能「复制一份等价实现」
+// 来测（`packages/desktop/tests/rehearse-v4-migration.test.mjs` 开头就这么写的）。
+// 后果是那 11 条用例**测的是副本**，与真实现零关联 —— 而且**已经漂移**：
+// 真实现给 `session.jsonl(.zstd)` 返回 **0**（v0 分支），副本漏了这条、只返回 undefined，
+// 测试还断言 undefined ⇒ **测试里有一条与生产行为相矛盾的断言**。
+// 现在加了 is-main 判断 ⇒ 测试可以 import 真函数，副本可以删掉。
+const isMain = process.argv[1] !== undefined
+  && import.meta.url === pathToFileURL(resolve(process.argv[1])).href
+
+if (isMain) {
+  await main().catch((error) => {
+    logErr(`[rehearse] 致命错误: ${error.stack ?? error}`)
+    process.exit(1)
+  })
+}

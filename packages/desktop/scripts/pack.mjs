@@ -23,11 +23,38 @@
  *   node scripts/pack.mjs win32  [--arch=x64]
  *
  * npm scripts `pack` / `pack:linux` / `pack:win` 只是它的薄别名。
+ *
+ * ## 正式构建：四个私有云插件（`--private-packages-dir`）
+ *
+ * **不给参数 = 公开默认构建（A 线）**：闭包里没有四个私有云插件，`cordis.private.patch.yml`
+ * 不复制、不加载 ⇒ 没有相应的 console error。
+ *
+ * 给参数 = **正式构建（B 线）**：
+ *
+ *     node scripts/pack.mjs darwin --private-packages-dir=/abs/dir-with-four-tgz
+ *
+ * 目录里必须**恰好**放这四个 `.tgz`（`npm pack` 产物，版本精确 `0.1.0`）：
+ *
+ *   · @corum/corum-account@0.1.0            （云端账户 host 半）
+ *   · @corum/corum-ui-account@0.1.0         （云端账户 UI 半）
+ *   · @corum/corum-ide-integrations-ui@0.1.0 （集成中心「插件」页）
+ *   · @corum/corum-ide-plugin-manager-ui@0.1.0（插件中心面板）
+ *
+ * 只驱动 `pack:host`（`build` / `pack:node` / `pack:git` 三支不需要 tarball）。本脚本把
+ * 它折成环境变量 `CORUM_PRIVATE_PACKAGES_DIR` 交给 `pack:host` 子进程 —— 子进程拿不到父
+ * 进程的 argv，而 `VAR=… cmd` 前缀在 Windows `cmd` 下不生效（同 `CORUM_TARGET_PLATFORM`
+ * 的处理）。校验/解包/闭包断言的实现见 `./lib/private-packages.mjs`。
  */
 import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, lstatSync, rmSync, readlinkSync, symlinkSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+import {
+  PRIVATE_PACKAGES_DIR_ENV,
+  parsePrivatePackagesDir,
+  takePrivatePackagesDir,
+} from './lib/private-packages.mjs'
 
 const PLATFORM_TO_SLUG = { darwin: 'mac', linux: 'linux', win32: 'win' }
 const DEFAULT_ARCH = { darwin: 'arm64', linux: 'x64', win32: 'x64' }
@@ -43,7 +70,34 @@ function fail(message) {
 }
 
 const args = process.argv.slice(2)
-const platform = args.find((a) => !a.startsWith('--'))
+
+/**
+ * 私有包目录（正式构建才有）。
+ *
+ * 解析放在**最前面**（连平台判定之前）：给错目录要在 20 分钟的全仓 build 之前就报出来。
+ * 同时把参数从 argv 里**摘掉**——空格写法（`--private-packages-dir /abs/dir`）的值会被
+ * 下面 `args.find(a => !a.startsWith('--'))` 误当成目标平台。
+ */
+let PRIVATE_PACKAGES
+let positionalArgs = args
+try {
+  PRIVATE_PACKAGES = parsePrivatePackagesDir(args, process.env)
+  positionalArgs = takePrivatePackagesDir(args).rest
+} catch (error) {
+  fail(error.message)
+}
+
+if (PRIVATE_PACKAGES.enabled) {
+  // 传给 pack:host 子进程（唯一的注入点，四个子步骤都继承 process.env）。
+  process.env[PRIVATE_PACKAGES_DIR_ENV] = PRIVATE_PACKAGES.dir
+  process.stderr.write(
+    `[pack] 正式构建（B 线）：私有包目录 ${PRIVATE_PACKAGES.dir}（来源 ${PRIVATE_PACKAGES.source}）\n`,
+  )
+} else {
+  process.stderr.write('[pack] 公开默认构建（A 线）：不含四个私有云插件（要正式构建请加 --private-packages-dir=/abs/dir）\n')
+}
+
+const platform = positionalArgs.find((a) => !a.startsWith('--'))
 const archArg = args.find((a) => a.startsWith('--arch='))?.slice('--arch='.length)
 
 if (platform === undefined || !(platform in PLATFORM_TO_SLUG)) {

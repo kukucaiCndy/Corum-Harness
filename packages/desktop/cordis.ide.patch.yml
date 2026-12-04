@@ -293,20 +293,14 @@
     # 底部面板：终端/待办/队列 tabs + 终端（design.pen ⑥）。
     - id: ide-panel-bottom
       name: '@corum/corum-ide-panel-bottom-ui'
-    # 插件中心（业务 chrome 拆出壳，NEXT-PHASE-DEFERRED §3）：已安装清单/检索/
-    # 视图管理三区 FloatingLayer 面板。经 ctx.layout.onOpenPluginManager 订阅面
-    # 认领壳的打开信号（统一事件中心三-2 服务化，原 CustomEvent 广播已退役）；
-    # 壳只持触发器不再持面板。
-    - id: ide-plugin-manager
-      name: '@corum/corum-ide-plugin-manager-ui'
-    # 集成中心 ·「插件」内容页（PR5）：GPT 式插件市场 + 已装管理
-    # （design.pen yXkOK F1）。**本行 = 加载 + 挂载**：页面本体经
-    # `corum.integrations.plugins` 槽挂进集成中心 —— 该父槽由集成中心骨架
-    # （@corum/corum-ide-ui，PR4 已合入：活动栏「插件」图标 + 全屏独占工作面 +
-    # 左侧子导航）声明，本包 client apply 里的 ctx.slots.inject 已转正为 live
-    # 代码（声明先于注册由 inject 保证）。
-    - id: ide-integrations
-      name: '@corum/corum-ide-integrations-ui'
+    # ── 插件中心 / 集成中心「插件」页两行（ide-plugin-manager / ide-integrations）**不在这里** ──
+    #
+    # 这两个 UI 包是私有包（正式构建才带），行定义已整体搬到
+    # `cordis.private.patch.yml`（与 cordis.patch.yml 的那两行同属一处）。
+    # 公开默认构建不复制、不加载那份文件 ⇒ 两行不存在 ⇒ 没有缺包 error。
+    # ⚠️ 机制与红线条见 `scripts/lib/private-packages.mjs` 头注释。
+    #
+    # （`ide-integrations-pages` 那行仍是公开包，留在下方不动。）
     # 集成中心内容页（PR6）：MCP 页（McpPage）+ 技能页（SkillsPage）。
     # 两页原为设置中心的 SettingsMcpSection / SettingsSkillsSection，PR6 迁出为
     # 集成中心的内容页 —— 设置中心已同步删掉 mcp / skills 两条 SECTION_DEFS 注册。

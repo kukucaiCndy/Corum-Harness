@@ -45,7 +45,11 @@ function readBootDiagnostics(): BootDiagnostics | undefined {
     const raw = readFileSync(path, 'utf8')
     if (raw.trim() === '') return undefined   // 干净启动会把文件清空
     const parsed = JSON.parse(raw) as BootDiagnostics
-    return parsed.skipped.length > 0 ? parsed : undefined
+    // 有内容才交出去：`skipped`（预检跳过）或 `assemblyFailures`（启动后自查的装配失败）
+    // 任一非空都算「这次启动有问题」——干净启动会把文件清空，上面已判掉。
+    const skipped = Array.isArray(parsed.skipped) ? parsed.skipped : []
+    const assembly = Array.isArray(parsed.assemblyFailures) ? parsed.assemblyFailures : []
+    return skipped.length > 0 || assembly.length > 0 ? parsed : undefined
   } catch {
     return undefined
   }

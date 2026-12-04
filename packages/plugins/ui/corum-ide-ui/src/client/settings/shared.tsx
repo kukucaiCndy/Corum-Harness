@@ -12,6 +12,9 @@
  */
 import { createContext, useContext, type ReactNode } from 'react'
 import type { CorumRpcCall } from '@corum/corum-rpc-client/client'
+// 账户面：本地能力接口（红线 3）。类型面住 `account-face.ts`，与活动栏用户菜单共用
+// 同一个 `editionOf` / 文案函数，避免两处各写一套判据。
+import type { AccountFace } from '../account-face.ts'
 import css from './SettingsSections.module.css'
 
 /* ── corum RPC 调用上下文（由 index.tsx 在注册 sections 时 provide）────────── */
@@ -151,6 +154,25 @@ export const SectionNavContext = createContext<SectionActions | null>(null)
 /** 取出 section 操作面；未 provide 时返回 null（跳转按钮降级隐藏）。 */
 export function useSectionNav(): SectionActions | null {
   return useContext(SectionNavContext)
+}
+
+/* ── 账户面（DT‑6：账户与用量分区）────────────────────────────────────── */
+
+/**
+ * 账户状态与动作面 Context。
+ *
+ * 值与 `ctx.accountState`（`@corum/corum-ui-account` 提供的 cordis 服务）同实例 ——
+ * 红线 1 的跨 bundle 单例状态，设置页与活动栏用户菜单读**同一份**。类型面是本包的
+ * 本地能力接口（`account-face.ts`，红线 3），不 import 实现包。
+ *
+ * 未 provide 时（理论上不发生：`accountState` 在 index.tsx 的 inject 里）section
+ * 降级为一段事实陈述，**不渲染任何假控件**。
+ */
+export const AccountFaceContext = createContext<AccountFace | null>(null)
+
+/** 取出账户面；未 provide 时返回 null。 */
+export function useAccountFace(): AccountFace | null {
+  return useContext(AccountFaceContext)
 }
 
 /* ── 通用玻璃按钮（设计稿 btn: glass-2, radius 13, padding [9,16]）────── */

@@ -97,6 +97,8 @@ jobs:
         run: node scripts/verify-plugin-guide.mjs
 
       - name: Unit tests (all packages that define test)
+        # 服务端（`packages/server/**`）已移出本仓，改在私有仓 Corum-Harness-Project 维护，
+        # 其用例不再属于本仓门禁（那条独立 job 已随之删除）。
         run: pnpm -r --filter './packages/**' --if-present run test
 
       - name: Repo script tests (scripts/lib)
@@ -112,6 +114,13 @@ jobs:
         # Node 的默认发现规则不认 `.spec.mjs`。运行器用 node 自己枚举目录（跨平台
         # 一致），新增 spec 无需改清单。
         run: node scripts/run-script-tests.mjs
+
+      # ⚠️ `scripts/verify-symlink-migration-e2e.mjs` 是**本机打包验收**工具，不属于 CI：
+      # 它硬编码本机 .app 路径（`packages/desktop/dist/mac-arm64/Corum.app/...`）与产物自带
+      # Node，用产物级 bridge 做「老用户升级」端到端验证。CI gate 不产 .app（只有 build/host
+      # 闭包，没有 electron-builder 外壳），Node 二进制路径不存在 ⇒ spawnSync 直接
+      # exit=null（2026-12-04 本 PR 的 gate 红因）。它的正确调用点 = 本机发布验收
+      # （`corum-instance.sh` 打包后 / `local-gate`），不进 CI gate。
 
   # ── 三平台测试（红线 7 的门禁化）────────────────────────────────────────────
   # 起因（2026-10-20，PR #106 复核）：它的 5 个 desktop 测试**在 macOS 上必挂**
@@ -160,6 +169,9 @@ jobs:
         run: pnpm -r --filter './packages/**' run typecheck
 
       - name: Unit tests (all packages that define test)
+        # 服务端用例随 `packages/server/**` 移出本仓，不再在本 job 范围内。
+        # 这里排除它是执行环境归属问题 —— 服务端用例在本 job 上没有数据库可连，只会红在
+        # 「栈没起」而不是「改动坏了」。Typecheck 仍全仓（含 server）。
         run: pnpm -r --filter './packages/**' --if-present run test
 
       - name: Repo script tests (scripts/lib)
@@ -167,3 +179,4 @@ jobs:
         # 出平台差异，而它是「别的包门禁」的判据 —— 只在 ubuntu 绿是不够的。
         # 同 gate：显式列文件，不依赖 shell 展开 glob（Windows 上是 PowerShell）。
         run: node scripts/run-script-tests.mjs
+

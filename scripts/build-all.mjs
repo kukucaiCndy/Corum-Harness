@@ -51,6 +51,7 @@ import { createRequire } from 'node:module'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { collectStaleBuildInfo } from './lib/build-clean.mjs'
 import { describeForeignRequires, foreignRequires, stripClientSuffix } from './lib/client-bundle-guard.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -102,6 +103,10 @@ function readPackages() {
     if (!existsSync(groupDir)) continue
     for (const name of readdirSync(groupDir)) dirs.push(join(groupDir, name))
   }
+  // 2026-12 仓库拆分第二轮：`packages/server/corum-cloud-contract` 的点名已删除。
+  // 契约包已整体移出本仓（见 scripts/lib/boundary-isolation.spec.mjs 的 FORBIDDEN_PATHS），
+  // 桌面与 pages-ui 都不再依赖它 ⇒ 本仓构建图里不再有任何 `packages/server` 条目。
+  // 若要恢复「按下标点单一 server 包」的做法，先把契约包搬回公开树并撤回那条边界断言。
   for (const pkgDir of dirs) {
     const manifest = join(pkgDir, 'package.json')
     if (!existsSync(manifest)) continue
@@ -404,24 +409,41 @@ function cleanArtifacts(packages) {
   }
 
   log('  清理中…')
-  // 每个 workspace 包的整个 lib/，**外加根目录上的 tsbuildinfo**。
+  // 每个 workspace 包的整个 lib/，**外加 tsconfig 实际指向的 tsbuildinfo 缓存**。
   //
   // ⚠️ 只删 lib/ 不够：有些包为了不让缓存文件混进 npm 产物（`files: ["lib"]` 会把
   // `lib/tsconfig.tsbuildinfo` 一起发出去），把 `tsBuildInfoFile` 指到了包根的
   // `.tsbuildinfo`。此时删 lib/ 会留下这份缓存 ⇒ `tsc -b` 判定「已是最新」不产出 ⇒
   // 紧接着的 tsdown 报 `Cannot resolve entry module lib/types/index.js`
   // （2026-10-20 `--clean` 实测，@corum/plugin-sdk）。
+  //
+  // ⚠️⚠️ 同时**不能只认包根**：把缓存指到子目录的形态（`"tsBuildInfoFile":
+  // ".cache/tsconfig.tsbuildinfo"`，本仓 4 个 UI 包正是如此）同样会残留，症状一模一样
+  // —— 2026-12-03 `--clean` 全量构建**连续两趟**都红 26 个包，根因就是这一处：
+  // `tsc -b` 打印「up to date」后零产出，tsdown 紧接着找不到 entry。故发现判据统一
+  // 交给 `scripts/lib/build-clean.mjs`（tsconfig 声明的真实位置 + 递归兜底），
+  // 删完再把因此变空的目录（如 `.cache/`）一并收掉。
   for (const pkg of packages) {
     removeDir(join(pkg.dir, 'lib'))
-    for (const name of readdirSync(pkg.dir)) {
-      if (!/^(\.|tsconfig\.(spec\.)?)tsbuildinfo$/.test(name) && name !== '.tsbuildinfo') continue
-      const path = join(pkg.dir, name)
+    const stale = collectStaleBuildInfo(pkg.dir)
+    for (const path of stale.files) {
       try {
-        if (!statSync(path).isFile()) continue
-        bytes += statSync(path).size
+        const info = statSync(path)
+        if (!info.isFile()) continue
+        bytes += info.size
         rmSync(path, { force: true })
         count++
       } catch { /* 忽略不可读 */ }
+    }
+    // 缓存删完可能只剩空壳（`.cache/`）：留着无害，但「clean 之后还残留构建目录」
+    // 会让人误以为没清干净。只删**真的空了**的目录。
+    for (const parent of stale.parents) {
+      try {
+        if (!statSync(parent).isDirectory()) continue
+        if (readdirSync(parent).length > 0) continue
+        rmSync(parent, { recursive: true, force: true })
+        log(`    删 ${relative(ROOT, parent)}（空目录）`)
+      } catch { /* 忽略 */ }
     }
   }
 

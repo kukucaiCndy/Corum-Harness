@@ -68,7 +68,8 @@
     "pack:app:win": "electron-builder --win --x64",
     "pack": "node scripts/pack.mjs darwin",
     "pack:linux": "node scripts/pack.mjs linux",
-    "pack:win": "node scripts/pack.mjs win32"
+    "pack:win": "node scripts/pack.mjs win32",
+    "pretest": "npm run build"
   },
   "build": {
     "appId": "com.corum.agentos",
@@ -188,9 +189,7 @@
     "@corum/corum-goal-round-driver": "workspace:*",
     "@corum/corum-ide-explorer-ui": "workspace:*",
     "@corum/corum-ide-integrations-pages-ui": "workspace:*",
-    "@corum/corum-ide-integrations-ui": "workspace:*",
     "@corum/corum-ide-panel-bottom-ui": "workspace:*",
-    "@corum/corum-ide-plugin-manager-ui": "workspace:*",
     "@corum/corum-ide-sidebar-ui": "workspace:*",
     "@corum/corum-ide-statusbar-ui": "workspace:*",
     "@corum/corum-ide-ui": "workspace:*",
@@ -314,6 +313,7 @@
     "electron-builder": "^25.1.8",
     "tsdown": "^0.22.2",
     "typescript": "^6.0.3",
+    "vitest": "^5.0.0",
     "ws": "^8.18.0"
   }
 }

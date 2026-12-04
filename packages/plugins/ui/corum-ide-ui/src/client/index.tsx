@@ -41,7 +41,12 @@ import type { GridActions, PanelActions, SidebarMode } from './service.ts'
 import { IdeAppFrame } from './AppFrame.tsx'
 // 集成中心（PR4）：面板本体 + 三个内容子槽的 owner 面类型（真源在组件文件，
 // 本文件只消费——SlotMap 登记与 root children 两处都引用同一个类型，不各写一份）。
-import type { IntegrationsPageOwnerProps } from './IntegrationsFrame.tsx'
+// PR 公开降级：`INTEGRATIONS_SECTIONS` / `INTEGRATIONS_SECTION_SLOTS` 是**值**
+// （下面按真实 occupant 算页签集合，槽键与页签键的映射只有那一份真源）。
+import {
+  INTEGRATIONS_SECTIONS, INTEGRATIONS_SECTION_SLOTS,
+  type IntegrationsOccupied, type IntegrationsPageOwnerProps, type IntegrationsSection,
+} from './IntegrationsFrame.tsx'
 import {
   SessionStatusPill, SessionTrajectoryButton, SessionDetailsButton, FloatingCloseButton,
   SESSION_BAR_IDS, SESSION_BAR_SLOTS, TRAJECTORY_REGION,
@@ -81,12 +86,15 @@ import {
 } from './settings/sections/useSessionArchiveCapability.tsx'
 import { AppearanceSection } from './settings/sections/SettingsAppearanceSection.tsx'
 import { CorumRpcContext, CorumSettingsContext, EditorDisplayPrefsContext, FontPrefsContext, NotificationPrefsContext, type CorumSettingsFace, type EditorDisplayPrefsService } from './settings/shared.tsx'
+import { createOptionalAccountSource, type AccountSourceContext } from './account-source.ts'
 import { SettingsSectionHost } from './settings/SettingsSectionHost.tsx'
 import { en as settingsEn, zh as settingsZh, type SettingsKey } from './settings-locales.ts'
 import type {
   SettingsGeneralItemOwnerProps, SettingsHeaderOwnerProps, SettingsOnboardingOwnerProps,
 } from '@deepseek-ai/dsh-client-ui-settings/client'
 import './ide-layout.ts' // 副作用：注册 IDE 业务槽位（corum.*）
+// 官方 rightbar 槽的 owner 面（局部接口，红线 3：不 import 官方布局实现包）。
+import type { RightbarOwnerFace } from './rightbar-owner.ts'
 import './theme.css'
 
 export { LayoutController } from './service.ts'
@@ -143,10 +151,14 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
      * corum 壳保留自己的 details 抽屉（工具调用详情），但官方 ui-plan 的
      * 「计划·Markdown」卡点击后调 `ctx.sidebarRight.openResource(planAddress(…))`，
      * 该通路需要一个**可见的 rightbar 渲染点**才能把计划预览 tab 挂出来。
-     * 此槽声明让 AppFrame 能 `renderSlot('rightbar', {})`，官方 ui-sidebar-right
+     * 此槽声明让 AppFrame 能 `renderSlot('rightbar', owner)`，官方 ui-sidebar-right
      * 的 panel 自带 `position:absolute; right:0` 定位（见其 DisclosureRow.module.css）。
+     *
+     * owner 面 = 官方 `RightbarOwnerProps` 的三格（width / viewportWidth / canShow，
+     * 局部接口见 rightbar-owner.ts）；此前这里没有 owner 声明、调用点传 `{}`，
+     * 官方面板宽就成了 `undefinedpx`。
      */
-    'rightbar': { kind: 'single'; scope: 'root' }
+    'rightbar': { kind: 'single'; scope: 'root'; owner: RightbarOwnerFace }
     // ── Settings child slots (declared by this shell's sidebar.settings occupant;
     //    same keys/contracts as official ui-settings-general so feature
     //    registrants — corum-ui-settings-models, official ui-settings-plugins —
@@ -335,7 +347,13 @@ export interface TitlebarOwnerProps {
 }
 
 /** Required services (cordis fiber inject). `locale` feeds the settings shell's
- *  dictionaries + nav-label thunk resolution. */
+ *  dictionaries + nav-label thunk resolution.
+ *
+ *  ⚠️ **`accountState` 刻意不在此列**（公开发行降级）：它是 `@corum/corum-ui-account`
+ *  提供的私有能力，而 cordis 的 `inject` 没有可选依赖形态（声明即硬依赖、缺服务
+ *  本 fiber 不激活）⇒ 写在这里会让「公开发行组合（无账户包）」整个 IDE 壳装不起来。
+ *  账户面改由 `account-source.ts` 的**可选源**解析（严格 `reflect.get` +
+ *  `internal/service` 事件重读），服务在场时行为与原来完全一致。 */
 export const inject = ['slots', 'theme', 'locale', 'connection', 'remote', 'remote.settings', 'configForms', 'corumNavigation', 'sessions', 'notifications', 'fontPrefs', 'editorDisplayPrefs']
 
 /**
@@ -408,6 +426,31 @@ function resolveSessionArchive(ctx: ClientContext): SessionArchiveResolver {
 
 export function apply(ctx: ClientContext): void {
   const layout = new LayoutController()
+
+  /**
+   * 账户面**可选源**（公开发行降级，见 `account-source.ts` 的文件头）：
+   *
+   * `accountState` 由 `@corum/corum-ui-account` 提供——**不在本壳的顶层 inject 里**
+   * （声明即硬依赖，缺包时整个壳不激活）。这里解析成两个 uSES 源：
+   *   - `face`：服务实例（`AccountFace | null`），设置中心账户页要动作面；
+   *   - `view`：状态快照（`AccountViewFace | null`），活动栏文案与档位判定读它。
+   *
+   * 服务晚装 / 换实例 / 卸载都会由 cordis 的 `internal/service` 事件驱动重读并
+   * 通知两个源的订阅者 ⇒ 界面不冻结在 apply 时的降级态（槽的 inject 面按 entry
+   * 永久缓存，固化成常量正是要避免的坑）。
+   */
+  const accountSource = createOptionalAccountSource(ctx as unknown as AccountSourceContext)
+  ctx.effect(() => () => { accountSource.dispose() }, 'ide-shell: optional account source')
+
+  /**
+   * 集成中心五槽占用态的缓存（见 root inject 面的 `hooks.integrationsOccupied`）。
+   *
+   * 两个变量都在本 apply 的闭包里（服务化状态在 ctx.layout / 槽账本，这里只是
+   * uSES 快照的缓存，不是第二份真值）：版本号初值 -1 强制首次读取重算；快照引用
+   * 只在任一槽 version 变化时替换（uSES 要求「没变就同一引用」）。
+   */
+  const occupiedVersions: Record<IntegrationsSection, number> = { plugins: -1, mcp: -1, skills: -1, extensions: -1, market: -1 }
+  let occupied: IntegrationsOccupied = { plugins: false, mcp: false, skills: false, extensions: false, market: false }
 
   /**
    * 可被插件覆盖的右侧区域（与 `@corum/plugin-ui-contract` 的
@@ -678,6 +721,42 @@ export function apply(ctx: ClientContext): void {
               getSnapshot: () => ctx.slots.entriesOfSlot('corum.sidebar.project').length > 0,
               subscribe: (fn: () => void) => ctx.slots.subscribe('corum.sidebar.project', fn),
             },
+            // 账户状态源（DT-5）：**可选源**转发的 uSES 视图（见 account-source.ts）。
+            // 服务未装配时快照恒 null（公开独立版恒此格），用户菜单两行文案与
+            // edition 的第二数据源照旧读它（两者都已按 null 降级）。
+            account: accountSource.view,
+            // 账户**服务**源（同一可选源的另一面）：AppFrame 用它判断「有没有账户
+            // 服务」——没有时账户相关菜单项整项不渲染（不是禁用按钮）。
+            accountFace: accountSource.face,
+            // 集成中心五槽占用态（PR 公开降级）：getSnapshot 返回按 `INTEGRATIONS_SECTIONS`
+            // 顺序缓存的 Record<IntegrationsSection, boolean>（引用只在任一槽的
+            // version 变化时换，满足 uSES 契约）；subscribe 同时订五个槽。
+            integrationsOccupied: {
+              getSnapshot: (): IntegrationsOccupied => {
+                const changed = INTEGRATIONS_SECTIONS.some(
+                  key => ctx.slots.getVersion(INTEGRATIONS_SECTION_SLOTS[key]) !== occupiedVersions[key],
+                )
+                if (changed) {
+                  for (const key of INTEGRATIONS_SECTIONS) {
+                    occupiedVersions[key] = ctx.slots.getVersion(INTEGRATIONS_SECTION_SLOTS[key])
+                  }
+                  occupied = {
+                    plugins: ctx.slots.entriesOfSlot(INTEGRATIONS_SECTION_SLOTS.plugins).length > 0,
+                    mcp: ctx.slots.entriesOfSlot(INTEGRATIONS_SECTION_SLOTS.mcp).length > 0,
+                    skills: ctx.slots.entriesOfSlot(INTEGRATIONS_SECTION_SLOTS.skills).length > 0,
+                    extensions: ctx.slots.entriesOfSlot(INTEGRATIONS_SECTION_SLOTS.extensions).length > 0,
+                    market: ctx.slots.entriesOfSlot(INTEGRATIONS_SECTION_SLOTS.market).length > 0,
+                  }
+                }
+                return occupied
+              },
+              subscribe: (fn: () => void): (() => void) => {
+                const offs = INTEGRATIONS_SECTIONS.map(
+                  key => ctx.slots.subscribe(INTEGRATIONS_SECTION_SLOTS[key], fn),
+                )
+                return () => { for (const off of offs) off() }
+              },
+            },
             // ACL 提权引导源（同包模块级 observable，见 acl-elevation.ts）：
             // apply 订阅事件写 state，AppFrame 经 useSyncExternalStore 读，
             // 有值时渲染 AclElevationDialog。
@@ -689,8 +768,32 @@ export function apply(ctx: ClientContext): void {
         }
       },
     }, IdeAppFrame)
+    /**
+     * 官方右栏的**标准面**（2026-11-13，历史缺陷：右栏整块渲染不出）。
+     *
+     * 官方 `dsh-client-ui-layout` 在 minimal 模式用
+     * `ctx.slots.provideRoot({ hooks: { panelInfo } })` 把“中央主面板选择”快照源
+     * 交给标准面；框架据此给**每个** root 作用域 occupant 合成 `usePanelInfo`
+     * 选择器钩子（官方 AppFrame / DocumentTitle / 右栏 RightbarRoot 都靠它）。
+     * IDE 模式 ui-layout 被禁用（`packages/desktop/cordis.ide.patch.yml`）⇒ 该源
+     * 随之缺席 ⇒ 官方 ui-sidebar-right 的 `RightbarRoot({ usePanelInfo, useViews })`
+     * 解构出的 usePanelInfo 是 undefined，每次渲染抛
+     * `TypeError: usePanelInfo is not a function`（A/B 两线各 4 条 console error，
+     * 右栏里的「计划·Markdown」预览根本没有挂载点）。
+     *
+     * 修法照抄官方同一数据源：本服务早已有 panelInfo 面（官方语义：中央主面板
+     * 选择恒 null = Conversation；frozen 引用、subscribe 永不广播，见
+     * `LayoutController.panelInfo`），把它 provide 回标准面即可。
+     *
+     * **`views` 不在此列**：它是 ui-sidebar-right 自己 register 时声明的 inject 面
+     * （`hooks.views`），由框架注入成 `useViews`。owner props 的优先级最高
+     * （renderEntry 里 `...kit, ...injected, ...ownerProps`），在这里或 owner 面
+     * 再传一份等于**覆盖真源**——右栏会渲染出空列表（换一种假绿），故不传。
+     */
+    const disposePanelInfoStandard = ctx.slots.provideRoot({ hooks: { panelInfo: layout.panelInfo } })
     return () => {
       disposeRegistration()
+      disposePanelInfoStandard()
       void disposeTokens()
       offAccent()
       void disposeAccent()
@@ -979,6 +1082,16 @@ export function apply(ctx: ClientContext): void {
           },
           subscribe: (listener: () => void) => ctx.slots.subscribe('settings.onboarding', listener),
         },
+        // 账户**服务**源（与活动栏同一份可选源，见 account-source.ts）：设置壳用它
+        // 把当前 face 下发给账户页（`AccountFaceContext.Provider` 在 SettingsPanel 里），
+        // 并据此决定「'account' 页回跳是否打开」（服务缺席时那页没有内容可看）。
+        // ⚠️ 下发的是**源**而不是 apply 时的快照：槽的 inject 面按 entry 永久缓存，
+        // 固化成常量会让服务晚装时账户页永远停在 null 降级态。
+        accountFace: accountSource.face,
+        // 插件中心 occupant 能力源（公开降级）：没有 occupant 认领
+        // `layout.openPluginManager` 时，设置壳把「插件中心」导航行整项过滤掉
+        // （公开发行组合里没有插件中心包 ⇒ 不出现入口，不是禁用按钮）。
+        pluginManagerAvailable: layout.pluginManagerAvailability(),
       },
     })
 
@@ -1013,6 +1126,11 @@ export function apply(ctx: ClientContext): void {
     // connection.rpc.call 通道，与 makeCorumRpcCall 同契约；不用 ctx.remote——
     // 见 PROGRESS §4 「ctx.remote 命名空间代理」坑）。
     const corumRpc = makeCorumRpcCall(ctx.get('connection') as ConnectionHandle)
+    // 账户面（DT-6）：**不再在 apply 时固化成常量**（那会让服务晚装时账户页永远
+    // 停在降级态——槽的 inject 面按 entry 永久缓存）。现在由 SettingsShell 经
+    // `useAccountFace`（= `hooks.accountFace` 这一可选源）取当前实例，再在
+    // SettingsPanel 里包 `AccountFaceContext.Provider` 下发给账户与用量分区。
+    // 服务缺席（公开独立版）时源恒 null ⇒ 账户页走既有的 null 降级。
     // 「子 Agent」section 的 settings 面（describe 镜像读 + remote.settings.mutate 写；
     // 经 CorumSettingsContext 下发——service 消费走 inject 声明（红线 4），
     // 组件不直接持 ctx，保持与 CorumRpcContext 同构的下发模式）。
@@ -1146,6 +1264,10 @@ export function apply(ctx: ClientContext): void {
             <NotificationPrefsContext.Provider value={notificationsSvc}>
               <FontPrefsContext.Provider value={fontPrefsSvc}>
                 <EditorDisplayPrefsContext.Provider value={editorDisplayPrefsSvc}>
+                  {/* 注：`AccountFaceContext.Provider` **不在这里**——账户面是可选的
+                      （公开独立版没有 accountState），由 SettingsPanel 用
+                      `useAccountFace` 取当前实例后包在 settings.section 渲染点外层
+                      （见 SettingsShell.tsx），这样服务晚装也会即时生效。 */}
                   <SettingsSectionHost {...props} render={def.Component} />
                 </EditorDisplayPrefsContext.Provider>
               </FontPrefsContext.Provider>

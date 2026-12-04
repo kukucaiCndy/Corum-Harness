@@ -37,8 +37,15 @@ const PUBLISH_CONFIG = { access: 'public', registry: 'https://registry.npmjs.org
  * 发布、由 `packages/desktop/cordis.patch.yml` 统一挂载，不是第三方 bundle。
  * `api: 1` 覆盖的面见 `docs/PLUGIN-SPEC.md` §11 / 方案 §C.4：改 `definePlugin` 签名、
  * 改 manifest 语义、改公开层导出面、改 slot 注册协议 —— 任一即 `api + 1`。
+ *
+ * `host` 的 range **必须覆盖当前宿主版本**（宿主 `checkCompat()` 用
+ * `semver.satisfies(hostVersion, host)` 判，不满足 ⇒ bundle 进 `skipped[]`、永不加载且零诊断）。
+ * 所以它跟着宿主大版本一起走：宿主上 0.9.x 时这里要改成 `>=0.6.0 <1.0.0`（并同步
+ * `packages/sdk/corum-plugin-sdk/bin/corum-plugin-init.mjs` 的 `HOST_RANGE`）。
+ * 2026-12：`<0.7.0`（宿主已 0.8.3）让全仓 58 个包**全部装不上**，是 P0 缺陷；
+ * 门禁 `C.1-HOST-UNSATISFIED`（`scripts/verify-plugin-spec.mjs`）现在是这件事的拦截器。
  */
-const COMPAT_DECLARATION = { api: 1, host: '>=0.6.0 <0.7.0', kind: 'builtin' }
+const COMPAT_DECLARATION = { api: 1, host: '>=0.6.0 <0.9.0', kind: 'builtin' }
 
 /**
  * Packages that stay out of npm forever (§A.2 「不发布」). They keep
