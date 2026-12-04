@@ -589,6 +589,11 @@ test('真实样例：examples/hello-plugin 形态在 third-party 档全绿（同
     'lib/client.js',
     `window.__ModuleLoader__.load({\n\tid: ${JSON.stringify(manifest.name)},\n\tfactory: (require) => {}\n})\n`,
   )
+  // manifest 的 exports 还声明了 types 产物（./lib/types/index.d.ts 与 ./client/index.d.ts）：
+  // 只补 .js 会漏两条 B.4-EXPORTS-NO-ARTIFACT warn（干净 CI 上 lib/ 全缺，hermetic 占位必须
+  // 把「声明了的所有产物」补齐，不是只补运行期入口）。
+  ensureArtifact('lib/types/index.d.ts', 'export {}\n')
+  ensureArtifact('lib/types/client/index.d.ts', 'export {}\n')
   try {
     const result = verifyPackage(target, { profile: 'third-party' })
     assert.deepEqual(result.errors, [], `hello-plugin 不该有 error：${JSON.stringify(result.errors)}`)
