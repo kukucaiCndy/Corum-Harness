@@ -1,15 +1,15 @@
 /**
- * cdp-router 的 client 半 —— 「设置 › 扩展 › CDP 目标」面板。
+ * cdp-router 的 client 半 —— 「设置 › 扩展 › CDP 自动化」面板。
  *
  * ## 这个面板回答什么
  *
  * 两个不同的问题，页面上也分成两块，**不要混成一张表**：
  *
- *  1. **现场有什么？**（扫描结果）—— 本机正在跑、且开了 CDP 调试端口的 Corum 实例。
- *     由插件**启动时自动扫一次**（`startAutoScan`），页面首屏只展示那次缓存结果；
- *     用户可点「重新扫描」显式刷新。
+ *  1. **现场有什么？**（扫描结果）—— 本机正在跑、且开了 CDP 调试端口的端点：
+ *     Chrome / Chromium / 任意 Electron 应用 / Corum。由插件**启动时自动扫一次**，
+ *     页面首屏只展示那次缓存结果；用户可点「重新扫描」显式刷新。
  *  2. **配置里有什么？**（已采纳目标）—— 写进 `cdp-targets.json`、由 Agent 工具按 id
- *     寻址的那些。它们可能指向**此刻并不存在**的实例（实例关了 / 端口变了）。
+ *     寻址的那些。它们可能指向**此刻并不存在**的端点（关了 / 端口变了）。
  *
  * ## 为什么状态必须来自探活，而不是「配置合法」
  *
@@ -17,9 +17,16 @@
  * 关闭端口的配置照样显示「可用」——**状态是谎报**，比不显示更糟（用户实测踩到：三条
  * 配置全不通，界面全绿）。现在 `disabled`（策略）与 `reachable`（现场）分开显示。
  *
+ * ## 手动端点表单（2026-12）
+ *
+ * 通用 CDP 目标不该逼用户手改 JSON：页面上直接给一个「加一条端点」表单（id / ip /
+ * port / 描述），走**已有的** `cdpRouter/upsertTarget` RPC（`{ input: { target } }`
+ * 包装），校验仍然是 `targets.ts` 那一份（未知键/非法 ip/重复 endpoint 都 fail loud）。
+ * 删除同理走 `cdpRouter/removeTarget`。
+ *
  * ## 视觉：照「设置 › 扩展 › 联网搜索」页复刻
  *
- * 设计稿里**没有**独立画 CDP 目标页（只有左侧导航项 `item-cdp-targets`），故按同一
+ * 设计稿里**没有**独立画 CDP 页（只有左侧导航项 `item-cdp-targets`），故按同一
  * 扩展组已定稿的「联网搜索」页（`设置中心.pen` 节点 `u9P4u`）的组件语言复刻：
  * intro（13/600 标题 + 11 说明）→ 若干分组卡片（`$glass-1` / r16 / pad 6,16,10,16）→
  * 组内 row（`$label-primary` 13/600 + `$label-tertiary` 11 说明 + 右侧控件）。
@@ -349,11 +356,11 @@ function statusOf(t: TargetRow): { text: string; color: string } {
 }
 
 /**
- * 「CDP 目标」设置面板。
+ * 「CDP 自动化」设置面板。
  *
- * 只读展示 + 「重新扫描」一个写动作：增删改交给 Agent 工具（`cdp_adopt_discovered`
- * 等）或手改 `cdp-targets.json`，全仓只有**一份**校验逻辑（`targets.ts`），不会因为
- * UI 各写一套而漂移。
+ * 三块：扫描结果（现场）/ 已采纳目标（配置，含**删除**）/ 手动加一条端点。
+ * 写动作全部走**已有的** host RPC（`upsertTarget` / `removeTarget` /
+ * `setScanSettings` / `rescan`），校验只有 `targets.ts` 一份。
  *
  * @param props.rpc - host RPC 调用器
  */
@@ -364,6 +371,13 @@ function CdpTargetsPanel({ rpc }: Injected): JSX.Element {
   const [intervalDraft, setIntervalDraft] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  // 手动端点表单（通用目标无需手改 JSON）。
+  const [draft, setDraft] = useState<{ id: string; ip: string; port: string; description: string }>({
+    id: '',
+    ip: '127.0.0.1',
+    port: '',
+    description: '',
+  })
 
   /**
    * 载入首屏：配置（**带探活**，这样「离线」才是真结论）+ 上次自动扫描的缓存
@@ -442,6 +456,63 @@ function CdpTargetsPanel({ rpc }: Injected): JSX.Element {
 
   useEffect(() => { void load() }, [load])
 
+  /**
+   * 手动加/改一条端点 —— 走**已有的** `cdpRouter/upsertTarget` RPC。
+   *
+   * 校验仍然只有 `targets.ts` 一份：未知键、非法 ip、非法 port、重复 id、重复 endpoint
+   * 都由 host 抛错（fail loud），这里只把错误显示出来，不做第二套校验。
+   *
+   * 默认 `readOnly: true` / `allowMain: false`：通用目标默认不该被写、也不该碰主实例。
+   */
+  const addEndpoint = useCallback(async () => {
+    const port = Number(draft.port)
+    if (draft.id.trim() === '' || draft.ip.trim() === '' || !Number.isInteger(port) || port <= 0) {
+      setError('id / ip 必填，port 必须是 1-65535 的整数')
+      return
+    }
+    setBusy(true)
+    setError(null)
+    try {
+      await rpc('cdpRouter', 'upsertTarget', {
+        // typert 网关按形参名取字段：`upsertTargetRemote(input)` 只有一个形参 `input`。
+        input: {
+          target: {
+            id: draft.id.trim(),
+            ip: draft.ip.trim(),
+            port,
+            readOnly: true,
+            allowMain: false,
+            ...(draft.description.trim() === '' ? {} : { description: draft.description.trim() }),
+          },
+        },
+      })
+      // ⚠️ `upsertTarget` 回的是**纯配置视图**（`reachable` 一律 false、`probeError: null`）
+      // —— 直接拿它渲染会把「没探过」显示成「离线」。所以写完必须重新走带探活的
+      // `listTargets`，状态才是真实探测结果。
+      setListed(await rpc('cdpRouter', 'listTargets', {}) as TargetsPayload)
+      setDraft({ id: '', ip: '127.0.0.1', port: '', description: '' })
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }, [rpc, draft])
+
+  /** 删一条已采纳目标 —— 走**已有的** `cdpRouter/removeTarget` RPC。 */
+  const removeEndpoint = useCallback(async (id: string) => {
+    setBusy(true)
+    setError(null)
+    try {
+      await rpc('cdpRouter', 'removeTarget', { input: { id } })
+      // 同上：删完重新探活取真实状态。
+      setListed(await rpc('cdpRouter', 'listTargets', {}) as TargetsPayload)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }, [rpc])
+
   const scannedLabel = scan?.scannedAt != null
     ? `上次扫描 ${new Date(scan.scannedAt).toLocaleTimeString()}`
     : '尚未扫描'
@@ -455,23 +526,24 @@ function CdpTargetsPanel({ rpc }: Injected): JSX.Element {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       {/* ── intro：设计稿 intro = 13/600 标题 + 11 说明 ── */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-        <span style={LABEL}>CDP 目标</span>
+        <span style={LABEL}>CDP 自动化</span>
         <span style={{ ...DESC, lineHeight: 1.6 }}>
-          决定 Agent 能连哪几个 Corum 实例做真机验证。测的永远是别的实例，不是自己 ——
-          自测证明不了「同一功能在另一个基座版本上是否还成立」。
+          决定 Agent 能连哪些 CDP 调试端点做浏览器自动化：Chrome / Chromium、
+          任何开了调试端口的 Electron 应用，Corum 只是其中一种。操作的是别的端点，
+          不是自己 —— 自测证明不了「同一功能在另一个版本上是否还成立」。
         </span>
       </div>
 
       {/* ── ① 扫描结果（现场有什么） ── */}
       <div style={GROUP}>
-        <span style={GROUP_TITLE}>扫描到的实例</span>
+        <span style={GROUP_TITLE}>扫描到的端点</span>
 
         {/* 自动扫描：开关 + 间隔。关掉即不挂定时器（保存后立刻生效）。 */}
         <div style={ROW}>
           <div style={META}>
             <span style={LABEL}>自动扫描</span>
             <span style={DESC}>
-              开启后按下面的间隔自动刷新本机实例列表；关掉则只在点「重新扫描」时扫。
+              开启后按下面的间隔自动刷新本机端点列表（含手起的浏览器）；关掉则只在点「重新扫描」时扫。
             </span>
           </div>
           <Switch
@@ -541,10 +613,16 @@ function CdpTargetsPanel({ rpc }: Injected): JSX.Element {
         <div style={DIVIDER} />
         {scan === null || scan.targets.length === 0
           ? (
-            <div style={{ padding: '10px 2px' }}>
+            <div style={{ padding: '10px 2px', display: 'flex', flexDirection: 'column', gap: 4 }}>
               <span style={DESC}>
-                本机没有发现可连接的实例。实例需要开启 CDP 调试端口才会被发现
-                （验证实例：<span style={{ ...MONO, fontSize: 11 }}>corum-instance.sh start --home=verify</span>）。
+                本机没有发现可连接的 CDP 端点。端点需要**开启调试端口**才会被发现，例如：
+              </span>
+              <span style={{ ...MONO, fontSize: 11 }}>
+                chrome --remote-debugging-port=9333
+              </span>
+              <span style={DESC}>
+                （Chrome / Chromium；Electron 应用加 <span style={{ ...MONO, fontSize: 11 }}>--remote-debugging-port</span>；
+                本页只负责连接，**不会替你启动任何浏览器**。也可以在下面的表单里直接登记一个端点。）
               </span>
             </div>
           )
@@ -584,9 +662,9 @@ function CdpTargetsPanel({ rpc }: Injected): JSX.Element {
             ? (
               <div style={{ padding: '10px 2px' }}>
                 <span style={DESC}>
-                  还没有采纳任何目标。在上面的扫描结果里用 Agent 工具
-                  <span style={{ ...MONO, fontSize: 11 }}> cdp_adopt_discovered </span>
-                  采纳，或手动编辑配置文件。
+                  还没有任何目标。可以在下面「手动添加端点」里直接加一条，
+                  或让 Agent 用 <span style={{ ...MONO, fontSize: 11 }}>cdp_adopt_discovered</span>
+                  {' '}/ <span style={{ ...MONO, fontSize: 11 }}>cdp_upsert_target</span> 加。
                 </span>
               </div>
             )
@@ -603,6 +681,16 @@ function CdpTargetsPanel({ rpc }: Injected): JSX.Element {
                         : t.description ?? (t.reachable ? '已应答 /json/version' : t.probeError ?? '无应答')}
                       state={s.text}
                       stateColor={s.color}
+                      action={(
+                        <button
+                          type="button"
+                          style={{ ...BUTTON, opacity: busy ? 0.5 : 1 }}
+                          disabled={busy}
+                          onClick={() => { void removeEndpoint(t.id) }}
+                        >
+                          删除
+                        </button>
+                      )}
                     />
                   )
                 })}
@@ -619,7 +707,65 @@ function CdpTargetsPanel({ rpc }: Injected): JSX.Element {
           : null}
       </div>
 
-      {/* ── ③ 位置指引（照设计稿「去哪改 / 去哪配」） ── */}
+      {/* ── ③ 手动添加端点（通用目标无需手改 JSON） ── */}
+      <div style={GROUP}>
+        <span style={GROUP_TITLE}>手动添加端点</span>
+        <div style={{ ...ROW, padding: '8px 2px' }}>
+          <div style={META}>
+            <span style={DESC}>
+              登记一个扫描发现不了的端点（远程主机、端口转发、手起的浏览器）。
+              走与 Agent 工具同一份校验：非法 IP、重复 id、重复 endpoint 会直接报错。
+              新条目默认只读（readOnly）且不碰主实例（allowMain: false）。
+            </span>
+          </div>
+        </div>
+        <div style={DIVIDER} />
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, padding: '10px 2px' }}>
+          <input
+            style={{ ...INPUT, width: 110 }}
+            aria-label="目标 id"
+            placeholder="id（如 chrome-1）"
+            value={draft.id}
+            disabled={busy}
+            onChange={e => setDraft({ ...draft, id: e.target.value })}
+          />
+          <input
+            style={{ ...INPUT, width: 130 }}
+            aria-label="监听地址（IP）"
+            placeholder="127.0.0.1"
+            value={draft.ip}
+            disabled={busy}
+            onChange={e => setDraft({ ...draft, ip: e.target.value })}
+          />
+          <input
+            style={{ ...INPUT, width: 80 }}
+            inputMode="numeric"
+            aria-label="CDP 端口"
+            placeholder="9333"
+            value={draft.port}
+            disabled={busy}
+            onChange={e => setDraft({ ...draft, port: e.target.value })}
+          />
+          <input
+            style={{ ...INPUT, width: 160 }}
+            aria-label="描述（可选）"
+            placeholder="描述（可选）"
+            value={draft.description}
+            disabled={busy}
+            onChange={e => setDraft({ ...draft, description: e.target.value })}
+          />
+          <button
+            type="button"
+            style={{ ...BUTTON, opacity: busy ? 0.5 : 1 }}
+            disabled={busy}
+            onClick={() => { void addEndpoint() }}
+          >
+            添加
+          </button>
+        </div>
+      </div>
+
+      {/* ── ④ 位置指引（照设计稿「去哪改 / 去哪配」） ── */}
       <div style={GROUP}>
         <span style={GROUP_TITLE}>配置文件与诊断</span>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 2px' }}>
@@ -628,10 +774,10 @@ function CdpTargetsPanel({ rpc }: Injected): JSX.Element {
             （改完即时生效，不需要重启）
           </span>
           <span style={{ ...DESC, lineHeight: 1.7, color: 'var(--dsw-alias-label-secondary)', fontSize: 12 }}>
-            增删改不在此页操作：Agent 工具 <span style={{ ...MONO, fontSize: 11 }}>cdp_adopt_discovered</span>
+            Agent 侧同一套能力：<span style={{ ...MONO, fontSize: 11 }}>cdp_adopt_discovered</span>
             {' '}/ <span style={{ ...MONO, fontSize: 11 }}>cdp_upsert_target</span>
             {' '}/ <span style={{ ...MONO, fontSize: 11 }}>cdp_remove_target</span>
-            与你手改配置走的是同一份校验逻辑。
+            ，与本页表单、手改配置走的是同一份校验逻辑。
           </span>
           {scan !== null && scan.problems.length > 0
             ? (
@@ -658,7 +804,7 @@ function CdpTargetsPanel({ rpc }: Injected): JSX.Element {
 /** 面板声明（落进设置 ›「扩展」分组）。 */
 const section = defineSettingsSection<Injected>({
   id: 'corum-cdp-router.targets',
-  label: () => 'CDP 目标',
+  label: () => 'CDP 自动化',
   // 走「扩展」分组，与其它插件设置同列
   order: 600,
   Component: CdpTargetsPanel,

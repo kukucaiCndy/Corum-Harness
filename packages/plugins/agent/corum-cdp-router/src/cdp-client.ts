@@ -175,22 +175,39 @@ export function redactUrl(url: string): string {
 }
 
 /**
- * 从 `/json/list` 的结果里挑出「Corum 主窗」。
+ * 从 `/json/list` 的结果里挑出**可附加的页面 target**（通用 CDP 语义，不是 Corum 专用）。
  *
- * 判定：`type === 'page'` **且** url 是 loopback http（`http://127.0.0.1:`）。
- * 排除 `corumapp://startup/...` 启动动画页。
+ * ## 为什么不能只认 loopback http（2026-12 用户实测）
+ *
+ * 旧实现（`pickCorumPages`）只收 `http://127.0.0.1:<port>/`，于是**普通网页**全被排除：
+ * 用户手起 `chrome --remote-debugging-port=9333` 打开的 `https://example.com`、
+ * `http://localhost:3000`、`file:///…`、`about:blank` 一个都连不上 —— 而「通用浏览器
+ * 自动化」正是这个插件存在的理由（Corum 只是目标之一）。
+ *
+ * ## 判据（宽到能覆盖通用网页，窄到不会把不可附加的东西当页面）
+ *
+ * 1. `type === 'page'`（排除 worker / service_worker / iframe / background_page 等）；
+ * 2. `webSocketDebuggerUrl` 非空 —— **这是能不能附加的硬判据**，比 URL 形态可靠；
+ * 3. URL 形态只做**排除**不做白名单：排除 `devtools://`（DevTools 前端自身，附加它
+ *    只能拿到调试器界面）与 `corumapp://startup/…`（Corum 启动动画页，不是应用窗口）。
+ *    其余 `http:` / `https:` / `file:` / `about:` 全部放行。
+ *
+ * ⚠️ **绝不能**因为「不是 loopback」而拒绝普通网页 —— 那正是本次要修的误伤。
  *
  * @param targets - `/json/list` 原始数组
- * @returns 匹配的页面列表
+ * @returns 匹配的页面列表（保持原始顺序，便于调用方按 URL 子串选页）
  */
-export function pickCorumPages(targets: readonly unknown[]): CdpPage[] {
+export function pickTargetPages(targets: readonly unknown[]): CdpPage[] {
   const out: CdpPage[] = []
   for (const item of targets) {
     if (item === null || typeof item !== 'object') continue
     const t = item as Record<string, unknown>
     if (t.type !== 'page') continue
     const url = typeof t.url === 'string' ? t.url : ''
-    if (!/^http:\/\/127\.0\.0\.1:\d+\//.test(url)) continue
+    // 排除：DevTools 前端自身 + Corum 启动动画页（都不是「可驱动的应用窗口」）。
+    // 注意这是**排除名单**，不是白名单 —— 普通网页/localhost/file/about 一律放行。
+    if (/^devtools:\/\//i.test(url)) continue
+    if (/^corumapp:\/\/startup\b/i.test(url)) continue
     const wsUrl = typeof t.webSocketDebuggerUrl === 'string' ? t.webSocketDebuggerUrl : ''
     if (wsUrl === '') continue
     out.push({
@@ -203,6 +220,14 @@ export function pickCorumPages(targets: readonly unknown[]): CdpPage[] {
   }
   return out
 }
+
+/**
+ * @deprecated 历史名（只收 loopback http 页面）。请用 {@link pickTargetPages}。
+ *
+ * 保留导出只是为了不打断既有 import；它现在**完全等价于** `pickTargetPages`
+ * （Corum 的 loopback http 页面本就是它的子集）。
+ */
+export const pickCorumPages = pickTargetPages
 
 /**
  * 列某端口上的页面。
@@ -222,7 +247,7 @@ export async function listPages(port: number, timeoutMs = 2000, ip = '127.0.0.1'
       throw new CdpError('cdp/list-http', `/json/list 返回 HTTP ${res.status}`, 'list')
     }
     const all = await res.json() as unknown[]
-    return pickCorumPages(Array.isArray(all) ? all : [])
+    return pickTargetPages(Array.isArray(all) ? all : [])
   } catch (error: unknown) {
     if (error instanceof CdpError) throw error
     const message = error instanceof Error ? error.message : String(error)
@@ -264,7 +289,8 @@ export async function connectSession(port: number, options: ConnectOptions = {})
   if (pages.length === 0) {
     throw new CdpError(
       'cdp/no-page',
-      `:${port} 上没有 loopback http 页面（实例可能还在启动动画，或窗口已关闭）`,
+      `:${port} 上没有可附加的页面 target（type=page 且带 webSocketDebuggerUrl）`
+      + '——目标可能还没打开窗口/标签页，或只暴露了 devtools:// 与启动动画页',
       'connect',
     )
   }
@@ -1297,6 +1323,40 @@ export async function captureScreenshot(session: CdpSession): Promise<Screenshot
 }
 
 /**
+ * 「真实窗口」判据的适用面（2026-12 通用 CDP 化）。
+ *
+ * ## 为什么必须分档
+ *
+ * 「`inner === outer` 才算真实视口」是 **Corum 桌面端（macOS 无框窗口）的实测事实**，
+ * 不是一个通用判据。用户实测：普通 Chrome 在 macOS 上 `inner !== outer`（有标签栏 +
+ * 地址栏），于是**每一个普通网页**都被判成 emulated，`run_script` 开局先 `Page.reload`
+ * 再 fail-closed —— 既拿不到证据，又**擅自重载了用户正在看的页面**。
+ *
+ * 所以判据按端点类型分档：
+ *  - `corum` —— 沿用全部既有语义（严格几何 + 允许 `Page.reload` 兜底）；
+ *  - `generic`（普通 Chrome / 任意 Electron 应用 / 未知端点）—— `inner !== outer` 是
+ *    **正常形态**，不是覆盖证据 ⇒ 判 `unmeasurable`（如实标注「证明不了」），截图带
+ *    `-unverified`，**绝不 fail-closed、绝不自动重载用户页面**。
+ *
+ * ⚠️ 只有 `endpointKind === 'corum'` 才吃 Corum 的严格判据与 reload 兜底；普通端点
+ * 一律走通用档。宁可标「未验证」，也不误伤用户的浏览器。
+ */
+export type ViewportPolicyKind = 'corum' | 'generic'
+
+/**
+ * 把 discover/targets 传下来的端点类型映射成视口判据档位。
+ *
+ * **只有明确是 `corum` 才用严格档**；`chrome` / `electron` / `unknown` 一律 `generic`
+ * （未知端点不能假定它长得像 Corum）。
+ *
+ * @param endpointKind - `discover.resolveEndpointIdentity` 的 `kind`（或 `null`/`undefined`）
+ * @returns 判据档位
+ */
+export function viewportPolicyFor(endpointKind: string | null | undefined): ViewportPolicyKind {
+  return endpointKind === 'corum' ? 'corum' : 'generic'
+}
+
+/**
  * 设置视口尺寸（Emulation.setDeviceMetricsOverride）。
  *
  * 照搬 ui-verify 的 resize 步骤（383–395 行）：
@@ -1314,18 +1374,29 @@ export async function captureScreenshot(session: CdpSession): Promise<Screenshot
  * 所以这里 clear 之后必须**重新测量**：仍 `emulated` 就抛具名错误
  * `cdp/viewport-not-restored`，绝不让调用方以为复原成功、继续拿假视口截图。
  *
+ * ## 通用端点不重载（2026-12）
+ *
+ * `Page.reload` 兜底**只对 `endpointKind === 'corum'` 开放**（`opts.endpointKind`）。
+ * 普通 Chrome/Electron 端点上，`inner !== outer` 是正常形态、判据本就不可用；
+ * 在那里 reload 只会**把用户正在看的页面刷掉**却什么也证明不了 ⇒ 不发。
+ *
  * @param session - 已连上的会话
  * @param opts - `{ width, height }` 或 `{ reset: true }`
- * @throws {CdpError} reset 后视口仍被覆盖（`cdp/viewport-not-restored`）
+ * @param endpointKind - 端点类型。**缺省按 `corum` 保留既有严格语义**（旧调用方与
+ *   既有测试不带这个参数）；调用方必须把 discover/targets 里的 `endpointKind`
+ *   **原样传下来**，不能猜 —— 猜错就会把普通网页当 corum 判假视口。
+ * @throws {CdpError} reset 后视口仍被覆盖（`cdp/viewport-not-restored`，仅 corum 档）
  */
 export async function resize(
   session: CdpSession,
   opts: ResizeOptions | { reset: true },
+  endpointKind: string | null | undefined = 'corum',
 ): Promise<void> {
+  const policy = viewportPolicyFor(endpointKind)
   if ('reset' in opts && opts.reset === true) {
     // force：本会话可能确实设过 override，而测量在 outer 量不出来（无头/隐藏窗口）时
     // 判 `unmeasurable`、看不出覆盖 —— 不强制 clear 就会把自己的那层留下来。
-    const outcome = await ensureRealViewport(session, { force: true })
+    const outcome = await ensureRealViewport(session, { force: true, policy })
     /**
      * 什么时候还要再补一刀（重载页面）：
      *  - `!restored`：clear 是 no-op，残留 override 清不掉（实机主因）；
@@ -1333,8 +1404,12 @@ export async function resize(
      *    此时 clear 后的复核只能说「看不出被覆盖」，不能说「已经复原」。实测就踩过：
      *    这种状态下复位返回成功，但 `inner` 仍是上一案的 1219x427，下一案又踩同一坑。
      *    重载是幂等且廉价的，宁可多刷一次页面，也不要留一个看不见的假视口。
+     *
+     * ⚠️ 只在 corum 档这么做：通用端点上 reload 会刷掉用户正在看的页面，且判据
+     * （inner/outer）在那里根本不可用 —— 刷了也证明不了任何事。
      */
-    const needReload = !outcome.restored || outcome.viewport.geometry === 'unmeasurable'
+    const needReload = policy === 'corum'
+      && (!outcome.restored || outcome.viewport.geometry === 'unmeasurable')
     if (needReload) {
       /**
        * **自愈一次：重载页面**（2026-11-07 rc3 实机）。
@@ -1345,7 +1420,7 @@ export async function resize(
        * 所以先把「能救的救掉」，救不回来才失败关闭 —— 判据仍然是**实测**，不是应答。
        */
       const reload = await reloadPageAndWait(session)
-      const after = await ensureRealViewport(session, { force: true })
+      const after = await ensureRealViewport(session, { force: true, policy })
       if (after.restored) {
         return
       }
@@ -1428,11 +1503,14 @@ export interface ViewportInfo {
  * @param opts - `{ overrideActive?: boolean }`：调用方**已知**本次会话设过
  *   `Emulation.setDeviceMetricsOverride` 且未复原时置 true —— 这时无需测量即可判
  *   `emulated`（比测量更可靠：override 生效中 inner/outer 可能恰好相等）。
+ * @param opts.policy - 判据档位（缺省 `corum` = 既有严格语义）。`generic` 档下
+ *   `inner !== outer` 是正常形态，判 `unmeasurable` 而**不是** emulated ——
+ *   见 {@link ViewportPolicyKind}。
  * @returns 视口几何 + 三态判定
  */
 export async function readViewport(
   session: CdpSession,
-  opts: { overrideActive?: boolean } = {},
+  opts: { overrideActive?: boolean; policy?: ViewportPolicyKind } = {},
 ): Promise<ViewportInfo> {
   const raw = await session.evaluate(`JSON.stringify({
     innerWidth: window.innerWidth, innerHeight: window.innerHeight,
@@ -1462,6 +1540,28 @@ export async function readViewport(
     && vp.outerHeight > vp.innerHeight
     && vp.outerWidth - vp.innerWidth <= frameLimit.w
     && vp.outerHeight - vp.innerHeight <= frameLimit.h
+  const policy = opts.policy ?? 'corum'
+  /**
+   * 通用档（普通 Chrome / 任意 Electron 应用）：**inner/outer 判据不适用**。
+   *
+   * 普通浏览器窗口有标签栏/地址栏/边框，`inner !== outer` 是**每一个正常页面**的
+   * 常态，拿它当「被 Emulation 覆盖」的证据会把所有普通网页判成假视口（用户实测）。
+   * 所以这里如实判 `unmeasurable`：既不谎称真实，也不谎称模拟，截图带 `-unverified`。
+   *
+   * 唯一仍判 `emulated` 的情形是调用方**已知**本会话设过 override 且没复原 ——
+   * 那是确定性事实，与平台判据无关。
+   */
+  if (policy === 'generic') {
+    const genericGeometry: ViewportInfo['geometry'] = opts.overrideActive === true ? 'emulated' : 'unmeasurable'
+    return {
+      innerWidth: vp.innerWidth,
+      innerHeight: vp.innerHeight,
+      outerWidth: vp.outerWidth,
+      outerHeight: vp.outerHeight,
+      emulated: genericGeometry === 'emulated',
+      geometry: genericGeometry,
+    }
+  }
   // 优先级：已知 override 生效 > 量不出外框 > inner/outer 相等（macOS 真实）
   //        > 平台边框容差内（win32/linux 真实）> 模拟。
   const geometry: ViewportInfo['geometry'] = opts.overrideActive === true
@@ -1509,6 +1609,11 @@ export interface ViewportRestoreOptions {
    * 真实视口，也要摘掉自己那层（自己设的层自己清得掉），再复核。
    */
   readonly force?: boolean
+  /**
+   * 判据档位（缺省 `corum`）。`generic` 档下只有「已知 override 生效」才算 emulated，
+   * 因此开局预检不会把普通网页误判成残留覆盖、也就不会触发任何 clear/reload。
+   */
+  readonly policy?: ViewportPolicyKind
 }
 
 /** 一次「视口是否真实」的复原结论。 */
@@ -1627,8 +1732,9 @@ export async function ensureRealViewport(
 ): Promise<ViewportRestoreOutcome> {
   const attempts = Math.max(1, Math.trunc(opts.attempts ?? 3))
   const delayMs = Math.max(0, Math.trunc(opts.delayMs ?? 90))
+  const policy = opts.policy ?? 'corum'
   if (opts.force !== true) {
-    const pre = await readViewport(session)
+    const pre = await readViewport(session, { policy })
     if (pre.geometry !== 'emulated') {
       return { viewport: pre, cleared: false, restored: true }
     }
@@ -1637,7 +1743,7 @@ export async function ensureRealViewport(
   let last: ViewportInfo | undefined
   for (let i = 0; i < attempts; i++) {
     if (delayMs > 0) await waitMs(delayMs)
-    last = await readViewport(session)
+    last = await readViewport(session, { policy })
     if (last.geometry !== 'emulated') {
       return { viewport: last, cleared: true, restored: true }
     }

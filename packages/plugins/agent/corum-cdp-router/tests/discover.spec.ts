@@ -11,6 +11,7 @@ import {
   probePort,
   readAppVersion,
   readPidRecords,
+  scanPortsEnabled,
   suggestId,
 } from '../src/discover.js'
 
@@ -200,17 +201,50 @@ describe('listListeningPorts', () => {
   })
 })
 
+describe('scanPortsEnabled（端口扫描兜底的默认值）', () => {
+  /**
+   * 2026-12 起默认从 `false` 翻成 `true` —— 手起的 `chrome --remote-debugging-port=N`
+   * / 任意 Electron 应用**没有 pid 记录**，只扫 pid 记录就永远发现不了它们（用户实测）。
+   *
+   * 这里钉住**默认值本身**，而不去跑真扫描：直接测 `discover()` 的默认值会顺手探测
+   * 本机每一个监听端口（慢，且会碰到用户正在用的浏览器）。
+   */
+  it('缺省 ⇒ 开启端口扫描', () => {
+    expect(scanPortsEnabled({})).toBe(true)
+  })
+
+  it('显式 false ⇒ 只读 pid 记录（快速模式仍然保留）', () => {
+    expect(scanPortsEnabled({ scanPorts: false })).toBe(false)
+  })
+
+  it('显式 true ⇒ 开启', () => {
+    expect(scanPortsEnabled({ scanPorts: true })).toBe(true)
+  })
+})
+
 describe('discover', () => {
+  /**
+   * 这两条原本靠「默认不扫端口」顺带成立（空 home ⇒ 空结果）。
+   * 默认翻开之后必须**显式**关掉端口扫描 —— 否则测试会去探本机每一个监听端口，
+   * 结果随用户的现场而变（实测：用户机器上就有一个开着调试端口的浏览器）。
+   */
   it('空 home 列表 ⇒ 空 targets、空 problems、不抛', async () => {
-    const result = await discover({ homes: [] })
+    const result = await discover({ homes: [], scanPorts: false })
     expect(result.targets).toEqual([])
     expect(result.problems).toEqual([])
   })
 
   it('指向不存在的 home ⇒ 空 targets、空 problems', async () => {
-    const result = await discover({ homes: ['/no/such/home/zzz'] })
+    const result = await discover({ homes: ['/no/such/home/zzz'], scanPorts: false })
     expect(result.targets).toEqual([])
     expect(result.problems).toEqual([])
+  })
+
+  it('默认会做端口扫描（可能发现 pid 记录之外的端点，如手起的 Chrome）', async () => {
+    // 不预设「一定有」：本机可能一个调试端口都没开。断言的是**不抛错**且形状合法。
+    const result = await discover({ homes: [] })
+    expect(Array.isArray(result.targets)).toBe(true)
+    expect(Array.isArray(result.problems)).toBe(true)
   })
 })
 

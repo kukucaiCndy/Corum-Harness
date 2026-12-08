@@ -65,6 +65,80 @@ describe('validateCdpTargetsConfig — schema 严格性', () => {
     })).toThrow(/含未知键/)
   })
 
+  /**
+   * 2026-12 同源漂移修正：`corum-cdp-router` 的 `upsertTarget` / `adoptDiscovered`
+   * 自己就会写 `discovered`（观测快照），而旧版 SDK 的 `ALLOWED_TARGET_KEYS` 不含它
+   * ⇒ SDK 侧校验会把 router 自己写出的配置判成「含未知键」。两边必须同名同义。
+   */
+  it('接受 router 自己会写的 discovered 观测快照（含 endpointKind/appName/browserVersion/headless）', () => {
+    const cfg = validateCdpTargetsConfig({
+      version: 1,
+      targets: [{
+        id: 'a',
+        ip: '127.0.0.1',
+        port: 9333,
+        discovered: {
+          role: 'other',
+          releaseVersion: null,
+          releaseCommit: null,
+          electronVersion: null,
+          home: null,
+          source: 'port-scan',
+          endpointKind: 'chrome',
+          appName: null,
+          browserVersion: '156.0.8078.80',
+          headless: true,
+        },
+      }],
+    })
+    expect(cfg.targets[0]!.discovered).toMatchObject({
+      source: 'port-scan',
+      endpointKind: 'chrome',
+      browserVersion: '156.0.8078.80',
+      headless: true,
+    })
+  })
+
+  it('discovered 里的未知键 fail loud（不接受任意对象 / 不给敏感内容留口子）', () => {
+    expect(() => validateCdpTargetsConfig({
+      version: 1,
+      targets: [{ id: 'a', ip: '127.0.0.1', port: 9333, discovered: { token: 'secret' } }],
+    })).toThrow(/discovered 含未知键/)
+  })
+
+  it('discovered 不是对象 ⇒ 抛错', () => {
+    expect(() => validateCdpTargetsConfig({
+      version: 1,
+      targets: [{ id: 'a', ip: '127.0.0.1', port: 9333, discovered: 'chrome' }],
+    })).toThrow(/discovered 必须是对象/)
+    expect(() => validateCdpTargetsConfig({
+      version: 1,
+      targets: [{ id: 'a', ip: '127.0.0.1', port: 9333, discovered: ['chrome'] }],
+    })).toThrow(/discovered 必须是对象/)
+  })
+
+  it('discovered 里类型不对的字段被丢弃（观测信息不参与判定）', () => {
+    const cfg = validateCdpTargetsConfig({
+      version: 1,
+      targets: [{
+        id: 'a',
+        ip: '127.0.0.1',
+        port: 9333,
+        discovered: { endpointKind: { nested: true }, headless: 'yes', source: 'pid-file' },
+      }],
+    })
+    expect(cfg.targets[0]!.discovered).toEqual({ source: 'pid-file' })
+  })
+
+  it('旧配置（没有 discovered）照常读出 —— 不新增必需字段', () => {
+    const cfg = validateCdpTargetsConfig({
+      version: 1,
+      targets: [{ id: 'a', ip: '127.0.0.1', port: 9333 }],
+    })
+    expect(cfg.targets[0]!.discovered).toBeUndefined()
+    expect(cfg.targets[0]).toEqual({ id: 'a', ip: '127.0.0.1', port: 9333 })
+  })
+
   it('拒绝非法 id / ip / port', () => {
     const bad = [
       { id: 'bad id!', ip: '127.0.0.1', port: 9333 },

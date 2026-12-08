@@ -146,8 +146,9 @@ export function apply(ctx) {
 
 ### 3.3b 读写 CDP 目标配置（`cdp-targets`）
 
-写 CDP 类插件（往某个 Corum 实例的 CDP 端口连）时，**不要**自己去解析/校验
-`cdp-targets.json` —— 那套规则在 SDK 里只有一份，各写一份必然漂移。
+写 CDP 类插件（往某个 CDP 调试端点连：Chrome / Chromium / 任意开了调试端口的 Electron
+应用，Corum 只是其中一种）时，**不要**自己去解析/校验 `cdp-targets.json` —— 那套规则在
+SDK 里只有一份，各写一份必然漂移。
 
 ```ts
 import {
@@ -175,6 +176,21 @@ for (const target of config.targets) {
 | `sampleCdpTargetsConfig()` | 首次写盘的示例：`autoDiscover: true` + **空 targets**（刻意不写死端口——不同机器端口不同） |
 | `CDP_TARGETS_VERSION` / `CDP_TARGETS_FILENAME` / `MAIN_INSTANCE_PORT` / `TARGET_ID_PATTERN` | 契约常量，别在插件里重复字面量 |
 | 类型 `CdpTarget` / `CdpTargetsConfig` | **直接复用，别在本包重新声明一份**（`readOnly` 是可选，重复声明会漂移成与业务无关的编译错误） |
+
+#### `target.discovered`（观测快照，2026-12）
+
+`corum-cdp-router` 在 `upsertTarget` / `adoptDiscovered` 时会写一个 `discovered` 对象
+（发现来源、端点类型 `endpointKind`、应用名、浏览器版本、无头标记、corum 基座版本）。
+它是**观测快照、不是用户输入**，所以 SDK 对它做**逐键白名单 + 类型收窄**：
+
+- 允许的键：`role` / `releaseVersion` / `releaseCommit` / `electronVersion` / `home` /
+  `source` / `endpointKind` / `appName` / `browserVersion` / `headless`；
+- 未知键 ⇒ **抛错**（与顶层/target 同一 fail-loud 口径，不给敏感内容留口子）；
+- 类型不对的键 ⇒ 静默丢弃（观测信息不参与任何判定，坏一个字段不该让整条 target 作废）；
+- 旧配置没有这个字段 ⇒ 照常读出，**不新增必需字段**。
+
+⚠️ 它**不参与护栏**：`endpointKind` 是什么都不改变「9222 需 `allowMain: true`」这条规则。
+读端点类型时请以**现场实测**（`/json/version`）为准，配置里的快照只是采纳那一刻的状态。
 
 ✅ 判据：`validateCdpTargetsConfig` 抛错时 `error.code === 'cdp-targets/config-invalid'`，
 `error.source` 是你传入的来源标识。

@@ -67,12 +67,14 @@ import {
   readViewport,
   redactUrl,
   resize,
+  viewportPolicyFor,
   type CdpPage,
   type CdpSession,
   type Point,
   type ViewportInfo,
+  type ViewportPolicyKind,
 } from './cdp-client.ts'
-import { discover, probePort, type DiscoveredTarget, type DiscoverResult } from './discover.ts'
+import { discover, probePort, type CdpEndpointKind, type DiscoveredTarget, type DiscoverResult } from './discover.ts'
 import {
   SCAN_INTERVAL_MAX_MS,
   SCAN_INTERVAL_MIN_MS,
@@ -708,7 +710,8 @@ export class CdpRouterService extends TypertRemoteService {
       // ⚠️ `probePort` 走**返回值**表达失败（不可达时回 `reachable: false` 的 blank 对象），
       // **不抛错**。写成 `await probePort(...)` 然后当成功，会让每个死端口都报「在线」——
       // 那正是本次要修的那类谎报，换了个地方复发。判据必须读返回值本身。
-      const probe = await probePort(t.port, 900)
+      // ⚠️ 必须传 `t.ip`：旧实现写死 127.0.0.1，远程/别的网卡上的目标会被判成「离线」。
+      const probe = await probePort(t.port, 900, t.ip)
       if (probe.reachable) return { ...t, disabled: null, reachable: true as const, probeError: null }
       return {
         ...t,
@@ -855,6 +858,50 @@ export class CdpRouterService extends TypertRemoteService {
     // 立刻按新设置重挂（关掉会撤定时器；打开会先扫一次）。
     this.applyScanSchedule({ settings: next })
     return this.scanSettingsRemote(undefined)
+  }
+
+  /**
+   * 目标端点的**实测类型**（`corum` / `chrome` / `electron` / `unknown`）。
+   *
+   * ## 为什么必须现场探一次，而不是读配置里写的
+   *
+   * 视口判据档位（{@link viewportPolicyFor}）直接决定「会不会把普通网页判成假视口、
+   * 会不会自动 reload 用户的页面」。配置里的 `discovered.endpointKind` 是**采纳那一刻**
+   * 的快照 —— 端口可能已经换成了别的东西（同一个 9333，上午是 corum、下午是手起的
+   * Chrome）。所以这里以 `/json/version` 的**当前**实测为准：
+   *  - `discovered.endpointKind === 'corum'` 但实测不是 corum ⇒ 用实测（保守）；
+   *  - 配置里没有 `discovered`（手写 target / 旧配置）⇒ 实测是 corum 才用严格档。
+   *
+   * 探活失败（端口不通 / 探测超时）⇒ `unknown` ⇒ 通用档：**不 fail closed**，
+   * 也不 reload —— 目标连不上是另一件事，不该靠刷用户页面来表达。
+   *
+   * @param target - 已校验的 target
+   * @returns 端点类型（永不为 null）
+   */
+  private async endpointKindOf(target: CdpTarget): Promise<CdpEndpointKind> {
+    try {
+      const probe = await probePort(target.port, 900, target.ip)
+      if (probe.reachable) return probe.kind
+    } catch {
+      // probePort 走返回值表达失败，正常不抛；真抛了也按 unknown 兜住。
+    }
+    return 'unknown'
+  }
+
+  /**
+   * 视口判据档位**开关**（诊断/测试用，默认恒 `false`）。
+   *
+   * 正常运行时档位只来自 `endpointKindOf` 的**现场实测**，没有第二条来源。本方法
+   * 存在的唯一目的是让 `runScriptRemote` 能被单测驱动（测试用 `Object.create` 绕过
+   * 构造函数，探不了真实端口）—— 测试用 `vi.spyOn` 打开它即可走 Corum 严格档。
+   *
+   * ⚠️ 它**不能**用来绕过「普通端点不 fail-closed、不 reload」：只有显式打开时才生效，
+   * 默认路径永远以现场实测为准。
+   *
+   * @returns 是否强制使用 corum 严格档
+   */
+  protected forceCorumViewportPolicy(): boolean {
+    return false
   }
 
   /**
@@ -1133,11 +1180,22 @@ export class CdpRouterService extends TypertRemoteService {
     // fail-closed（具名 `cdp/viewport-not-restored`，一个步骤都不执行）—— 绝不允许
     // 继续 click/assert/screenshot 假装带路完成。测量不到（unmeasurable）不算残留，
     // 不拦截（无头/隐藏窗口量不到 outer），交给截图守卫按 unverified 处理。
+    //
+    // ## 2026-12：判据按端点类型分档，且普通端点**绝不自动重载用户页面**
+    //
+    // `inner === outer` 只是 Corum 桌面端（macOS 无框窗口）的实测事实。普通 Chrome 有
+    // 标签栏/地址栏，`inner !== outer` 是**每一个正常网页**的常态 —— 拿它判「被覆盖」
+    // 会把普通网页全部判成假视口，还会在开局先 `Page.reload` 把用户正在看的页面刷掉。
+    // 所以：只有实测 `endpointKind === 'corum'` 才走严格档 + reload 兜底；其余端点一律
+    // 通用档（判 `unmeasurable`、截图带 `-unverified`、不 fail-closed、不 reload）。
+    const viewportPolicy = this.forceCorumViewportPolicy()
+      ? 'corum'
+      : viewportPolicyFor(await this.endpointKindOf(target))
     let viewportSelfHealed: boolean | undefined
     let startupRestore: { viewport: ViewportInfo; cleared: boolean; restored: boolean } | undefined
     let viewportReload: { reloaded: boolean; waitedMs: number } | undefined
     try {
-      startupRestore = await ensureRealViewport(session)
+      startupRestore = await ensureRealViewport(session, { policy: viewportPolicy })
       /**
        * 清不掉就先**重载页面**再复核一次（2026-11-07 rc3 实机）。
        *
@@ -1145,10 +1203,12 @@ export class CdpRouterService extends TypertRemoteService {
        * fail-closed —— 装置把「上一案留下的残留」判成「本案环境不可用」，一次全量 run
        * 被一条用例整死。`Page.reload()` 能把它拉回真实窗口（实测 1280x860），所以先救；
        * 救不回来才 fail-closed（判据仍是实测，不是 reload 的应答）。
+       *
+       * ⚠️ **只在 corum 端点上重载**（普通端点的判据不可用，reload 只会刷掉用户的页面）。
        */
-      if (startupRestore !== undefined && !startupRestore.restored) {
+      if (viewportPolicy === 'corum' && startupRestore !== undefined && !startupRestore.restored) {
         const reload = await reloadPageAndWait(session)
-        const after = await ensureRealViewport(session)
+        const after = await ensureRealViewport(session, { policy: viewportPolicy })
         if (after.restored) {
           startupRestore = after
           viewportSelfHealed = true
@@ -1247,7 +1307,10 @@ export class CdpRouterService extends TypertRemoteService {
         try {
           // set 之前就记「可能已覆盖」（见 overrideMaybe 的注释）。
           if (isSetResize) overrideMaybe = true
-          const result = await runStep(session, step, i, screenshots, { overrideActive: overrideMaybe })
+          const result = await runStep(session, step, i, screenshots, {
+            overrideActive: overrideMaybe,
+            policy: viewportPolicy,
+          })
           // 只有 reset **成功**才清标志；失败（或抛错走到 catch）仍保持 true。
           if (isResetResize && result.ok) overrideMaybe = false
           const blocked = step.nonBlocking === true
@@ -1284,7 +1347,7 @@ export class CdpRouterService extends TypertRemoteService {
       let restoredViewport: ViewportInfo | undefined
       if (overrideMaybe) {
         try {
-          const outcome = await ensureRealViewport(session, { force: true })
+          const outcome = await ensureRealViewport(session, { force: true, policy: viewportPolicy })
           restoredViewport = outcome.viewport
           if (outcome.restored) {
             overrideMaybe = false
@@ -1317,7 +1380,7 @@ export class CdpRouterService extends TypertRemoteService {
         viewport = restoredViewport
       } else {
         try {
-          viewport = await readViewport(session, { overrideActive: overrideMaybe })
+          viewport = await readViewport(session, { overrideActive: overrideMaybe, policy: viewportPolicy })
         } catch {
           // 省略 viewport 字段
         }
@@ -1346,6 +1409,13 @@ export class CdpRouterService extends TypertRemoteService {
 
   /**
    * 往目标清单里加/改一条（写盘）。
+   *
+   * 校验**不在这层做宽松处理**：`writeConfig` 内部会 `validateConfig`，
+   * 未知键 / 非法 ip / 非法 port / 重复 id / 重复 endpoint 一律抛
+   * `cdp-targets/config-invalid`（fail loud）。主实例护栏也不在这里放行：
+   * 端口 9222 且没写 `allowMain: true` 的条目**能写进去但会被标 disabled**
+   * —— 用户能看到「为什么连不上」，而不是条目凭空消失。
+   *
    * @param input - `{ target, autoDiscover? }`
    * @returns 写入后的清单
    */
@@ -1396,7 +1466,7 @@ export class CdpRouterService extends TypertRemoteService {
   }
 
   /**
-   * **自动发现本机正在运行的 Corum 实例**（不写配置，只报告）。
+   * **自动发现本机正在运行的 CDP 端点**（不写配置，只报告）。
    *
    * 为什么这个能力必须内建：「不同的人、不同的机器端口不同」，靠手写配置必然过时。
    * 发现走三条源：pid 记录（带 home/combo/role）→ `/json/version` 身份探测 →
@@ -1405,12 +1475,16 @@ export class CdpRouterService extends TypertRemoteService {
    * 它**只读不写**：发现的实例要不要进 `cdp-targets.json` 由调用方决定
    * （`upsertTarget`）。这样「发现」与「采纳」是两步，用户能先看清再决定。
    *
+   * `scanPorts` **默认 true**：手起的 `chrome --remote-debugging-port=N` / 任意开了
+   * 调试端口的 Electron 应用**没有 pid 记录**，只读 pid 记录就永远看不见它们
+   * （2026-12 用户实测）。显式传 `false` 仍是合法模式（只读 pid，快很多）。
+   *
    * @param input - `{ scanPorts?: boolean, maxScan?: number }`
    * @returns 发现的实例 + 诊断问题
    */
   @Remote('discoverTargets')
   async discoverTargetsRemote(input: Record<string, unknown> | undefined): Promise<DiscoverResult> {
-    const scanPorts = input?.scanPorts === true
+    const scanPorts = input?.scanPorts !== false
     const maxScan = typeof input?.maxScan === 'number' ? input.maxScan : undefined
     // 与 `rescan` 走同一个 `runScan`（同一趟逻辑、同一份缓存）：否则「Agent 工具看到的
     // 现场」与「设置页看到的现场」迟早会漂成两种数字。
@@ -1427,12 +1501,19 @@ export class CdpRouterService extends TypertRemoteService {
    * 合并策略：同 id 覆盖、新 id 追加；**不删除**已有但这次没发现的（实例可能只是
    * 暂时没起来，自动删掉会让用户下次启动时丢目标）。
    *
+   * ## 主实例护栏不因端点类型而削弱
+   *
+   * 发现出来的 `endpointKind`（chrome / electron / corum）**只用于 UI 展示与能力分档**，
+   * 绝不参与护栏判定：`role === 'main'`（端口 9222，或 home 就是 `~/.corum`）时一律
+   * 写 `allowMain: false` —— 也就是说，**采纳一个端口 9222 的普通 Chrome 也照样被
+   * 护栏禁用**，必须用户手写 `allowMain: true` 才放行。类型信息不能当绕过护栏的后门。
+   *
    * @param input - `{ scanPorts?, maxScan? }`
    * @returns 采纳后的清单
    */
   @Remote('adoptDiscovered')
   async adoptDiscoveredRemote(input: Record<string, unknown> | undefined): Promise<TargetListResult & { adopted: number }> {
-    const scanPorts = input?.scanPorts === true
+    const scanPorts = input?.scanPorts !== false
     const result = await discover({ scanPorts })
     const configPath = resolveConfigPath()
     const { config } = readConfig(configPath)
@@ -1459,6 +1540,12 @@ export class CdpRouterService extends TypertRemoteService {
           electronVersion: found.electronVersion,
           home: found.home,
           source: found.source,
+          // 2026-12：端点类型与身份一并落盘，供 UI 分档与后续诊断。
+          // ⚠️ 只是**观测快照**，运行时判据以现场实测为准（见 endpointKindOf）。
+          endpointKind: found.endpointKind,
+          appName: found.appName,
+          browserVersion: found.browserVersion,
+          headless: found.headless,
         },
       })
       adopted += 1
@@ -1498,6 +1585,13 @@ export interface StepContext {
    * inner/outer 可能恰好相等，测量会把它误判成真实窗口）。
    */
   readonly overrideActive?: boolean
+  /**
+   * 视口判据档位（缺省 `corum`，保持既有严格语义）。
+   *
+   * `generic`（普通 Chrome / 任意 Electron 应用）下 `inner !== outer` 是常态，
+   * 不得据此判 emulated，也不得据此 fail-closed —— 截图照常产出但标 `-unverified`。
+   */
+  readonly policy?: ViewportPolicyKind
 }
 
 /**
@@ -1515,7 +1609,10 @@ async function readViewportForEvidence(
   context: StepContext,
 ): Promise<ViewportInfo | undefined> {
   try {
-    return await readViewport(session, { overrideActive: context.overrideActive === true })
+    return await readViewport(session, {
+      overrideActive: context.overrideActive === true,
+      policy: context.policy ?? 'corum',
+    })
   } catch {
     return undefined
   }
@@ -1814,7 +1911,9 @@ export async function runStep(
       if (step.resize === undefined) {
         return { index, action: 'resize', label, ok: false, error: 'resize 步骤需要 resize 字段' }
       }
-      await resize(session, step.resize)
+      // endpointKind 决定 reset 之后**能不能**用 Page.reload 兜底：普通端点一律不重载
+      // （那会刷掉用户正在看的页面，而 inner/outer 判据在那里本来就不可用）。
+      await resize(session, step.resize, context.policy === 'generic' ? 'chrome' : 'corum')
       return { index, action: 'resize', label, ok: true }
     }
 
@@ -2021,8 +2120,9 @@ export function buildAgentTools(service: CdpRouterService): ToolDefinition[] {
   const listTool = defineAgentTool({
     name: 'cdp_list_targets',
     description:
-      '列出可用的 CDP 目标（被测 Corum 实例）。每个目标带 id/端口/基座版本/是否被护栏禁用。'
-      + '测试前先用它确认「要测的是哪个实例」。',
+      '列出可用的 CDP 目标（CDP 自动化目标：Chrome / Chromium / 任意开了调试端口的 Electron 应用，'
+      + 'Corum 只是其中一种）。每个目标带 id/地址/端口/在线状态/是否被护栏禁用。'
+      + '测试前先用它确认「要操作的是哪个目标」。',
     parameters: {},
     output: {
       schema: { type: 'string' },
@@ -2039,8 +2139,9 @@ export function buildAgentTools(service: CdpRouterService): ToolDefinition[] {
   const evaluateTool = defineAgentTool({
     name: 'cdp_evaluate',
     description:
-      '在**指定目标实例**的页面里执行一段 JS 并返回结果。目标实例零安装：不需要装插件、不需要 token。'
-      + '典型用途：读取目标页面状态、调它的 host RPC（页内 fetch）、断言。',
+      '在**指定目标**的页面里执行一段 JS 并返回结果。目标零安装：不需要装插件、不需要 token。'
+      + '**这是通用能力**：普通网页（http/https/file/about）、Chrome、任意 Electron 应用都能用。'
+      + '典型用途：读取目标页面状态、断言；目标是 Corum/DSH 宿主时也可调它的 host RPC。',
     parameters: {
       targetId: { type: 'string', description: '目标 id（先用 cdp_list_targets 查看）' },
       expression: { type: 'string', description: '要执行的 JS 表达式（可 await）' },
@@ -2059,7 +2160,9 @@ export function buildAgentTools(service: CdpRouterService): ToolDefinition[] {
   const callRpcTool = defineAgentTool({
     name: 'cdp_call_rpc',
     description:
-      '调**指定目标实例**的 host RPC（经它页面内的 fetch，自带鉴权）。'
+      '调**指定目标**的 host RPC（经它页面内的 fetch，自带鉴权）。'
+      + '⚠️ **只在目标是 Corum / DSH 宿主（页面里有 `/api/<ns>/<method>` 网关）时有效**；'
+      + '普通网页没有这套网关，调用必然失败 —— 普通网页请改用 cdp_evaluate 或 cdp_run_script。'
       + 'args 形状必须与方法形参名一致：`none` 表示无参，`named` 时 payload 会被包在 shape.key 下。',
     parameters: {
       targetId: { type: 'string', description: '目标 id' },
@@ -2101,11 +2204,16 @@ export function buildAgentTools(service: CdpRouterService): ToolDefinition[] {
   const discoverTool = defineAgentTool({
     name: 'cdp_discover_targets',
     description:
-      '自动发现本机正在运行的 Corum 实例（读 pid 记录 + 探测 CDP + 读基座版本）。'
-      + '**只读不写**：发现的实例要不要采纳进配置，由你决定后调 cdp_adopt_discovered。'
-      + '用途：用户说「测另一个实例」时，先看现场有哪些实例、各是什么基座版本。',
+      '自动发现本机正在运行的 **CDP 端点**（Chrome / Chromium / 任意开了调试端口的 Electron 应用 / Corum）。'
+      + '走 pid 记录 + `/json/version` 身份探测 + 端口扫描兜底（默认开，因为手起的浏览器**没有 pid 记录**）。'
+      + '**只读不写**：发现的端点要不要采纳进配置，由你决定后调 cdp_adopt_discovered 或 cdp_upsert_target。'
+      + '用途：用户说「操作另一个浏览器/实例」时，先看现场有哪些端点、各是什么类型与版本。'
+      + '⚠️ 主实例护栏不受端点类型影响：端口 9222 的目标（哪怕只是普通 Chrome）仍需显式 allowMain。',
     parameters: {
-      scanPorts: { type: 'boolean', description: '是否做端口扫描兜底（慢，默认 false）' },
+      scanPorts: {
+        type: 'boolean',
+        description: '是否做监听端口扫描兜底（**默认 true**；设 false = 只读 pid 记录，快很多但发现不了手起的浏览器）',
+      },
       maxScan: { type: 'number', description: '端口扫描上限，默认 40' },
     },
     output: {
@@ -2121,10 +2229,12 @@ export function buildAgentTools(service: CdpRouterService): ToolDefinition[] {
   const adoptTool = defineAgentTool({
     name: 'cdp_adopt_discovered',
     description:
-      '把自动发现的实例采纳进 cdp-targets.json（按 id 合并：同 id 覆盖、新 id 追加、'
-      + '**不删除**已有但这次未发现的）。采纳后即可用 cdp_evaluate / cdp_call_rpc 测它。',
+      '把自动发现的 CDP 端点整体采纳进 cdp-targets.json（按 id 合并：同 id 覆盖、新 id 追加、'
+      + '**不删除**已有但这次未发现的）。采纳后即可用 cdp_evaluate / cdp_run_script 操作它。'
+      + '⚠️ 采纳不绕过主实例护栏：端口 9222 的端点会带 `allowMain: false`，仍被标 disabled。'
+      + '只想加一条（不想整体合并）时用 cdp_upsert_target。',
     parameters: {
-      scanPorts: { type: 'boolean', description: '是否做端口扫描兜底（默认 false）' },
+      scanPorts: { type: 'boolean', description: '是否做端口扫描兜底（**默认 true**）' },
     },
     output: {
       schema: { type: 'string' },
@@ -2136,11 +2246,105 @@ export function buildAgentTools(service: CdpRouterService): ToolDefinition[] {
     },
   })
 
+  /**
+   * 手动加/改一条目标（**通用 CDP 目标无需手改 JSON**）。
+   *
+   * 走的是与 UI 同一个 `upsertTarget` RPC ⇒ 同一份 `targets.ts` 校验
+   * （未知键 / 非法 ip / 非法 port / 重复 id / 重复 endpoint 一律 fail loud）。
+   */
+  const upsertTool = defineAgentTool({
+    name: 'cdp_upsert_target',
+    description:
+      '往目标清单里**加一条或改一条** CDP 目标（写 cdp-targets.json，走与设置页同一份校验）。'
+      + '用途：自动发现扫不到的端点（远程主机、端口转发、手起的浏览器）直接登记，**不用手改 JSON**。'
+      + '`ip` 必须是 IP 字面量（IPv4/IPv6，不接受 URL/主机名）；`port` 1-65535。'
+      + '⚠️ 主实例护栏：端口 9222 的条目除非显式 `allowMain: true`，否则会**写进去但被标 disabled**（不会连）。'
+      + '未知键/重复 id/重复 endpoint 会直接报错（fail loud），不会「凑合能用」。',
+    parameters: {
+      id: { type: 'string', description: '目标 id（字母数字与 -_，首字符非分隔符，最长 32）' },
+      ip: { type: 'string', description: 'IP 字面量，如 127.0.0.1 / ::1 / 10.0.0.5（不接受 URL/主机名）' },
+      port: { type: 'number', description: 'CDP 调试端口，1-65535' },
+      description: { type: 'string', description: '可选描述（展示用）' },
+      readOnly: { type: 'boolean', description: '只读标记（默认 true：声明这个目标不该被写操作）' },
+      allowMain: { type: 'boolean', description: '端口 9222 的主实例护栏开关（默认 false）' },
+    },
+    output: {
+      schema: { type: 'string' },
+      render: (_args: unknown, text: string) => [{ type: 'text' as const, text }],
+    },
+    async execute(args: Record<string, unknown>) {
+      const id = typeof args.id === 'string' ? args.id : ''
+      const ip = typeof args.ip === 'string' ? args.ip : ''
+      const port = typeof args.port === 'number' ? args.port : Number.NaN
+      if (id === '' || ip === '' || !Number.isInteger(port)) {
+        return JSON.stringify({
+          ok: false,
+          error: {
+            code: 'cdp-router/bad-args',
+            message: 'cdp_upsert_target 需要 id（字符串）、ip（IP 字面量）、port（整数 1-65535）',
+          },
+        })
+      }
+      // 默认 readOnly: true / allowMain: false —— 通用目标默认不该被写、不该碰主实例。
+      const target: Record<string, unknown> = {
+        id,
+        ip,
+        port,
+        readOnly: typeof args.readOnly === 'boolean' ? args.readOnly : true,
+        allowMain: typeof args.allowMain === 'boolean' ? args.allowMain : false,
+        ...(typeof args.description === 'string' ? { description: args.description } : {}),
+      }
+      try {
+        const out = await service['upsertTargetRemote']({ target })
+        return JSON.stringify(out, null, 2)
+      } catch (error: unknown) {
+        return JSON.stringify({
+          ok: false,
+          error: { code: 'cdp-targets/config-invalid', message: error instanceof Error ? error.message : String(error) },
+        })
+      }
+    },
+  })
+
+  /** 删一条目标（走与设置页同一个 `removeTarget` RPC）。 */
+  const removeTool = defineAgentTool({
+    name: 'cdp_remove_target',
+    description:
+      '从目标清单里**删掉一条** CDP 目标（写 cdp-targets.json）。'
+      + 'id 不存在时是**空操作**（幂等：清单不变），不会报错。',
+    parameters: {
+      id: { type: 'string', description: '要删除的目标 id' },
+    },
+    output: {
+      schema: { type: 'string' },
+      render: (_args: unknown, text: string) => [{ type: 'text' as const, text }],
+    },
+    async execute(args: Record<string, unknown>) {
+      const id = typeof args.id === 'string' ? args.id : ''
+      if (id === '') {
+        return JSON.stringify({
+          ok: false,
+          error: { code: 'cdp-router/bad-args', message: 'cdp_remove_target 需要 id' },
+        })
+      }
+      try {
+        const out = await service['removeTargetRemote']({ id })
+        return JSON.stringify(out, null, 2)
+      } catch (error: unknown) {
+        return JSON.stringify({
+          ok: false,
+          error: { code: 'cdp-targets/config-invalid', message: error instanceof Error ? error.message : String(error) },
+        })
+      }
+    },
+  })
+
   const runScriptTool = defineAgentTool({
     name: 'cdp_run_script',
     description:
-      '在**指定目标实例**上执行一组 CDP 脚本步骤'
+      '在**指定目标**上执行一组 CDP 脚本步骤'
       + '（click/type/key/wait/eval/resize/screenshot/assert/hover/contextmenu/drag）。'
+      + '目标是**通用 CDP 端点**：普通网页（http/https/file/about）、Chrome、任意 Electron 应用、Corum 都行。'
       + '一次连接顺序执行全部 steps，返回每步结果 + console/网络证据 + 截图 + 目标身份。'
       + 'assert 变体：exists/count/textContains/textEquals/style/js{expression,expect?}。'
       + '单步可用 `nonBlocking: true` 放行 failFast（仅证据步；该步仍 ok:false、顶层仍 ok:false）。'
@@ -2155,6 +2359,9 @@ export function buildAgentTools(service: CdpRouterService): ToolDefinition[] {
       + 'click/key/hover/contextmenu/drag 可带 `when` 表达式（页面内求值，truthy 才真发 Input；'
       + 'falsy 本步 ok:true 但记 skipped，不发 Input；求值抛错本步 fail）；'
       + 'assert/eval/type 不接受 when。'
+      + '视口守卫按端点类型分档：Corum 端点沿用严格 inner/outer 判据；**普通浏览器端点上'
+      + '`inner !== outer` 是常态，不会因此 fail-closed、也绝不会自动重载你的页面**，'
+      + '截图照常产出但名字带 `-unverified`（不可当真实窗口证据）。'
       + '截图只传 base64+name（由调用方决定落盘）。',
     parameters: {
       targetId: { type: 'string', description: '目标 id' },
@@ -2202,7 +2409,7 @@ export function buildAgentTools(service: CdpRouterService): ToolDefinition[] {
     },
   })
 
-  return [listTool, discoverTool, adoptTool, evaluateTool, callRpcTool, runScriptTool]
+  return [listTool, discoverTool, adoptTool, upsertTool, removeTool, evaluateTool, callRpcTool, runScriptTool]
 }
 
 /**
@@ -2229,10 +2436,10 @@ export function apply(ctx: Context): void {
 export { CdpError, redactUrl, disabledReason, readConfig, writeConfig, validateConfig, resolveConfigPath }
 export { CDP_TARGETS_FILENAME, CDP_TARGETS_VERSION, MAIN_INSTANCE_PORT, CdpTargetsConfigError }
 export { discover, inferRole, readPidRecords, probePort, listListeningPorts, readAppVersion, defaultHomes, suggestId, resolveEndpointIdentity } from './discover.ts'
-export type { EndpointIdentity } from './discover.ts'
+export type { EndpointIdentity, CdpEndpointKind } from './discover.ts'
 export type { DiscoveredTarget, DiscoverResult, DiscoverOptions, InstanceRole } from './discover.ts'
 export type { CdpTarget, CdpTargetsConfig, RemoteRpcResult, RpcShape }
 export { buildRpcExpression, wrapArgs, normalizeResult, callRpc, callRpcOnSession, readRemoteIdentity } from './remote-rpc.ts'
-export { listPages, connectSession, evaluateOnPort, click, insertText, pressKey, captureScreenshot, resize, readViewport, buildFinder, ensureRealViewport, reloadPageAndWait, describeViewport, VIEWPORT_NOT_RESTORED, hover, contextMenu, drag, visibleElementBox, DRAG_DEFAULT_MOVES } from './cdp-client.ts'
-export type { PointerResult, DragOptions, DragResult, ElementBox, Point } from './cdp-client.ts'
+export { listPages, connectSession, evaluateOnPort, click, insertText, pressKey, captureScreenshot, resize, readViewport, buildFinder, ensureRealViewport, reloadPageAndWait, describeViewport, VIEWPORT_NOT_RESTORED, hover, contextMenu, drag, visibleElementBox, DRAG_DEFAULT_MOVES, pickTargetPages, pickCorumPages, viewportPolicyFor } from './cdp-client.ts'
+export type { PointerResult, DragOptions, DragResult, ElementBox, Point, ViewportPolicyKind } from './cdp-client.ts'
 export type { CdpSession, CdpPage, CdpParams, Evidence, EvidenceSummary, NetworkTimeSource, ConsoleEntry, NetworkEntry, NetworkFailure, ClickResult, InsertTextResult, ScreenshotResult, ResizeOptions, ConnectOptions, ViewportInfo, ViewportRestoreOutcome, ViewportRestoreOptions } from './cdp-client.ts'

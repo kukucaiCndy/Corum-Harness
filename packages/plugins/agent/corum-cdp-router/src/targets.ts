@@ -52,7 +52,12 @@ export interface CdpTarget {
   readonly allowMain?: boolean
   readonly readOnly?: boolean
   readonly description?: string
-  /** 自动发现时写入的观测信息（非用户输入，仅供展示）。 */
+  /**
+   * 自动发现时写入的观测信息（非用户输入，仅供展示 / 能力分档）。
+   *
+   * ⚠️ 全部字段都是 `string | null` / `boolean` 的**观测值**，校验时逐键白名单：
+   * 不接受任意对象（那会把配置变成一个可以藏任何东西的袋子）。
+   */
   readonly discovered?: {
     readonly role?: string | null
     readonly releaseVersion?: string | null
@@ -60,6 +65,19 @@ export interface CdpTarget {
     readonly electronVersion?: string | null
     readonly home?: string | null
     readonly source?: string | null
+    /**
+     * 端点类型：`corum` / `chrome` / `electron` / `unknown`。
+     *
+     * 决定**视口判据档位**（只有 `corum` 用 Corum 桌面端的严格 inner/outer 判据与
+     * reload 兜底；其余一律通用档，绝不自动重载用户页面）。
+     */
+    readonly endpointKind?: string | null
+    /** 应用名（UA 里的 vendor token，如 `corum-desktop`）。 */
+    readonly appName?: string | null
+    /** 浏览器版本（`/json/version` 的 `Browser` 字段）。 */
+    readonly browserVersion?: string | null
+    /** 无头浏览器（`HeadlessChrome`）。 */
+    readonly headless?: boolean
   }
 }
 
@@ -104,6 +122,69 @@ const ALLOWED_TOP_KEYS = new Set(['version', 'autoDiscover', 'targets'])
  */
 const LEGACY_IGNORED_KEYS = new Set(['scanIntervalMs'])
 const ALLOWED_TARGET_KEYS = new Set(['id', 'ip', 'port', 'allowMain', 'readOnly', 'description', 'discovered'])
+
+/**
+ * `discovered` 里允许出现的键（逐键白名单，不接受任意对象）。
+ *
+ * 为什么必须逐键校验：`discovered` 是 router 自己写进去的**观测快照**，形状固定。
+ * 放任意键等于给配置文件开一个可以塞任何东西的口子（也包括敏感内容）。
+ */
+const ALLOWED_DISCOVERED_KEYS = new Set([
+  'role', 'releaseVersion', 'releaseCommit', 'electronVersion', 'home', 'source',
+  'endpointKind', 'appName', 'browserVersion', 'headless',
+])
+
+/** `discovered` 里取 `string | null` 的键。 */
+const DISCOVERED_STRING_KEYS = new Set([
+  'role', 'releaseVersion', 'releaseCommit', 'electronVersion', 'home', 'source',
+  'endpointKind', 'appName', 'browserVersion',
+])
+
+/**
+ * 校验并规范化 `discovered`（`undefined`/`null`/非对象 ⇒ 不写该字段）。
+ *
+ * 只保留白名单里的键、且按声明类型收窄：`headless` 必须是布尔，其余必须是
+ * `string` 或 `null`。**不是这些形态就整块丢弃**（不抛错 —— 观测快照坏了不该让
+ * 整份目标清单作废，那会把「展示信息」升级成「连接前提」）。
+ *
+ * @param raw - 原始 `discovered` 值
+ * @param index - 数组下标（错误信息用）
+ * @param source - 来源
+ * @returns 规范化后的 discovered（没有任何合法键时为 `undefined`）
+ * @throws {CdpTargetsConfigError} `discovered` 不是对象，或含未知键
+ */
+function validateDiscovered(
+  raw: unknown,
+  index: number,
+  source: string,
+): CdpTarget['discovered'] | undefined {
+  if (raw === null || raw === undefined) return undefined
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new CdpTargetsConfigError(`targets[${index}].discovered 必须是对象`, source)
+  }
+  const record = raw as Record<string, unknown>
+  for (const key of Object.keys(record)) {
+    if (!ALLOWED_DISCOVERED_KEYS.has(key)) {
+      throw new CdpTargetsConfigError(
+        `targets[${index}].discovered 含未知键 ${JSON.stringify(key)}`
+        + `（只允许 ${[...ALLOWED_DISCOVERED_KEYS].join('/')}）`,
+        source,
+      )
+    }
+  }
+  const out: Record<string, string | boolean | null> = {}
+  for (const [key, value] of Object.entries(record)) {
+    if (key === 'headless') {
+      if (typeof value === 'boolean') out[key] = value
+      continue
+    }
+    if (DISCOVERED_STRING_KEYS.has(key) && (typeof value === 'string' || value === null)) {
+      out[key] = value
+    }
+    // 类型不对的键：静默丢弃（观测信息，不参与任何判定）
+  }
+  return Object.keys(out).length === 0 ? undefined : out as CdpTarget['discovered']
+}
 
 /**
  * 判断端口是否主实例端口（与 IP 无关）。
@@ -167,6 +248,7 @@ function validateTarget(raw: unknown, index: number, source: string): CdpTarget 
     throw new CdpTargetsConfigError(`targets[${index}].port 必须是 1-65535 的整数：${JSON.stringify(port)}`, source)
   }
   const discovered = record.discovered
+  const normalizedDiscovered = validateDiscovered(discovered, index, source)
   const out: CdpTarget = {
     id,
     ip,
@@ -174,9 +256,7 @@ function validateTarget(raw: unknown, index: number, source: string): CdpTarget 
     ...(record.allowMain === undefined ? {} : { allowMain: record.allowMain === true }),
     ...(record.readOnly === undefined ? {} : { readOnly: record.readOnly === true }),
     ...(record.description === undefined ? {} : { description: String(record.description) }),
-    ...(discovered === null || discovered === undefined || typeof discovered !== 'object'
-      ? {}
-      : { discovered: discovered as NonNullable<CdpTarget['discovered']> }),
+    ...(normalizedDiscovered === undefined ? {} : { discovered: normalizedDiscovered }),
   }
   return out
 }

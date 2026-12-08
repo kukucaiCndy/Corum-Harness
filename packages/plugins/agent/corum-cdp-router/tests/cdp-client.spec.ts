@@ -13,9 +13,11 @@ import {
   resize,
   readViewport,
   redactUrl,
+  pickTargetPages,
   pickCorumPages,
   listPages,
   visibleElementBox,
+  viewportPolicyFor,
   type CdpSession,
   type CdpParams,
 } from '../src/cdp-client.js'
@@ -103,28 +105,105 @@ describe('listPages 目标地址', () => {
 })
 
 // ─────────────────────────────────────────────────────────────────────────────
-// pickCorumPages
+// pickTargetPages（通用 CDP 页面选择，2026-12）
+//
+// 旧 `pickCorumPages` 只收 `http://127.0.0.1:<port>/` ⇒ **普通网页全被排除**：
+// 用户手起 Chrome 打开的 https / localhost / file / about 一个都连不上。
+// 判据改成「type=page + 非空 webSocketDebuggerUrl」，URL 只做**排除**（devtools、
+// corum 启动动画），不做白名单。
 // ─────────────────────────────────────────────────────────────────────────────
 
-describe('pickCorumPages', () => {
-  it('只选 type=page 且 loopback http 的', () => {
-    const targets = [
-      { id: '1', type: 'page', url: 'http://127.0.0.1:9350/?token=x', webSocketDebuggerUrl: 'ws://1' },
-      { id: '2', type: 'page', url: 'corumapp://startup/', webSocketDebuggerUrl: 'ws://2' },
-      { id: '3', type: 'worker', url: 'http://127.0.0.1:9350/', webSocketDebuggerUrl: 'ws://3' },
-      { id: '4', type: 'page', url: 'http://127.0.0.1:9350/floating=a', webSocketDebuggerUrl: 'ws://4' },
-    ]
-    const pages = pickCorumPages(targets)
-    expect(pages).toHaveLength(2)
+describe('pickTargetPages', () => {
+  it('普通 https 网页被选中（本次修的核心：旧实现会漏掉它）', () => {
+    const pages = pickTargetPages([
+      { id: '1', type: 'page', url: 'https://example.com/a?b=1', webSocketDebuggerUrl: 'ws://1' },
+    ])
+    expect(pages).toHaveLength(1)
     expect(pages[0]!.id).toBe('1')
-    expect(pages[1]!.id).toBe('4')
+    expect(pages[0]!.rawUrl).toBe('https://example.com/a?b=1')
   })
-  it('safeUrl 已脱敏', () => {
-    const pages = pickCorumPages([
+
+  it('http://localhost（非 127.0.0.1）也被选中', () => {
+    const pages = pickTargetPages([
+      { id: '2', type: 'page', url: 'http://localhost:3000/app', webSocketDebuggerUrl: 'ws://2' },
+    ])
+    expect(pages.map(p => p.id)).toEqual(['2'])
+  })
+
+  it('file:// 与 about: 页面被选中', () => {
+    const pages = pickTargetPages([
+      { id: '3', type: 'page', url: 'file:///Users/me/page.html', webSocketDebuggerUrl: 'ws://3' },
+      { id: '4', type: 'page', url: 'about:blank', webSocketDebuggerUrl: 'ws://4' },
+    ])
+    expect(pages.map(p => p.id)).toEqual(['3', '4'])
+  })
+
+  it('Electron 应用窗口（loopback http）仍然选中', () => {
+    const pages = pickTargetPages([
+      { id: '5', type: 'page', url: 'http://127.0.0.1:9350/?token=x', webSocketDebuggerUrl: 'ws://5' },
+      { id: '6', type: 'page', url: 'http://127.0.0.1:9350/floating=a', webSocketDebuggerUrl: 'ws://6' },
+    ])
+    expect(pages.map(p => p.id)).toEqual(['5', '6'])
+  })
+
+  it('devtools:// 反例：DevTools 前端自身不可作为驱动目标', () => {
+    const pages = pickTargetPages([
+      { id: '7', type: 'page', url: 'devtools://devtools/bundled/inspector.html', webSocketDebuggerUrl: 'ws://7' },
+    ])
+    expect(pages).toHaveLength(0)
+  })
+
+  it('corumapp://startup 启动动画页被排除（明确排除，不是白名单）', () => {
+    const pages = pickTargetPages([
+      { id: '8', type: 'page', url: 'corumapp://startup/', webSocketDebuggerUrl: 'ws://8' },
+    ])
+    expect(pages).toHaveLength(0)
+  })
+
+  it('非 page 类型（worker / iframe / service_worker）一律排除', () => {
+    const pages = pickTargetPages([
+      { id: '9', type: 'worker', url: 'https://example.com', webSocketDebuggerUrl: 'ws://9' },
+      { id: '10', type: 'iframe', url: 'https://example.com', webSocketDebuggerUrl: 'ws://10' },
+      { id: '11', type: 'service_worker', url: 'https://example.com', webSocketDebuggerUrl: 'ws://11' },
+    ])
+    expect(pages).toHaveLength(0)
+  })
+
+  it('缺 webSocketDebuggerUrl 的 page 不可附加 ⇒ 排除（硬判据）', () => {
+    const pages = pickTargetPages([
+      { id: '12', type: 'page', url: 'https://example.com' },
+      { id: '13', type: 'page', url: 'https://example.com', webSocketDebuggerUrl: '' },
+    ])
+    expect(pages).toHaveLength(0)
+  })
+
+  it('非对象条目不炸', () => {
+    expect(pickTargetPages([null, 'x', 42, undefined])).toEqual([])
+  })
+
+  it('多页面时保持原始顺序，供 pageUrlIncludes 选页', () => {
+    const pages = pickTargetPages([
+      { id: 'a', type: 'page', url: 'https://example.com/one', webSocketDebuggerUrl: 'ws://a' },
+      { id: 'b', type: 'page', url: 'https://example.com/two?floating=slot', webSocketDebuggerUrl: 'ws://b' },
+    ])
+    expect(pages.map(p => p.id)).toEqual(['a', 'b'])
+    expect(pages.find(p => p.rawUrl.includes('floating=slot'))?.id).toBe('b')
+  })
+
+  it('safeUrl 已脱敏（token 不外泄），rawUrl 保留原值', () => {
+    const pages = pickTargetPages([
       { id: '1', type: 'page', url: 'http://127.0.0.1:9350/?token=secret', webSocketDebuggerUrl: 'ws://1' },
     ])
     expect(pages[0]!.safeUrl).toBe('http://127.0.0.1:9350/?token=<hidden>')
     expect(pages[0]!.rawUrl).toBe('http://127.0.0.1:9350/?token=secret')
+  })
+
+  it('历史名 pickCorumPages 仍然导出且与 pickTargetPages 等价（不打断既有 import）', () => {
+    const targets = [
+      { id: '1', type: 'page', url: 'https://example.com', webSocketDebuggerUrl: 'ws://1' },
+      { id: '2', type: 'page', url: 'corumapp://startup/', webSocketDebuggerUrl: 'ws://2' },
+    ]
+    expect(pickCorumPages(targets)).toEqual(pickTargetPages(targets))
   })
 })
 
@@ -639,6 +718,104 @@ describe('readViewport', () => {
     mock.evaluate = async () => JSON.stringify({ innerWidth: 1272, innerHeight: 856, outerWidth: 1296, outerHeight: 868, platform: 'win32' })
 
     expect((await readViewport(mock, { overrideActive: true })).geometry).toBe('emulated')
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 视口判据档位（2026-12 通用 CDP 化）
+//
+// `inner === outer` 只是 **Corum 桌面端（macOS 无框窗口）** 的实测事实。普通 Chrome 有
+// 标签栏/地址栏，`inner !== outer` 是**每一个正常网页**的常态 —— 用户实测：普通网页
+// 全部被判 emulated，run_script 开局先 Page.reload 再 fail-closed（既没证据、又擅自
+// 重载了用户正在看的页面）。
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('viewportPolicyFor', () => {
+  it('只有明确的 corum 才用严格档', () => {
+    expect(viewportPolicyFor('corum')).toBe('corum')
+  })
+
+  it('chrome / electron / unknown / null / undefined 一律通用档（不假定它长得像 Corum）', () => {
+    for (const kind of ['chrome', 'electron', 'unknown', null, undefined, '', 'CORUM']) {
+      expect(viewportPolicyFor(kind), String(kind)).toBe('generic')
+    }
+  })
+})
+
+describe('readViewport（通用档：普通 Chrome/Electron）', () => {
+  /** 普通 macOS Chrome 的典型形态：inner 比 outer 少掉标签栏/地址栏。 */
+  const CHROME_VP = JSON.stringify({ innerWidth: 1280, innerHeight: 720, outerWidth: 1280, outerHeight: 800 })
+
+  it('inner !== outer（普通网页常态）→ unmeasurable，**不判 emulated**', async () => {
+    const mock = makeMockSession()
+    mock.evaluate = async () => CHROME_VP
+
+    const vp = await readViewport(mock, { policy: 'generic' })
+
+    expect(vp.geometry).toBe('unmeasurable')
+    expect(vp.emulated).toBe(false)
+    expect(vp.innerWidth).toBe(1280)
+  })
+
+  it('inner === outer 也仍判 unmeasurable（通用档不声称「已认证真实」）', async () => {
+    const mock = makeMockSession()
+    mock.evaluate = async () => JSON.stringify({ innerWidth: 1280, innerHeight: 860, outerWidth: 1280, outerHeight: 860 })
+
+    expect((await readViewport(mock, { policy: 'generic' })).geometry).toBe('unmeasurable')
+  })
+
+  it('已知 override 生效 ⇒ 仍判 emulated（确定性事实与平台判据无关）', async () => {
+    const mock = makeMockSession()
+    mock.evaluate = async () => CHROME_VP
+
+    const vp = await readViewport(mock, { policy: 'generic', overrideActive: true })
+
+    expect(vp.geometry).toBe('emulated')
+    expect(vp.emulated).toBe(true)
+  })
+
+  it('缺省 policy 仍是 corum 严格档（不改动既有调用方的语义）', async () => {
+    const mock = makeMockSession()
+    mock.evaluate = async () => CHROME_VP
+
+    expect((await readViewport(mock)).geometry).toBe('emulated')
+  })
+})
+
+describe('ensureRealViewport（通用档）', () => {
+  it('普通网页开局不发 clear、也不重载（inner!==outer 不是覆盖证据）', async () => {
+    const mock = makeMockSession()
+    mock.evaluate = async () => JSON.stringify({ innerWidth: 1280, innerHeight: 720, outerWidth: 1280, outerHeight: 800 })
+
+    const outcome = await ensureRealViewport(mock, { policy: 'generic' })
+
+    expect(outcome.cleared).toBe(false)
+    expect(outcome.restored).toBe(true)
+    expect(outcome.viewport.geometry).toBe('unmeasurable')
+    expect(mock.sends).toHaveLength(0)
+  })
+})
+
+describe('resize reset（通用档）', () => {
+  it('普通端点 reset 后**绝不 Page.reload**（不能刷掉用户正在看的页面）', async () => {
+    const mock = makeMockSession()
+    mock.evaluate = async () => JSON.stringify({ innerWidth: 1280, innerHeight: 720, outerWidth: 1280, outerHeight: 800 })
+
+    await resize(mock, { reset: true }, 'chrome')
+
+    expect(mock.sends.some(m => m.method === 'Page.reload')).toBe(false)
+    // 自己设的那层自己清得掉 —— clear 仍然要发
+    expect(mock.sends.some(m => m.method === 'Emulation.clearDeviceMetricsOverride')).toBe(true)
+    // 且不 fail-closed（通用档判 unmeasurable，不是 emulated）
+    await expect(resize(mock, { reset: true }, 'chrome')).resolves.toBeUndefined()
+  })
+
+  it('corum 端点仍允许 Page.reload 兜底（既有语义不变）', async () => {
+    const mock = makeMockSession()
+    mock.evaluate = async () => JSON.stringify({ innerWidth: 1219, innerHeight: 427, outerWidth: 1280, outerHeight: 860 })
+
+    await expect(resize(mock, { reset: true }, 'corum')).rejects.toMatchObject({ code: 'cdp/viewport-not-restored' })
+    expect(mock.sends.filter(m => m.method === 'Page.reload')).toHaveLength(1)
   })
 })
 
