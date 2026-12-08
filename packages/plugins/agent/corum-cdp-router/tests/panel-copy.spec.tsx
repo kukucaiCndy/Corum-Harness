@@ -4,7 +4,7 @@
  * ## 为什么是渲染断言，而不是源码文本守卫
  *
  * 2026-12 的精简把「配置文件路径 / Agent 工具名 / `scan.problems` 诊断 / 基座版本未知」
- * 这类调试面从「CDP 自动化」面板上拿掉了。源码文本守卫挡不住「文案换了位置又冒出来」
+ * 这类调试面从「浏览器自动化」面板上拿掉了。源码文本守卫挡不住「文案换了位置又冒出来」
  * （`describeEndpoint` 里就有一处 `基座版本未知` 的**注释**，文本守卫会误报/漏报），
  * 只有真的把视图渲染出来、断言产出 HTML 里没有这些字样，判据才成立。
  *
@@ -14,7 +14,7 @@
  * ## 本文件钉住什么
  *
  *   ① 常规夹具（扫描有结果 / 配置有端点 / 设置已载入 / 草稿为空）下：三块标题
- *      「CDP 自动化」「发现的端点」「已添加的端点」「手动添加端点」都在，端点状态
+ *      「浏览器自动化」「发现的端点」「已添加的端点」「手动添加端点」都在，端点状态
  *      （在线 · 只读 / 离线（端口无应答）/ 被护栏禁用）照旧给结论；
  *   ② 调试噪声**一律不渲染**：诊断、配置文件、Agent 工具名、基座版本未知；
  *   ③ **错误不吞**：操作错误走底部那行；`lastError` 是真错误（解析/校验失败）时仍给
@@ -143,6 +143,7 @@ const ACTIONS = {
   changeDraft: () => {},
   addEndpoint: () => {},
   removeEndpoint: () => {},
+  openBuiltinBrowser: () => {},
 }
 
 const BASE_PROPS = {
@@ -156,6 +157,8 @@ const BASE_PROPS = {
   error: null,
   draft: DRAFT,
   actions: ACTIONS,
+  browserAvailable: true,
+  browserError: null,
 } satisfies PanelProps
 
 /** 渲染一份面板 HTML（`overrides` 只覆盖要变的字段）。 */
@@ -177,7 +180,8 @@ const DEBUG_NOISE = [
 describe('常规面板：只给结论，不给调试面', () => {
   it('三块标题与端点状态都在', () => {
     const html = render()
-    expect(html).toContain('CDP 自动化')
+    expect(html).toContain('浏览器自动化')
+    expect(html).not.toContain('CDP 自动化')
     expect(html).toContain('发现的端点')
     expect(html).toContain('已添加的端点')
     expect(html).toContain('手动添加端点')
@@ -188,6 +192,18 @@ describe('常规面板：只给结论，不给调试面', () => {
     // 已添加的端点：id · ip:port + 删除动作
     expect(html).toContain('chrome-1 · 127.0.0.1:9333')
     expect(html).toContain('删除')
+  })
+
+  it('内置浏览器入口：壳缺席时按钮禁用，失败原因如实渲染', () => {
+    // 「可用」态的按钮不能带 disabled 属性；面板里另有「保存」按钮本来就是 disabled，
+    // 故断言只看**打开内置浏览器**那颗按钮自己（用 data 属性圈出来，避免误伤）。
+    const on = render()
+    expect(on).toContain('打开内置浏览器')
+    expect(on).not.toMatch(/<button[^>]*data-browser-open[^>]*disabled/)
+    const off = render({ browserAvailable: false })
+    expect(off).toContain('打开内置浏览器')
+    expect(off).toMatch(/<button[^>]*data-browser-open[^>]*disabled/)
+    expect(render({ browserError: '内置浏览器不可用' })).toContain('内置浏览器不可用')
   })
 
   it('调试噪声一律不渲染（含非空 scan.problems 与 configPath）', () => {

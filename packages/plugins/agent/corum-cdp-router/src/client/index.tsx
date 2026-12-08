@@ -1,5 +1,5 @@
 /**
- * cdp-router 的 client 半 —— 「设置 › 扩展 › CDP 自动化」面板。
+ * cdp-router 的 client 半 —— 「设置 › 扩展 › 浏览器自动化」面板。
  *
  * ## 这个面板回答什么
  *
@@ -381,6 +381,8 @@ interface PanelActions {
   readonly changeDraft: (patch: Partial<EndpointDraft>) => void
   readonly addEndpoint: () => void
   readonly removeEndpoint: (id: string) => void
+  /** 拉起壳里的内置浏览器（主进程 WebContentsView；见 preload 的 browser-open）。 */
+  readonly openBuiltinBrowser: () => void
 }
 
 /** 纯视图的输入面（无 hook：数据与回调全由容器下发，故可静态渲染断言）。 */
@@ -395,6 +397,10 @@ interface PanelViewProps {
   readonly error: string | null
   readonly draft: EndpointDraft
   readonly actions: PanelActions
+  /** 壳是否提供内置浏览器桥（浏览器环境/老壳为 false，按钮禁用）。 */
+  readonly browserAvailable: boolean
+  /** 打开内置浏览器的失败原因（成功/未尝试为 null）。 */
+  readonly browserError: string | null
 }
 
 /**
@@ -419,7 +425,7 @@ function isBenignConfigNote(lastError: string): boolean {
  * @param props - 视图状态与回调
  */
 export function CdpPanelView(props: PanelViewProps): JSX.Element {
-  const { listed, scan, settings, intervalValue, intervalDirty, autoOn, busy, error, draft, actions } = props
+  const { listed, scan, settings, intervalValue, intervalDirty, autoOn, busy, error, draft, actions, browserAvailable, browserError } = props
 
   const scannedLabel = scan?.scannedAt != null
     ? `上次扫描 ${new Date(scan.scannedAt).toLocaleTimeString()}`
@@ -438,10 +444,39 @@ export function CdpPanelView(props: PanelViewProps): JSX.Element {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       {/* ── intro：设计稿 intro = 13/600 标题 + 11 说明 ── */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-        <span style={LABEL}>CDP 自动化</span>
+        <span style={LABEL}>浏览器自动化</span>
         <span style={{ ...DESC, lineHeight: 1.6 }}>
-          连接 Chrome、Electron 或其他开启调试端口的应用。
+          连接 Chrome、Electron 或其他开启调试端口的应用；也可以在编辑器区拉起内置浏览器。
         </span>
+      </div>
+
+      {/* ── ⓪ 内置浏览器（壳能力：主进程 WebContentsView，CDP 端口上是一个独立 page target） ── */}
+      <div style={GROUP}>
+        <span style={GROUP_TITLE}>内置浏览器</span>
+        <div style={{ ...ROW, padding: '8px 2px' }}>
+          <div style={META}>
+            <span style={LABEL}>在编辑器区打开</span>
+            <span style={DESC}>
+              拉起一个真浏览器视图；它与主界面同端口，用 cdp_* 工具按页面标题选中它。
+            </span>
+          </div>
+          <button
+            type="button"
+            data-browser-open=""
+            style={{ ...BUTTON, opacity: busy || !browserAvailable ? 0.5 : 1 }}
+            disabled={busy || !browserAvailable}
+            onClick={actions.openBuiltinBrowser}
+          >
+            打开内置浏览器
+          </button>
+        </div>
+        {browserError !== null
+          ? (
+            <div style={{ padding: '4px 2px 8px' }}>
+              <span style={{ fontSize: 11, color: 'var(--dsw-alias-state-warn-primary)' }}>{browserError}</span>
+            </div>
+          )
+          : null}
       </div>
 
       {/* ── ① 扫描结果（现场有什么） ── */}
@@ -654,10 +689,13 @@ export function CdpPanelView(props: PanelViewProps): JSX.Element {
 }
 
 /**
- * 「CDP 自动化」设置面板（容器）：持有状态与写动作，渲染交给 {@link CdpPanelView}。
+ * 「浏览器自动化」设置面板（容器）：持有状态与写动作，渲染交给 {@link CdpPanelView}。
  *
  * 写动作全部走**已有的** host RPC（`upsertTarget` / `removeTarget` /
  * `setScanSettings` / `rescan`），校验只有 `targets.ts` 一份。
+ *
+ * 内置浏览器不在这里实现：它是**壳能力**（主进程 WebContentsView），本面板只调
+ * preload 暴露的 `openBuiltinBrowser` 把它拉起来；壳缺席时按钮禁用。
  *
  * @param props.rpc - host RPC 调用器
  */
@@ -667,7 +705,13 @@ function CdpTargetsPanel({ rpc }: Injected): JSX.Element {
   const [settings, setSettings] = useState<ScanSettingsView | null>(null)
   const [intervalDraft, setIntervalDraft] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [browserError, setBrowserError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  /** 壳的内置浏览器桥（红线 3：本地能力接口收窄，不 import 壳类型）。 */
+  const browserBridge = (typeof window === 'undefined'
+    ? undefined
+    : (window as unknown as { corumDesktop?: { openBuiltinBrowser?: (url?: string) => Promise<{ ok: boolean; error?: string }> } }).corumDesktop)
+  const browserAvailable = browserBridge?.openBuiltinBrowser !== undefined
   // 手动端点表单（通用目标无需手改 JSON）。
   const [draft, setDraft] = useState<EndpointDraft>({
     id: '',
@@ -815,6 +859,22 @@ function CdpTargetsPanel({ rpc }: Injected): JSX.Element {
   const intervalValue = intervalDraft ?? (intervalSeconds === null ? '' : String(intervalSeconds))
   const autoOn = settings?.autoDiscover === true
 
+  /** 拉起壳里的内置浏览器（导航白名单/权限/partition 全在壳的 browser-view.ts）。 */
+  const openBuiltinBrowser = useCallback(async () => {
+    const open = browserBridge?.openBuiltinBrowser
+    if (open === undefined) {
+      setBrowserError('当前环境没有内置浏览器能力（需要桌面壳）')
+      return
+    }
+    setBrowserError(null)
+    try {
+      const result = await open()
+      if (!result.ok) setBrowserError(result.error ?? '打开内置浏览器失败')
+    } catch (e) {
+      setBrowserError(e instanceof Error ? e.message : String(e))
+    }
+  }, [browserBridge])
+
   const actions: PanelActions = {
     rescan: () => { void rescan() },
     toggleAuto: (next) => { void saveSettings({ autoDiscover: next }) },
@@ -830,6 +890,7 @@ function CdpTargetsPanel({ rpc }: Injected): JSX.Element {
     changeDraft: (patch) => { setDraft({ ...draft, ...patch }) },
     addEndpoint: () => { void addEndpoint() },
     removeEndpoint: (id) => { void removeEndpoint(id) },
+    openBuiltinBrowser: () => { void openBuiltinBrowser() },
   }
 
   return (
@@ -844,6 +905,8 @@ function CdpTargetsPanel({ rpc }: Injected): JSX.Element {
       error={error}
       draft={draft}
       actions={actions}
+      browserAvailable={browserAvailable}
+      browserError={browserError}
     />
   )
 }
@@ -851,7 +914,7 @@ function CdpTargetsPanel({ rpc }: Injected): JSX.Element {
 /** 面板声明（落进设置 ›「扩展」分组）。 */
 const section = defineSettingsSection<Injected>({
   id: 'corum-cdp-router.targets',
-  label: () => 'CDP 自动化',
+  label: () => '浏览器自动化',
   // 走「扩展」分组，与其它插件设置同列
   order: 600,
   Component: CdpTargetsPanel,
