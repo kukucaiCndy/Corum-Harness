@@ -775,3 +775,67 @@
   --vscode-shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.18) !important;
   --vscode-cornerRadius-large: 10px !important;
 }
+
+/* ── 内置浏览器面板（BrowserPanel）：工具条 + 占位 div ──────────────────
+   占位 div 不画任何内容 —— 真正的网页由主进程 WebContentsView 覆盖其上
+   （矩形经 ResizeObserver → IPC setBounds 上报）。所以它必须是**透明**的：
+   画了底色反而会与覆盖层错位时露馅。 */
+.browserPanel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.browserToolbar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  padding: calc(6px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+  border-bottom: 1px solid var(--corum-glass-border);
+}
+
+.browserAddress {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 7px;
+  background: var(--corum-glass-2);
+  color: var(--dsw-alias-label-primary);
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  outline: none;
+}
+
+.browserAddress:focus-visible {
+  border-color: var(--dsw-alias-brand-primary);
+}
+
+.browserError {
+  flex: none;
+  padding: calc(6px * var(--corum-density-scale, 1)) calc(14px * var(--corum-density-scale, 1));
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.browserUnavailable {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 0 16px;
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* 占位：透明、无内容、可被几何监听（ResizeObserver）。 */
+.browserPlaceholder {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  background: transparent;
+}

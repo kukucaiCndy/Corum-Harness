@@ -32,6 +32,7 @@ import { findCombo, loadAllCombos, sanitizeComboEnv, touchCombo, type Combo } fr
 import { resolveMasterKeyB64, MASTER_KEY_ENV, KEY_UNAVAILABLE_POLICY_ENV } from './credentials-key.ts'
 import { getPlatformModule } from './platform/index.ts'
 import { createStartupScreen } from './startup-screen.ts'
+import { createBuiltinBrowser, type BuiltinBrowserController } from './browser-view.ts'
 import { readStartupAnimationEnabled } from './startup-settings.ts'
 import { resolveStartupTheme } from './startup-themes.ts'
 import { resolveDesktopHome } from '../host/home.ts'
@@ -214,6 +215,17 @@ let bridge: HostBridgeClient | null = null
 /** 当前协议集（只服务 combo 壳页 + shell 静态资源；dsh 页走官方 webserver）。 */
 let protocols: ReturnType<typeof registerProtocols> | null = null
 let startupScreen: ReturnType<typeof createStartupScreen> | null = null
+/**
+ * 内置浏览器控制器（右侧编辑器/资源浏览器区域拉起的真 WebContentsView）。
+ *
+ * 懒建：第一次点「打开内置浏览器」时才 `session.fromPartition(...)` + `WebContentsView`，
+ * 平时不占任何资源；窗口 closed / 退出时 dispose（删 run/builtin-browser.json）。
+ */
+let builtinBrowser: { controller: BuiltinBrowserController; dispose: () => void } | null = null
+function getBuiltinBrowser(): BuiltinBrowserController | null {
+  if (builtinBrowser === null) builtinBrowser = createBuiltinBrowser(() => mainWindow)
+  return builtinBrowser.controller
+}
 
 /**
  * 应用版本号：读本包 `package.json`。
@@ -308,6 +320,10 @@ function createWindow(): void {
   })
   mainWindow.on('closed', () => {
     if (DEV) process.stderr.write('[corum-shell] main window closed → app.quit()\n')
+    // 内置浏览器视图随主窗一起销毁（否则它会成为一个没有窗口的孤儿 target，
+    // 还留着 run/builtin-browser.json 让 cdp-router 一直排除一个不存在的页）。
+    builtinBrowser?.dispose()
+    builtinBrowser = null
     mainWindow = null
     // 主窗关闭 = 退出整个 app（连带所有脱出的浮动窗）。浮动窗没有独立存活
     // 意义——它渲染的是主窗会话的内容，主窗没了它就成了孤儿。走 app.quit()
@@ -836,7 +852,7 @@ async function main(): Promise<void> {
   protocols = registerProtocols(monacoWorkersPath(), shellAssetsPath())
   // 壳层 IPC 一次性注册：bridge 通过 getter 解析（combo 切换换实例）；托盘同理
   // 走 getter（托盘在 createWindow 之后才建，但 IPC 可能更早被调用）。
-  registerIpc(() => bridge, () => mainWindow, { launchCombo, getTray: () => tray, getDock: () => dock, getStartupScreen: () => startupScreen, startupAssetsDir: shellAssetsPath() })
+  registerIpc(() => bridge, () => mainWindow, { launchCombo, getTray: () => tray, getDock: () => dock, getStartupScreen: () => startupScreen, startupAssetsDir: shellAssetsPath(), getBuiltinBrowser })
 
   // ── 启动期自动安装待应用更新（强制更新，用户 2026-10-17 要求）──────────
   //
@@ -988,6 +1004,10 @@ app.on('before-quit', (event) => {
   if (quitting) return
   event.preventDefault()
   quitting = true
+  // 内置浏览器：退出前先摘掉视图并删运行记录（before-quit 之后 app.exit 直接杀进程，
+  // 不做这一步会留下一个陈旧的 run/builtin-browser.json）。
+  builtinBrowser?.dispose()
+  builtinBrowser = null
   // Durable-flush every live session's buffered log BEFORE the host child is
   // killed: the append-only log flushes at turn/idle boundaries, so a Cmd+Q /
   // window close otherwise strands the un-flushed tail (the torn frame the

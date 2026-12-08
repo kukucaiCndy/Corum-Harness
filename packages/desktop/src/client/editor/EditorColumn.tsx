@@ -35,7 +35,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { Code, Eye, FolderTree, GitCompare, PanelRightOpen, Save, Search, X } from 'lucide-react'
+import { Code, Eye, FolderTree, GitCompare, Globe, PanelRightOpen, Save, Search, X } from 'lucide-react'
 import type {} from '@corum/corum-ide-ui/client'
 import { ConfirmDialog } from '@corum/corum-ui-base/client'
 import { MonacoEditor, languageFromPath, type EditorSelection } from './MonacoEditor.tsx'
@@ -43,6 +43,7 @@ import { getCorumMonacoInstance } from './monaco-bridge.ts'
 import { ExplorerPane, FileTypeIcon, type ExplorerPaneInjected } from './ExplorerPane.tsx'
 import { DiffViewer } from './DiffViewer.tsx'
 import { ImagePreview, MarkdownPreview, SvgPreview, VideoPreview } from './PreviewView.tsx'
+import { BrowserPanel } from './BrowserPanel.tsx'
 import css from './EditorColumn.module.css'
 import { isExternalPreviewPath } from '../../shared/preview-path.ts'
 import { projectKey, type WorkspaceSource } from './project-workspace.ts'
@@ -805,6 +806,17 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   }, [projectRoot, activeTab, addSelectionToConversation, showError])
   const comparisonTabs = tabs.filter(tab => tab.diff !== undefined)
   const [showComparisons, setShowComparisons] = useState(true)
+  /**
+   * 内置浏览器模式（编辑器卡内的浏览器面板）。
+   *
+   * 为什麼放这里而不是 splitPaneContent：分栏槽（corum.splitpane）是**对话区**那一格
+   * 的替身，而内置浏览器要占的是**右侧编辑器/资源浏览器区域**（本卡），且面板需要
+   * 一个真实占位 div 给 ResizeObserver 报几何 —— 编辑器卡本就是那张占位矩形的主人，
+   * 侵入更小（不新增槽位、不动 ide-layout 树）。
+   *
+   * 状态只有「开/关」两个；地址与历史由 BrowserPanel 自己持有（壳是唯一事实源）。
+   */
+  const [browserOpen, setBrowserOpen] = useState(false)
 
   // ── 文件树联动回调 ──
   /** 新建文件（tree-header 钮 / 右键菜单）：父目录下创建空文件并打开。 */
@@ -1038,6 +1050,8 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
 
   return (
     <div className={css.column} data-code-editor-column="" data-editor-project={projectRoot}>
+      {browserOpen && <BrowserPanel onClose={() => { setBrowserOpen(false) }} />}
+      {!browserOpen && (
       <div className={css.editorMain}>
         {/* Editor Tabs（溢出横向滚动；tab 可拖拽排序；预览 tab 斜体） */}
         <div className={css.tabs}>
@@ -1121,6 +1135,16 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
           {activeTab?.diff !== undefined && (
             <button type="button" className={css.editorAction} aria-label="显示已打开的对比" title="显示已打开的对比" onClick={() => { setShowComparisons(true); setExplorerCollapsed(false) }}><GitCompare size={15} /></button>
           )}
+          <button
+            type="button"
+            className={css.editorAction}
+            aria-label="打开内置浏览器"
+            title="打开内置浏览器"
+            data-editor-action="open-builtin-browser"
+            onClick={() => { setBrowserOpen(true) }}
+          >
+            <Globe size={15} strokeWidth={1.8} />
+          </button>
           <button
             type="button"
             className={css.editorAction}
@@ -1331,9 +1355,10 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
           </div>
         )}
       </div>
+      )}
 
       {/* Sash + divider + explorer (hidden when collapsed). */}
-      {!explorerCollapsed && (
+      {!explorerCollapsed && !browserOpen && (
         <>
           <div className={css.sash} onMouseDown={onSashMouseDown} data-explorer-sash="" />
           <div className={css.divider} />
