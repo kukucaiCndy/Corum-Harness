@@ -106,7 +106,10 @@ describe('接线守卫 —— 设置壳按能力过滤入口（不是禁用按�
     const text = read('SettingsShell.tsx')
     expect(text).toContain("const PLUGIN_CENTER_SECTION_ID = 'plugin-center'")
     expect(text).toContain('usePluginManagerAvailable')
-    expect(text).toMatch(/pluginManagerAvailable\s*\?\s*allRows\s*:\s*allRows\.filter\(/)
+    // 判据唯一实现点 = 纯函数 visibleSettingsRows（SettingsShell 的 useMemo 与单测共用）。
+    expect(text).toContain('row.id === PLUGIN_CENTER_SECTION_ID')
+    // 壳确实把能力源传进那个纯函数（不是自己另写一份内联过滤）。
+    expect(text).toMatch(/visibleSettingsRows\(allRows,\s*accountFace !== null,\s*pluginManagerAvailable\)/)
   })
 
   it('无账户服务时「账户」页回跳不开设置面板，普通设置页照旧', () => {

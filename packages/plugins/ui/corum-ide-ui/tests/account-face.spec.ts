@@ -20,6 +20,7 @@ import { describe, expect, it } from 'vitest'
 import {
   accountHeadlineOf,
   accountLabelOf,
+  accountSublineOf,
   editionOf,
   type AccountProfileFace,
   type AccountViewFace,
@@ -99,6 +100,29 @@ describe('用户菜单文案（DT‑5①）', () => {
   })
 })
 
+describe('accountSublineOf —— 菜单头第二行的在场判据（公开独立版降级）', () => {
+  it('★ 账户服务缺席（公开独立版）⇒ null：第二行整行不渲染', () => {
+    // 服务没装配时不存在「登录态」这回事：留一行「未登录」等于宣告一个本构建
+    // 没有的账户系统。菜单头因此只剩「本机使用」+ 档位徽标。
+    expect(accountSublineOf(null, false)).toBeNull()
+    // 快照再「像已登录」也不改变判据：第二个参数才是「服务在不在场」。
+    expect(accountSublineOf(signedIn('pro', '甲'), false)).toBeNull()
+    expect(accountSublineOf(SIGNED_OUT, false)).toBeNull()
+  })
+
+  it('账户服务在场 + 未登录 ⇒ 仍显示「未登录」（这一格不能被上一条吃掉）', () => {
+    expect(accountSublineOf(SIGNED_OUT, true)).toBe('未登录')
+    // 「服务在场但快照为空」也照旧给未登录（与「服务缺席」是两件事）。
+    expect(accountSublineOf(null, true)).toBe('未登录')
+  })
+
+  it('账户服务在场 + 已登录 ⇒ 与 accountLabelOf 同一份文案（没有第二套判据）', () => {
+    expect(accountSublineOf(signedIn('unknown', '甲'), true)).toBe('甲')
+    expect(accountSublineOf(signedIn('unknown', '   '), true)).toBe('a@b.c')
+    expect(accountSublineOf(signedIn('unknown', '甲'), true)).toBe(accountLabelOf(signedIn('unknown', '甲')))
+  })
+})
+
 describe('设置页占位件清零（DT‑6⑦）', () => {
   const section = readFileSync(join(CLIENT, 'settings/sections/SettingsAccountSection.tsx'), 'utf8')
 
@@ -143,8 +167,16 @@ describe('活动栏「升级 PRO」不再只是日志（DT‑5③）', () => {
   })
 
   it('未登录文案与档位徽标都接账户状态源', () => {
-    expect(frame).toContain('accountLabelOf(account)')
+    // 第二行文案经 accountSublineOf（判据唯一实现点）：服务缺席 ⇒ null ⇒ 整行不渲染。
+    expect(frame).toContain('accountSublineOf(account, accountAvailable)')
     expect(frame).toContain('editionOf(account, projectAvailable)')
     expect(frame).toContain('useAccount(a => a)')
+    expect(frame).toContain('useAccountFace(f => f !== null)')
+  })
+
+  it('菜单头第二行在服务缺席时整行不渲染（不是渲染一个空 span）', () => {
+    // 真实渲染面的判据在 tests/user-menu-head.spec.tsx；这里钉住接线：ActivityBar
+    // 把「服务在场」传给 UserMenuHead，而不是让它从 `account === null` 反推。
+    expect(frame).toContain('<UserMenuHead account={account} accountAvailable={accountAvailable} edition={edition} />')
   })
 })
