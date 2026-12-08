@@ -5,11 +5,17 @@
  *
  * 两个不同的问题，页面上也分成两块，**不要混成一张表**：
  *
- *  1. **现场有什么？**（扫描结果）—— 本机正在跑、且开了 CDP 调试端口的端点：
+ *  1. **现场有什么？**（「发现的端点」）—— 本机正在跑、且开了 CDP 调试端口的端点：
  *     Chrome / Chromium / 任意 Electron 应用 / Corum。由插件**启动时自动扫一次**，
  *     页面首屏只展示那次缓存结果；用户可点「重新扫描」显式刷新。
- *  2. **配置里有什么？**（已采纳目标）—— 写进 `cdp-targets.json`、由 Agent 工具按 id
- *     寻址的那些。它们可能指向**此刻并不存在**的端点（关了 / 端口变了）。
+ *  2. **配置里有什么？**（「已添加的端点」）—— 写进 `cdp-targets.json` 的那些。它们可能
+ *     指向**此刻并不存在**的端点（关了 / 端口变了）。
+ *
+ * ## 常规面板只给结论，不给调试面（2026-12 精简）
+ *
+ * 配置文件路径、Agent 工具名、`scan.problems` 诊断**一律不渲染**（用户口径：调试诊断
+ * 信息不该出现在常规面板上）。但**错误不吞**：RPC 失败/操作错误仍走底部那行 `error`；
+ * 配置真的读不出来时 `lastError` 仍给一行提示（配置文件不存在属**正常默认形态**，不提示）。
  *
  * ## 为什么状态必须来自探活，而不是「配置合法」
  *
@@ -314,11 +320,14 @@ function describeEndpoint(t: DiscoveredRow): { title: string; meta: string; badg
 
   if (kind === 'corum') {
     // corum：基座版本是主信息（跨版本对照的前提），来源与有没有窗口也一并给出。
-    const version = t.releaseVersion === null ? '基座版本未知' : `基座 ${t.releaseVersion}`
-    const commit = t.releaseCommit === null ? '' : `@${t.releaseCommit}`
+    // 读不到版本（本地/开发构建）就**整段省略**——「基座版本未知」是调试措辞，
+    // 常规面板不该出现（用户口径：调试诊断信息不进常规面板）。
+    const bits = [port, t.releaseVersion === null ? null : `基座 ${t.releaseVersion}`,
+      t.releaseCommit === null ? null : `@${t.releaseCommit}`, t.source]
+      .filter((x): x is string => x !== null)
     return {
       title: 'Corum',
-      meta: `${port} · ${version}${commit} · ${t.source}`,
+      meta: bits.join(' · '),
       badge: t.role === 'main' ? '主实例' : t.role === 'verify' ? '验证实例' : '实例',
     }
   }
@@ -355,10 +364,298 @@ function statusOf(t: TargetRow): { text: string; color: string } {
   return { text: '离线（端口无应答）', color: offline }
 }
 
+/** 手动端点表单的草稿。 */
+interface EndpointDraft {
+  readonly id: string
+  readonly ip: string
+  readonly port: string
+  readonly description: string
+}
+
+/** 视图的回调面：视图只负责渲染，写动作一律由容器走 RPC。 */
+interface PanelActions {
+  readonly rescan: () => void
+  readonly toggleAuto: (next: boolean) => void
+  readonly changeInterval: (value: string) => void
+  readonly saveInterval: () => void
+  readonly changeDraft: (patch: Partial<EndpointDraft>) => void
+  readonly addEndpoint: () => void
+  readonly removeEndpoint: (id: string) => void
+}
+
+/** 纯视图的输入面（无 hook：数据与回调全由容器下发，故可静态渲染断言）。 */
+interface PanelViewProps {
+  readonly listed: TargetsPayload | null
+  readonly scan: ScanPayload | null
+  readonly settings: ScanSettingsView | null
+  readonly intervalValue: string
+  readonly intervalDirty: boolean
+  readonly autoOn: boolean
+  readonly busy: boolean
+  readonly error: string | null
+  readonly draft: EndpointDraft
+  readonly actions: PanelActions
+}
+
 /**
- * 「CDP 自动化」设置面板。
+ * 「配置不存在」是**正常默认形态**（host 已按示例兜底），不是错误 ——
+ * 用户没建过 `cdp-targets.json` 是常态，不该在常规面板上刷一行提示。
+ * 其余 `lastError`（解析失败 / 校验失败）才是真错误，照旧给一行。
  *
- * 三块：扫描结果（现场）/ 已采纳目标（配置，含**删除**）/ 手动加一条端点。
+ * @param lastError - host 给的配置诊断
+ * @returns 是否属正常默认形态（不渲染）
+ */
+function isBenignConfigNote(lastError: string): boolean {
+  return lastError.includes('配置文件不存在')
+}
+
+/**
+ * 面板的**纯视图**（无 hook）：三块 —— 发现的端点（现场）/ 已添加的端点（配置，含删除）/
+ * 手动添加端点。写动作全部经 `actions` 交给容器走**已有的** host RPC。
+ *
+ * 抽成纯函数是为了让「常规面板不出现调试噪声」这条判据能被真实渲染断言
+ * （见 `tests/panel-copy.spec.ts`），而不是只能靠源码文本守卫。
+ *
+ * @param props - 视图状态与回调
+ */
+export function CdpPanelView(props: PanelViewProps): JSX.Element {
+  const { listed, scan, settings, intervalValue, intervalDirty, autoOn, busy, error, draft, actions } = props
+
+  const scannedLabel = scan?.scannedAt != null
+    ? `上次扫描 ${new Date(scan.scannedAt).toLocaleTimeString()}`
+    : null
+  const onlineCount = listed?.targets.filter(t => t.disabled === null && t.reachable).length ?? 0
+  /** 真错误才提示：正常默认形态（配置文件不存在）不算。 */
+  const configError = listed !== null && listed.lastError !== null && !isBenignConfigNote(listed.lastError)
+    ? listed.lastError
+    : null
+  /** 允许范围/默认值只进输入框的 title（悬浮才看得到），不占面板正文。 */
+  const intervalRange = settings === null
+    ? ''
+    : `允许 ${settings.minIntervalMs / 1000}~${settings.maxIntervalMs / 1000} 秒，默认 ${settings.defaultIntervalMs / 1000} 秒`
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      {/* ── intro：设计稿 intro = 13/600 标题 + 11 说明 ── */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+        <span style={LABEL}>CDP 自动化</span>
+        <span style={{ ...DESC, lineHeight: 1.6 }}>
+          连接 Chrome、Electron 或其他开启调试端口的应用。
+        </span>
+      </div>
+
+      {/* ── ① 扫描结果（现场有什么） ── */}
+      <div style={GROUP}>
+        <span style={GROUP_TITLE}>发现的端点</span>
+
+        {/* 自动扫描：开关 + 间隔。关掉即不挂定时器（保存后立刻生效）。 */}
+        <div style={ROW}>
+          <div style={META}>
+            <span style={LABEL}>自动扫描</span>
+            <span style={DESC}>定时刷新本机端点列表</span>
+          </div>
+          <Switch
+            checked={autoOn}
+            disabled={busy || settings === null}
+            label="自动扫描"
+            onChange={actions.toggleAuto}
+          />
+        </div>
+
+        <div style={DIVIDER} />
+
+        {/* 间隔：只在开启时可编辑（关掉时它不生效，编辑它没有意义）。 */}
+        <div style={ROW}>
+          <div style={META}>
+            <span style={LABEL}>扫描间隔</span>
+            <span style={DESC}>秒</span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <input
+              style={{ ...INPUT, opacity: autoOn ? 1 : 0.5 }}
+              inputMode="numeric"
+              aria-label="扫描间隔（秒）"
+              placeholder={settings === null ? '' : String(settings.defaultIntervalMs / 1000)}
+              title={intervalRange}
+              value={intervalValue}
+              disabled={!autoOn || busy || settings === null}
+              onChange={e => actions.changeInterval(e.target.value)}
+            />
+            <button
+              type="button"
+              style={{ ...BUTTON, opacity: (!autoOn || busy || !intervalDirty) ? 0.5 : 1 }}
+              disabled={!autoOn || busy || !intervalDirty}
+              onClick={actions.saveInterval}
+            >
+              保存
+            </button>
+          </div>
+        </div>
+
+        <div style={DIVIDER} />
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 2px' }}>
+          <button
+            type="button"
+            style={{ ...BUTTON, opacity: busy ? 0.5 : 1 }}
+            disabled={busy}
+            onClick={actions.rescan}
+          >
+            {busy ? '扫描中…' : '重新扫描'}
+          </button>
+          {scannedLabel !== null ? <span style={DESC}>{scannedLabel}</span> : null}
+        </div>
+        <div style={DIVIDER} />
+        {scan === null || scan.targets.length === 0
+          ? (
+            <div style={{ padding: '10px 2px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <span style={DESC}>未发现端点</span>
+              <span style={{ ...MONO, fontSize: 11 }}>
+                chrome --remote-debugging-port=9333
+              </span>
+            </div>
+          )
+          : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 2px 10px' }}>
+              {scan.targets.map(t => {
+                const ident = describeEndpoint(t)
+                return (
+                  <Card
+                    key={`${t.id}-${t.port}`}
+                    name={`${ident.title} · 127.0.0.1:${t.port}`}
+                    meta={ident.meta}
+                    state={ident.badge}
+                    stateColor="var(--dsw-alias-brand-primary)"
+                  />
+                )
+              })}
+            </div>
+          )}
+      </div>
+
+      {/* ── ② 已添加的端点（配置里有什么） ── */}
+      <div style={GROUP}>
+        <span style={GROUP_TITLE}>已添加的端点</span>
+        <div style={{ ...ROW, padding: '8px 2px' }}>
+          <div style={META}>
+            <span style={DESC}>
+              {listed === null ? '读取中…' : `在线 ${onlineCount} / 共 ${listed.targets.length}`}
+            </span>
+          </div>
+        </div>
+        <div style={DIVIDER} />
+        {listed === null
+          ? null
+          : listed.targets.length === 0
+            ? (
+              <div style={{ padding: '10px 2px' }}>
+                <span style={DESC}>还没有端点</span>
+              </div>
+            )
+            : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 2px 10px' }}>
+                {listed.targets.map(t => {
+                  const s = statusOf(t)
+                  return (
+                    <Card
+                      key={t.id}
+                      name={`${t.id} · ${t.ip}:${t.port}`}
+                      meta={t.disabled !== null
+                        ? t.disabled
+                        : t.description ?? (t.reachable ? '已应答 /json/version' : t.probeError ?? '无应答')}
+                      state={s.text}
+                      stateColor={s.color}
+                      action={(
+                        <button
+                          type="button"
+                          style={{ ...BUTTON, opacity: busy ? 0.5 : 1 }}
+                          disabled={busy}
+                          onClick={() => { actions.removeEndpoint(t.id) }}
+                        >
+                          删除
+                        </button>
+                      )}
+                    />
+                  )
+                })}
+              </div>
+            )}
+        {configError !== null
+          ? (
+            <div style={{ padding: '8px 2px' }}>
+              <span style={{ fontSize: 11, color: 'var(--dsw-alias-state-warn-primary)' }}>
+                配置问题：{configError}
+              </span>
+            </div>
+          )
+          : null}
+      </div>
+
+      {/* ── ③ 手动添加端点（通用目标无需手改 JSON） ── */}
+      <div style={GROUP}>
+        <span style={GROUP_TITLE}>手动添加端点</span>
+        <div style={{ ...ROW, padding: '8px 2px' }}>
+          <div style={META}>
+            <span style={DESC}>添加扫描不到的端点</span>
+          </div>
+        </div>
+        <div style={DIVIDER} />
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, padding: '10px 2px' }}>
+          <input
+            style={{ ...INPUT, width: 110 }}
+            aria-label="目标 id"
+            placeholder="id（如 chrome-1）"
+            value={draft.id}
+            disabled={busy}
+            onChange={e => actions.changeDraft({ id: e.target.value })}
+          />
+          <input
+            style={{ ...INPUT, width: 130 }}
+            aria-label="监听地址（IP）"
+            placeholder="127.0.0.1"
+            value={draft.ip}
+            disabled={busy}
+            onChange={e => actions.changeDraft({ ip: e.target.value })}
+          />
+          <input
+            style={{ ...INPUT, width: 80 }}
+            inputMode="numeric"
+            aria-label="CDP 端口"
+            placeholder="9333"
+            value={draft.port}
+            disabled={busy}
+            onChange={e => actions.changeDraft({ port: e.target.value })}
+          />
+          <input
+            style={{ ...INPUT, width: 160 }}
+            aria-label="描述（可选）"
+            placeholder="描述（可选）"
+            value={draft.description}
+            disabled={busy}
+            onChange={e => actions.changeDraft({ description: e.target.value })}
+          />
+          <button
+            type="button"
+            style={{ ...BUTTON, opacity: busy ? 0.5 : 1 }}
+            disabled={busy}
+            onClick={actions.addEndpoint}
+          >
+            添加
+          </button>
+        </div>
+      </div>
+
+      {/* 连接失败 / 操作错误照旧显示（精简掉的是调试面，不是错误面）。 */}
+      {error !== null
+        ? <span style={{ fontSize: 11, color: 'var(--dsw-alias-state-error-primary)' }}>{error}</span>
+        : null}
+    </div>
+  )
+}
+
+/**
+ * 「CDP 自动化」设置面板（容器）：持有状态与写动作，渲染交给 {@link CdpPanelView}。
+ *
  * 写动作全部走**已有的** host RPC（`upsertTarget` / `removeTarget` /
  * `setScanSettings` / `rescan`），校验只有 `targets.ts` 一份。
  *
@@ -372,7 +669,7 @@ function CdpTargetsPanel({ rpc }: Injected): JSX.Element {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   // 手动端点表单（通用目标无需手改 JSON）。
-  const [draft, setDraft] = useState<{ id: string; ip: string; port: string; description: string }>({
+  const [draft, setDraft] = useState<EndpointDraft>({
     id: '',
     ip: '127.0.0.1',
     port: '',
@@ -498,7 +795,7 @@ function CdpTargetsPanel({ rpc }: Injected): JSX.Element {
     }
   }, [rpc, draft])
 
-  /** 删一条已采纳目标 —— 走**已有的** `cdpRouter/removeTarget` RPC。 */
+  /** 删一条已添加的端点 —— 走**已有的** `cdpRouter/removeTarget` RPC。 */
   const removeEndpoint = useCallback(async (id: string) => {
     setBusy(true)
     setError(null)
@@ -513,291 +810,41 @@ function CdpTargetsPanel({ rpc }: Injected): JSX.Element {
     }
   }, [rpc])
 
-  const scannedLabel = scan?.scannedAt != null
-    ? `上次扫描 ${new Date(scan.scannedAt).toLocaleTimeString()}`
-    : '尚未扫描'
-  const onlineCount = listed?.targets.filter(t => t.disabled === null && t.reachable).length ?? 0
   /** 秒是最贴近用户心智的单位；配置里存毫秒（host 契约不变）。 */
   const intervalSeconds = settings === null ? null : Math.round(settings.scanIntervalMs / 1000)
   const intervalValue = intervalDraft ?? (intervalSeconds === null ? '' : String(intervalSeconds))
   const autoOn = settings?.autoDiscover === true
 
+  const actions: PanelActions = {
+    rescan: () => { void rescan() },
+    toggleAuto: (next) => { void saveSettings({ autoDiscover: next }) },
+    changeInterval: (value) => { setIntervalDraft(value) },
+    saveInterval: () => {
+      const secs = Number(intervalValue)
+      if (!Number.isInteger(secs) || secs <= 0) {
+        setError('扫描间隔必须是正整数秒')
+        return
+      }
+      void saveSettings({ scanIntervalMs: secs * 1000 })
+    },
+    changeDraft: (patch) => { setDraft({ ...draft, ...patch }) },
+    addEndpoint: () => { void addEndpoint() },
+    removeEndpoint: (id) => { void removeEndpoint(id) },
+  }
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      {/* ── intro：设计稿 intro = 13/600 标题 + 11 说明 ── */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-        <span style={LABEL}>CDP 自动化</span>
-        <span style={{ ...DESC, lineHeight: 1.6 }}>
-          决定 Agent 能连哪些 CDP 调试端点做浏览器自动化：Chrome / Chromium、
-          任何开了调试端口的 Electron 应用，Corum 只是其中一种。操作的是别的端点，
-          不是自己 —— 自测证明不了「同一功能在另一个版本上是否还成立」。
-        </span>
-      </div>
-
-      {/* ── ① 扫描结果（现场有什么） ── */}
-      <div style={GROUP}>
-        <span style={GROUP_TITLE}>扫描到的端点</span>
-
-        {/* 自动扫描：开关 + 间隔。关掉即不挂定时器（保存后立刻生效）。 */}
-        <div style={ROW}>
-          <div style={META}>
-            <span style={LABEL}>自动扫描</span>
-            <span style={DESC}>
-              开启后按下面的间隔自动刷新本机端点列表（含手起的浏览器）；关掉则只在点「重新扫描」时扫。
-            </span>
-          </div>
-          <Switch
-            checked={autoOn}
-            disabled={busy || settings === null}
-            label="自动扫描"
-            onChange={(next) => { void saveSettings({ autoDiscover: next }) }}
-          />
-        </div>
-
-        <div style={DIVIDER} />
-
-        {/* 间隔：只在开启时可编辑（关掉时它不生效，编辑它没有意义）。 */}
-        <div style={ROW}>
-          <div style={META}>
-            <span style={LABEL}>扫描间隔</span>
-            <span style={DESC}>
-              {settings === null
-                ? '读取中…'
-                : `秒。允许 ${settings.minIntervalMs / 1000}~${settings.maxIntervalMs / 1000} 秒，默认 ${settings.defaultIntervalMs / 1000} 秒。`}
-            </span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <input
-              style={{ ...INPUT, opacity: autoOn ? 1 : 0.5 }}
-              inputMode="numeric"
-              aria-label="扫描间隔（秒）"
-              placeholder={settings === null ? '' : String(settings.defaultIntervalMs / 1000)}
-              value={intervalValue}
-              disabled={!autoOn || busy || settings === null}
-              onChange={e => setIntervalDraft(e.target.value)}
-            />
-            <button
-              type="button"
-              style={{ ...BUTTON, opacity: (!autoOn || busy || intervalDraft === null) ? 0.5 : 1 }}
-              disabled={!autoOn || busy || intervalDraft === null}
-              onClick={() => {
-                const secs = Number(intervalValue)
-                if (!Number.isInteger(secs) || secs <= 0) {
-                  setError('扫描间隔必须是正整数秒')
-                  return
-                }
-                void saveSettings({ scanIntervalMs: secs * 1000 })
-              }}
-            >
-              保存
-            </button>
-          </div>
-        </div>
-
-        <div style={DIVIDER} />
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 2px' }}>
-          <button
-            type="button"
-            style={{ ...BUTTON, opacity: busy ? 0.5 : 1 }}
-            disabled={busy}
-            onClick={() => void rescan()}
-          >
-            {busy ? '扫描中…' : '重新扫描'}
-          </button>
-          <span style={DESC}>
-            {scannedLabel}
-            {autoOn ? `（自动：每 ${intervalSeconds} 秒）` : '（自动扫描已关闭，仅手动）'}
-          </span>
-        </div>
-        <div style={DIVIDER} />
-        {scan === null || scan.targets.length === 0
-          ? (
-            <div style={{ padding: '10px 2px', display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={DESC}>
-                本机没有发现可连接的 CDP 端点。端点需要**开启调试端口**才会被发现，例如：
-              </span>
-              <span style={{ ...MONO, fontSize: 11 }}>
-                chrome --remote-debugging-port=9333
-              </span>
-              <span style={DESC}>
-                （Chrome / Chromium；Electron 应用加 <span style={{ ...MONO, fontSize: 11 }}>--remote-debugging-port</span>；
-                本页只负责连接，**不会替你启动任何浏览器**。也可以在下面的表单里直接登记一个端点。）
-              </span>
-            </div>
-          )
-          : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 2px 10px' }}>
-              {scan.targets.map(t => {
-                const ident = describeEndpoint(t)
-                return (
-                  <Card
-                    key={`${t.id}-${t.port}`}
-                    name={`${ident.title} · 127.0.0.1:${t.port}`}
-                    meta={ident.meta}
-                    state={ident.badge}
-                    stateColor="var(--dsw-alias-brand-primary)"
-                  />
-                )
-              })}
-            </div>
-          )}
-      </div>
-
-      {/* ── ② 已采纳目标（配置里有什么） ── */}
-      <div style={GROUP}>
-        <span style={GROUP_TITLE}>已采纳的目标</span>
-        <div style={{ ...ROW, padding: '8px 2px' }}>
-          <div style={META}>
-            <span style={DESC}>
-              写进配置、由 Agent 按 id 寻址的目标；状态为实时探活结果。
-              {listed !== null ? `在线 ${onlineCount} / 共 ${listed.targets.length}。` : null}
-            </span>
-          </div>
-        </div>
-        <div style={DIVIDER} />
-        {listed === null
-          ? <div style={{ padding: '10px 2px' }}><span style={DESC}>读取中…</span></div>
-          : listed.targets.length === 0
-            ? (
-              <div style={{ padding: '10px 2px' }}>
-                <span style={DESC}>
-                  还没有任何目标。可以在下面「手动添加端点」里直接加一条，
-                  或让 Agent 用 <span style={{ ...MONO, fontSize: 11 }}>cdp_adopt_discovered</span>
-                  {' '}/ <span style={{ ...MONO, fontSize: 11 }}>cdp_upsert_target</span> 加。
-                </span>
-              </div>
-            )
-            : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 2px 10px' }}>
-                {listed.targets.map(t => {
-                  const s = statusOf(t)
-                  return (
-                    <Card
-                      key={t.id}
-                      name={`${t.id} · ${t.ip}:${t.port}`}
-                      meta={t.disabled !== null
-                        ? t.disabled
-                        : t.description ?? (t.reachable ? '已应答 /json/version' : t.probeError ?? '无应答')}
-                      state={s.text}
-                      stateColor={s.color}
-                      action={(
-                        <button
-                          type="button"
-                          style={{ ...BUTTON, opacity: busy ? 0.5 : 1 }}
-                          disabled={busy}
-                          onClick={() => { void removeEndpoint(t.id) }}
-                        >
-                          删除
-                        </button>
-                      )}
-                    />
-                  )
-                })}
-              </div>
-            )}
-        {listed?.lastError != null
-          ? (
-            <div style={{ padding: '8px 2px' }}>
-              <span style={{ fontSize: 11, color: 'var(--dsw-alias-state-warn-primary)' }}>
-                配置问题：{listed.lastError}
-              </span>
-            </div>
-          )
-          : null}
-      </div>
-
-      {/* ── ③ 手动添加端点（通用目标无需手改 JSON） ── */}
-      <div style={GROUP}>
-        <span style={GROUP_TITLE}>手动添加端点</span>
-        <div style={{ ...ROW, padding: '8px 2px' }}>
-          <div style={META}>
-            <span style={DESC}>
-              登记一个扫描发现不了的端点（远程主机、端口转发、手起的浏览器）。
-              走与 Agent 工具同一份校验：非法 IP、重复 id、重复 endpoint 会直接报错。
-              新条目默认只读（readOnly）且不碰主实例（allowMain: false）。
-            </span>
-          </div>
-        </div>
-        <div style={DIVIDER} />
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, padding: '10px 2px' }}>
-          <input
-            style={{ ...INPUT, width: 110 }}
-            aria-label="目标 id"
-            placeholder="id（如 chrome-1）"
-            value={draft.id}
-            disabled={busy}
-            onChange={e => setDraft({ ...draft, id: e.target.value })}
-          />
-          <input
-            style={{ ...INPUT, width: 130 }}
-            aria-label="监听地址（IP）"
-            placeholder="127.0.0.1"
-            value={draft.ip}
-            disabled={busy}
-            onChange={e => setDraft({ ...draft, ip: e.target.value })}
-          />
-          <input
-            style={{ ...INPUT, width: 80 }}
-            inputMode="numeric"
-            aria-label="CDP 端口"
-            placeholder="9333"
-            value={draft.port}
-            disabled={busy}
-            onChange={e => setDraft({ ...draft, port: e.target.value })}
-          />
-          <input
-            style={{ ...INPUT, width: 160 }}
-            aria-label="描述（可选）"
-            placeholder="描述（可选）"
-            value={draft.description}
-            disabled={busy}
-            onChange={e => setDraft({ ...draft, description: e.target.value })}
-          />
-          <button
-            type="button"
-            style={{ ...BUTTON, opacity: busy ? 0.5 : 1 }}
-            disabled={busy}
-            onClick={() => { void addEndpoint() }}
-          >
-            添加
-          </button>
-        </div>
-      </div>
-
-      {/* ── ④ 位置指引（照设计稿「去哪改 / 去哪配」） ── */}
-      <div style={GROUP}>
-        <span style={GROUP_TITLE}>配置文件与诊断</span>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 2px' }}>
-          <span style={{ ...DESC, lineHeight: 1.7, color: 'var(--dsw-alias-label-secondary)', fontSize: 12 }}>
-            配置文件：<span style={{ ...MONO, fontSize: 11 }}>{listed?.configPath ?? '…'}</span>
-            （改完即时生效，不需要重启）
-          </span>
-          <span style={{ ...DESC, lineHeight: 1.7, color: 'var(--dsw-alias-label-secondary)', fontSize: 12 }}>
-            Agent 侧同一套能力：<span style={{ ...MONO, fontSize: 11 }}>cdp_adopt_discovered</span>
-            {' '}/ <span style={{ ...MONO, fontSize: 11 }}>cdp_upsert_target</span>
-            {' '}/ <span style={{ ...MONO, fontSize: 11 }}>cdp_remove_target</span>
-            ，与本页表单、手改配置走的是同一份校验逻辑。
-          </span>
-          {scan !== null && scan.problems.length > 0
-            ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--dsw-alias-label-primary)' }}>
-                  诊断（{scan.problems.length}）
-                </span>
-                {scan.problems.map((p, i) => (
-                  <span key={i} style={{ ...DESC, lineHeight: 1.6 }}>· {p}</span>
-                ))}
-              </div>
-            )
-            : null}
-        </div>
-      </div>
-
-      {error !== null
-        ? <span style={{ fontSize: 11, color: 'var(--dsw-alias-state-error-primary)' }}>{error}</span>
-        : null}
-    </div>
+    <CdpPanelView
+      listed={listed}
+      scan={scan}
+      settings={settings}
+      intervalValue={intervalValue}
+      intervalDirty={intervalDraft !== null}
+      autoOn={autoOn}
+      busy={busy}
+      error={error}
+      draft={draft}
+      actions={actions}
+    />
   )
 }
 

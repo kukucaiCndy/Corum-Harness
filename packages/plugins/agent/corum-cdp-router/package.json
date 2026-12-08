@@ -38,8 +38,10 @@
     "@deepseek-ai/schemastery": "^3.18.1",
     "@types/node": "^22.20.0",
     "@types/react": "~18.3.31",
+    "@types/react-dom": "^18.3.7",
     "@types/ws": "^8.5.13",
     "react": "^18.2.0",
+    "react-dom": "^18.2.0",
     "tsdown": "^0.22.14",
     "typescript": "^5.9.3",
     "vitest": "^3.2.4"
