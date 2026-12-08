@@ -207,6 +207,10 @@ export interface EvaluateInput {
   readonly expression: string
   /** 求值超时（毫秒）。 */
   readonly timeoutMs?: number
+  /** 显式选页：/json/list 的 target id（内置浏览器面板用它点名）。 */
+  readonly pageId?: string
+  /** 显式选页：页面标题子串（内置浏览器页与主界面同端口，靠标题区分）。 */
+  readonly pageTitleIncludes?: string
 }
 
 /** `evaluate` 的结果。 */
@@ -235,6 +239,10 @@ export interface CallRpcInput {
   readonly shape?: RpcShape
   readonly payload?: Record<string, unknown>
   readonly timeoutMs?: number
+  /** 显式选页：/json/list 的 target id。 */
+  readonly pageId?: string
+  /** 显式选页：页面标题子串。 */
+  readonly pageTitleIncludes?: string
 }
 
 /** `callRpc` 的结果。 */
@@ -356,6 +364,10 @@ export interface RunScriptInput {
   readonly targetId: string
   /** 页面 URL 子串匹配（如 `floating=someSlot`），用于多窗口/浮窗分流。 */
   readonly pageUrlIncludes?: string
+  /** 显式选页：/json/list 的 target id（内置浏览器面板用它点名）。 */
+  readonly pageId?: string
+  /** 显式选页：页面标题子串（内置浏览器页与主界面同端口，靠标题区分）。 */
+  readonly pageTitleIncludes?: string
   readonly steps: readonly ScriptStep[]
   /** 整体超时（毫秒），默认 60000。 */
   readonly timeoutMs?: number
@@ -945,6 +957,9 @@ export class CdpRouterService extends TypertRemoteService {
     const targetId = typeof input?.targetId === 'string' ? input.targetId : ''
     const expression = typeof input?.expression === 'string' ? input.expression : ''
     const timeoutMs = typeof input?.timeoutMs === 'number' ? input.timeoutMs : 15000
+    // 显式选页（内置浏览器面板）：给了就走点名，不参与「默认排除内置页」那条判据。
+    const pageId = typeof input?.pageId === 'string' ? input.pageId : undefined
+    const pageTitleIncludes = typeof input?.pageTitleIncludes === 'string' ? input.pageTitleIncludes : undefined
     if (expression.trim() === '') {
       return { ok: false, error: { code: 'cdp-router/empty-expression', message: 'expression 不能为空' }, pageUrl: null, identity: null }
     }
@@ -961,7 +976,11 @@ export class CdpRouterService extends TypertRemoteService {
     }
     let session
     try {
-      session = await connectSession(target.port, { ip: target.ip })
+      session = await connectSession(target.port, {
+        ip: target.ip,
+        ...(pageId !== undefined ? { pageId } : {}),
+        ...(pageTitleIncludes !== undefined ? { pageTitleIncludes } : {}),
+      })
     } catch (error: unknown) {
       return {
         ok: false,
@@ -1009,6 +1028,9 @@ export class CdpRouterService extends TypertRemoteService {
     const shape = (input?.shape ?? { kind: 'none' }) as RpcShape
     const payload = (input?.payload ?? {}) as Record<string, unknown>
     const timeoutMs = typeof input?.timeoutMs === 'number' ? input.timeoutMs : 20000
+    // 显式选页（内置浏览器面板）：给了就走点名，不参与「默认排除内置页」那条判据。
+    const pageId = typeof input?.pageId === 'string' ? input.pageId : undefined
+    const pageTitleIncludes = typeof input?.pageTitleIncludes === 'string' ? input.pageTitleIncludes : undefined
 
     let target: CdpTarget
     try {
@@ -1023,7 +1045,11 @@ export class CdpRouterService extends TypertRemoteService {
     }
     let session
     try {
-      session = await connectSession(target.port, { ip: target.ip })
+      session = await connectSession(target.port, {
+        ip: target.ip,
+        ...(pageId !== undefined ? { pageId } : {}),
+        ...(pageTitleIncludes !== undefined ? { pageTitleIncludes } : {}),
+      })
     } catch (error: unknown) {
       return {
         targetId,
@@ -1091,6 +1117,9 @@ export class CdpRouterService extends TypertRemoteService {
     const start = Date.now()
     const targetId = typeof input?.targetId === 'string' ? input.targetId : ''
     const pageUrlIncludes = typeof input?.pageUrlIncludes === 'string' ? input.pageUrlIncludes : undefined
+    // 显式选页（内置浏览器面板）：给了就走点名，不参与「默认排除内置页」那条判据。
+    const pageId = typeof input?.pageId === 'string' ? input.pageId : undefined
+    const pageTitleIncludes = typeof input?.pageTitleIncludes === 'string' ? input.pageTitleIncludes : undefined
     const steps = Array.isArray(input?.steps) ? input!.steps as readonly ScriptStep[] : []
     const timeoutMs = typeof input?.timeoutMs === 'number' ? input.timeoutMs : 60000
     const failFast = input?.failFast !== false // 默认 true
@@ -1131,7 +1160,12 @@ export class CdpRouterService extends TypertRemoteService {
 
     let session: CdpSession
     try {
-      session = await connectSession(target.port, { ip: target.ip, ...(pageUrlIncludes !== undefined ? { pageUrlIncludes } : {}) })
+      session = await connectSession(target.port, {
+        ip: target.ip,
+        ...(pageUrlIncludes !== undefined ? { pageUrlIncludes } : {}),
+        ...(pageId !== undefined ? { pageId } : {}),
+        ...(pageTitleIncludes !== undefined ? { pageTitleIncludes } : {}),
+      })
     } catch (error: unknown) {
       return {
         ok: false,
@@ -2120,7 +2154,7 @@ export function buildAgentTools(service: CdpRouterService): ToolDefinition[] {
   const listTool = defineAgentTool({
     name: 'cdp_list_targets',
     description:
-      '列出可用的 CDP 目标（CDP 自动化目标：Chrome / Chromium / 任意开了调试端口的 Electron 应用，'
+      '列出可用的 CDP 目标（浏览器自动化目标：Chrome / Chromium / 任意开了调试端口的 Electron 应用，'
       + 'Corum 只是其中一种）。每个目标带 id/地址/端口/在线状态/是否被护栏禁用。'
       + '测试前先用它确认「要操作的是哪个目标」。',
     parameters: {},
@@ -2146,6 +2180,8 @@ export function buildAgentTools(service: CdpRouterService): ToolDefinition[] {
       targetId: { type: 'string', description: '目标 id（先用 cdp_list_targets 查看）' },
       expression: { type: 'string', description: '要执行的 JS 表达式（可 await）' },
       timeoutMs: { type: 'number', description: '求值超时，默认 15000' },
+      pageId: { type: 'string', description: '显式选页：/json/list 的 target id（内置浏览器页用它点名；不给 = 默认选页，自动排除内置浏览器）' },
+      pageTitleIncludes: { type: 'string', description: '显式选页：页面标题子串（内置浏览器页与主界面同端口，靠标题区分）' },
     },
     output: {
       schema: { type: 'string' },
@@ -2171,6 +2207,8 @@ export function buildAgentTools(service: CdpRouterService): ToolDefinition[] {
       shapeKey: { type: 'string', description: 'args 要包在哪个键下（留空=无参）。如 _request / request / input' },
       payloadJson: { type: 'string', description: 'args 内容（JSON 字符串），无参时留空' },
       timeoutMs: { type: 'number', description: '页内超时，默认 20000' },
+      pageId: { type: 'string', description: '显式选页：/json/list 的 target id（内置浏览器页用它点名；不给 = 默认选页，自动排除内置浏览器）' },
+      pageTitleIncludes: { type: 'string', description: '显式选页：页面标题子串（内置浏览器页与主界面同端口，靠标题区分）' },
     },
     output: {
       schema: { type: 'string' },
@@ -2196,6 +2234,8 @@ export function buildAgentTools(service: CdpRouterService): ToolDefinition[] {
         shape: shapeKey === '' ? { kind: 'none' } : { kind: 'named', key: shapeKey },
         payload,
         ...(args.timeoutMs === undefined ? {} : { timeoutMs: args.timeoutMs }),
+        ...(typeof args.pageId === 'string' ? { pageId: args.pageId } : {}),
+        ...(typeof args.pageTitleIncludes === 'string' ? { pageTitleIncludes: args.pageTitleIncludes } : {}),
       })
       return JSON.stringify(out, null, 2)
     },
@@ -2366,6 +2406,8 @@ export function buildAgentTools(service: CdpRouterService): ToolDefinition[] {
     parameters: {
       targetId: { type: 'string', description: '目标 id' },
       pageUrlIncludes: { type: 'string', description: '页面 URL 子串匹配（如 floating=someSlot），用于多窗口/浮窗分流' },
+      pageId: { type: 'string', description: '显式选页：/json/list 的 target id（内置浏览器页用它点名；不给 = 默认选页，自动排除内置浏览器）' },
+      pageTitleIncludes: { type: 'string', description: '显式选页：页面标题子串（内置浏览器页与主界面同端口，靠标题区分）' },
       stepsJson: {
         type: 'string',
         description: 'steps 数组的 JSON 字符串：'
@@ -2401,6 +2443,8 @@ export function buildAgentTools(service: CdpRouterService): ToolDefinition[] {
       const out = await service['runScriptRemote']({
         targetId: args.targetId,
         ...(typeof args.pageUrlIncludes === 'string' ? { pageUrlIncludes: args.pageUrlIncludes } : {}),
+        ...(typeof args.pageId === 'string' ? { pageId: args.pageId } : {}),
+        ...(typeof args.pageTitleIncludes === 'string' ? { pageTitleIncludes: args.pageTitleIncludes } : {}),
         steps,
         ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}),
         ...(typeof args.failFast === 'boolean' ? { failFast: args.failFast } : {}),
@@ -2440,6 +2484,6 @@ export type { EndpointIdentity, CdpEndpointKind } from './discover.ts'
 export type { DiscoveredTarget, DiscoverResult, DiscoverOptions, InstanceRole } from './discover.ts'
 export type { CdpTarget, CdpTargetsConfig, RemoteRpcResult, RpcShape }
 export { buildRpcExpression, wrapArgs, normalizeResult, callRpc, callRpcOnSession, readRemoteIdentity } from './remote-rpc.ts'
-export { listPages, connectSession, evaluateOnPort, click, insertText, pressKey, captureScreenshot, resize, readViewport, buildFinder, ensureRealViewport, reloadPageAndWait, describeViewport, VIEWPORT_NOT_RESTORED, hover, contextMenu, drag, visibleElementBox, DRAG_DEFAULT_MOVES, pickTargetPages, pickCorumPages, viewportPolicyFor } from './cdp-client.ts'
+export { listPages, connectSession, evaluateOnPort, click, insertText, pressKey, captureScreenshot, resize, readViewport, buildFinder, ensureRealViewport, reloadPageAndWait, describeViewport, VIEWPORT_NOT_RESTORED, hover, contextMenu, drag, visibleElementBox, DRAG_DEFAULT_MOVES, pickTargetPages, pickCorumPages, excludeBuiltinBrowserPages, readBuiltinBrowserTargetIds, viewportPolicyFor } from './cdp-client.ts'
 export type { PointerResult, DragOptions, DragResult, ElementBox, Point, ViewportPolicyKind } from './cdp-client.ts'
 export type { CdpSession, CdpPage, CdpParams, Evidence, EvidenceSummary, NetworkTimeSource, ConsoleEntry, NetworkEntry, NetworkFailure, ClickResult, InsertTextResult, ScreenshotResult, ResizeOptions, ConnectOptions, ViewportInfo, ViewportRestoreOutcome, ViewportRestoreOptions } from './cdp-client.ts'

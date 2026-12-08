@@ -33,6 +33,7 @@ function makeFakeSession(overrides: Partial<CdpSession> = {}): CdpSession & {
   const session: CdpSession = {
     pageId: 'fake-page-1',
     pageUrl: 'http://127.0.0.1:9350/?token=<hidden>',
+    pageTitle: '',
     evaluate: async (expression: string) => {
       evalCalls.push(expression)
       return evalResults.shift() ?? null
@@ -645,6 +646,7 @@ vi.mock('../src/cdp-client.js', async (importOriginal) => {
       closed: false,
       pageId: 'mock-page',
       pageUrl: 'http://127.0.0.1:9350/?token=<hidden>',
+      pageTitle: '',
       evaluate: async (expression: string) => {
         evalCalls.push(expression)
         if (behavior.evaluate !== undefined) return behavior.evaluate(expression)

@@ -25,6 +25,9 @@
  * @module @corum/corum-cdp-router/cdp-client
  */
 
+import { readFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import WebSocket from 'ws'
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -122,6 +125,13 @@ export interface CdpSession {
   readonly pageId: string
   /** 目标页的 URL（已脱敏，不含 token）。 */
   readonly pageUrl: string
+  /**
+   * 目标页标题（来自 /json/list 的 `title`；缺失时为空串）。
+   *
+   * 选页用：`pageTitleIncludes` 命中之后，调用方能如实知道「我连上的到底是哪个页」
+   * —— 内置浏览器与主界面同端口，靠 URL 区分不开（都可以是 http 页面）。
+   */
+  readonly pageTitle: string
   /** 在页面内求值；`awaitPromise: true` + `returnByValue: true`。 */
   evaluate: (expression: string, timeoutMs?: number) => Promise<unknown>
   /** 通用 CDP 命令发送（任意域）。返回 CDP result。 */
@@ -140,6 +150,8 @@ export interface CdpPage {
   readonly rawUrl: string
   /** 脱敏后的 URL（token 替换为 `<hidden>`），可安全展示。 */
   readonly safeUrl: string
+  /** 页面标题（`/json/list` 的 `title`；没有时为空串）。 */
+  readonly title: string
   readonly webSocketDebuggerUrl: string
 }
 
@@ -215,6 +227,8 @@ export function pickTargetPages(targets: readonly unknown[]): CdpPage[] {
       type: 'page',
       rawUrl: url,
       safeUrl: redactUrl(url),
+      // `/json/list` 的 `title` 字段（内置浏览器面板靠它选页）；缺失时为空串，不臆造。
+      title: typeof t.title === 'string' ? t.title : '',
       webSocketDebuggerUrl: wsUrl,
     })
   }
@@ -265,17 +279,85 @@ export interface ConnectOptions {
   readonly pageId?: string
   /** URL 子串匹配（优先级最高，用于多浮窗/自定义场景）。如 `floating=someSlot`。 */
   readonly pageUrlIncludes?: string
+  /** 页面标题子串匹配（与 pageUrlIncludes/pageId 同级显式指定；内置浏览器靠它选页）。 */
+  readonly pageTitleIncludes?: string
   /** 建连超时。 */
   readonly connectTimeoutMs?: number
+  /**
+   * 默认选页时要**排除**的 target id 列表（内置浏览器的 CDP target）。
+   *
+   * 只作用于「缺省选页」那条分支：显式给了 `pageId` / `pageUrlIncludes` /
+   * `pageTitleIncludes` 时**不排除**（调用方点名要这个页，就给这个页）。
+   */
+  readonly excludePageIds?: readonly string[]
+}
+
+/**
+ * 在**缺省选页**时排除内置浏览器 target（纯函数，可单测）。
+ *
+ * ## 为什么必须排除
+ *
+ * 内置浏览器（desktop 壳的 `WebContentsView`）在同一个 CDP 端口上是一个**独立的
+ * `type:page` target**。旧默认选页取「第一个非 floating 页」，而 `/json/list` 的顺序
+ * 不保证 —— 内置浏览器一旦先建/后建，主界面就会被**抢走**：自动化脚本跑到内置浏览器
+ * 的网页里（`document` 是 example.com 而不是应用），证据全错且用户毫无察觉。
+ *
+ * 故默认选页把壳写下的 `$CORUM_HOME/run/builtin-browser.json` 里的 targetId 排除掉；
+ * 要操作内置浏览器就**显式**给 `pageTitleIncludes` / `pageUrlIncludes` / `pageId`。
+ *
+ * @param pages - 候选页面（保持 /json/list 原始顺序）
+ * @param excludePageIds - 要排除的 target id（空/未定义 = 不排除）
+ * @returns 过滤后的候选（顺序不变）
+ */
+export function excludeBuiltinBrowserPages(
+  pages: readonly CdpPage[],
+  excludePageIds?: readonly string[],
+): CdpPage[] {
+  if (excludePageIds === undefined || excludePageIds.length === 0) return [...pages]
+  const blocked = new Set(excludePageIds.filter(id => typeof id === 'string' && id !== ''))
+  if (blocked.size === 0) return [...pages]
+  return pages.filter(p => !blocked.has(p.id))
+}
+
+/**
+ * 读内置浏览器的运行记录（`$CORUM_HOME/run/builtin-browser.json`）里的 targetId。
+ *
+ * 壳在视图打开期间写、close 时删；读不到（没开 / 记录损坏 / 不是桌面壳）一律返回空数组
+ * —— 「读不到」不等于「没有内置浏览器」，所以排除集为空时退化为旧默认选页，不猜。
+ *
+ * @param env - 环境变量（测试可注入）
+ * @param homedir - 用户主目录（测试可注入）
+ * @returns 要排除的 target id 列表（通常 0 或 1 条）
+ */
+export function readBuiltinBrowserTargetIds(
+  env: NodeJS.ProcessEnv = process.env,
+  homedir: string = os.homedir(),
+): string[] {
+  const configured = env.CORUM_HOME ?? env.DSH_HOME
+  const home = typeof configured === 'string' && configured.trim() !== ''
+    ? configured
+    : path.join(homedir, '.corum')
+  try {
+    const raw = readFileSync(path.join(home, 'run', 'builtin-browser.json'), 'utf8')
+    const parsed: unknown = JSON.parse(raw)
+    if (parsed === null || typeof parsed !== 'object') return []
+    const targetId = (parsed as { targetId?: unknown }).targetId
+    return typeof targetId === 'string' && targetId !== '' ? [targetId] : []
+  } catch {
+    return []
+  }
 }
 
 /**
  * 连上目标页，返回一个可反复求值 + 发 CDP 命令的会话。
  *
- * 页面选择（照搬 ui-verify 的 attach 语义，257–265 行）：
- * - `pageUrlIncludes` 给了 → 取 URL 含该子串的第一个（优先级最高）；
+ * 页面选择（显式指定优先，缺省最后）：
+ * - `pageUrlIncludes` 给了 → 取 URL 含该子串的第一个；
+ * - 否则 `pageTitleIncludes` 给了 → 取标题含该子串的第一个；
  * - 否则 `pageId` 给了 → 按 id 匹配；
- * - 否则取**非浮窗**的第一个（排除 `?floating=` —— 浮窗先建时会挑错窗口）。
+ * - 否则**缺省**：排除内置浏览器 target（`excludePageIds`，默认读
+ *   `$CORUM_HOME/run/builtin-browser.json`）后，取**非浮窗**的第一个
+ *   （排除 `?floating=` —— 浮窗先建时会挑错窗口），全被排除才回落第一个。
  *
  * **调用方必须 `close()`**。
  *
@@ -297,18 +379,26 @@ export async function connectSession(port: number, options: ConnectOptions = {})
   let page: CdpPage | undefined
   if (options.pageUrlIncludes !== undefined) {
     page = pages.find(p => p.rawUrl.includes(options.pageUrlIncludes!))
+  } else if (options.pageTitleIncludes !== undefined) {
+    page = pages.find(p => p.title.includes(options.pageTitleIncludes!))
   } else if (options.pageId !== undefined) {
     page = pages.find(p => p.id === options.pageId)
   } else {
-    // 缺省：非浮窗优先（浮窗 URL 含 `?floating=`）
-    page = pages.find(p => !p.rawUrl.includes('floating=')) ?? pages[0]
+    // 缺省：先排除内置浏览器 target（显式指定时不走这条分支），再取非浮窗优先
+    // （浮窗 URL 含 `?floating=`）。全被排除才回落第一个（宁可连到内置页，也别报
+    // 「找不到页面」——那会让「只开了内置浏览器」的场景整体不可用）。
+    const exclude = options.excludePageIds ?? readBuiltinBrowserTargetIds()
+    const candidates = excludeBuiltinBrowserPages(pages, exclude)
+    page = candidates.find(p => !p.rawUrl.includes('floating=')) ?? candidates[0] ?? pages[0]
   }
   if (page === undefined) {
     const hint = options.pageUrlIncludes !== undefined
       ? `pageUrlIncludes=${JSON.stringify(options.pageUrlIncludes)}`
-      : options.pageId !== undefined
-        ? `pageId=${options.pageId}`
-        : '(默认)'
+      : options.pageTitleIncludes !== undefined
+        ? `pageTitleIncludes=${JSON.stringify(options.pageTitleIncludes)}`
+        : options.pageId !== undefined
+          ? `pageId=${options.pageId}`
+          : '(默认)'
     throw new CdpError('cdp/page-not-found', `:${port} 上找不到页面（${hint}）`, 'connect')
   }
   return await openSocket(page, options.connectTimeoutMs ?? 5000)
@@ -644,6 +734,7 @@ function openSocket(page: CdpPage, connectTimeoutMs: number): Promise<CdpSession
       const session: CdpSession = {
         pageId: page.id,
         pageUrl: page.safeUrl,
+        pageTitle: page.title,
         evidence,
         evaluate: (expression: string, timeoutMs = 15000) => new Promise((res, rej) => {
           const id = ++seq
