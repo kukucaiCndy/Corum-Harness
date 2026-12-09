@@ -61,7 +61,7 @@ import { rightbarOwnerProps } from './rightbar-owner.ts'
 // 账户面（DT-5）：档位两源合一 + 用户菜单文案。类型是本地能力接口（红线 3），
 // 状态来自 **可选的** accountState 服务（经 hooks.account / hooks.accountFace 下发，
 // 见 account-source.ts）——本组件不持有副本，也不假装服务一定存在。
-import { accountHeadlineOf, accountLabelOf, editionOf, type AccountFace, type AccountViewFace } from './account-face.ts'
+import { accountHeadlineOf, accountSublineOf, editionOf, type AccountFace, type AccountViewFace, type EditionInfo } from './account-face.ts'
 import css from './AppFrame.module.css'
 
 /**
@@ -188,6 +188,56 @@ const ACTIVITY_BAR_LOGO_SRC = 'corumapp://app/assets/icon.png'
 const DEFAULT_AVATAR_SRC = 'corumapp://app/assets/avatars/general-assistant.png'
 
 /**
+ * 用户菜单的**菜单头**（28px 头像 + 两行文案 + 档位徽标）。
+ *
+ * 从 `ActivityBar` 里抽出来只为一件事：让「无账户服务时第二行不渲染」这条判据有
+ * **真实渲染面**可测（`renderToStaticMarkup` 直接渲染本组件），而不是只能对源码文本
+ * 断言。组件本身是纯展示：无 state、无副作用，三个 props 全部来自 `ActivityBar` 已有的
+ * 判据（`account` 快照 / `accountAvailable` 服务在场 / `edition` 档位）。
+ *
+ * ## 两行文案
+ *
+ * - 第一行 `accountHeadlineOf`（本机使用 ⇄ 云端账户）恒渲染；
+ * - 第二行 `accountSublineOf`：**账户服务缺席时为 `null` ⇒ 整行不渲染**（公开独立版），
+ *   服务在场时照旧（未登录 / `displayName`）。「服务在场但快照为空」与「服务没装配」
+ *   是两件事，故第二个参数不能由 `account === null` 顶替。
+ */
+export function UserMenuHead({ account, accountAvailable, edition }: {
+  /** 账户状态快照（`hooks.account`）；服务未装配时为 null。 */
+  account: AccountViewFace | null
+  /** 账户**服务**是否装配（`hooks.accountFace` 派生）。 */
+  accountAvailable: boolean
+  /** 档位判定结果（`editionOf(account, projectAvailable)`）。 */
+  edition: EditionInfo
+}) {
+  const subline = accountSublineOf(account, accountAvailable)
+  return (
+    <div className={css.railUserMenuHead}>
+      <span className={css.railUserAvatar}>
+        <img className={css.railUserAvatarImg} src={DEFAULT_AVATAR_SRC} alt="" draggable={false} />
+      </span>
+      <span className={css.railUserMenuName}>
+        <span className={css.railUserMenuTitle} data-account-headline={accountHeadlineOf(account)}>{accountHeadlineOf(account)}</span>
+        {subline !== null && (
+          <span className={css.railUserMenuSub} data-account-label={subline}>{subline}</span>
+        )}
+      </span>
+      {/* 与侧栏品牌行同源、**结构也一致**（图标 + 文字，只换图标与配色）：
+          社区版 = 品牌「C」图标，PRO = 星形。两处图标都 14px，两个档位共用同一
+          基线，故在活动栏菜单里社区版与 PRO 的视觉重量相同。
+          `title` = 档位的**出处**（DT‑5②：云端订阅 / 本机扩展包 / 云端已登录但
+          未查询档位）—— 两套数据源不许静默并存，就靠这一句让人看得见。 */}
+      <span className={css.railEditionBadge} data-edition={edition.edition} title={edition.title}>
+        {edition.edition === 'pro'
+          ? <Star className={css.railEditionBadgeIcon} size={14} strokeWidth={2} aria-hidden="true" />
+          : <img className={css.railEditionBadgeIcon} src="corumapp://app/assets/edition-community.png" alt="" aria-hidden="true" />}
+        {edition.label}
+      </span>
+    </div>
+  )
+}
+
+/**
  * 活动栏（design.pen IrWFV 画板 E 定稿：**活动栏 = 工作面切换器**）——
  * 76px **常驻**竖排图标列（结构见 design i1ECc；76 = 标题栏红绿灯让位宽，
  * 2026-09-30 定案，原 56 比灯带窄会压到侧栏）：
@@ -239,7 +289,7 @@ function ActivityBar({ face, projectAvailable, account, accountAvailable, sideba
    * 而「服务在、快照为空」理论上不会发生但语义不同——所以不可用 `account === null`
    * 顶替。`false` 时账户相关的两个菜单项（账户与用量 / 升级 PRO）**整项不渲染**：
    * 公开发行里没有账户服务，点进去只会是空页（用户口径：不要入口，不是禁用按钮）。
-   * 本机菜单（设置 / 检查更新）与菜单头文案照旧（`accountLabelOf` 等已按 null 降级）。
+   * 本机菜单（设置 / 检查更新）与菜单头文案照旧（`accountSublineOf` 等已按服务缺席降级）。
    */
   accountAvailable: boolean
   /** 侧栏是否收起（决定激活项 tooltip 的展开/收起文案）。 */
@@ -290,7 +340,6 @@ function ActivityBar({ face, projectAvailable, account, accountAvailable, sideba
    * PRO**，出处写进徽标 tooltip（`edition.title`）——两种来源在界面上可区分。
    */
   const edition = editionOf(account, projectAvailable)
-  const editionLabel = edition.label
 
   /* ── 用户菜单（原侧栏 footer 用户区迁入）──────────────────────────── */
 
@@ -535,30 +584,7 @@ function ActivityBar({ face, projectAvailable, account, accountAvailable, sideba
           而是打开账户页——未登录时那页就是登录入口）；检查更新仍弹 UpdatePanel。 */}
       {userMenuOpen && (
         <div className={css.railUserMenu} role="menu" aria-label="用户菜单">
-          {/* 菜单头：28px 头像 + 「本机使用 | 云端账户 / 未登录 | displayName」两行 +
-              档位徽标。DT‑5①：第二行接账户状态源——未登录恒显示「未登录」，登录后
-              显示 `displayName`；登出时 accountState 先本地回落（乐观），故这里立刻
-              回到「未登录」，没有上一秒名字的残影。 */}
-          <div className={css.railUserMenuHead}>
-            <span className={css.railUserAvatar}>
-              <img className={css.railUserAvatarImg} src={DEFAULT_AVATAR_SRC} alt="" draggable={false} />
-            </span>
-            <span className={css.railUserMenuName}>
-              <span className={css.railUserMenuTitle} data-account-headline={accountHeadlineOf(account)}>{accountHeadlineOf(account)}</span>
-              <span className={css.railUserMenuSub} data-account-label={accountLabelOf(account)}>{accountLabelOf(account)}</span>
-            </span>
-            {/* 与侧栏品牌行同源、**结构也一致**（图标 + 文字，只换图标与配色）：
-                社区版 = 品牌「C」图标，PRO = 星形。两处图标都 14px，两个档位共用同一
-                基线，故在活动栏菜单里社区版与 PRO 的视觉重量相同。
-                `title` = 档位的**出处**（DT‑5②：云端订阅 / 本机扩展包 / 云端已登录但
-                未查询档位）—— 两套数据源不许静默并存，就靠这一句让人看得见。 */}
-            <span className={css.railEditionBadge} data-edition={edition.edition} title={edition.title}>
-              {edition.edition === 'pro'
-                ? <Star className={css.railEditionBadgeIcon} size={14} strokeWidth={2} aria-hidden="true" />
-                : <img className={css.railEditionBadgeIcon} src="corumapp://app/assets/edition-community.png" alt="" aria-hidden="true" />}
-              {editionLabel}
-            </span>
-          </div>
+          <UserMenuHead account={account} accountAvailable={accountAvailable} edition={edition} />
           <div className={css.railUserMenuDivider} />
           {/* 账户相关入口（公开独立版降级）：`accountAvailable === false` 时
               **整项不渲染**——没有账户服务就没有账户页，留着一个点开是空白的入口

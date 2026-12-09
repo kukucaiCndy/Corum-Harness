@@ -7,12 +7,12 @@
  *     dsh-launch-environment）保持 external——它们在桌面闭包里由 dsh-base 提供。
  *   - client 半（lib/client.js）：注册「设置 → 扩展 → 联网搜索」section。
  *
- * ⚠️ 构建是**三步**（红线 6）：`tsc -b && tsdown && node scripts/inline-css.mjs`。
- * 本包自己没有任何 `*.module.css`，但 client 半值 import 了
- * `@corum/corum-ui-base/client`（借那条凭据引用规则的唯一家
- * `webSearchCredentialRef`），而该入口带 CSS ⇒ tsdown 会把规则文本抽到
- * `lib/style.css`，只有 inline-css 这一步能把它变成 client.js 内的 <style> 注入
- * （加载器不提供独立 CSS 资源，只跑 tsdown 等于样式全丢）。
+ * ⚠️ 构建是**三步**（红线 6）：`tsc -b && tsdown && corum-inline-css`。
+ * 本包自己没有任何 `*.module.css`，client 半也**不再**值 import
+ * `@corum/corum-ui-base/client`（「联网搜索」面板只显示支持的服务后，那条凭据引用
+ * 规则在本包已无消费方）⇒ tsdown 抽不出 `lib/style.css`，inline-css 这一步现在是
+ * **空操作**（退出 0、不动产物）。第三步仍保留在 build 脚本里：哪天 client 半重新
+ * 值 import 一个带 CSS 的入口，它就是样式唯一的生效通道。
  */
 import { definePluginBundle } from '@corum/plugin-build'
 

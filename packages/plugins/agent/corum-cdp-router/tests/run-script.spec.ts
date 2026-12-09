@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   CdpError,
   CdpRouterService,
+  buildAgentTools,
   runStep,
   type CdpSession,
   type ScriptStep,
@@ -32,6 +33,7 @@ function makeFakeSession(overrides: Partial<CdpSession> = {}): CdpSession & {
   const session: CdpSession = {
     pageId: 'fake-page-1',
     pageUrl: 'http://127.0.0.1:9350/?token=<hidden>',
+    pageTitle: '',
     evaluate: async (expression: string) => {
       evalCalls.push(expression)
       return evalResults.shift() ?? null
@@ -644,6 +646,7 @@ vi.mock('../src/cdp-client.js', async (importOriginal) => {
       closed: false,
       pageId: 'mock-page',
       pageUrl: 'http://127.0.0.1:9350/?token=<hidden>',
+      pageTitle: '',
       evaluate: async (expression: string) => {
         evalCalls.push(expression)
         if (behavior.evaluate !== undefined) return behavior.evaluate(expression)
@@ -1130,16 +1133,179 @@ class MockableService {
   private readonly inner = Object.create(CdpRouterService.prototype) as {
     runScriptRemote: (input: Record<string, unknown>) => Promise<RunScriptOutput>
     requireTarget: (targetId: string) => unknown
+    forceCorumViewportPolicy: () => boolean
   }
 
-  constructor() {
+  /**
+   * @param endpointKind - 本次替身假装目标是什么端点。
+   *
+   * 2026-12 起视口判据按端点类型分档：`corum` 走全部既有严格语义（严格 inner/outer
+   * + 允许 `Page.reload` 兜底）；其余一律通用档（不 fail-closed、不 reload）。
+   * 默认 `'corum'` —— 这一整组用例断言的就是 Corum 桌面端的既有行为。
+   */
+  constructor(endpointKind: 'corum' | 'chrome' = 'corum') {
     this.inner.requireTarget = () => ({ id: 't1', ip: '127.0.0.1', port: 9350 })
+    this.inner.forceCorumViewportPolicy = () => endpointKind === 'corum'
   }
 
   runScriptRemote(input: Record<string, unknown>): Promise<RunScriptOutput> {
     return this.inner.runScriptRemote(input)
   }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 通用 CDP 端点（2026-12）：普通 Chrome/Electron 上**不 fail-closed、不 reload**
+//
+// 用户实测形态：普通 macOS Chrome 的 `inner !== outer`（标签栏 + 地址栏）被旧判据
+// 当成「Emulation override 残留」⇒ run_script 开局先 Page.reload（擅自重载用户正在看
+// 的页面）再 fail-closed。现在普通端点一律走通用档：判 unmeasurable、截图带
+// `-unverified`、照常执行全部步骤。
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('runScriptRemote: 通用端点（chrome）视口守卫', () => {
+  beforeEach(async () => { (await cdpClientMock()).__setBehavior(undefined) })
+
+  /** 普通 Chrome 的典型几何：inner 比 outer 少掉标签栏/地址栏。 */
+  const CHROME_BEHAVIOR: ScriptBehavior = {
+    evaluate: (expression) => expression.includes('outerWidth')
+      ? JSON.stringify({ innerWidth: 1280, innerHeight: 720, outerWidth: 1280, outerHeight: 800 })
+      : 1,
+    onSend: (method) => (method === 'Page.captureScreenshot'
+      ? { data: 'iVBORw0KGgo=', metadata: { deviceWidth: 1280, deviceHeight: 720 } }
+      : undefined),
+  }
+
+  it('inner !== outer 的普通网页 ⇒ 照常执行全部步骤（不 fail-closed）', async () => {
+    const api = await cdpClientMock()
+    api.__setBehavior(CHROME_BEHAVIOR)
+
+    const out = await new MockableService('chrome').runScriptRemote({
+      targetId: 't1',
+      steps: [
+        { action: 'eval', eval: '1' },
+        { action: 'assert', selector: '.x', exists: true },
+      ],
+    })
+
+    expect(out.ok).toBe(true)
+    expect(out.results).toHaveLength(2)
+    expect(out.error).toBeUndefined()
+    expect(out.viewport?.geometry).toBe('unmeasurable')
+  })
+
+  it('开局**绝不** Page.reload / clearDeviceMetricsOverride（不擅自重载用户页面）', async () => {
+    const api = await cdpClientMock()
+    api.__setBehavior(CHROME_BEHAVIOR)
+
+    await new MockableService('chrome').runScriptRemote({
+      targetId: 't1',
+      steps: [{ action: 'eval', eval: '1' }],
+    })
+
+    const s = api.__closedSessions.at(-1)!
+    expect(s.sends.some(m => m.method === 'Page.reload')).toBe(false)
+    expect(s.sends.some(m => m.method === 'Page.bringToFront')).toBe(false)
+    expect(s.sends.some(m => m.method === 'Emulation.clearDeviceMetricsOverride')).toBe(false)
+  })
+
+  it('截图照常产出，但名字带 -unverified（不可当真实窗口证据）', async () => {
+    const api = await cdpClientMock()
+    api.__setBehavior(CHROME_BEHAVIOR)
+
+    const out = await new MockableService('chrome').runScriptRemote({
+      targetId: 't1',
+      steps: [{ action: 'screenshot', screenshot: 'page' }],
+    })
+
+    expect(out.ok).toBe(true)
+    expect(out.results[0]!.screenshot).toBe('page-unverified')
+    expect(out.screenshots).toHaveLength(1)
+    expect(out.screenshots[0]!.name).toBe('page-unverified')
+  })
+
+  it('resize reset 在普通端点上不重载页面（但仍清掉自己设的那层）', async () => {
+    const api = await cdpClientMock()
+    api.__setBehavior(CHROME_BEHAVIOR)
+
+    const out = await new MockableService('chrome').runScriptRemote({
+      targetId: 't1',
+      steps: [
+        { action: 'resize', resize: { width: 800, height: 600 } },
+        { action: 'resize', resize: { reset: true } },
+      ],
+    })
+
+    expect(out.ok).toBe(true)
+    const s = api.__closedSessions.at(-1)!
+    expect(s.sends.some(m => m.method === 'Page.reload')).toBe(false)
+    expect(s.sends.some(m => m.method === 'Emulation.clearDeviceMetricsOverride')).toBe(true)
+  })
+
+  it('同一形态在 corum 端点上仍然 fail-closed（既有护栏没有被削弱）', async () => {
+    const api = await cdpClientMock()
+    api.__setBehavior(STUCK_VIEWPORT_BEHAVIOR)
+
+    const out = await new MockableService('corum').runScriptRemote({
+      targetId: 't1',
+      steps: [{ action: 'eval', eval: '1' }],
+    })
+
+    expect(out.ok).toBe(false)
+    expect(out.error?.code).toBe('cdp/viewport-not-restored')
+    expect(api.__closedSessions.at(-1)!.sends.some(m => m.method === 'Page.reload')).toBe(true)
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Agent 工具面：新增 cdp_upsert_target / cdp_remove_target（2026-12）
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('buildAgentTools', () => {
+  const tools = buildAgentTools(Object.create(CdpRouterService.prototype) as CdpRouterService)
+
+  it('包含新增的 cdp_upsert_target 与 cdp_remove_target', () => {
+    const names = tools.map(t => t.name)
+    expect(names).toContain('cdp_upsert_target')
+    expect(names).toContain('cdp_remove_target')
+  })
+
+  it('既有工具名一个不少（cdp_* 工具名不变）', () => {
+    const names = tools.map(t => t.name)
+    for (const expected of [
+      'cdp_list_targets', 'cdp_discover_targets', 'cdp_adopt_discovered',
+      'cdp_evaluate', 'cdp_call_rpc', 'cdp_run_script',
+    ]) {
+      expect(names, expected).toContain(expected)
+    }
+  })
+
+  it('cdp_call_rpc 描述写明只在 Corum/DSH 宿主有效（普通网页用 evaluate）', () => {
+    const rpc = tools.find(t => t.name === 'cdp_call_rpc')!
+    expect(rpc.description).toContain('只在目标是 Corum')
+    expect(rpc.description).toContain('cdp_evaluate')
+  })
+
+  it('cdp_discover_targets 的 scanPorts 默认 true（参数说明与描述都写清）', () => {
+    const discover = tools.find(t => t.name === 'cdp_discover_targets')!
+    expect(discover.description).toContain('默认开')
+    expect(discover.description).toContain('主实例护栏')
+    // `defineTool` 会把参数编译成 JSON Schema（`parameters.properties.<key>`）。
+    const params = discover.parameters as { properties?: Record<string, { description?: string }> }
+    const scanPorts = params.properties?.scanPorts
+    expect(scanPorts?.description).toContain('默认 true')
+    expect(scanPorts?.description).toContain('false')
+  })
+
+  it('新增工具的参数也编译成了 JSON Schema（scanPorts/port 等字段在）', () => {
+    const upsert = tools.find(t => t.name === 'cdp_upsert_target')!
+    const props = (upsert.parameters as { properties?: Record<string, unknown> }).properties ?? {}
+    for (const key of ['id', 'ip', 'port', 'description', 'readOnly', 'allowMain']) {
+      expect(Object.keys(props), key).toContain(key)
+    }
+    const remove = tools.find(t => t.name === 'cdp_remove_target')!
+    expect(Object.keys((remove.parameters as { properties?: Record<string, unknown> }).properties ?? {})).toContain('id')
+  })
+})
 
 // ─────────────────────────────────────────────────────────────────────────────
 // when 条件步（2026-11-07）：只有 click/key 接受；truthy 才发真实 Input；

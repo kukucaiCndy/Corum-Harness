@@ -6,7 +6,16 @@
     "incremental": false,
     "declaration": false,
     "sourceMap": false,
-    "noEmit": true
+    "noEmit": true,
+    // tests/ 里有真实渲染用例（.tsx），会 import src/client/index.tsx：
+    // 该文件由 tsconfig.client.json 用 react-jsx + DOM lib 编译，这里必须对齐，
+    // 否则 spec 侧 typecheck 会报 TS17004（Cannot use JSX unless '--jsx' is provided）。
+    "jsx": "react-jsx",
+    "lib": [
+      "ES2024",
+      "DOM",
+      "DOM.Iterable"
+    ]
   },
   "include": ["src", "tests"]
 }

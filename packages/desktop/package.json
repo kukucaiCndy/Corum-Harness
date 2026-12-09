@@ -50,7 +50,7 @@
     "typecheck": "tsc -b tsconfig.host.json --pretty false && tsc -b tsconfig.client.json --pretty false",
     "start": "node lib/cli.js",
     "smoke": "node lib/cli.js --smoke",
-    "test": "node --test tests/*.test.mjs",
+    "test": "node --test tests/*.test.mjs && vitest run",
     "pack:host": "node scripts/pack-macos.mjs",
     "pack:host:mac": "node scripts/pack-macos.mjs --platform=darwin --arch=arm64",
     "pack:host:linux": "node scripts/pack-macos.mjs --platform=linux --arch=x64",

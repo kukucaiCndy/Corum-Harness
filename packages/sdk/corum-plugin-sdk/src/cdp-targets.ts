@@ -77,6 +77,29 @@ export interface CdpTarget {
   readonly allowMain?: boolean
   readonly readOnly?: boolean
   readonly description?: string
+  /**
+   * 自动发现时写入的观测快照（**非用户输入**，仅供展示 / 能力分档）。
+   *
+   * ⚠️ 2026-12 同源漂移修正：`corum-cdp-router` 的 `upsertTarget` / `adoptDiscovered`
+   * 自己就会写这个字段，而旧版 SDK 的 `ALLOWED_TARGET_KEYS` 不含它 ⇒ SDK 侧校验
+   * 会把 router 自己写出的配置判成「含未知键」。两边必须同名同义。
+   *
+   * 只允许下列白名单键，且类型收窄为 `string | null` / `boolean` ——
+   * **不接受任意对象**（否则配置变成一个可以藏任何东西、包括敏感内容的袋子）。
+   */
+  readonly discovered?: {
+    readonly role?: string | null
+    readonly releaseVersion?: string | null
+    readonly releaseCommit?: string | null
+    readonly electronVersion?: string | null
+    readonly home?: string | null
+    readonly source?: string | null
+    /** 端点类型：`corum` / `chrome` / `electron` / `unknown`。 */
+    readonly endpointKind?: string | null
+    readonly appName?: string | null
+    readonly browserVersion?: string | null
+    readonly headless?: boolean
+  }
 }
 
 /** 校验后的配置。 */
@@ -90,8 +113,70 @@ export interface CdpTargetsConfig {
 /** 顶层允许的键（多余键一律拒绝，防拼写错误被静默忽略）。 */
 const ALLOWED_TOP_KEYS = new Set(['version', 'autoDiscover', 'targets'])
 
-/** 单个 target 允许的键。 */
-const ALLOWED_TARGET_KEYS = new Set(['id', 'ip', 'port', 'allowMain', 'readOnly', 'description'])
+/**
+ * 单个 target 允许的键。
+ *
+ * `discovered` 是 router 自己会写的观测快照（见 {@link CdpTarget.discovered}），
+ * 必须在此放行 —— 否则 SDK 与 router 对同一份文件的判据漂移。
+ */
+const ALLOWED_TARGET_KEYS = new Set(['id', 'ip', 'port', 'allowMain', 'readOnly', 'description', 'discovered'])
+
+/** `discovered` 里允许的键（逐键白名单）。 */
+const ALLOWED_DISCOVERED_KEYS = new Set([
+  'role', 'releaseVersion', 'releaseCommit', 'electronVersion', 'home', 'source',
+  'endpointKind', 'appName', 'browserVersion', 'headless',
+])
+
+/** `discovered` 里取 `string | null` 的键。 */
+const DISCOVERED_STRING_KEYS = new Set([
+  'role', 'releaseVersion', 'releaseCommit', 'electronVersion', 'home', 'source',
+  'endpointKind', 'appName', 'browserVersion',
+])
+
+/**
+ * 校验并规范化 `discovered`。
+ *
+ * - `undefined` / `null` / 非对象 ⇒ 不产生该字段（非对象直接抛错：形状错要看得见）；
+ * - 含未知键 ⇒ **抛错**（与顶层/ target 同一 fail-loud 口径）；
+ * - 类型不对的键 ⇒ 静默丢弃（观测信息不参与任何判定，坏一个字段不该让整条 target 作废）。
+ *
+ * @param raw - 原始 `discovered` 值
+ * @param index - 数组下标（错误信息用）
+ * @param source - 配置来源
+ * @returns 规范化后的 discovered；没有任何合法键时为 `undefined`
+ * @throws {CdpTargetsConfigError} 不是对象或含未知键
+ */
+function validateDiscovered(
+  raw: unknown,
+  index: number,
+  source: string,
+): CdpTarget['discovered'] | undefined {
+  if (raw === null || raw === undefined) return undefined
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new CdpTargetsConfigError(`targets[${index}].discovered 必须是对象`, source)
+  }
+  const record = raw as Record<string, unknown>
+  for (const key of Object.keys(record)) {
+    if (!ALLOWED_DISCOVERED_KEYS.has(key)) {
+      throw new CdpTargetsConfigError(
+        `targets[${index}].discovered 含未知键 ${JSON.stringify(key)}`
+        + `（只允许 ${[...ALLOWED_DISCOVERED_KEYS].join('/')}）`,
+        source,
+      )
+    }
+  }
+  const out: Record<string, string | boolean | null> = {}
+  for (const [key, value] of Object.entries(record)) {
+    if (key === 'headless') {
+      if (typeof value === 'boolean') out[key] = value
+      continue
+    }
+    if (DISCOVERED_STRING_KEYS.has(key) && (typeof value === 'string' || value === null)) {
+      out[key] = value
+    }
+  }
+  return Object.keys(out).length === 0 ? undefined : out as CdpTarget['discovered']
+}
 
 /**
  * 判断端口是否为主实例端口（与 IP 无关）。
@@ -153,6 +238,7 @@ function validateTarget(raw: unknown, index: number, source: string): CdpTarget 
   if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) {
     throw new CdpTargetsConfigError(`targets[${index}].port 必须是 1-65535 的整数：${JSON.stringify(port)}`, source)
   }
+  const normalizedDiscovered = validateDiscovered(record.discovered, index, source)
   const out: CdpTarget = {
     id,
     ip,
@@ -160,6 +246,7 @@ function validateTarget(raw: unknown, index: number, source: string): CdpTarget 
     ...(record.allowMain === undefined ? {} : { allowMain: record.allowMain === true }),
     ...(record.readOnly === undefined ? {} : { readOnly: record.readOnly === true }),
     ...(record.description === undefined ? {} : { description: String(record.description) }),
+    ...(normalizedDiscovered === undefined ? {} : { discovered: normalizedDiscovered }),
   }
   return out
 }

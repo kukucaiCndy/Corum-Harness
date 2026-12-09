@@ -19,7 +19,11 @@ export const zh = {
   'group.general': '通用',
   'group.agent': '智能体',
   'group.memory': '记忆',
-  'group.data': '数据与隐私',
+  // 组名曾为「数据与隐私」（2026-12 改）：隐私页整页全 disabled + 未上线、无实现，
+  // 已从导航里隐藏（见 SettingsShell 的 PRIVACY_SECTION_IMPLEMENTED）⇒ 组名不再宣称
+  // 「隐私」。⚠️ 中英两份必须同步（en 侧 `satisfies Record<SettingsKey, string>` 会拦漏键，
+  // 但拦不住只改一边）。
+  'group.data': '数据',
   'group.extensions': '扩展',
   'group.advanced': '高级',
   // section 导航标签（SECTION_DEFS 的 label key）
@@ -65,7 +69,8 @@ export const en = {
   'group.general': 'General',
   'group.agent': 'Agents',
   'group.memory': 'Memory',
-  'group.data': 'Data & Privacy',
+  // 与 zh 侧同步：隐私页已隐藏 ⇒ 组名不再宣称「Privacy」（见 zh 侧同键注释）。
+  'group.data': 'Data',
   'group.extensions': 'Extensions',
   'group.advanced': 'Advanced',
   'nav.appearance': 'Appearance',

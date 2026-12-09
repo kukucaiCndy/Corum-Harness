@@ -199,6 +199,28 @@ export function accountHeadlineOf(view: AccountViewFace | null): string {
   return view !== null && view.status === 'signedIn' ? '云端账户' : '本机使用'
 }
 
+/**
+ * 活动栏菜单头**第二行**该显示什么（`null` = 这一行整行不渲染）。
+ *
+ * ## 为什么不能直接用 `accountLabelOf`
+ *
+ * `accountLabelOf(null)` 返回「未登录」——那是「服务在、但没登录」的文案。而
+ * `view === null` 有两种来源：服务**在场**但快照为空（极少见）与服务**根本没装配**
+ * （公开独立版恒此格）。后者不存在「登录态」这回事：留一行「未登录」等于向用户宣告
+ * 一个本构建没有的账户系统（用户口径：菜单头只显示「本机使用」+ 社区版徽标）。
+ *
+ * 故判据必须带上「服务是否在场」，两者不可互相顶替（同 `AppFrame` 里
+ * `accountAvailable` 与 `account` 的区分）。
+ *
+ * @param view - 账户状态快照（服务在场但快照为空时为 `null`）。
+ * @param servicePresent - `accountState` 服务是否装配（`hooks.accountFace` 派生）。
+ * @returns 服务缺席时 `null`（调用方不渲染该行）；服务在场时与 `accountLabelOf` 同文案。
+ */
+export function accountSublineOf(view: AccountViewFace | null, servicePresent: boolean): string | null {
+  if (!servicePresent) return null
+  return accountLabelOf(view)
+}
+
 /* ── 取服务：见 `account-source.ts`（可选源）──────────────────────────── */
 
 // 本文件**刻意不提供**「直接读 `ctx.<服务属性>`」的 helper（历史上曾有一个，已随公

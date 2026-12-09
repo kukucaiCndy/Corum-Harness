@@ -39,6 +39,19 @@ export interface BootDiagnosticsInfo {
 }
 
 type StartupStatus = { phase: 'loading' | 'ready' | 'error'; stage?: 'env' | 'plugins' | 'mounting'; progress?: number; message?: string }
+
+/** 内置浏览器操作的结果（与主进程 `BuiltinBrowserResult` 同形）。 */
+export interface BuiltinBrowserBridgeResult {
+  readonly ok: boolean
+  readonly error?: string
+  readonly state?: {
+    readonly targetId: string
+    readonly url: string
+    readonly title: string
+    readonly canGoBack: boolean
+    readonly canGoForward: boolean
+  }
+}
 const startupListeners = new Set<(status: StartupStatus) => void>()
 ipcRenderer.on('corum:startup-status', (_event, status: StartupStatus) => {
   for (const listener of startupListeners) listener(status)
@@ -196,6 +209,32 @@ export interface CorumDesktopBridge {
    * （被拦，或开出一个没有壳的裸窗口）。外链只有这一条路。
    */
   openExternal: (url: string) => Promise<{ ok: boolean; error?: string }>
+  /**
+   * 内置浏览器（右侧编辑器/资源浏览器区域拉起的真 WebContentsView）。
+   *
+   * 面板只画工具条 + 占位 div：真正的网页渲染在主进程的 WebContentsView 里，
+   * 占位矩形经 `setBuiltinBrowserBounds` 上报。导航白名单（只放行 http/https、
+   * 拒绝 file:/javascript:/data:/blob:/devtools:/corumapp: 与任何 loopback）、
+   * 权限双关死、独立 partition、绝不挂 preload —— 全部在主进程 `browser-view.ts`。
+   *
+   * 返回 `{ ok:false, error }` 表示被拒/失败（不抛）；`state` 是当前 URL/标题/
+   * 历史可用性（工具条据此禁用后退/前进）。
+   */
+  openBuiltinBrowser: (url?: string) => Promise<BuiltinBrowserBridgeResult>
+  navigateBuiltinBrowser: (url: string) => Promise<BuiltinBrowserBridgeResult>
+  builtinBrowserBack: () => Promise<BuiltinBrowserBridgeResult>
+  builtinBrowserForward: () => Promise<BuiltinBrowserBridgeResult>
+  builtinBrowserReload: () => Promise<BuiltinBrowserBridgeResult>
+  /** 上报占位矩形（视口坐标，DIP；主进程转 contentView 坐标后 setBounds）。 */
+  setBuiltinBrowserBounds: (rect: { x: number; y: number; width: number; height: number }) => Promise<BuiltinBrowserBridgeResult>
+  closeBuiltinBrowser: () => Promise<BuiltinBrowserBridgeResult>
+  /**
+   * **只读**状态查询（IPC `corum:browser-state`）——唯一的非动作方法。
+   *
+   * 未打开时返回 `{ ok: true }` 且**没有 `state` 字段**（不是错误）：「没开」与
+   * 「查失败」必须是两种答案，调用方据此判断 `open: false` 还是报错。
+   */
+  builtinBrowserState: () => Promise<BuiltinBrowserBridgeResult>
 }
 
 /**
@@ -404,4 +443,22 @@ contextBridge.exposeInMainWorld('corumDesktop', {
   /** 用系统默认浏览器打开外链（http/https only；主进程侧校验并返回 ok/error）。 */
   openExternal: (url: string): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('corum:open-external', { url }),
+
+  // ── 内置浏览器（七个动作 + 一个只读状态查询）──────────────────────────────
+  openBuiltinBrowser: (url?: string): Promise<BuiltinBrowserBridgeResult> =>
+    ipcRenderer.invoke('corum:browser-open', url === undefined ? {} : { url }),
+  navigateBuiltinBrowser: (url: string): Promise<BuiltinBrowserBridgeResult> =>
+    ipcRenderer.invoke('corum:browser-navigate', { url }),
+  builtinBrowserBack: (): Promise<BuiltinBrowserBridgeResult> =>
+    ipcRenderer.invoke('corum:browser-back'),
+  builtinBrowserForward: (): Promise<BuiltinBrowserBridgeResult> =>
+    ipcRenderer.invoke('corum:browser-forward'),
+  builtinBrowserReload: (): Promise<BuiltinBrowserBridgeResult> =>
+    ipcRenderer.invoke('corum:browser-reload'),
+  setBuiltinBrowserBounds: (rect: { x: number; y: number; width: number; height: number }): Promise<BuiltinBrowserBridgeResult> =>
+    ipcRenderer.invoke('corum:browser-set-bounds', rect),
+  closeBuiltinBrowser: (): Promise<BuiltinBrowserBridgeResult> =>
+    ipcRenderer.invoke('corum:browser-close'),
+  builtinBrowserState: (): Promise<BuiltinBrowserBridgeResult> =>
+    ipcRenderer.invoke('corum:browser-state'),
 })

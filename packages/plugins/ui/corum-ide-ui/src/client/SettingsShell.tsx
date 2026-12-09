@@ -51,6 +51,30 @@ const PLUGIN_CENTER_SECTION_ID = 'plugin-center'
 /** 账户页 section id（`openSettingsSection('account')` 的目标）。 */
 const ACCOUNT_SECTION_ID = 'account'
 
+/** 隐私页 section id（见 {@link PRIVACY_SECTION_IMPLEMENTED}）。 */
+const PRIVACY_SECTION_ID = 'privacy'
+
+/**
+ * 「隐私」分区**有没有可用实现**（`false` ⇒ 该导航行整项不出现）。
+ *
+ * ## 为什么是显式常量而不是能力源
+ *
+ * `settings/sections/SettingsPrivacySection.tsx` 里的三项（匿名使用统计 / 崩溃报告 /
+ * 敏感文件排除）**全部 `disabled` + 「未上线」徽标，且没有任何写路径**——遥测的真实
+ * 控制只在环境变量层（`DSH_TELEMETRY_DISABLED`），页面是空壳。用户口径：一个点进去
+ * 什么都做不了的入口不该出现（与 `plugin-center` 同一口径：不要入口，不是禁用按钮）。
+ *
+ * 与 `plugin-center` 的差别只在**判据来源**：那一行有真实的能力源（插件中心有没有
+ * occupant），这一行没有——**也不要为了「对称」另造一个隐私可用性服务或假 stub**
+ * （那只会多一份永远返回 false 的状态）。故用显式常量：注册（SECTION_DEFS → 槽）不动，
+ * 只在壳的导航投影里过滤。
+ *
+ * ⚠️ **刻意不按构建渠道判断**：这一行在公开构建与正式构建里都隐藏，直到未来真的有
+ * 可用实现。把常量改成 `true` 的前置条件 = 隐私页至少有一项接上真源；届时本常量与其
+ * 注释必须一起改，避免注册处漏改。
+ */
+const PRIVACY_SECTION_IMPLEMENTED = false
+
 /* ── 导航分组定义（设计稿 nav: secA/B/C/D/E/F）───────────────────────── */
 
 interface NavItemDef {
@@ -88,7 +112,7 @@ function navIcon(id: string): ReactNode {
     privacy: <Shield className={cls} size={14} />,
     data: <Archive className={cls} size={14} />,
     // 「会话管理」独立 section 页（issue #121 修订版）：归档会话生命周期管理，
-    // 与「数据管理」同组（secC 数据与隐私）。
+    // 与「数据管理」同组（第 4 组，标题见 settings-locales 的 `group.data`）。
     'session-management': <Archive className={cls} size={14} />,
     extensions: <Box className={cls} size={14} />,
     mcp: <Plug className={cls} size={14} />,
@@ -102,8 +126,9 @@ function navIcon(id: string): ReactNode {
 /**
  * 导航分组：从注册的 section rows 中读每个 section 自声明的 `navGroup`（经
  * NAV_GROUP_BY_ID 数据源），缺省归 'extensions'（扩展）。6 组标题/顺序：
- * 通用 → 智能体 → 记忆 → 数据与隐私 → 扩展 → 高级，不再有「其他」桶——所有
- * section 都有归属。
+ * 通用 → 智能体 → 记忆 → 数据 → 扩展 → 高级，不再有「其他」桶——所有
+ * section 都有归属。（第 4 组原名「数据与隐私」；隐私页隐藏后改名「数据」/「Data」，
+ * 见 settings-locales.ts 的 `group.data`。）
  */
 /**
  * 导航分组定义：`titleKey` 是 locale key（不是显示文本）——分组标题必须跟随语言，
@@ -125,6 +150,56 @@ const NAV_GROUPS: { key: SettingsNavGroup; titleKey: SettingsKey }[] = [
 /** 读某 section 的归属分组（自声明；缺省归扩展）。 */
 function navGroupOf(id: string): SettingsNavGroup {
   return NAV_GROUP_BY_ID[id] ?? 'extensions'
+}
+
+/**
+ * 导航分组投影（纯函数）：把（已过滤的）行按自声明的 `navGroup` 分到 6 个固定分组里，
+ * 标题经 `t` 求值（跟随语言），空分组整组不渲染。
+ *
+ * 抽成模块级纯函数的理由与 {@link visibleSettingsRows} 相同：分组标题是否跟随语言、
+ * 空分组是否消失，都要能被单测直接钉住，而不是只能对源码文本断言。
+ *
+ * @param rows - 已过搜索与能力过滤的导航行。
+ * @param t - settings 命名空间绑定（分组标题的 locale key 求值）。
+ * @returns 非空分组（保持 NAV_GROUPS 的固定顺序）。
+ */
+export function navGroupsOf(
+  rows: readonly SettingsSectionRow[],
+  t: (key: string) => string,
+): { title: string; items: readonly SettingsSectionRow[] }[] {
+  return NAV_GROUPS
+    .map(group => ({
+      title: t(group.titleKey),
+      items: rows.filter(r => navGroupOf(r.id) === group.key),
+    }))
+    .filter(g => g.items.length > 0)
+}
+
+/* ── 导航行过滤（纯函数：SettingsShell 的 useMemo 唯一实现点）────────── */
+
+/**
+ * 导航行投影 = 账本行 - 能力缺席的入口。
+ *
+ * 抽成模块级纯函数（而非在 `useMemo` 里写内联表达式）的理由：
+ *   ① 三条过滤的判据要能被单测直接钉住（`allRows` 只是数组，不依赖 React / 槽运行时）；
+ *   ② 判据只有这一处实现点，`SettingsShell` 的 `useMemo` 与测试用的是同一份代码。
+ *
+ * @param rows - `settings.section` 账本投影出的全部导航行（顺序即注册顺序，不改）。
+ * @param accountServicePresent - `accountState` 服务是否装配（`accountFace !== null`）。
+ * @param pluginManagerAvailable - 插件中心浮层是否有 occupant 认领。
+ * @returns 该出现的导航行（原顺序、原对象引用）。
+ */
+export function visibleSettingsRows(
+  rows: readonly SettingsSectionRow[],
+  accountServicePresent: boolean,
+  pluginManagerAvailable: boolean,
+): readonly SettingsSectionRow[] {
+  return rows.filter(row => {
+    if (row.id === ACCOUNT_SECTION_ID) return accountServicePresent
+    if (row.id === PLUGIN_CENTER_SECTION_ID) return pluginManagerAvailable
+    if (row.id === PRIVACY_SECTION_ID) return PRIVACY_SECTION_IMPLEMENTED
+    return true
+  })
 }
 
 /* ── 面板 ────────────────────────────────────────────────────────── */
@@ -177,11 +252,8 @@ function SettingsPanel({ rows, renderSlot, activeId, onSelect, onClose, onOpenPl
     : rows.filter(r => r.label.toLowerCase().includes(lowerQuery) || r.id.includes(lowerQuery))
 
   // 为每个分组计算可见项：读每个 section 自声明的 navGroup（缺省归扩展），
-  // 保持 5 组标题/顺序现状；无「其他」桶。
-  const visibleGroups = NAV_GROUPS.map(group => ({
-    title: t(group.titleKey),
-    items: filteredRows.filter(r => navGroupOf(r.id) === group.key),
-  })).filter(g => g.items.length > 0)
+  // 保持 5 组标题/顺序现状；无「其他」桶。判据实现点是纯函数 navGroupsOf。
+  const visibleGroups = navGroupsOf(filteredRows, t)
 
   return (
     <div className={css.overlay} role="presentation">
@@ -314,15 +386,21 @@ export function SettingsShell(props: SettingsRootComponentProps) {
 
   const allRows = useSections(s => s)
   /**
-   * 导航行 = 账本投影 - 能力缺席的入口。
+   * 导航行 = 账本投影 - 能力缺席的入口（纯函数 {@link visibleSettingsRows}）。
    *
-   * 只过滤 `plugin-center`：它是**纯触发面**（打开可选包渲染的浮层），没有
-   * occupant 时无内容可给。其余行一律不动（它们的 section 由本壳自己注册，
-   * 内容永远在场）。派生而非改写状态：能力翻转时行列表随之增减，无 setState 循环。
+   * 三条过滤各自独立、互不耦合（能力翻转时行列表随之增减，无 setState 循环）：
+   *   - `plugin-center`：纯触发面，没有 occupant 订阅 `openPluginManager` 时点了毫无反应；
+   *   - `account`：账户服务缺席时那一页只能渲染「服务未装配」的事实陈述，且「账户页回跳」
+   *     守卫（见上方事件处理）本来就不开面板 ⇒ 入口与页面必须同时消失，否则点不进去；
+   *   - `privacy`：整页全 disabled + 未上线、无实现 ⇒ 公开与正式构建都隐藏（见
+   *     {@link PRIVACY_SECTION_IMPLEMENTED}）。
+   *
+   * 其余行一律不动（它们的 section 由本壳自己注册，内容永远在场）。注册（SECTION_DEFS
+   * → `settings.section` 槽）不动：占槽逻辑与入口可见性解耦，正式版能力出现时照旧显示。
    */
   const rows = useMemo(
-    () => (pluginManagerAvailable ? allRows : allRows.filter(row => row.id !== PLUGIN_CENTER_SECTION_ID)),
-    [allRows, pluginManagerAvailable],
+    () => visibleSettingsRows(allRows, accountFace !== null, pluginManagerAvailable),
+    [allRows, accountFace, pluginManagerAvailable],
   )
   const onboardingSteps = useOnboardingSteps(s => s)
   const onboardingActive = useSessions(state =>

@@ -177,7 +177,16 @@ export interface DiscoveredTarget {
 export interface DiscoverOptions {
   /** 要扫 pid 记录的 home 列表；缺省为 `defaultHomes()`。 */
   homes?: string[]
-  /** 是否做端口扫描兜底（慢，默认 false）。 */
+  /**
+   * 是否做监听端口扫描兜底（**默认 true**）。
+   *
+   * 为什么默认开：本插件是**通用 CDP 扫描器**，不是「Corum 实例扫描器」。用户手起一个
+   * `chrome --remote-debugging-port=9333`、或任意开了调试端口的 Electron 应用，都是
+   * 合格目标 —— 而它们**没有 pid 记录**（`corum-instance.sh` 才会写那个文件），
+   * 只扫 pid 记录就永远看不见它们（2026-12 用户实测：手工 Chrome 扫不到）。
+   *
+   * 显式传 `scanPorts: false` 仍是合法模式：只读 pid 记录，快很多（不跑 `lsof`/`netstat`）。
+   */
   scanPorts?: boolean
   /** 端口扫描上限（默认 40 个）。 */
   maxScan?: number
@@ -187,6 +196,23 @@ export interface DiscoverOptions {
 export interface DiscoverResult {
   targets: DiscoveredTarget[]
   problems: string[]
+}
+
+/**
+ * 端口扫描兜底**是否生效**（纯函数，默认开）。
+ *
+ * ## 为什么抽出来
+ *
+ * 默认值本身是一条契约（2026-12 起从 `false` 翻成 `true`：手起的 Chrome / 任意
+ * Electron 应用没有 pid 记录，只扫 pid 记录就永远发现不了）。把这条决策抽成纯函数，
+ * 才能在不真扫本机监听端口的前提下把默认值钉死 —— 直接测 `discover()` 的默认值会
+ * 顺手探测本机每一个端口，既慢又会碰到用户正在用的浏览器。
+ *
+ * @param options - `discover` 的选项（只取 `scanPorts`）
+ * @returns 是否做监听端口扫描
+ */
+export function scanPortsEnabled(options: Pick<DiscoverOptions, 'scanPorts'>): boolean {
+  return options.scanPorts !== false
 }
 
 /** `defaultHomes` 的选项（便于测试注入环境）。 */
@@ -448,7 +474,11 @@ export function resolveEndpointIdentity(
   return { kind, electronVersion, browserVersion, appName, headless }
 }
 
-export async function probePort(port: number, timeoutMs: number = 900): Promise<ProbeResult> {
+export async function probePort(
+  port: number,
+  timeoutMs: number = 900,
+  ip: string = '127.0.0.1',
+): Promise<ProbeResult> {
   const blank: ProbeResult = {
     reachable: false,
     isCorum: false,
@@ -463,8 +493,10 @@ export async function probePort(port: number, timeoutMs: number = 900): Promise<
   }
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), timeoutMs)
+  // IPv6 字面量要加方括号（与 cdp-client.listPages 同一套语义）。
+  const host = ip.includes(':') ? `[${ip}]` : ip
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: ctrl.signal })
+    const res = await fetch(`http://${host}:${port}/json/version`, { signal: ctrl.signal })
     if (!res.ok) return blank
     const info = (await res.json()) as { 'User-Agent'?: unknown; Browser?: unknown }
     const ua = typeof info['User-Agent'] === 'string' ? info['User-Agent'] : null
@@ -477,7 +509,7 @@ export async function probePort(port: number, timeoutMs: number = 900): Promise<
     // 再数一下 page target：Corum 主窗一定有一个 http 页面
     let targetCount = 0
     try {
-      const listRes = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: ctrl.signal })
+      const listRes = await fetch(`http://${host}:${port}/json/list`, { signal: ctrl.signal })
       if (listRes.ok) {
         const list = (await listRes.json()) as Array<{ type?: unknown }>
         targetCount = list.filter((t) => t?.type === 'page').length
@@ -621,11 +653,14 @@ export function defaultHomes(env?: DefaultHomesEnv): string[] {
  *
  * @param port - CDP 端口
  * @param timeoutMs - 整体超时
+ * @param ip - 监听地址（缺省本机）。**只用于构造该目标的 `/json/list`** ——
+ *   地址来自用户配置的 target（`targets.ts` 已校验为 IP 字面量），不转发任意 URL。
  * @returns 身份快照；失败时 `ok:false` 且带 `error`
  */
 export async function readAppVersion(
   port: number,
   timeoutMs: number = 2500,
+  ip: string = '127.0.0.1',
 ): Promise<AppVersionResult> {
   const fail = (error: string): AppVersionFailure => ({
     ok: false,
@@ -638,8 +673,9 @@ export async function readAppVersion(
     error,
   })
   let targets: Array<{ type?: unknown; url?: unknown; webSocketDebuggerUrl?: unknown }>
+  const host = ip.includes(':') ? `[${ip}]` : ip
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/json/list`)
+    const res = await fetch(`http://${host}:${port}/json/list`)
     if (!res.ok) return fail(`/json/list HTTP ${res.status}`)
     targets = (await res.json()) as Array<{
       type?: unknown
@@ -650,7 +686,10 @@ export async function readAppVersion(
     const msg = error instanceof Error ? error.message : String(error)
     return fail(`/json/list 不可达：${msg}`)
   }
-  // 只找真正的 Corum 主窗：loopback http 页面（启动动画页是 corumapp://）
+  // 只找 Corum 主窗：loopback http 页面（启动动画页是 corumapp://）。
+  // 这是 `__DSH_BOOT__` 身份读取的入口 —— 普通网页没有 `__DSH_BOOT__`，读它没有意义，
+  // 所以这里**保持 corum 专用判据**（与 cdp-client 的通用 `pickTargetPages` 不同，
+  // 那边的目标是「能附加任何网页」）。
   const page = targets.find(
     (t) => t?.type === 'page' && /^http:\/\/127\.0\.0\.1:/.test(String(t.url)),
   )
@@ -812,8 +851,11 @@ export async function discover(options: DiscoverOptions = {}): Promise<DiscoverR
     }
   }
 
-  // 兜底：pid 记录没覆盖到的端口（用户手工起的实例、别的 home 等）
-  if (options.scanPorts === true) {
+  // 兜底：pid 记录没覆盖到的端口（用户手工起的实例、别的 home、**手起的 Chrome** 等）
+  //
+  // 默认开（见 DiscoverOptions.scanPorts 的说明）：手起的 Chrome / 任意 Electron 应用
+  // 没有 pid 记录，只扫 pid 记录等于「永远发现不了手工浏览器」。
+  if (scanPortsEnabled(options)) {
     const { ports, problems: p } = listListeningPorts()
     problems.push(...p)
     let probed = 0

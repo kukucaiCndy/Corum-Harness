@@ -24,6 +24,8 @@ import type {} from '@corum/corum-api-remotes/client'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import { EditorColumn } from './editor/EditorColumn.tsx'
 import type { EditorApiRef, EditorColumnInjected, ProjectEditorState } from './editor/EditorColumn.tsx'
+import { createBuiltinBrowserPanelBus } from './editor/builtin-browser-signal.ts'
+import { isFloatingWindow } from './window-role.ts'
 import { createCorumEditor, createEditorReadySource, type CorumEditorService } from './editor/corum-editor.ts'
 import { createFontPrefs, setFontPrefsInstance, type FontPrefsStore } from './editor/font-prefs.ts'
 import { createDisplayPrefs, setDisplayPrefsInstance, type DisplayPrefsStore } from './editor/display-prefs.ts'
@@ -277,6 +279,22 @@ export function apply(ctx: Context): void {
       return workspaceRelativePath(workspaceRootSnapshot.get().root, absolute)
     }
 
+    /** 点亮编辑器区域（两层隐藏一次清）。 */
+    const showEditorRegion = (): void => {
+      // ① 树 leaf.hidden 持久化标记 → setRegionHidden('corum.editor', false)；
+      // ② AppFrame userShown 运行时隐藏集（DEFAULT_HIDDEN 场景，① 管不到）→
+      //    layout.showRegion（LayoutController 新增面，AppFrame showRegion 的单槽
+      //    包装，同时清 ①+②；保留 ① 让语义显式且防御未来实现变化）。
+      // 跨 bundle 窄接口收窄（dev-conventions §2.4 红线 3）：editorCtx.layout 的
+      // 类型面是官方基线 ILayout（无 showRegion），用局部能力接口 + 可选链
+      // 防御——实现缺该面时静默跳过（编辑器仍可由用户手动点亮），不强耦合
+      // ide-ui 实现包。原「setTimeout 50ms + 读 localStorage 字符串匹配 + 模拟
+      // 点按钮」hack（6c43655c 引入）随本接口落地删除。
+      editorCtx.layout.setRegionHidden('corum.editor', false)
+      const layoutShowCapable = editorCtx.layout as unknown as ShowRegionCapableLayout
+      layoutShowCapable.showRegion?.('corum.editor')
+    }
+
     const corumEditor = createCorumEditor(editorApiRef, editorReady, {
       toRelativePath,
       openExternalPreview: async (absolute) => {
@@ -289,25 +307,22 @@ export function apply(ctx: Context): void {
       currentRoot: () => workspaceRootSnapshot.get().root,
       waitForWorkspace: workspaceRootSnapshot.whenReady,
       workspaceVersion: workspaceRootSnapshot.get,
-      showEditorRegion: () => {
-        // 点亮编辑器区域（两层隐藏一次清）：
-        // ① 树 leaf.hidden 持久化标记 → setRegionHidden('corum.editor', false)；
-        // ② AppFrame userShown 运行时隐藏集（DEFAULT_HIDDEN 场景，① 管不到）→
-        //    layout.showRegion（LayoutController 新增面，AppFrame showRegion 的单槽
-        //    包装，同时清 ①+②；保留 ① 让语义显式且防御未来实现变化）。
-        // 跨 bundle 窄接口收窄（dev-conventions §2.4 红线 3）：editorCtx.layout 的
-        // 类型面是官方基线 ILayout（无 showRegion），用局部能力接口 + 可选链
-        // 防御——实现缺该面时静默跳过（编辑器仍可由用户手动点亮），不强耦合
-        // ide-ui 实现包。原「setTimeout 50ms + 读 localStorage 字符串匹配 + 模拟
-        // 点按钮」hack（6c43655c 引入）随本接口落地删除。
-        editorCtx.layout.setRegionHidden('corum.editor', false)
-        const layoutShowCapable = editorCtx.layout as unknown as ShowRegionCapableLayout
-        layoutShowCapable.showRegion?.('corum.editor')
-      },
+      showEditorRegion,
     })
     // cordis 服务 provide（跨 bundle 单例，root reflect.store 保证）；fiber
     // dispose 时自动撤销注册。
     editorCtx.provide('corumEditor', corumEditor)
+
+    // ── 「请求在编辑器区显示内置浏览器面板」总线（见 builtin-browser-signal.ts）──
+    // 监听装在**插件 apply**（每窗常驻），不是 EditorColumn —— 编辑器区默认隐藏，
+    // 请求到达时 EditorColumn 往往还没挂载，装在组件里的监听会丢信号。
+    // EditorColumn 挂载时经注入面订阅，订阅即认领 pending。
+    const builtinBrowserPanelBus = createBuiltinBrowserPanelBus({
+      refuse: () => isFloatingWindow() ? '内置浏览器只在主窗口可用（视图挂在主窗口上）' : null,
+      lightUp: showEditorRegion,
+    })
+    const disposeBuiltinBrowserListener = builtinBrowserPanelBus.listen()
+    editorCtx.effect(() => () => { disposeBuiltinBrowserListener() }, 'corum-desktop: builtin browser panel requests')
 
     const dispose = editorCtx.slots.inject('corum.editor', () => editorCtx.slots.register(
       {
@@ -318,6 +333,9 @@ export function apply(ctx: Context): void {
           editorApi: editorApiRef,
           workspace: workspaceRootSnapshot,
           projectStates,
+          // 「浏览器自动化」设置面板的「打开内置浏览器」：订阅即认领 pending，收到即
+          // setBrowserOpen(true)（BrowserPanel 挂载后自己 open + 上报 bounds）。
+          onBuiltinBrowserPanelRequest: (handler) => builtinBrowserPanelBus.subscribe(handler),
           explorer: {
             generation: connection.generation,
             workspaceRoot: workspaceRootSnapshot,

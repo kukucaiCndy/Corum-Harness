@@ -16,7 +16,7 @@
  * 必然没人监听的端口做真实探测，代价是一次 900ms 超时。
  */
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -83,6 +83,138 @@ describe('probePort 的失败语义（本次缺陷的根因形态）', () => {
     const probe = await probePort(DEAD_PORT, 400)
     expect(probe.reachable).toBe(false)
     expect(probe.isCorum).toBe(false)
+  })
+
+  /**
+   * 2026-12：探测地址必须可传（旧实现写死 127.0.0.1，远程/别的网卡上的目标会被
+   * 误判成「离线」）。这里不真连远程，只钉住「地址透传到 URL」这一层。
+   */
+  it('ip 参数透传到 /json/version 与 /json/list（IPv4 / IPv6 都按 listPages 语义）', async () => {
+    const { probePort } = await import('../src/discover.js')
+    const seen: string[] = []
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      seen.push(String(input))
+      return new Response('{}')
+    })
+    try {
+      await probePort(9333, 200, '10.0.0.5')
+      await probePort(9333, 200, '::1')
+      expect(seen[0]).toBe('http://10.0.0.5:9333/json/version')
+      expect(seen[1]).toBe('http://10.0.0.5:9333/json/list')
+      // IPv6 字面量必须加方括号
+      expect(seen[2]).toBe('http://[::1]:9333/json/version')
+    } finally {
+      fetchMock.mockRestore()
+    }
+  })
+
+  it('缺省 ip 仍是本机（不改动既有调用方）', async () => {
+    const { probePort } = await import('../src/discover.js')
+    const seen: string[] = []
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      seen.push(String(input))
+      return new Response('{}')
+    })
+    try {
+      await probePort(9333, 200)
+      expect(seen[0]).toBe('http://127.0.0.1:9333/json/version')
+    } finally {
+      fetchMock.mockRestore()
+    }
+  })
+})
+
+/**
+ * `discovered` 的形状校验（2026-12）。
+ *
+ * 它是 router 自己写进去的**观测快照**（端点类型 / 应用名 / 浏览器版本 / 无头标记），
+ * 不是用户输入。放任意键等于给配置文件开一个可以藏任何东西（包括敏感内容）的口子，
+ * 所以必须逐键白名单 + 类型收窄。
+ */
+describe('discovered 校验', () => {
+  it('router 自己会写的观测字段全部放行并原样保留', () => {
+    const p = tempConfigPath()
+    writeConfig(p, {
+      version: 1,
+      autoDiscover: true,
+      targets: [{
+        id: 'c1',
+        ip: '127.0.0.1',
+        port: 9333,
+        discovered: {
+          role: 'other',
+          releaseVersion: null,
+          releaseCommit: null,
+          electronVersion: null,
+          home: null,
+          source: 'port-scan',
+          endpointKind: 'chrome',
+          appName: null,
+          browserVersion: '156.0.8078.80',
+          headless: true,
+        },
+      }],
+    })
+    const { config } = readConfig(p)
+    expect(config.targets[0]!.discovered).toMatchObject({
+      source: 'port-scan',
+      endpointKind: 'chrome',
+      browserVersion: '156.0.8078.80',
+      headless: true,
+    })
+  })
+
+  it('discovered 里的未知键 fail loud（不接受任意对象）', () => {
+    const p = tempConfigPath()
+    fs.writeFileSync(p, JSON.stringify({
+      version: 1,
+      autoDiscover: true,
+      targets: [{
+        id: 'c1',
+        ip: '127.0.0.1',
+        port: 9333,
+        discovered: { token: 'secret-value' },
+      }],
+    }), 'utf8')
+    expect(() => readConfig(p)).toThrow(/discovered 含未知键/)
+  })
+
+  it('discovered 不是对象 ⇒ 抛错', () => {
+    const p = tempConfigPath()
+    fs.writeFileSync(p, JSON.stringify({
+      version: 1,
+      autoDiscover: true,
+      targets: [{ id: 'c1', ip: '127.0.0.1', port: 9333, discovered: 'chrome' }],
+    }), 'utf8')
+    expect(() => readConfig(p)).toThrow(/discovered 必须是对象/)
+  })
+
+  it('类型不对的观测字段被丢弃（不参与判定，不该让整条 target 作废）', () => {
+    const p = tempConfigPath()
+    fs.writeFileSync(p, JSON.stringify({
+      version: 1,
+      autoDiscover: true,
+      targets: [{
+        id: 'c1',
+        ip: '127.0.0.1',
+        port: 9333,
+        discovered: { endpointKind: { nested: 'object' }, headless: 'yes', source: 'port-scan' },
+      }],
+    }), 'utf8')
+    const { config } = readConfig(p)
+    expect(config.targets[0]!.discovered).toEqual({ source: 'port-scan' })
+  })
+
+  it('旧配置（没有 discovered）照常读出 —— 不新增顶层必需字段', () => {
+    const p = tempConfigPath()
+    fs.writeFileSync(p, JSON.stringify({
+      version: 1,
+      autoDiscover: true,
+      targets: [{ id: 'legacy', ip: '127.0.0.1', port: 9333 }],
+    }), 'utf8')
+    const { config } = readConfig(p)
+    expect(config.targets[0]!.discovered).toBeUndefined()
+    expect(config.targets[0]).toMatchObject({ id: 'legacy', port: 9333 })
   })
 })
 

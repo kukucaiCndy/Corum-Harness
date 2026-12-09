@@ -157,6 +157,14 @@
 
 /* 自定义输入：glass-2 + border + r10；单行横排 ai=center pad[9,12] gap 8；
    直接回答时 vertical pad[12,14]，textarea 多行 */
+/* 多选选项缺失告警（multi_select 写坏 ⇒ 上游丢 options）：给一行可见提示，不拦截回答。 */
+.multiWarn {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dsw-alias-state-warn-primary, var(--dsw-alias-label-secondary));
+  padding: calc(6px * var(--corum-density-scale, 1)) calc(2px * var(--corum-density-scale, 1));
+}
+
 .custom {
   display: flex;
   flex-direction: row;

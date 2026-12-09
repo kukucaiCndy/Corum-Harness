@@ -59,6 +59,8 @@ import {
   describeViewport,
   drag,
   ensureRealViewport,
+  excludeBuiltinBrowserPages,
+  readBuiltinBrowserTargetIds,
   reloadPageAndWait,
   hover,
   insertText,
@@ -67,12 +69,14 @@ import {
   readViewport,
   redactUrl,
   resize,
+  viewportPolicyFor,
   type CdpPage,
   type CdpSession,
   type Point,
   type ViewportInfo,
+  type ViewportPolicyKind,
 } from './cdp-client.ts'
-import { discover, probePort, type DiscoveredTarget, type DiscoverResult } from './discover.ts'
+import { discover, probePort, type CdpEndpointKind, type DiscoveredTarget, type DiscoverResult } from './discover.ts'
 import {
   SCAN_INTERVAL_MAX_MS,
   SCAN_INTERVAL_MIN_MS,
@@ -205,6 +209,10 @@ export interface EvaluateInput {
   readonly expression: string
   /** 求值超时（毫秒）。 */
   readonly timeoutMs?: number
+  /** 显式选页：/json/list 的 target id（内置浏览器面板用它点名）。 */
+  readonly pageId?: string
+  /** 显式选页：页面标题子串（内置浏览器页与主界面同端口，靠标题区分）。 */
+  readonly pageTitleIncludes?: string
 }
 
 /** `evaluate` 的结果。 */
@@ -233,11 +241,202 @@ export interface CallRpcInput {
   readonly shape?: RpcShape
   readonly payload?: Record<string, unknown>
   readonly timeoutMs?: number
+  /** 显式选页：/json/list 的 target id。 */
+  readonly pageId?: string
+  /** 显式选页：页面标题子串。 */
+  readonly pageTitleIncludes?: string
 }
 
 /** `callRpc` 的结果。 */
 export interface CallRpcOutput extends RemoteRpcResult {
   readonly targetId: string
+}
+
+// ── 内置浏览器（壳能力）经 CDP 驱动 ───────────────────────────────────────────
+
+/**
+ * 「目标不是 Corum 桌面实例」的那一句话（**所有内置浏览器工具共用**，措辞必须一致）。
+ *
+ * 什么时候用它：主页面里没有 `window.corumDesktop` 桥 —— 普通 Chrome、手起的浏览器、
+ * 别的 Electron 应用、被测实例的**内置浏览器页**（主进程刻意不挂 preload）都属于这种。
+ * 这不是「调用失败」，是「目标压根没有这个能力」，必须与壳拒绝（白名单/未打开）分开。
+ */
+export const NOT_CORUM_DESKTOP_MESSAGE = '目标不是 Corum 桌面实例，无内置浏览器能力'
+
+/** 「拉起内置浏览器面板」信号的 window 事件名（与壳 `builtin-browser-signal.ts` 逐字相同）。 */
+export const OPEN_BUILTIN_BROWSER_PANEL_EVENT = 'corum:open-builtin-browser'
+
+/** 轮询 `builtinBrowserState()` 等待面板挂载的总预算（毫秒）。 */
+export const BUILTIN_BROWSER_OPEN_TIMEOUT_MS = 5000
+
+/** 单次轮询的间隔（毫秒）。 */
+export const BUILTIN_BROWSER_POLL_INTERVAL_MS = 200
+
+/** 单次页内桥调用的超时（毫秒）。 */
+export const BUILTIN_BRIDGE_CALL_TIMEOUT_MS = 8000
+
+/**
+ * 导航的页内超时（毫秒）——比状态查询长：`navigateBuiltinBrowser` 要等 `loadURL`
+ * 落地（外网慢页可能好几秒），超时给太紧会把「慢」误报成「失败」。
+ */
+export const BUILTIN_BROWSER_NAVIGATE_TIMEOUT_MS = 15000
+
+/** 打开内置浏览器的结果。 */
+export interface OpenBuiltinBrowserOutput {
+  readonly ok: boolean
+  readonly targetId: string
+  /** 内置浏览器页的 CDP target id（未打开时为 null）——用它可显式点名操作那页。 */
+  readonly builtinTargetId: string | null
+  readonly url: string | null
+  readonly title: string | null
+  readonly error?: { readonly code: string; readonly message: string }
+}
+
+/** 状态查询的结果（未打开 = `open:false`，**不是错误**）。 */
+export interface BuiltinBrowserStateOutput {
+  readonly ok: boolean
+  readonly targetId: string
+  readonly open: boolean
+  readonly builtinTargetId?: string | null
+  readonly url?: string
+  readonly title?: string
+  readonly canGoBack?: boolean
+  readonly canGoForward?: boolean
+  readonly error?: { readonly code: string; readonly message: string }
+}
+
+/** 导航/关闭的结果（壳给的失败原因原样返回）。 */
+export interface BuiltinBrowserActionOutput {
+  readonly ok: boolean
+  readonly targetId: string
+  readonly url?: string | null
+  readonly title?: string | null
+  readonly error?: { readonly code: string; readonly message: string }
+}
+
+/** `cdp_list_pages` 的结果。 */
+export interface ListPagesOutput {
+  readonly ok: boolean
+  readonly targetId: string
+  readonly reachable: boolean
+  readonly pages: readonly { readonly id: string; readonly url: string; readonly title?: string }[]
+  readonly error?: string
+}
+
+/**
+ * 构造「在目标主页面里探测桥并调一个方法」的页内表达式。
+ *
+ * ## 为什么自己包一层 `hasBridge` / `hasMethod`
+ *
+ * 页里没有 `window.corumDesktop`（普通 Chrome / 别的 Electron 应用 / 内置浏览器页本身）
+ * 时，直接 `window.corumDesktop.x()` 会抛 TypeError，而 CDP 会把它变成
+ * `cdp/evaluate-threw` —— 调用方分不清「目标没这个能力」与「壳拒绝了这次动作」。
+ * 这里先探桥、没有就返回 `hasBridge:false`，把这两类答案彻底分开；
+ * 桥在但方法不在（更旧的壳版本）则回 `hasMethod:false`，同样不与「壳拒绝」混淆。
+ *
+ * 参数全部走 `JSON.stringify` 注入（与 `buildRpcExpression` 同口径），不拼字符串。
+ *
+ * @param method - 桥方法名（只允许白名单里的三个）
+ * @param args - 该方法的实参
+ * @returns 可交给 `Runtime.evaluate` 的表达式（awaitPromise 已开）
+ */
+export function buildBuiltinBridgeExpression(
+  method: 'builtinBrowserState' | 'navigateBuiltinBrowser' | 'closeBuiltinBrowser',
+  args: readonly unknown[] = [],
+): string {
+  return `(async () => {
+  const bridge = window.corumDesktop;
+  const method = ${JSON.stringify(method)};
+  const args = ${JSON.stringify(args)};
+  if (!bridge || typeof bridge !== 'object') return { hasBridge: false, hasMethod: false };
+  if (typeof bridge[method] !== 'function') return { hasBridge: true, hasMethod: false };
+  try {
+    const result = await bridge[method](...args);
+    return { hasBridge: true, hasMethod: true, result: result === undefined ? null : result };
+  } catch (e) {
+    return { hasBridge: true, hasMethod: true, result: { ok: false, error: String(e && e.message ? e.message : e) } };
+  }
+})()`
+}
+
+/**
+ * 构造「在目标主页面里发一次『请显示内置浏览器面板』信号」的页内表达式。
+ *
+ * ⚠️ **不发 `openBuiltinBrowser`**：view 的建/关与 bounds 生命周期归 `BrowserPanel`
+ * （挂载时自己 open + 上报占位矩形）。谁在面板外面直接 open，谁就得到一个用默认
+ * bounds、落在不可见处的孤儿 view（2026-12 实测缺陷，见壳 `builtin-browser-signal.ts`）。
+ *
+ * detail 形状照壳的 `BuiltinBrowserPanelRequest`：**只带 `requestId`**（壳的监听只认
+ * 它，缺了直接丢弃这次请求）。初始地址不由事件携带 —— 面板挂载后由调用方走
+ * `navigateBuiltinBrowser` 补（同样过主进程白名单）。
+ *
+ * @param requestId - 本次请求的关联号
+ * @returns 可交给 `Runtime.evaluate` 的表达式
+ */
+export function buildOpenBuiltinBrowserExpression(requestId: string): string {
+  return `(async () => {
+  const bridge = window.corumDesktop;
+  if (!bridge || typeof bridge !== 'object') return { hasBridge: false, hasMethod: false };
+  if (typeof bridge.builtinBrowserState !== 'function') return { hasBridge: true, hasMethod: false };
+  try {
+    window.dispatchEvent(new CustomEvent(${JSON.stringify(OPEN_BUILTIN_BROWSER_PANEL_EVENT)}, { detail: ${JSON.stringify({ requestId })} }));
+    return { hasBridge: true, hasMethod: true, dispatched: true };
+  } catch (e) {
+    return { hasBridge: true, hasMethod: true, dispatched: false, error: String(e && e.message ? e.message : e) };
+  }
+})()`
+}
+
+/** 壳桥返回的 `state` 形状（与 preload 的 `BuiltinBrowserBridgeResult` 同形）。 */
+function readBridgeState(raw: unknown): {
+  readonly targetId: string
+  readonly url: string
+  readonly title: string
+  readonly canGoBack: boolean
+  readonly canGoForward: boolean
+} | null {
+  if (raw === null || typeof raw !== 'object') return null
+  const state = (raw as { state?: unknown }).state
+  if (state === null || typeof state !== 'object') return null
+  const s = state as Record<string, unknown>
+  if (typeof s.targetId !== 'string' || s.targetId === '') return null
+  return {
+    targetId: s.targetId,
+    url: typeof s.url === 'string' ? s.url : '',
+    title: typeof s.title === 'string' ? s.title : '',
+    canGoBack: s.canGoBack === true,
+    canGoForward: s.canGoForward === true,
+  }
+}
+
+/** 壳桥返回的 `{ ok, error? }` 里的 error 文本（没有则为 null）。 */
+function readBridgeError(raw: unknown): string | null {
+  if (raw === null || typeof raw !== 'object') return null
+  const error = (raw as { error?: unknown }).error
+  return typeof error === 'string' && error !== '' ? error : null
+}
+
+/**
+ * 页内表达式自报「这页没有 `window.corumDesktop` 桥」（`{ hasBridge: false }`）。
+ *
+ * 单独判它，是因为它**不是失败**而是「换一页」的信号（见 `evaluateOnMainPage` 的逐页验桥）。
+ */
+function isNoBridgeValue(raw: unknown): boolean {
+  return raw !== null && typeof raw === 'object' && (raw as { hasBridge?: unknown }).hasBridge === false
+}
+
+/**
+ * 把候选页排成「壳页面优先」：**主页面**（非 `?floating=`）在前，浮窗在后。
+ *
+ * 组内保持 `/json/list` 的原始顺序（不臆造顺序）。纯函数，可单测。
+ *
+ * @param pages - 候选页面
+ * @returns 排序后的新数组（不改原数组）
+ */
+export function orderShellPagesFirst(pages: readonly CdpPage[]): CdpPage[] {
+  const main = pages.filter(p => !p.rawUrl.includes('floating='))
+  const floating = pages.filter(p => p.rawUrl.includes('floating='))
+  return [...main, ...floating]
 }
 
 // ── runScript 类型 ───────────────────────────────────────────────────────────
@@ -354,6 +553,10 @@ export interface RunScriptInput {
   readonly targetId: string
   /** 页面 URL 子串匹配（如 `floating=someSlot`），用于多窗口/浮窗分流。 */
   readonly pageUrlIncludes?: string
+  /** 显式选页：/json/list 的 target id（内置浏览器面板用它点名）。 */
+  readonly pageId?: string
+  /** 显式选页：页面标题子串（内置浏览器页与主界面同端口，靠标题区分）。 */
+  readonly pageTitleIncludes?: string
   readonly steps: readonly ScriptStep[]
   /** 整体超时（毫秒），默认 60000。 */
   readonly timeoutMs?: number
@@ -708,7 +911,8 @@ export class CdpRouterService extends TypertRemoteService {
       // ⚠️ `probePort` 走**返回值**表达失败（不可达时回 `reachable: false` 的 blank 对象），
       // **不抛错**。写成 `await probePort(...)` 然后当成功，会让每个死端口都报「在线」——
       // 那正是本次要修的那类谎报，换了个地方复发。判据必须读返回值本身。
-      const probe = await probePort(t.port, 900)
+      // ⚠️ 必须传 `t.ip`：旧实现写死 127.0.0.1，远程/别的网卡上的目标会被判成「离线」。
+      const probe = await probePort(t.port, 900, t.ip)
       if (probe.reachable) return { ...t, disabled: null, reachable: true as const, probeError: null }
       return {
         ...t,
@@ -858,6 +1062,50 @@ export class CdpRouterService extends TypertRemoteService {
   }
 
   /**
+   * 目标端点的**实测类型**（`corum` / `chrome` / `electron` / `unknown`）。
+   *
+   * ## 为什么必须现场探一次，而不是读配置里写的
+   *
+   * 视口判据档位（{@link viewportPolicyFor}）直接决定「会不会把普通网页判成假视口、
+   * 会不会自动 reload 用户的页面」。配置里的 `discovered.endpointKind` 是**采纳那一刻**
+   * 的快照 —— 端口可能已经换成了别的东西（同一个 9333，上午是 corum、下午是手起的
+   * Chrome）。所以这里以 `/json/version` 的**当前**实测为准：
+   *  - `discovered.endpointKind === 'corum'` 但实测不是 corum ⇒ 用实测（保守）；
+   *  - 配置里没有 `discovered`（手写 target / 旧配置）⇒ 实测是 corum 才用严格档。
+   *
+   * 探活失败（端口不通 / 探测超时）⇒ `unknown` ⇒ 通用档：**不 fail closed**，
+   * 也不 reload —— 目标连不上是另一件事，不该靠刷用户页面来表达。
+   *
+   * @param target - 已校验的 target
+   * @returns 端点类型（永不为 null）
+   */
+  private async endpointKindOf(target: CdpTarget): Promise<CdpEndpointKind> {
+    try {
+      const probe = await probePort(target.port, 900, target.ip)
+      if (probe.reachable) return probe.kind
+    } catch {
+      // probePort 走返回值表达失败，正常不抛；真抛了也按 unknown 兜住。
+    }
+    return 'unknown'
+  }
+
+  /**
+   * 视口判据档位**开关**（诊断/测试用，默认恒 `false`）。
+   *
+   * 正常运行时档位只来自 `endpointKindOf` 的**现场实测**，没有第二条来源。本方法
+   * 存在的唯一目的是让 `runScriptRemote` 能被单测驱动（测试用 `Object.create` 绕过
+   * 构造函数，探不了真实端口）—— 测试用 `vi.spyOn` 打开它即可走 Corum 严格档。
+   *
+   * ⚠️ 它**不能**用来绕过「普通端点不 fail-closed、不 reload」：只有显式打开时才生效，
+   * 默认路径永远以现场实测为准。
+   *
+   * @returns 是否强制使用 corum 严格档
+   */
+  protected forceCorumViewportPolicy(): boolean {
+    return false
+  }
+
+  /**
    * 探测某个目标是否可达（只连 `/json/version`，不建 WebSocket）。
    * @param input - `{ targetId }`
    * @returns 可达性与身份
@@ -898,6 +1146,9 @@ export class CdpRouterService extends TypertRemoteService {
     const targetId = typeof input?.targetId === 'string' ? input.targetId : ''
     const expression = typeof input?.expression === 'string' ? input.expression : ''
     const timeoutMs = typeof input?.timeoutMs === 'number' ? input.timeoutMs : 15000
+    // 显式选页（内置浏览器面板）：给了就走点名，不参与「默认排除内置页」那条判据。
+    const pageId = typeof input?.pageId === 'string' ? input.pageId : undefined
+    const pageTitleIncludes = typeof input?.pageTitleIncludes === 'string' ? input.pageTitleIncludes : undefined
     if (expression.trim() === '') {
       return { ok: false, error: { code: 'cdp-router/empty-expression', message: 'expression 不能为空' }, pageUrl: null, identity: null }
     }
@@ -914,7 +1165,11 @@ export class CdpRouterService extends TypertRemoteService {
     }
     let session
     try {
-      session = await connectSession(target.port, { ip: target.ip })
+      session = await connectSession(target.port, {
+        ip: target.ip,
+        ...(pageId !== undefined ? { pageId } : {}),
+        ...(pageTitleIncludes !== undefined ? { pageTitleIncludes } : {}),
+      })
     } catch (error: unknown) {
       return {
         ok: false,
@@ -962,6 +1217,9 @@ export class CdpRouterService extends TypertRemoteService {
     const shape = (input?.shape ?? { kind: 'none' }) as RpcShape
     const payload = (input?.payload ?? {}) as Record<string, unknown>
     const timeoutMs = typeof input?.timeoutMs === 'number' ? input.timeoutMs : 20000
+    // 显式选页（内置浏览器面板）：给了就走点名，不参与「默认排除内置页」那条判据。
+    const pageId = typeof input?.pageId === 'string' ? input.pageId : undefined
+    const pageTitleIncludes = typeof input?.pageTitleIncludes === 'string' ? input.pageTitleIncludes : undefined
 
     let target: CdpTarget
     try {
@@ -976,7 +1234,11 @@ export class CdpRouterService extends TypertRemoteService {
     }
     let session
     try {
-      session = await connectSession(target.port, { ip: target.ip })
+      session = await connectSession(target.port, {
+        ip: target.ip,
+        ...(pageId !== undefined ? { pageId } : {}),
+        ...(pageTitleIncludes !== undefined ? { pageTitleIncludes } : {}),
+      })
     } catch (error: unknown) {
       return {
         targetId,
@@ -993,6 +1255,414 @@ export class CdpRouterService extends TypertRemoteService {
       return { targetId, ...result }
     } finally {
       session.close()
+    }
+  }
+
+  // ── 内置浏览器（壳能力）经 CDP 驱动 ───────────────────────────────────────
+  //
+  // ## 为什么走「主页面 + window.corumDesktop 桥」而不是新协议
+  //
+  // 内置浏览器是**目标实例的壳能力**（主进程 WebContentsView），跨实例驱动它只有一条
+  // 现成的路：在目标实例**主页面**里执行 JS 调 `window.corumDesktop.*`。这样天然支持
+  // 「驱动别的实例」（与本插件的 targetId 模型一致），不需要动 host↔main 的 bridge
+  // 协议，也不需要新的领域事件。
+  //
+  // ## 两条硬纪律
+  //
+  // 1. **绝不在内置浏览器页里执行**：那页**没有 preload**（主进程刻意不挂），所以没有
+  //    `corumDesktop` 桥 —— 在那里执行只会拿到「目标不是 Corum 桌面实例」这种假错误。
+  //    故这里一律走**缺省选页**（`connectSession` 的默认分支已经排除内置浏览器 target），
+  //    显式点名（pageId/pageTitleIncludes/pageUrlIncludes）在本组方法里**不接受**。
+  // 2. **不抛、fail loud**：连接/求值失败都转成可读 error；每次调用都有超时，不会挂死。
+
+  /**
+   * 连上目标实例的**壳页面**（主页面优先，**绝不在内置浏览器页里执行动作**）并求值一段表达式。
+   *
+   * ## 为什么不能只靠 `connectSession` 的缺省选页
+   *
+   * 缺省选页排除内置浏览器 target 的依据是**本进程**的 `$CORUM_HOME/run/builtin-browser.json`
+   * —— 目标实例是**别的**实例时，它的记录在**它的** home 里，本地读不到，排除集就是空的，
+   * `/json/list` 顺序又不保证 ⇒ 可能连到目标的内置浏览器页。那页**没有 preload**，
+   * 在里面执行只会得到一句假错误（「目标不是 Corum 桌面实例」）。
+   *
+   * 故这里自己排序 + 逐页验桥：
+   * 1. 候选 = 全部 page target，剔除本地记录里的内置浏览器 target（读得到就排掉）；
+   * 2. 主页面（非 `?floating=`）优先，浮窗兜底（保持 `/json/list` 原序）；
+   * 3. 逐页求值：**页面自报没有 `window.corumDesktop` 桥就换下一页**（动作表达式自己会先探桥，
+   *    所以「没桥的页」上**不会**执行任何动作 —— 内置浏览器页正是这种）；
+   * 4. 全部候选都没桥 ⇒ 把最后那个 `{ hasBridge: false }` 原样交回调用方，由它给出
+   *    「目标不是 Corum 桌面实例」这一句；连接/求值**失败**则立刻 fail loud（不重试，
+   *    避免把一次有副作用的动作在另一页上重复执行）。
+   *
+   * @param input - `{ targetId, expression, timeoutMs? }`
+   * @returns `{ ok, value?, pageId? }` 或 `{ ok:false, error:{code,message} }`
+   */
+  private async evaluateOnMainPage(input: {
+    readonly targetId: string
+    readonly expression: string
+    readonly timeoutMs?: number
+  }): Promise<{
+    readonly ok: boolean
+    readonly value?: unknown
+    /** 本次实际执行所在的页面 id（诊断用）。 */
+    readonly pageId?: string
+    readonly error?: { readonly code: string; readonly message: string }
+  }> {
+    const timeoutMs = typeof input.timeoutMs === 'number' ? input.timeoutMs : 10000
+    let target: CdpTarget
+    try {
+      target = this.requireTarget(input.targetId)
+    } catch (error: unknown) {
+      return {
+        ok: false,
+        error: { code: 'cdp-router/unknown-target', message: error instanceof Error ? error.message : String(error) },
+      }
+    }
+    let pages: readonly CdpPage[]
+    try {
+      pages = await listPages(target.port, 2000, target.ip)
+    } catch (error: unknown) {
+      return {
+        ok: false,
+        error: {
+          code: error instanceof CdpError ? error.code : 'cdp-router/list-failed',
+          message: error instanceof Error ? error.message : String(error),
+        },
+      }
+    }
+    if (pages.length === 0) {
+      return {
+        ok: false,
+        error: {
+          code: 'cdp/no-page',
+          message: `:${target.port} 上没有可附加的页面 target（type=page 且带 webSocketDebuggerUrl）`,
+        },
+      }
+    }
+    // 本地记录读得到就排掉（同一台机器同一个 home 的常见形态）；读不到不猜 —— 靠下面的验桥兜底。
+    const excluded = excludeBuiltinBrowserPages(pages, readBuiltinBrowserTargetIds())
+    // 全被排除时回落全集（与 connectSession 的缺省口径一致：宁可验桥失败，也不报「找不到页面」）。
+    const candidates = orderShellPagesFirst(excluded.length > 0 ? excluded : pages)
+
+    let lastNoBridge: unknown
+    let lastConnectError: { code: string; message: string } | null = null
+    for (const page of candidates) {
+      let session: CdpSession
+      try {
+        // 显式点名这一页（按 id）：选页判据已经由上面的排序做完，不再走缺省分支。
+        session = await connectSession(target.port, { ip: target.ip, pageId: page.id })
+      } catch (error: unknown) {
+        // 页面在 list 与 connect 之间消失了：换下一个候选（此时还没有任何动作被执行）。
+        lastConnectError = {
+          code: error instanceof CdpError ? error.code : 'cdp-router/connect-failed',
+          message: error instanceof Error ? error.message : String(error),
+        }
+        continue
+      }
+      try {
+        const value = await session.evaluate(input.expression, timeoutMs)
+        if (isNoBridgeValue(value)) {
+          // 这页不是壳页面（内置浏览器页就是这种）：换下一个候选，不算失败。
+          lastNoBridge = value
+          continue
+        }
+        return { ok: true, value, pageId: page.id }
+      } catch (error: unknown) {
+        // 求值失败 = fail loud，不换页重试（动作可能有副作用，重复执行比报错更糟）。
+        return {
+          ok: false,
+          pageId: page.id,
+          error: {
+            code: error instanceof CdpError ? error.code : 'cdp-router/evaluate-failed',
+            message: error instanceof Error ? error.message : String(error),
+          },
+        }
+      } finally {
+        session.close()
+      }
+    }
+    if (lastNoBridge !== undefined) {
+      // 所有候选页都没有桥：把最后那个 `{ hasBridge:false }` 交回去，由调用方统一措辞。
+      return { ok: true, value: lastNoBridge }
+    }
+    return {
+      ok: false,
+      error: lastConnectError ?? { code: 'cdp-router/connect-failed', message: '没有可用的页面 target' },
+    }
+  }
+
+  /**
+   * 在目标实例主页面里**探测桥**并调一个方法。
+   *
+   * 页内表达式统一返回 `{ hasBridge, hasMethod, result }`：
+   * - `hasBridge === false` ⇒ 目标不是 Corum 桌面实例（或页面没挂 preload）；
+   * - `hasMethod === false` ⇒ 是桌面实例，但壳版本太旧、没有这个桥方法；
+   * - `result.ok === false` ⇒ 壳拒绝了这次动作（`result.error` 是主进程白名单/状态给的原话）。
+   *
+   * 三者必须分开：调用方（与用户）要能分清「目标没这个能力」与「壳不让我做这件事」。
+   *
+   * @param input - `{ targetId, method, args?, timeoutMs? }`
+   * @returns 探测/调用结果
+   */
+  private async callBuiltinBridge(input: {
+    readonly targetId: string
+    readonly method: 'builtinBrowserState' | 'navigateBuiltinBrowser' | 'closeBuiltinBrowser'
+    readonly args?: readonly unknown[]
+    readonly timeoutMs?: number
+  }): Promise<{
+    readonly ok: boolean
+    /** 壳桥返回的对象（`{ ok, error?, state? }`）。 */
+    readonly result?: unknown
+    readonly error?: { readonly code: string; readonly message: string }
+  }> {
+    const expression = buildBuiltinBridgeExpression(input.method, input.args ?? [])
+    const out = await this.evaluateOnMainPage({
+      targetId: input.targetId,
+      expression,
+      ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+    })
+    if (!out.ok) return out
+    const value = out.value
+    if (value === null || typeof value !== 'object') {
+      return {
+        ok: false,
+        error: {
+          code: 'cdp-router/bad-bridge-result',
+          message: `页内桥调用返回的不是对象：${String(value).slice(0, 120)}`,
+        },
+      }
+    }
+    const r = value as Record<string, unknown>
+    if (r.hasBridge !== true) {
+      return {
+        ok: false,
+        error: { code: 'cdp-router/not-corum-desktop', message: NOT_CORUM_DESKTOP_MESSAGE },
+      }
+    }
+    if (r.hasMethod !== true) {
+      return {
+        ok: false,
+        error: {
+          code: 'cdp-router/bridge-method-missing',
+          message: `目标实例的壳没有 ${input.method} 桥方法（版本过旧？需要带内置浏览器状态查询的桌面壳）`,
+        },
+      }
+    }
+    return { ok: true, result: r.result }
+  }
+
+  /**
+   * 在目标实例主页面里**拉起内置浏览器面板**并等它真正打开。
+   *
+   * 两步：① 发 `corum:open-builtin-browser` 信号（编辑器区点亮 → `BrowserPanel` 挂载 →
+   * 面板自己 open + 上报 bounds）；② **轮询** `builtinBrowserState()` 直到 `state` 出现。
+   * 面板挂载是异步的，不轮询就会「信号发出去了但 view 还没建」就返回假成功。
+   *
+   * 超时（默认 5s）= fail loud：给出「编辑器区没接住信号」这一类可读原因，而不是
+   * 无限等（面板可能根本没装配 / 区域被拖成了浮窗）。
+   *
+   * 初始地址**不在这里**处理：面板挂载后由调用方走 `builtinBrowserNavigateRemote`
+   * （同样过主进程白名单，被拒原因原样返回）。
+   *
+   * @param input - `{ targetId, timeoutMs? }`
+   * @returns 打开结果（含内置页的 CDP target id / url / title）
+   */
+  async openBuiltinBrowserRemote(input: Record<string, unknown> | undefined): Promise<OpenBuiltinBrowserOutput> {
+    const targetId = typeof input?.targetId === 'string' ? input.targetId : ''
+    const budgetMs = typeof input?.timeoutMs === 'number' && input.timeoutMs > 0
+      ? input.timeoutMs
+      : BUILTIN_BROWSER_OPEN_TIMEOUT_MS
+    const failure = (code: string, message: string): OpenBuiltinBrowserOutput =>
+      ({ ok: false, targetId, builtinTargetId: null, url: null, title: null, error: { code, message } })
+
+    // ① 发信号（同时探桥：目标不是 Corum 桌面实例就在这里 fail loud）。
+    const requestId = `cdp-router-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+    const dispatched = await this.evaluateOnMainPage({
+      targetId,
+      expression: buildOpenBuiltinBrowserExpression(requestId),
+      timeoutMs: BUILTIN_BRIDGE_CALL_TIMEOUT_MS,
+    })
+    if (!dispatched.ok) {
+      return failure(dispatched.error?.code ?? 'cdp-router/evaluate-failed', dispatched.error?.message ?? '发信号失败')
+    }
+    const raw = dispatched.value
+    if (raw === null || typeof raw !== 'object') {
+      return failure('cdp-router/bad-bridge-result', `页内返回的不是对象：${String(raw).slice(0, 120)}`)
+    }
+    const probe = raw as Record<string, unknown>
+    if (probe.hasBridge !== true) return failure('cdp-router/not-corum-desktop', NOT_CORUM_DESKTOP_MESSAGE)
+    if (probe.hasMethod !== true) {
+      return failure(
+        'cdp-router/bridge-method-missing',
+        '目标实例的壳没有 builtinBrowserState 桥方法（版本过旧？需要带内置浏览器状态查询的桌面壳）',
+      )
+    }
+    if (probe.dispatched !== true) {
+      return failure('cdp-router/dispatch-failed', `发「打开内置浏览器面板」信号失败：${String(probe.error ?? '未知原因')}`)
+    }
+
+    // ② 轮询直到 state 出现（面板挂载是异步的）。
+    const deadline = Date.now() + budgetMs
+    let lastError: string | null = null
+    for (;;) {
+      const state = await this.callBuiltinBridge({
+        targetId,
+        method: 'builtinBrowserState',
+        timeoutMs: BUILTIN_BRIDGE_CALL_TIMEOUT_MS,
+      })
+      if (!state.ok) {
+        return failure(state.error?.code ?? 'cdp-router/evaluate-failed', state.error?.message ?? '状态查询失败')
+      }
+      const bridgeState = readBridgeState(state.result)
+      if (bridgeState !== null) {
+        return {
+          ok: true,
+          targetId,
+          builtinTargetId: bridgeState.targetId,
+          url: bridgeState.url,
+          title: bridgeState.title,
+        }
+      }
+      const err = readBridgeError(state.result)
+      if (err !== null) lastError = err
+      if (Date.now() >= deadline) {
+        return failure(
+          'cdp-router/open-timeout',
+          `内置浏览器面板在 ${budgetMs}ms 内没有挂载（信号已发出，但编辑器区没接住：`
+          + `面板可能未装配，或编辑器区被拖成了浮窗）`
+          + (lastError === null ? '' : `；壳最后一次报错：${lastError}`),
+        )
+      }
+      await new Promise<void>(resolve => { setTimeout(resolve, BUILTIN_BROWSER_POLL_INTERVAL_MS) })
+    }
+  }
+
+  /**
+   * 查目标实例内置浏览器的当前状态（**只读**）。
+   *
+   * 未打开 = `{ ok: true, open: false }`（不是错误）：「没开」与「查失败」必须是两种答案。
+   *
+   * @param input - `{ targetId }`
+   * @returns 状态
+   */
+  async builtinBrowserStateRemote(input: Record<string, unknown> | undefined): Promise<BuiltinBrowserStateOutput> {
+    const targetId = typeof input?.targetId === 'string' ? input.targetId : ''
+    const out = await this.callBuiltinBridge({
+      targetId,
+      method: 'builtinBrowserState',
+      timeoutMs: BUILTIN_BRIDGE_CALL_TIMEOUT_MS,
+    })
+    if (!out.ok) {
+      return { ok: false, targetId, open: false, error: out.error ?? { code: 'cdp-router/evaluate-failed', message: '状态查询失败' } }
+    }
+    const err = readBridgeError(out.result)
+    if (err !== null) {
+      return { ok: false, targetId, open: false, error: { code: 'cdp-router/bridge-rejected', message: err } }
+    }
+    const state = readBridgeState(out.result)
+    if (state === null) return { ok: true, targetId, open: false }
+    return {
+      ok: true,
+      targetId,
+      open: true,
+      builtinTargetId: state.targetId,
+      url: state.url,
+      title: state.title,
+      canGoBack: state.canGoBack,
+      canGoForward: state.canGoForward,
+    }
+  }
+
+  /**
+   * 让目标实例的内置浏览器导航到给定地址（白名单在**主进程**，这里只转发）。
+   *
+   * 失败原因原样返回（如「内置浏览器只允许 http/https 地址」「不允许访问本机回环」）——
+   * 不改写、不吞，调用方据此同时知道「是壳拒的」与「为什么拒」。
+   *
+   * @param input - `{ targetId, url }`
+   * @returns 导航结果
+   */
+  async builtinBrowserNavigateRemote(input: Record<string, unknown> | undefined): Promise<BuiltinBrowserActionOutput> {
+    const targetId = typeof input?.targetId === 'string' ? input.targetId : ''
+    const url = typeof input?.url === 'string' ? input.url.trim() : ''
+    if (url === '') {
+      return { ok: false, targetId, error: { code: 'cdp-router/bad-args', message: 'url 不能为空' } }
+    }
+    const out = await this.callBuiltinBridge({
+      targetId,
+      method: 'navigateBuiltinBrowser',
+      args: [url],
+      timeoutMs: BUILTIN_BROWSER_NAVIGATE_TIMEOUT_MS,
+    })
+    if (!out.ok) {
+      return { ok: false, targetId, error: out.error ?? { code: 'cdp-router/evaluate-failed', message: '导航失败' } }
+    }
+    const err = readBridgeError(out.result)
+    if (err !== null) return { ok: false, targetId, error: { code: 'cdp-router/bridge-rejected', message: err } }
+    const state = readBridgeState(out.result)
+    return { ok: true, targetId, url: state?.url ?? null, title: state?.title ?? null }
+  }
+
+  /**
+   * 关掉目标实例的内置浏览器（主进程摘视图 + 删 run 记录；幂等）。
+   *
+   * @param input - `{ targetId }`
+   * @returns 关闭结果
+   */
+  async builtinBrowserCloseRemote(input: Record<string, unknown> | undefined): Promise<BuiltinBrowserActionOutput> {
+    const targetId = typeof input?.targetId === 'string' ? input.targetId : ''
+    const out = await this.callBuiltinBridge({
+      targetId,
+      method: 'closeBuiltinBrowser',
+      timeoutMs: BUILTIN_BRIDGE_CALL_TIMEOUT_MS,
+    })
+    if (!out.ok) {
+      return { ok: false, targetId, error: out.error ?? { code: 'cdp-router/evaluate-failed', message: '关闭失败' } }
+    }
+    const err = readBridgeError(out.result)
+    if (err !== null) return { ok: false, targetId, error: { code: 'cdp-router/bridge-rejected', message: err } }
+    return { ok: true, targetId, url: null, title: null }
+  }
+
+  /**
+   * 列目标实例端口上的**全部页面 target**（含内置浏览器页）。
+   *
+   * 与 `probeTarget` 同一份探测，但把 `title` 一并带上：内置浏览器页与主界面同端口、
+   * URL 形态可能都是 http，**只有 title 能把它们区分开**。
+   *
+   * @param input - `{ targetId }`
+   * @returns 页面列表（不可达时 `reachable:false` + `error`，不抛）
+   */
+  async listPagesRemote(input: Record<string, unknown> | undefined): Promise<ListPagesOutput> {
+    const targetId = typeof input?.targetId === 'string' ? input.targetId : ''
+    let target: CdpTarget
+    try {
+      target = this.requireTarget(targetId)
+    } catch (error: unknown) {
+      return {
+        ok: false,
+        targetId,
+        reachable: false,
+        pages: [],
+        error: error instanceof Error ? error.message : String(error),
+      }
+    }
+    try {
+      const pages = await listPages(target.port, 2000, target.ip)
+      return {
+        ok: true,
+        targetId,
+        reachable: true,
+        pages: pages.map(p => ({ id: p.id, url: p.safeUrl, title: p.title })),
+      }
+    } catch (error: unknown) {
+      return {
+        ok: false,
+        targetId,
+        reachable: false,
+        pages: [],
+        error: error instanceof CdpError ? error.message : String(error),
+      }
     }
   }
 
@@ -1044,6 +1714,9 @@ export class CdpRouterService extends TypertRemoteService {
     const start = Date.now()
     const targetId = typeof input?.targetId === 'string' ? input.targetId : ''
     const pageUrlIncludes = typeof input?.pageUrlIncludes === 'string' ? input.pageUrlIncludes : undefined
+    // 显式选页（内置浏览器面板）：给了就走点名，不参与「默认排除内置页」那条判据。
+    const pageId = typeof input?.pageId === 'string' ? input.pageId : undefined
+    const pageTitleIncludes = typeof input?.pageTitleIncludes === 'string' ? input.pageTitleIncludes : undefined
     const steps = Array.isArray(input?.steps) ? input!.steps as readonly ScriptStep[] : []
     const timeoutMs = typeof input?.timeoutMs === 'number' ? input.timeoutMs : 60000
     const failFast = input?.failFast !== false // 默认 true
@@ -1084,7 +1757,12 @@ export class CdpRouterService extends TypertRemoteService {
 
     let session: CdpSession
     try {
-      session = await connectSession(target.port, { ip: target.ip, ...(pageUrlIncludes !== undefined ? { pageUrlIncludes } : {}) })
+      session = await connectSession(target.port, {
+        ip: target.ip,
+        ...(pageUrlIncludes !== undefined ? { pageUrlIncludes } : {}),
+        ...(pageId !== undefined ? { pageId } : {}),
+        ...(pageTitleIncludes !== undefined ? { pageTitleIncludes } : {}),
+      })
     } catch (error: unknown) {
       return {
         ok: false,
@@ -1133,11 +1811,22 @@ export class CdpRouterService extends TypertRemoteService {
     // fail-closed（具名 `cdp/viewport-not-restored`，一个步骤都不执行）—— 绝不允许
     // 继续 click/assert/screenshot 假装带路完成。测量不到（unmeasurable）不算残留，
     // 不拦截（无头/隐藏窗口量不到 outer），交给截图守卫按 unverified 处理。
+    //
+    // ## 2026-12：判据按端点类型分档，且普通端点**绝不自动重载用户页面**
+    //
+    // `inner === outer` 只是 Corum 桌面端（macOS 无框窗口）的实测事实。普通 Chrome 有
+    // 标签栏/地址栏，`inner !== outer` 是**每一个正常网页**的常态 —— 拿它判「被覆盖」
+    // 会把普通网页全部判成假视口，还会在开局先 `Page.reload` 把用户正在看的页面刷掉。
+    // 所以：只有实测 `endpointKind === 'corum'` 才走严格档 + reload 兜底；其余端点一律
+    // 通用档（判 `unmeasurable`、截图带 `-unverified`、不 fail-closed、不 reload）。
+    const viewportPolicy = this.forceCorumViewportPolicy()
+      ? 'corum'
+      : viewportPolicyFor(await this.endpointKindOf(target))
     let viewportSelfHealed: boolean | undefined
     let startupRestore: { viewport: ViewportInfo; cleared: boolean; restored: boolean } | undefined
     let viewportReload: { reloaded: boolean; waitedMs: number } | undefined
     try {
-      startupRestore = await ensureRealViewport(session)
+      startupRestore = await ensureRealViewport(session, { policy: viewportPolicy })
       /**
        * 清不掉就先**重载页面**再复核一次（2026-11-07 rc3 实机）。
        *
@@ -1145,10 +1834,12 @@ export class CdpRouterService extends TypertRemoteService {
        * fail-closed —— 装置把「上一案留下的残留」判成「本案环境不可用」，一次全量 run
        * 被一条用例整死。`Page.reload()` 能把它拉回真实窗口（实测 1280x860），所以先救；
        * 救不回来才 fail-closed（判据仍是实测，不是 reload 的应答）。
+       *
+       * ⚠️ **只在 corum 端点上重载**（普通端点的判据不可用，reload 只会刷掉用户的页面）。
        */
-      if (startupRestore !== undefined && !startupRestore.restored) {
+      if (viewportPolicy === 'corum' && startupRestore !== undefined && !startupRestore.restored) {
         const reload = await reloadPageAndWait(session)
-        const after = await ensureRealViewport(session)
+        const after = await ensureRealViewport(session, { policy: viewportPolicy })
         if (after.restored) {
           startupRestore = after
           viewportSelfHealed = true
@@ -1247,7 +1938,10 @@ export class CdpRouterService extends TypertRemoteService {
         try {
           // set 之前就记「可能已覆盖」（见 overrideMaybe 的注释）。
           if (isSetResize) overrideMaybe = true
-          const result = await runStep(session, step, i, screenshots, { overrideActive: overrideMaybe })
+          const result = await runStep(session, step, i, screenshots, {
+            overrideActive: overrideMaybe,
+            policy: viewportPolicy,
+          })
           // 只有 reset **成功**才清标志；失败（或抛错走到 catch）仍保持 true。
           if (isResetResize && result.ok) overrideMaybe = false
           const blocked = step.nonBlocking === true
@@ -1284,7 +1978,7 @@ export class CdpRouterService extends TypertRemoteService {
       let restoredViewport: ViewportInfo | undefined
       if (overrideMaybe) {
         try {
-          const outcome = await ensureRealViewport(session, { force: true })
+          const outcome = await ensureRealViewport(session, { force: true, policy: viewportPolicy })
           restoredViewport = outcome.viewport
           if (outcome.restored) {
             overrideMaybe = false
@@ -1317,7 +2011,7 @@ export class CdpRouterService extends TypertRemoteService {
         viewport = restoredViewport
       } else {
         try {
-          viewport = await readViewport(session, { overrideActive: overrideMaybe })
+          viewport = await readViewport(session, { overrideActive: overrideMaybe, policy: viewportPolicy })
         } catch {
           // 省略 viewport 字段
         }
@@ -1346,6 +2040,13 @@ export class CdpRouterService extends TypertRemoteService {
 
   /**
    * 往目标清单里加/改一条（写盘）。
+   *
+   * 校验**不在这层做宽松处理**：`writeConfig` 内部会 `validateConfig`，
+   * 未知键 / 非法 ip / 非法 port / 重复 id / 重复 endpoint 一律抛
+   * `cdp-targets/config-invalid`（fail loud）。主实例护栏也不在这里放行：
+   * 端口 9222 且没写 `allowMain: true` 的条目**能写进去但会被标 disabled**
+   * —— 用户能看到「为什么连不上」，而不是条目凭空消失。
+   *
    * @param input - `{ target, autoDiscover? }`
    * @returns 写入后的清单
    */
@@ -1396,7 +2097,7 @@ export class CdpRouterService extends TypertRemoteService {
   }
 
   /**
-   * **自动发现本机正在运行的 Corum 实例**（不写配置，只报告）。
+   * **自动发现本机正在运行的 CDP 端点**（不写配置，只报告）。
    *
    * 为什么这个能力必须内建：「不同的人、不同的机器端口不同」，靠手写配置必然过时。
    * 发现走三条源：pid 记录（带 home/combo/role）→ `/json/version` 身份探测 →
@@ -1405,12 +2106,16 @@ export class CdpRouterService extends TypertRemoteService {
    * 它**只读不写**：发现的实例要不要进 `cdp-targets.json` 由调用方决定
    * （`upsertTarget`）。这样「发现」与「采纳」是两步，用户能先看清再决定。
    *
+   * `scanPorts` **默认 true**：手起的 `chrome --remote-debugging-port=N` / 任意开了
+   * 调试端口的 Electron 应用**没有 pid 记录**，只读 pid 记录就永远看不见它们
+   * （2026-12 用户实测）。显式传 `false` 仍是合法模式（只读 pid，快很多）。
+   *
    * @param input - `{ scanPorts?: boolean, maxScan?: number }`
    * @returns 发现的实例 + 诊断问题
    */
   @Remote('discoverTargets')
   async discoverTargetsRemote(input: Record<string, unknown> | undefined): Promise<DiscoverResult> {
-    const scanPorts = input?.scanPorts === true
+    const scanPorts = input?.scanPorts !== false
     const maxScan = typeof input?.maxScan === 'number' ? input.maxScan : undefined
     // 与 `rescan` 走同一个 `runScan`（同一趟逻辑、同一份缓存）：否则「Agent 工具看到的
     // 现场」与「设置页看到的现场」迟早会漂成两种数字。
@@ -1427,12 +2132,19 @@ export class CdpRouterService extends TypertRemoteService {
    * 合并策略：同 id 覆盖、新 id 追加；**不删除**已有但这次没发现的（实例可能只是
    * 暂时没起来，自动删掉会让用户下次启动时丢目标）。
    *
+   * ## 主实例护栏不因端点类型而削弱
+   *
+   * 发现出来的 `endpointKind`（chrome / electron / corum）**只用于 UI 展示与能力分档**，
+   * 绝不参与护栏判定：`role === 'main'`（端口 9222，或 home 就是 `~/.corum`）时一律
+   * 写 `allowMain: false` —— 也就是说，**采纳一个端口 9222 的普通 Chrome 也照样被
+   * 护栏禁用**，必须用户手写 `allowMain: true` 才放行。类型信息不能当绕过护栏的后门。
+   *
    * @param input - `{ scanPorts?, maxScan? }`
    * @returns 采纳后的清单
    */
   @Remote('adoptDiscovered')
   async adoptDiscoveredRemote(input: Record<string, unknown> | undefined): Promise<TargetListResult & { adopted: number }> {
-    const scanPorts = input?.scanPorts === true
+    const scanPorts = input?.scanPorts !== false
     const result = await discover({ scanPorts })
     const configPath = resolveConfigPath()
     const { config } = readConfig(configPath)
@@ -1459,6 +2171,12 @@ export class CdpRouterService extends TypertRemoteService {
           electronVersion: found.electronVersion,
           home: found.home,
           source: found.source,
+          // 2026-12：端点类型与身份一并落盘，供 UI 分档与后续诊断。
+          // ⚠️ 只是**观测快照**，运行时判据以现场实测为准（见 endpointKindOf）。
+          endpointKind: found.endpointKind,
+          appName: found.appName,
+          browserVersion: found.browserVersion,
+          headless: found.headless,
         },
       })
       adopted += 1
@@ -1498,6 +2216,13 @@ export interface StepContext {
    * inner/outer 可能恰好相等，测量会把它误判成真实窗口）。
    */
   readonly overrideActive?: boolean
+  /**
+   * 视口判据档位（缺省 `corum`，保持既有严格语义）。
+   *
+   * `generic`（普通 Chrome / 任意 Electron 应用）下 `inner !== outer` 是常态，
+   * 不得据此判 emulated，也不得据此 fail-closed —— 截图照常产出但标 `-unverified`。
+   */
+  readonly policy?: ViewportPolicyKind
 }
 
 /**
@@ -1515,7 +2240,10 @@ async function readViewportForEvidence(
   context: StepContext,
 ): Promise<ViewportInfo | undefined> {
   try {
-    return await readViewport(session, { overrideActive: context.overrideActive === true })
+    return await readViewport(session, {
+      overrideActive: context.overrideActive === true,
+      policy: context.policy ?? 'corum',
+    })
   } catch {
     return undefined
   }
@@ -1814,7 +2542,9 @@ export async function runStep(
       if (step.resize === undefined) {
         return { index, action: 'resize', label, ok: false, error: 'resize 步骤需要 resize 字段' }
       }
-      await resize(session, step.resize)
+      // endpointKind 决定 reset 之后**能不能**用 Page.reload 兜底：普通端点一律不重载
+      // （那会刷掉用户正在看的页面，而 inner/outer 判据在那里本来就不可用）。
+      await resize(session, step.resize, context.policy === 'generic' ? 'chrome' : 'corum')
       return { index, action: 'resize', label, ok: true }
     }
 
@@ -2021,8 +2751,12 @@ export function buildAgentTools(service: CdpRouterService): ToolDefinition[] {
   const listTool = defineAgentTool({
     name: 'cdp_list_targets',
     description:
-      '列出可用的 CDP 目标（被测 Corum 实例）。每个目标带 id/端口/基座版本/是否被护栏禁用。'
-      + '测试前先用它确认「要测的是哪个实例」。',
+      '列出可用的 CDP 目标（浏览器自动化目标：Chrome / Chromium / 任意开了调试端口的 Electron 应用，'
+      + 'Corum 只是其中一种）。每个目标带 id/地址/端口/在线状态/是否被护栏禁用。'
+      + '测试前先用它确认「要操作的是哪个目标」。'
+      + '⚠️ **它只列「配置里的端点」，不列端点上的页面**：目标实例的**内置浏览器**是同进程的另一个'
+      + ' page target，discover / 端口扫描**不会**把它列成独立目标 —— 要感知内置浏览器请用'
+      + ' cdp_builtin_browser_state / cdp_list_pages，要拉起它请用 cdp_open_builtin_browser。',
     parameters: {},
     output: {
       schema: { type: 'string' },
@@ -2039,12 +2773,15 @@ export function buildAgentTools(service: CdpRouterService): ToolDefinition[] {
   const evaluateTool = defineAgentTool({
     name: 'cdp_evaluate',
     description:
-      '在**指定目标实例**的页面里执行一段 JS 并返回结果。目标实例零安装：不需要装插件、不需要 token。'
-      + '典型用途：读取目标页面状态、调它的 host RPC（页内 fetch）、断言。',
+      '在**指定目标**的页面里执行一段 JS 并返回结果。目标零安装：不需要装插件、不需要 token。'
+      + '**这是通用能力**：普通网页（http/https/file/about）、Chrome、任意 Electron 应用都能用。'
+      + '典型用途：读取目标页面状态、断言；目标是 Corum/DSH 宿主时也可调它的 host RPC。',
     parameters: {
       targetId: { type: 'string', description: '目标 id（先用 cdp_list_targets 查看）' },
       expression: { type: 'string', description: '要执行的 JS 表达式（可 await）' },
       timeoutMs: { type: 'number', description: '求值超时，默认 15000' },
+      pageId: { type: 'string', description: '显式选页：/json/list 的 target id（内置浏览器页用它点名；不给 = 默认选页，自动排除内置浏览器）' },
+      pageTitleIncludes: { type: 'string', description: '显式选页：页面标题子串（内置浏览器页与主界面同端口，靠标题区分）' },
     },
     output: {
       schema: { type: 'string' },
@@ -2059,7 +2796,9 @@ export function buildAgentTools(service: CdpRouterService): ToolDefinition[] {
   const callRpcTool = defineAgentTool({
     name: 'cdp_call_rpc',
     description:
-      '调**指定目标实例**的 host RPC（经它页面内的 fetch，自带鉴权）。'
+      '调**指定目标**的 host RPC（经它页面内的 fetch，自带鉴权）。'
+      + '⚠️ **只在目标是 Corum / DSH 宿主（页面里有 `/api/<ns>/<method>` 网关）时有效**；'
+      + '普通网页没有这套网关，调用必然失败 —— 普通网页请改用 cdp_evaluate 或 cdp_run_script。'
       + 'args 形状必须与方法形参名一致：`none` 表示无参，`named` 时 payload 会被包在 shape.key 下。',
     parameters: {
       targetId: { type: 'string', description: '目标 id' },
@@ -2068,6 +2807,8 @@ export function buildAgentTools(service: CdpRouterService): ToolDefinition[] {
       shapeKey: { type: 'string', description: 'args 要包在哪个键下（留空=无参）。如 _request / request / input' },
       payloadJson: { type: 'string', description: 'args 内容（JSON 字符串），无参时留空' },
       timeoutMs: { type: 'number', description: '页内超时，默认 20000' },
+      pageId: { type: 'string', description: '显式选页：/json/list 的 target id（内置浏览器页用它点名；不给 = 默认选页，自动排除内置浏览器）' },
+      pageTitleIncludes: { type: 'string', description: '显式选页：页面标题子串（内置浏览器页与主界面同端口，靠标题区分）' },
     },
     output: {
       schema: { type: 'string' },
@@ -2093,6 +2834,8 @@ export function buildAgentTools(service: CdpRouterService): ToolDefinition[] {
         shape: shapeKey === '' ? { kind: 'none' } : { kind: 'named', key: shapeKey },
         payload,
         ...(args.timeoutMs === undefined ? {} : { timeoutMs: args.timeoutMs }),
+        ...(typeof args.pageId === 'string' ? { pageId: args.pageId } : {}),
+        ...(typeof args.pageTitleIncludes === 'string' ? { pageTitleIncludes: args.pageTitleIncludes } : {}),
       })
       return JSON.stringify(out, null, 2)
     },
@@ -2101,11 +2844,19 @@ export function buildAgentTools(service: CdpRouterService): ToolDefinition[] {
   const discoverTool = defineAgentTool({
     name: 'cdp_discover_targets',
     description:
-      '自动发现本机正在运行的 Corum 实例（读 pid 记录 + 探测 CDP + 读基座版本）。'
-      + '**只读不写**：发现的实例要不要采纳进配置，由你决定后调 cdp_adopt_discovered。'
-      + '用途：用户说「测另一个实例」时，先看现场有哪些实例、各是什么基座版本。',
+      '自动发现本机正在运行的 **CDP 端点**（Chrome / Chromium / 任意开了调试端口的 Electron 应用 / Corum）。'
+      + '走 pid 记录 + `/json/version` 身份探测 + 端口扫描兜底（默认开，因为手起的浏览器**没有 pid 记录**）。'
+      + '**只读不写**：发现的端点要不要采纳进配置，由你决定后调 cdp_adopt_discovered 或 cdp_upsert_target。'
+      + '用途：用户说「操作另一个浏览器/实例」时，先看现场有哪些端点、各是什么类型与版本。'
+      + '⚠️ 主实例护栏不受端点类型影响：端口 9222 的目标（哪怕只是普通 Chrome）仍需显式 allowMain。'
+      + '⚠️ **发现的是「端点」不是「页面」**：目标实例的**内置浏览器**是同进程的另一个 page target，'
+      + 'discover / 端口扫描**不会**列出它 —— 要感知内置浏览器请用 cdp_builtin_browser_state /'
+      + ' cdp_list_pages，要拉起它请用 cdp_open_builtin_browser。',
     parameters: {
-      scanPorts: { type: 'boolean', description: '是否做端口扫描兜底（慢，默认 false）' },
+      scanPorts: {
+        type: 'boolean',
+        description: '是否做监听端口扫描兜底（**默认 true**；设 false = 只读 pid 记录，快很多但发现不了手起的浏览器）',
+      },
       maxScan: { type: 'number', description: '端口扫描上限，默认 40' },
     },
     output: {
@@ -2121,10 +2872,12 @@ export function buildAgentTools(service: CdpRouterService): ToolDefinition[] {
   const adoptTool = defineAgentTool({
     name: 'cdp_adopt_discovered',
     description:
-      '把自动发现的实例采纳进 cdp-targets.json（按 id 合并：同 id 覆盖、新 id 追加、'
-      + '**不删除**已有但这次未发现的）。采纳后即可用 cdp_evaluate / cdp_call_rpc 测它。',
+      '把自动发现的 CDP 端点整体采纳进 cdp-targets.json（按 id 合并：同 id 覆盖、新 id 追加、'
+      + '**不删除**已有但这次未发现的）。采纳后即可用 cdp_evaluate / cdp_run_script 操作它。'
+      + '⚠️ 采纳不绕过主实例护栏：端口 9222 的端点会带 `allowMain: false`，仍被标 disabled。'
+      + '只想加一条（不想整体合并）时用 cdp_upsert_target。',
     parameters: {
-      scanPorts: { type: 'boolean', description: '是否做端口扫描兜底（默认 false）' },
+      scanPorts: { type: 'boolean', description: '是否做端口扫描兜底（**默认 true**）' },
     },
     output: {
       schema: { type: 'string' },
@@ -2136,11 +2889,105 @@ export function buildAgentTools(service: CdpRouterService): ToolDefinition[] {
     },
   })
 
+  /**
+   * 手动加/改一条目标（**通用 CDP 目标无需手改 JSON**）。
+   *
+   * 走的是与 UI 同一个 `upsertTarget` RPC ⇒ 同一份 `targets.ts` 校验
+   * （未知键 / 非法 ip / 非法 port / 重复 id / 重复 endpoint 一律 fail loud）。
+   */
+  const upsertTool = defineAgentTool({
+    name: 'cdp_upsert_target',
+    description:
+      '往目标清单里**加一条或改一条** CDP 目标（写 cdp-targets.json，走与设置页同一份校验）。'
+      + '用途：自动发现扫不到的端点（远程主机、端口转发、手起的浏览器）直接登记，**不用手改 JSON**。'
+      + '`ip` 必须是 IP 字面量（IPv4/IPv6，不接受 URL/主机名）；`port` 1-65535。'
+      + '⚠️ 主实例护栏：端口 9222 的条目除非显式 `allowMain: true`，否则会**写进去但被标 disabled**（不会连）。'
+      + '未知键/重复 id/重复 endpoint 会直接报错（fail loud），不会「凑合能用」。',
+    parameters: {
+      id: { type: 'string', description: '目标 id（字母数字与 -_，首字符非分隔符，最长 32）' },
+      ip: { type: 'string', description: 'IP 字面量，如 127.0.0.1 / ::1 / 10.0.0.5（不接受 URL/主机名）' },
+      port: { type: 'number', description: 'CDP 调试端口，1-65535' },
+      description: { type: 'string', description: '可选描述（展示用）' },
+      readOnly: { type: 'boolean', description: '只读标记（默认 true：声明这个目标不该被写操作）' },
+      allowMain: { type: 'boolean', description: '端口 9222 的主实例护栏开关（默认 false）' },
+    },
+    output: {
+      schema: { type: 'string' },
+      render: (_args: unknown, text: string) => [{ type: 'text' as const, text }],
+    },
+    async execute(args: Record<string, unknown>) {
+      const id = typeof args.id === 'string' ? args.id : ''
+      const ip = typeof args.ip === 'string' ? args.ip : ''
+      const port = typeof args.port === 'number' ? args.port : Number.NaN
+      if (id === '' || ip === '' || !Number.isInteger(port)) {
+        return JSON.stringify({
+          ok: false,
+          error: {
+            code: 'cdp-router/bad-args',
+            message: 'cdp_upsert_target 需要 id（字符串）、ip（IP 字面量）、port（整数 1-65535）',
+          },
+        })
+      }
+      // 默认 readOnly: true / allowMain: false —— 通用目标默认不该被写、不该碰主实例。
+      const target: Record<string, unknown> = {
+        id,
+        ip,
+        port,
+        readOnly: typeof args.readOnly === 'boolean' ? args.readOnly : true,
+        allowMain: typeof args.allowMain === 'boolean' ? args.allowMain : false,
+        ...(typeof args.description === 'string' ? { description: args.description } : {}),
+      }
+      try {
+        const out = await service['upsertTargetRemote']({ target })
+        return JSON.stringify(out, null, 2)
+      } catch (error: unknown) {
+        return JSON.stringify({
+          ok: false,
+          error: { code: 'cdp-targets/config-invalid', message: error instanceof Error ? error.message : String(error) },
+        })
+      }
+    },
+  })
+
+  /** 删一条目标（走与设置页同一个 `removeTarget` RPC）。 */
+  const removeTool = defineAgentTool({
+    name: 'cdp_remove_target',
+    description:
+      '从目标清单里**删掉一条** CDP 目标（写 cdp-targets.json）。'
+      + 'id 不存在时是**空操作**（幂等：清单不变），不会报错。',
+    parameters: {
+      id: { type: 'string', description: '要删除的目标 id' },
+    },
+    output: {
+      schema: { type: 'string' },
+      render: (_args: unknown, text: string) => [{ type: 'text' as const, text }],
+    },
+    async execute(args: Record<string, unknown>) {
+      const id = typeof args.id === 'string' ? args.id : ''
+      if (id === '') {
+        return JSON.stringify({
+          ok: false,
+          error: { code: 'cdp-router/bad-args', message: 'cdp_remove_target 需要 id' },
+        })
+      }
+      try {
+        const out = await service['removeTargetRemote']({ id })
+        return JSON.stringify(out, null, 2)
+      } catch (error: unknown) {
+        return JSON.stringify({
+          ok: false,
+          error: { code: 'cdp-targets/config-invalid', message: error instanceof Error ? error.message : String(error) },
+        })
+      }
+    },
+  })
+
   const runScriptTool = defineAgentTool({
     name: 'cdp_run_script',
     description:
-      '在**指定目标实例**上执行一组 CDP 脚本步骤'
+      '在**指定目标**上执行一组 CDP 脚本步骤'
       + '（click/type/key/wait/eval/resize/screenshot/assert/hover/contextmenu/drag）。'
+      + '目标是**通用 CDP 端点**：普通网页（http/https/file/about）、Chrome、任意 Electron 应用、Corum 都行。'
       + '一次连接顺序执行全部 steps，返回每步结果 + console/网络证据 + 截图 + 目标身份。'
       + 'assert 变体：exists/count/textContains/textEquals/style/js{expression,expect?}。'
       + '单步可用 `nonBlocking: true` 放行 failFast（仅证据步；该步仍 ok:false、顶层仍 ok:false）。'
@@ -2155,10 +3002,15 @@ export function buildAgentTools(service: CdpRouterService): ToolDefinition[] {
       + 'click/key/hover/contextmenu/drag 可带 `when` 表达式（页面内求值，truthy 才真发 Input；'
       + 'falsy 本步 ok:true 但记 skipped，不发 Input；求值抛错本步 fail）；'
       + 'assert/eval/type 不接受 when。'
+      + '视口守卫按端点类型分档：Corum 端点沿用严格 inner/outer 判据；**普通浏览器端点上'
+      + '`inner !== outer` 是常态，不会因此 fail-closed、也绝不会自动重载你的页面**，'
+      + '截图照常产出但名字带 `-unverified`（不可当真实窗口证据）。'
       + '截图只传 base64+name（由调用方决定落盘）。',
     parameters: {
       targetId: { type: 'string', description: '目标 id' },
       pageUrlIncludes: { type: 'string', description: '页面 URL 子串匹配（如 floating=someSlot），用于多窗口/浮窗分流' },
+      pageId: { type: 'string', description: '显式选页：/json/list 的 target id（内置浏览器页用它点名；不给 = 默认选页，自动排除内置浏览器）' },
+      pageTitleIncludes: { type: 'string', description: '显式选页：页面标题子串（内置浏览器页与主界面同端口，靠标题区分）' },
       stepsJson: {
         type: 'string',
         description: 'steps 数组的 JSON 字符串：'
@@ -2194,6 +3046,8 @@ export function buildAgentTools(service: CdpRouterService): ToolDefinition[] {
       const out = await service['runScriptRemote']({
         targetId: args.targetId,
         ...(typeof args.pageUrlIncludes === 'string' ? { pageUrlIncludes: args.pageUrlIncludes } : {}),
+        ...(typeof args.pageId === 'string' ? { pageId: args.pageId } : {}),
+        ...(typeof args.pageTitleIncludes === 'string' ? { pageTitleIncludes: args.pageTitleIncludes } : {}),
         steps,
         ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}),
         ...(typeof args.failFast === 'boolean' ? { failFast: args.failFast } : {}),
@@ -2202,7 +3056,170 @@ export function buildAgentTools(service: CdpRouterService): ToolDefinition[] {
     },
   })
 
-  return [listTool, discoverTool, adoptTool, evaluateTool, callRpcTool, runScriptTool]
+  // ── 内置浏览器（壳能力）——目标必须是 Corum 桌面实例且开了 CDP 端口 ────────────
+  //
+  // 这五个工具的实现全部在**目标实例的主页面**里执行 JS 调 `window.corumDesktop.*` 桥
+  // （见服务侧 `evaluateOnMainPage`）：所以它们天然支持「驱动别的实例」，与本插件的
+  // targetId 模型一致。执行面**排除内置浏览器页**（那页没有 preload、没有桥）。
+
+  const openBuiltinBrowserTool = defineAgentTool({
+    name: 'cdp_open_builtin_browser',
+    description:
+      '在**目标 Corum 桌面实例**里拉起「内置浏览器」面板（编辑器区显示浏览器面板 → 壳建 WebContentsView）。'
+      + '**目标必须是 Corum 桌面实例且开了 CDP 端口**；普通 Chrome / 别的 Electron 应用没有这个能力，'
+      + '会返回「目标不是 Corum 桌面实例，无内置浏览器能力」。'
+      + '与外部 Chrome 的区别：内置浏览器是**壳自带的隔离 session**（每次一个独立 partition，'
+      + 'cookie/storage 与应用不共享）、**无 preload**（页面拿不到 window.corumDesktop）、'
+      + '**只放行 http/https**、**拒绝 loopback / corumapp / file / javascript / data / blob / devtools**'
+      + '（主进程白名单，这里改不了）。'
+      + '实现上先发「请显示浏览器面板」信号（面板挂载时自己 open + 上报占位矩形），'
+      + '再**轮询**状态直到 view 真的建起来（默认 5s 超时，fail loud）。'
+      + '返回内置页的 CDP target id —— 要操作那页里的网页，用它当 cdp_evaluate / cdp_run_script 的 pageId。'
+      + '给了 url 时：面板先按默认首页打开，随后自动导航到该地址（同样过主进程白名单，被拒原因原样返回）。',
+    parameters: {
+      targetId: { type: 'string', description: '目标 id（必须是 Corum 桌面实例；先用 cdp_list_targets 查看）' },
+      url: { type: 'string', description: '可选初始地址（只放行 http/https 公网地址；loopback/corumapp/file 一律被主进程拒）' },
+      timeoutMs: { type: 'number', description: '等面板挂载的总预算，默认 5000' },
+    },
+    output: {
+      schema: { type: 'string' },
+      render: (_args: unknown, text: string) => [{ type: 'text' as const, text }],
+    },
+    async execute(args: Record<string, unknown>) {
+      const targetId = typeof args.targetId === 'string' ? args.targetId : ''
+      if (targetId === '') {
+        return JSON.stringify({ ok: false, error: { code: 'cdp-router/bad-args', message: 'cdp_open_builtin_browser 需要 targetId' } })
+      }
+      const opened = await service['openBuiltinBrowserRemote']({
+        targetId,
+        ...(typeof args.url === 'string' ? { url: args.url } : {}),
+        ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}),
+      })
+      // 给了 url：面板已按默认首页打开，再导航过去（白名单原因原样返回）。
+      if (!opened.ok || typeof args.url !== 'string' || args.url.trim() === '') {
+        return JSON.stringify(opened, null, 2)
+      }
+      const navigated = await service['builtinBrowserNavigateRemote']({ targetId, url: args.url })
+      if (!navigated.ok) return JSON.stringify(navigated, null, 2)
+      return JSON.stringify({
+        ...opened,
+        url: navigated.url ?? opened.url,
+        title: navigated.title ?? opened.title,
+      }, null, 2)
+    },
+  })
+
+  const builtinBrowserStateTool = defineAgentTool({
+    name: 'cdp_builtin_browser_state',
+    description:
+      '查**目标 Corum 桌面实例**内置浏览器的当前状态（**只读**，不建也不关 view）。'
+      + '**目标必须是 Corum 桌面实例且开了 CDP 端口**。'
+      + '返回 `{ open: false }` 表示**没打开**（不是错误）；打开时给 url/title/canGoBack/canGoForward '
+      + '与内置页的 CDP target id。'
+      + '⚠️ 内置浏览器是同进程的 page target，cdp_discover_targets / 端口扫描**不会**列出它 —— '
+      + '要感知它只能用本工具或 cdp_list_pages。',
+    parameters: {
+      targetId: { type: 'string', description: '目标 id（必须是 Corum 桌面实例）' },
+    },
+    output: {
+      schema: { type: 'string' },
+      render: (_args: unknown, text: string) => [{ type: 'text' as const, text }],
+    },
+    async execute(args: Record<string, unknown>) {
+      const targetId = typeof args.targetId === 'string' ? args.targetId : ''
+      if (targetId === '') {
+        return JSON.stringify({ ok: false, open: false, error: { code: 'cdp-router/bad-args', message: 'cdp_builtin_browser_state 需要 targetId' } })
+      }
+      const out = await service['builtinBrowserStateRemote']({ targetId })
+      return JSON.stringify(out, null, 2)
+    },
+  })
+
+  const builtinBrowserNavigateTool = defineAgentTool({
+    name: 'cdp_builtin_browser_navigate',
+    description:
+      '让**目标 Corum 桌面实例**的内置浏览器导航到给定地址。'
+      + '**目标必须是 Corum 桌面实例且开了 CDP 端口**，且内置浏览器**已打开**（先用 '
+      + 'cdp_open_builtin_browser 拉起）。'
+      + '导航白名单在**主进程**（只放行 http/https 公网地址，拒绝 loopback / corumapp / file / '
+      + 'javascript / data / blob / devtools）—— 被拒原因**原样返回**，本工具不改写也不放宽。',
+    parameters: {
+      targetId: { type: 'string', description: '目标 id（必须是 Corum 桌面实例）' },
+      url: { type: 'string', description: '目标地址（只放行 http/https 公网地址）' },
+    },
+    output: {
+      schema: { type: 'string' },
+      render: (_args: unknown, text: string) => [{ type: 'text' as const, text }],
+    },
+    async execute(args: Record<string, unknown>) {
+      const targetId = typeof args.targetId === 'string' ? args.targetId : ''
+      const url = typeof args.url === 'string' ? args.url : ''
+      if (targetId === '' || url.trim() === '') {
+        return JSON.stringify({
+          ok: false,
+          error: { code: 'cdp-router/bad-args', message: 'cdp_builtin_browser_navigate 需要 targetId 与 url' },
+        })
+      }
+      const out = await service['builtinBrowserNavigateRemote']({ targetId, url })
+      return JSON.stringify(out, null, 2)
+    },
+  })
+
+  const builtinBrowserCloseTool = defineAgentTool({
+    name: 'cdp_builtin_browser_close',
+    description:
+      '关掉**目标 Corum 桌面实例**的内置浏览器（主进程摘视图 + 删运行记录；重复关是幂等的）。'
+      + '**目标必须是 Corum 桌面实例且开了 CDP 端口**。'
+      + '关闭后 cdp_builtin_browser_state 会回到 `{ open: false }`。',
+    parameters: {
+      targetId: { type: 'string', description: '目标 id（必须是 Corum 桌面实例）' },
+    },
+    output: {
+      schema: { type: 'string' },
+      render: (_args: unknown, text: string) => [{ type: 'text' as const, text }],
+    },
+    async execute(args: Record<string, unknown>) {
+      const targetId = typeof args.targetId === 'string' ? args.targetId : ''
+      if (targetId === '') {
+        return JSON.stringify({ ok: false, error: { code: 'cdp-router/bad-args', message: 'cdp_builtin_browser_close 需要 targetId' } })
+      }
+      const out = await service['builtinBrowserCloseRemote']({ targetId })
+      return JSON.stringify(out, null, 2)
+    },
+  })
+
+  const listPagesTool = defineAgentTool({
+    name: 'cdp_list_pages',
+    description:
+      '列**指定目标**端口上的全部页面 target（含主界面、浮窗，以及**内置浏览器页**），'
+      + '每条给 `{ id, url, title }`。'
+      + '与 cdp_list_targets / cdp_discover_targets 的区别：那两个列的是「端点」，**不列页面**；'
+      + '内置浏览器是同进程的 page target，只有本工具能看见它。'
+      + '用途：拿到内置浏览器页的 id 后，用它当 cdp_evaluate / cdp_run_script 的 pageId 操作那页里的网页；'
+      + '或确认「目标上到底开了哪几个窗口」。'
+      + '注意：它只是**列**页面；要看内置浏览器**开没开/在哪个地址**用 cdp_builtin_browser_state，'
+      + '要拉起它用 cdp_open_builtin_browser（那两者要求目标是 Corum 桌面实例，本工具对任意端点都可用）。',
+    parameters: {
+      targetId: { type: 'string', description: '目标 id（先用 cdp_list_targets 查看）' },
+    },
+    output: {
+      schema: { type: 'string' },
+      render: (_args: unknown, text: string) => [{ type: 'text' as const, text }],
+    },
+    async execute(args: Record<string, unknown>) {
+      const targetId = typeof args.targetId === 'string' ? args.targetId : ''
+      if (targetId === '') {
+        return JSON.stringify({ ok: false, error: { code: 'cdp-router/bad-args', message: 'cdp_list_pages 需要 targetId' } })
+      }
+      const out = await service['listPagesRemote']({ targetId })
+      return JSON.stringify(out, null, 2)
+    },
+  })
+
+  return [
+    listTool, discoverTool, adoptTool, upsertTool, removeTool, evaluateTool, callRpcTool, runScriptTool,
+    openBuiltinBrowserTool, builtinBrowserStateTool, builtinBrowserNavigateTool, builtinBrowserCloseTool, listPagesTool,
+  ]
 }
 
 /**
@@ -2229,10 +3246,10 @@ export function apply(ctx: Context): void {
 export { CdpError, redactUrl, disabledReason, readConfig, writeConfig, validateConfig, resolveConfigPath }
 export { CDP_TARGETS_FILENAME, CDP_TARGETS_VERSION, MAIN_INSTANCE_PORT, CdpTargetsConfigError }
 export { discover, inferRole, readPidRecords, probePort, listListeningPorts, readAppVersion, defaultHomes, suggestId, resolveEndpointIdentity } from './discover.ts'
-export type { EndpointIdentity } from './discover.ts'
+export type { EndpointIdentity, CdpEndpointKind } from './discover.ts'
 export type { DiscoveredTarget, DiscoverResult, DiscoverOptions, InstanceRole } from './discover.ts'
 export type { CdpTarget, CdpTargetsConfig, RemoteRpcResult, RpcShape }
 export { buildRpcExpression, wrapArgs, normalizeResult, callRpc, callRpcOnSession, readRemoteIdentity } from './remote-rpc.ts'
-export { listPages, connectSession, evaluateOnPort, click, insertText, pressKey, captureScreenshot, resize, readViewport, buildFinder, ensureRealViewport, reloadPageAndWait, describeViewport, VIEWPORT_NOT_RESTORED, hover, contextMenu, drag, visibleElementBox, DRAG_DEFAULT_MOVES } from './cdp-client.ts'
-export type { PointerResult, DragOptions, DragResult, ElementBox, Point } from './cdp-client.ts'
+export { listPages, connectSession, evaluateOnPort, click, insertText, pressKey, captureScreenshot, resize, readViewport, buildFinder, ensureRealViewport, reloadPageAndWait, describeViewport, VIEWPORT_NOT_RESTORED, hover, contextMenu, drag, visibleElementBox, DRAG_DEFAULT_MOVES, pickTargetPages, pickCorumPages, excludeBuiltinBrowserPages, readBuiltinBrowserTargetIds, viewportPolicyFor } from './cdp-client.ts'
+export type { PointerResult, DragOptions, DragResult, ElementBox, Point, ViewportPolicyKind } from './cdp-client.ts'
 export type { CdpSession, CdpPage, CdpParams, Evidence, EvidenceSummary, NetworkTimeSource, ConsoleEntry, NetworkEntry, NetworkFailure, ClickResult, InsertTextResult, ScreenshotResult, ResizeOptions, ConnectOptions, ViewportInfo, ViewportRestoreOutcome, ViewportRestoreOptions } from './cdp-client.ts'

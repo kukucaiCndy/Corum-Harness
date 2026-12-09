@@ -35,7 +35,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { Code, Eye, FolderTree, GitCompare, PanelRightOpen, Save, Search, X } from 'lucide-react'
+import { Code, Eye, FolderTree, GitCompare, Globe, PanelRightOpen, Save, Search, X } from 'lucide-react'
 import type {} from '@corum/corum-ide-ui/client'
 import { ConfirmDialog } from '@corum/corum-ui-base/client'
 import { MonacoEditor, languageFromPath, type EditorSelection } from './MonacoEditor.tsx'
@@ -43,6 +43,7 @@ import { getCorumMonacoInstance } from './monaco-bridge.ts'
 import { ExplorerPane, FileTypeIcon, type ExplorerPaneInjected } from './ExplorerPane.tsx'
 import { DiffViewer } from './DiffViewer.tsx'
 import { ImagePreview, MarkdownPreview, SvgPreview, VideoPreview } from './PreviewView.tsx'
+import { BrowserPanel } from './BrowserPanel.tsx'
 import css from './EditorColumn.module.css'
 import { isExternalPreviewPath } from '../../shared/preview-path.ts'
 import { projectKey, type WorkspaceSource } from './project-workspace.ts'
@@ -168,6 +169,14 @@ export interface EditorColumnInjected {
    * （组件 unmount 时调用）。
    */
   onFileChanged: (listener: (frame: { changes: { path: string; kind: 'rename' | 'change' }[] }) => void) => () => void
+  /**
+   * 订阅「请求在编辑器区显示内置浏览器面板」信号（`builtin-browser-signal.ts`）。
+   *
+   * 订阅即认领 pending（请求先到、区域后点亮时 EditorColumn 还没挂载）；收到即
+   * `setBrowserOpen(true)`，面板挂载后自己 `openBuiltinBrowser` + 上报 bounds。
+   * 返回 dispose。缺省未提供时 EditorColumn 只是一个普通编辑器卡（单元测试夹具可用最小注入面）。
+   */
+  onBuiltinBrowserPanelRequest?: (handler: () => void) => () => void
 }
 
 /** Full composed props of the root-scope editor slot. */
@@ -226,17 +235,79 @@ export interface ProjectEditorState extends PersistedEditorState {
 
 export function EditorColumn(props: EditorColumnProps): React.ReactElement {
   const workspace = useSyncExternalStore(props.workspace.subscribe, props.workspace.get)
-  if (workspace.status !== 'ready' || workspace.root === null) {
-    return <div className={css.emptyCode} data-editor-workspace-status={workspace.status}>
-      {workspace.status === 'loading' ? '正在切换项目…' : workspace.status === 'error'
-        ? <><span>{workspace.error}</span><button onClick={() => props.workspace.select(workspace.root, true)}>重试</button></>
-        : '打开项目对话后，即可浏览项目文件'}
-    </div>
+  /**
+   * 内置浏览器模式（编辑器卡内的浏览器面板）。
+   *
+   * 状态放在**外层**（不是 `ProjectEditorColumn`）：空态（未打开项目）时编辑器卡渲染的是
+   * 一行「打开项目对话后…」提示，根本不会挂 `ProjectEditorColumn` —— 若状态放在内层，
+   * 用户在没开项目时**没有任何入口**能拉起内置浏览器（实机验证时踩到：编辑器区已点亮但
+   * 找不到入口按钮）。浏览器面板与项目文件无关，本就该在空态下也可用。
+   */
+  const [browserOpen, setBrowserOpen] = useState(false)
+
+  /**
+   * 「请求在编辑器区显示内置浏览器面板」信号（设置 ›「扩展」›「浏览器自动化」的面板按钮
+   * 发的；见 `builtin-browser-signal.ts` 的完整说明）。
+   *
+   * 面板**不能**自己建 view（会得到一个没有占位、没有 bounds 上报的不可见 view +
+   * 孤儿 record）——正确语义是让编辑器区显示浏览器面板，view 的建/关与 bounds 生命周期
+   * 归 `BrowserPanel`。这里只置位；区域点亮与回执由 `index.ts` 装的请求总线负责。
+   *
+   * 订阅放在本组件而不是别处：只有编辑器卡在场时才有面板可显示，认领也才成立。
+   */
+  useEffect(() => {
+    if (!props.onBuiltinBrowserPanelRequest) return
+    return props.onBuiltinBrowserPanelRequest(() => {
+      setBrowserOpen(true)
+    })
+  }, [props.onBuiltinBrowserPanelRequest])
+
+  if (browserOpen) {
+    return (
+      <div className={css.column} data-code-editor-column="" data-editor-browser="open">
+        <BrowserPanel onClose={() => { setBrowserOpen(false) }} />
+      </div>
+    )
   }
-  return <ProjectEditorColumn key={projectKey(workspace.root)} {...props} projectRoot={workspace.root} />
+  if (workspace.status !== 'ready' || workspace.root === null) {
+    return (
+      <div className={css.column} data-code-editor-column="" data-editor-workspace-status={workspace.status}>
+        <div className={css.editorMain}>
+          <div className={css.tabs}>
+            <div className={css.tabList} aria-label="已打开的文件" />
+            <div className={css.editorActions}>
+              <button
+                type="button"
+                className={css.editorAction}
+                aria-label="打开内置浏览器"
+                title="打开内置浏览器"
+                data-editor-action="open-builtin-browser"
+                onClick={() => { setBrowserOpen(true) }}
+              >
+                <Globe size={15} strokeWidth={1.8} />
+              </button>
+            </div>
+          </div>
+          <div className={css.emptyCode} data-editor-workspace-status={workspace.status}>
+            {workspace.status === 'loading' ? '正在切换项目…' : workspace.status === 'error'
+              ? <><span>{workspace.error}</span><button onClick={() => props.workspace.select(workspace.root, true)}>重试</button></>
+              : '打开项目对话后，即可浏览项目文件'}
+          </div>
+        </div>
+      </div>
+    )
+  }
+  return <ProjectEditorColumn key={projectKey(workspace.root)} {...props} projectRoot={workspace.root} browserOpen={browserOpen} onBrowserOpen={() => { setBrowserOpen(true) }} onBrowserClose={() => { setBrowserOpen(false) }} />
 }
 
-function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi, explorer, readFile, readBinary, writeFile, mkdirp, deletePath, renamePath, absolutePath, revealPath, addToConversation, addSelectionToConversation, releaseExternalPreview, startWatch, onFileChanged }: EditorColumnProps & { projectRoot: string }): React.ReactElement {
+/** 内置浏览器模式的开关面（由外层 EditorColumn 持有，见那里的注释）。 */
+interface BrowserModeProps {
+  browserOpen: boolean
+  onBrowserOpen: () => void
+  onBrowserClose: () => void
+}
+
+function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi, explorer, readFile, readBinary, writeFile, mkdirp, deletePath, renamePath, absolutePath, revealPath, addToConversation, addSelectionToConversation, releaseExternalPreview, startWatch, onFileChanged, browserOpen, onBrowserOpen, onBrowserClose }: EditorColumnProps & BrowserModeProps & { projectRoot: string }): React.ReactElement {
   const dark = useDarkTheme()
   const cached = useMemo(() => projectStates.get(projectKey(projectRoot)), [projectStates, projectRoot])
   const persisted = useMemo(() => cached ?? loadPersisted(projectRoot), [cached, projectRoot])
@@ -1038,6 +1109,8 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
 
   return (
     <div className={css.column} data-code-editor-column="" data-editor-project={projectRoot}>
+      {browserOpen && <BrowserPanel onClose={onBrowserClose} />}
+      {!browserOpen && (
       <div className={css.editorMain}>
         {/* Editor Tabs（溢出横向滚动；tab 可拖拽排序；预览 tab 斜体） */}
         <div className={css.tabs}>
@@ -1121,6 +1194,16 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
           {activeTab?.diff !== undefined && (
             <button type="button" className={css.editorAction} aria-label="显示已打开的对比" title="显示已打开的对比" onClick={() => { setShowComparisons(true); setExplorerCollapsed(false) }}><GitCompare size={15} /></button>
           )}
+          <button
+            type="button"
+            className={css.editorAction}
+            aria-label="打开内置浏览器"
+            title="打开内置浏览器"
+            data-editor-action="open-builtin-browser"
+            onClick={onBrowserOpen}
+          >
+            <Globe size={15} strokeWidth={1.8} />
+          </button>
           <button
             type="button"
             className={css.editorAction}
@@ -1331,9 +1414,10 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
           </div>
         )}
       </div>
+      )}
 
       {/* Sash + divider + explorer (hidden when collapsed). */}
-      {!explorerCollapsed && (
+      {!explorerCollapsed && !browserOpen && (
         <>
           <div className={css.sash} onMouseDown={onSashMouseDown} data-explorer-sash="" />
           <div className={css.divider} />
