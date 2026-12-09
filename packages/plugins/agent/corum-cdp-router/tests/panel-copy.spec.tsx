@@ -143,7 +143,7 @@ const ACTIONS = {
   changeDraft: () => {},
   addEndpoint: () => {},
   removeEndpoint: () => {},
-  openBuiltinBrowser: () => {},
+  requestBuiltinBrowserPanel: () => {},
 }
 
 const BASE_PROPS = {
@@ -159,6 +159,7 @@ const BASE_PROPS = {
   actions: ACTIONS,
   browserAvailable: true,
   browserError: null,
+  browserNote: null,
 } satisfies PanelProps
 
 /** 渲染一份面板 HTML（`overrides` 只覆盖要变的字段）。 */
@@ -204,6 +205,8 @@ describe('常规面板：只给结论，不给调试面', () => {
     expect(off).toContain('打开内置浏览器')
     expect(off).toMatch(/<button[^>]*data-browser-open[^>]*disabled/)
     expect(render({ browserError: '内置浏览器不可用' })).toContain('内置浏览器不可用')
+    // 请求已被编辑器区接收 ⇒ 给一行可读提示（不静默）。
+    expect(render({ browserNote: '已在编辑器区打开内置浏览器' })).toContain('已在编辑器区打开内置浏览器')
   })
 
   it('调试噪声一律不渲染（含非空 scan.problems 与 configPath）', () => {

@@ -381,8 +381,12 @@ interface PanelActions {
   readonly changeDraft: (patch: Partial<EndpointDraft>) => void
   readonly addEndpoint: () => void
   readonly removeEndpoint: (id: string) => void
-  /** 拉起壳里的内置浏览器（主进程 WebContentsView；见 preload 的 browser-open）。 */
-  readonly openBuiltinBrowser: () => void
+  /**
+   * 请求壳「在编辑器区显示内置浏览器面板」。
+   *
+   * ⚠️ 面板**不建视图**：只发信号 + 等回执（见 {@link requestBuiltinBrowserPanel}）。
+   */
+  readonly requestBuiltinBrowserPanel: () => void
 }
 
 /** 纯视图的输入面（无 hook：数据与回调全由容器下发，故可静态渲染断言）。 */
@@ -399,8 +403,10 @@ interface PanelViewProps {
   readonly actions: PanelActions
   /** 壳是否提供内置浏览器桥（浏览器环境/老壳为 false，按钮禁用）。 */
   readonly browserAvailable: boolean
-  /** 打开内置浏览器的失败原因（成功/未尝试为 null）。 */
+  /** 请求打开浏览器面板的失败原因（成功/未尝试为 null）。 */
   readonly browserError: string | null
+  /** 请求已被编辑器区接收时的提示（未尝试/失败为 null）。 */
+  readonly browserNote: string | null
 }
 
 /**
@@ -425,7 +431,7 @@ function isBenignConfigNote(lastError: string): boolean {
  * @param props - 视图状态与回调
  */
 export function CdpPanelView(props: PanelViewProps): JSX.Element {
-  const { listed, scan, settings, intervalValue, intervalDirty, autoOn, busy, error, draft, actions, browserAvailable, browserError } = props
+  const { listed, scan, settings, intervalValue, intervalDirty, autoOn, busy, error, draft, actions, browserAvailable, browserError, browserNote } = props
 
   const scannedLabel = scan?.scannedAt != null
     ? `上次扫描 ${new Date(scan.scannedAt).toLocaleTimeString()}`
@@ -465,11 +471,23 @@ export function CdpPanelView(props: PanelViewProps): JSX.Element {
             data-browser-open=""
             style={{ ...BUTTON, opacity: busy || !browserAvailable ? 0.5 : 1 }}
             disabled={busy || !browserAvailable}
-            onClick={actions.openBuiltinBrowser}
+            onClick={actions.requestBuiltinBrowserPanel}
           >
             打开内置浏览器
           </button>
         </div>
+        {browserNote !== null
+          ? (
+            <div style={{ padding: '4px 2px 8px' }}>
+              <span
+                data-browser-note=""
+                style={{ fontSize: 11, color: 'var(--dsw-alias-label-secondary)' }}
+              >
+                {browserNote}
+              </span>
+            </div>
+          )
+          : null}
         {browserError !== null
           ? (
             <div style={{ padding: '4px 2px 8px' }}>
@@ -689,23 +707,92 @@ export function CdpPanelView(props: PanelViewProps): JSX.Element {
 }
 
 /**
+ * 「请求在编辑器区显示内置浏览器面板」信号 —— renderer → 壳的**一次性触发事件**。
+ *
+ * ## 为什么面板不能自己建视图
+ *
+ * 内置浏览器的 view 由主进程 `WebContentsView` 持有，它的**位置与尺寸只由
+ * `BrowserPanel` 的占位 div 上报**。面板自己调 `openBuiltinBrowser()` 只会建出一个
+ * 用默认 bounds 的 view：没有占位就没有 `setBounds`，view 落在不可见的位置 ——
+ * 用户点「打开内置浏览器」**什么也看不到**（实测缺陷），还会留下与面板生命周期脱钩的
+ * 孤儿 view/record。
+ *
+ * 故正确语义是「请编辑器区显示浏览器面板」：view 的建/关与 bounds 生命周期全部归
+ * `BrowserPanel`（挂载时 open、卸载时 close），本面板**只发信号、不建 view**。
+ *
+ * ## 通道形态
+ *
+ * window CustomEvent —— 与壳的 `OPEN_SETTINGS_SECTION_EVENT`（`corum:open-settings-section`）
+ * 同一形态的一次性触发信号（AGENTS 红线 1 的合法例外：写一次、发完即弃，不承载共享可变
+ * 状态）。本面板与 `EditorColumn` 都在 IDE 主窗的同一个 window 里，事件同步送达。
+ *
+ * 回执走同名的 `corum:open-builtin-browser:ack`（`detail: { ok, reason? }`）：
+ * 编辑器区被点亮/在浮窗/槽位缺席时如实回报，面板据此给用户一行可读提示，**不静默**。
+ */
+export const OPEN_BUILTIN_BROWSER_PANEL_EVENT = 'corum:open-builtin-browser'
+/** 回执事件（`detail: { ok: boolean; reason?: string }`）。 */
+export const OPEN_BUILTIN_BROWSER_PANEL_ACK_EVENT = 'corum:open-builtin-browser:ack'
+
+/** 回执事件的 detail（失败时 `reason` 是给用户看的一句话）。 */
+export interface BuiltinBrowserPanelAck {
+  readonly ok: boolean
+  readonly reason?: string
+}
+
+/** 壳的应答超时（编辑器区未挂载 / 没人监听时不能无限等）。 */
+const BUILTIN_BROWSER_ACK_TIMEOUT_MS = 4000
+
+/**
+ * 发一次「打开浏览器面板」请求并等回执。
+ *
+ * **不发** `openBuiltinBrowser`（view 由 BrowserPanel 建，见 {@link OPEN_BUILTIN_BROWSER_PANEL_EVENT}）。
+ *
+ * @param requestId - 本次请求的关联号（回执 detail 里带回来，丢弃过期回执）
+ * @returns `{ ok: true }`（编辑器区已接收）或 `{ ok: false, reason }`（没人接/失败原因）
+ */
+export function requestBuiltinBrowserPanel(requestId: string): Promise<BuiltinBrowserPanelAck> {
+  return new Promise<BuiltinBrowserPanelAck>((resolve) => {
+    if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') {
+      resolve({ ok: false, reason: '当前环境没有窗口事件通道（需要桌面壳）' })
+      return
+    }
+    const timer = setTimeout(() => {
+      window.removeEventListener(OPEN_BUILTIN_BROWSER_PANEL_ACK_EVENT, onAck)
+      resolve({ ok: false, reason: '编辑器区没有应答（内置浏览器面板未装配）' })
+    }, BUILTIN_BROWSER_ACK_TIMEOUT_MS)
+    const onAck = (event: Event): void => {
+      const detail = (event as CustomEvent<{ requestId?: string } & BuiltinBrowserPanelAck>).detail
+      if (detail === null || detail === undefined || detail.requestId !== requestId) return
+      clearTimeout(timer)
+      window.removeEventListener(OPEN_BUILTIN_BROWSER_PANEL_ACK_EVENT, onAck)
+      resolve({ ok: detail.ok === true, ...(detail.reason === undefined ? {} : { reason: detail.reason }) })
+    }
+    window.addEventListener(OPEN_BUILTIN_BROWSER_PANEL_ACK_EVENT, onAck)
+    window.dispatchEvent(new CustomEvent(OPEN_BUILTIN_BROWSER_PANEL_EVENT, { detail: { requestId } }))
+  })
+}
+
+/**
  * 「浏览器自动化」设置面板（容器）：持有状态与写动作，渲染交给 {@link CdpPanelView}。
  *
  * 写动作全部走**已有的** host RPC（`upsertTarget` / `removeTarget` /
  * `setScanSettings` / `rescan`），校验只有 `targets.ts` 一份。
  *
- * 内置浏览器不在这里实现：它是**壳能力**（主进程 WebContentsView），本面板只调
- * preload 暴露的 `openBuiltinBrowser` 把它拉起来；壳缺席时按钮禁用。
+ * 内置浏览器不在这里实现：它是**壳能力**（主进程 WebContentsView）。本面板只发
+ * 「请求在编辑器区显示浏览器面板」的信号（见 {@link requestBuiltinBrowserPanel}），
+ * view 的建/关与 bounds 生命周期归 `BrowserPanel`；壳缺席时按钮禁用。
  *
  * @param props.rpc - host RPC 调用器
+ * @param props.close - 壳下发的关闭设置面板回调（打开浏览器后自动收起设置，让用户看见结果）
  */
-function CdpTargetsPanel({ rpc }: Injected): JSX.Element {
+export function CdpTargetsPanel({ rpc, close }: Injected & { close?: () => void }): JSX.Element {
   const [listed, setListed] = useState<TargetsPayload | null>(null)
   const [scan, setScan] = useState<ScanPayload | null>(null)
   const [settings, setSettings] = useState<ScanSettingsView | null>(null)
   const [intervalDraft, setIntervalDraft] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [browserError, setBrowserError] = useState<string | null>(null)
+  const [browserNote, setBrowserNote] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   /** 壳的内置浏览器桥（红线 3：本地能力接口收窄，不 import 壳类型）。 */
   const browserBridge = (typeof window === 'undefined'
@@ -859,21 +946,33 @@ function CdpTargetsPanel({ rpc }: Injected): JSX.Element {
   const intervalValue = intervalDraft ?? (intervalSeconds === null ? '' : String(intervalSeconds))
   const autoOn = settings?.autoDiscover === true
 
-  /** 拉起壳里的内置浏览器（导航白名单/权限/partition 全在壳的 browser-view.ts）。 */
-  const openBuiltinBrowser = useCallback(async () => {
-    const open = browserBridge?.openBuiltinBrowser
-    if (open === undefined) {
+  /**
+   * 请求编辑器区显示内置浏览器面板（**不直接建 view**，见 {@link OPEN_BUILTIN_BROWSER_PANEL_EVENT}）。
+   *
+   * 成功 = 编辑器区已接收（BrowserPanel 挂载 → 它自己 open + 上报 bounds）；
+   * 失败 = 壳没接（浮窗 / 槽位缺席 / 没人监听），如实给一行原因，不静默。
+   */
+  const requestBrowserPanel = useCallback(async () => {
+    if (browserBridge?.openBuiltinBrowser === undefined) {
       setBrowserError('当前环境没有内置浏览器能力（需要桌面壳）')
       return
     }
     setBrowserError(null)
+    setBrowserNote(null)
     try {
-      const result = await open()
-      if (!result.ok) setBrowserError(result.error ?? '打开内置浏览器失败')
+      const requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`
+      const ack = await requestBuiltinBrowserPanel(requestId)
+      if (!ack.ok) {
+        setBrowserError(ack.reason ?? '未能打开内置浏览器面板')
+        return
+      }
+      setBrowserNote('已在编辑器区打开内置浏览器')
+      // 设置面板是模态层：收起它，用户才看得见右侧刚出现的浏览器面板。
+      close?.()
     } catch (e) {
       setBrowserError(e instanceof Error ? e.message : String(e))
     }
-  }, [browserBridge])
+  }, [browserBridge, close])
 
   const actions: PanelActions = {
     rescan: () => { void rescan() },
@@ -890,7 +989,7 @@ function CdpTargetsPanel({ rpc }: Injected): JSX.Element {
     changeDraft: (patch) => { setDraft({ ...draft, ...patch }) },
     addEndpoint: () => { void addEndpoint() },
     removeEndpoint: (id) => { void removeEndpoint(id) },
-    openBuiltinBrowser: () => { void openBuiltinBrowser() },
+    requestBuiltinBrowserPanel: () => { void requestBrowserPanel() },
   }
 
   return (
@@ -907,11 +1006,17 @@ function CdpTargetsPanel({ rpc }: Injected): JSX.Element {
       actions={actions}
       browserAvailable={browserAvailable}
       browserError={browserError}
+      browserNote={browserNote}
     />
   )
 }
 
-/** 面板声明（落进设置 ›「扩展」分组）。 */
+/**
+ * 面板声明（落进设置 ›「扩展」分组）。
+ *
+ * `Component` 收到 `Injected` + 壳下发的 owner props（`close`）：打开浏览器面板后要
+ * 收起设置模态层，否则用户看不到右侧刚出现的浏览器。
+ */
 const section = defineSettingsSection<Injected>({
   id: 'corum-cdp-router.targets',
   label: () => '浏览器自动化',
