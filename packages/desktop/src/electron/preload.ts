@@ -228,6 +228,13 @@ export interface CorumDesktopBridge {
   /** 上报占位矩形（视口坐标，DIP；主进程转 contentView 坐标后 setBounds）。 */
   setBuiltinBrowserBounds: (rect: { x: number; y: number; width: number; height: number }) => Promise<BuiltinBrowserBridgeResult>
   closeBuiltinBrowser: () => Promise<BuiltinBrowserBridgeResult>
+  /**
+   * **只读**状态查询（IPC `corum:browser-state`）——唯一的非动作方法。
+   *
+   * 未打开时返回 `{ ok: true }` 且**没有 `state` 字段**（不是错误）：「没开」与
+   * 「查失败」必须是两种答案，调用方据此判断 `open: false` 还是报错。
+   */
+  builtinBrowserState: () => Promise<BuiltinBrowserBridgeResult>
 }
 
 /**
@@ -437,7 +444,7 @@ contextBridge.exposeInMainWorld('corumDesktop', {
   openExternal: (url: string): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('corum:open-external', { url }),
 
-  // ── 内置浏览器（只暴露这七个方法）──────────────────────────────────────
+  // ── 内置浏览器（七个动作 + 一个只读状态查询）──────────────────────────────
   openBuiltinBrowser: (url?: string): Promise<BuiltinBrowserBridgeResult> =>
     ipcRenderer.invoke('corum:browser-open', url === undefined ? {} : { url }),
   navigateBuiltinBrowser: (url: string): Promise<BuiltinBrowserBridgeResult> =>
@@ -452,4 +459,6 @@ contextBridge.exposeInMainWorld('corumDesktop', {
     ipcRenderer.invoke('corum:browser-set-bounds', rect),
   closeBuiltinBrowser: (): Promise<BuiltinBrowserBridgeResult> =>
     ipcRenderer.invoke('corum:browser-close'),
+  builtinBrowserState: (): Promise<BuiltinBrowserBridgeResult> =>
+    ipcRenderer.invoke('corum:browser-state'),
 })

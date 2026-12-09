@@ -26,7 +26,7 @@ import { listStartupThemes, importStartupTheme, selectStartupTheme, deleteStartu
 import { performInstallUpdate } from './update-install.ts'
 import { openStartupPreview } from './startup-preview.ts'
 import { pinWindowTitle } from './window-title.ts'
-import type { BuiltinBrowserController } from './browser-view.ts'
+import type { BuiltinBrowserController, BuiltinBrowserResult } from './browser-view.ts'
 import { homedir } from 'node:os'
 import type { BootDiagnostics } from '../host/profile-precheck.ts'
 
@@ -310,7 +310,8 @@ export function registerIpc(
 
   // ── 内置浏览器（真 WebContentsView，右侧编辑器/资源浏览器区域拉起）──────────
   //
-  // 七个动作全部走 **isOwnShellFrame 级 sender 校验**（照上面编辑器偏好的先例）：
+  // 七个动作 + 只读状态查询全部走 **isOwnShellFrame 级 sender 校验**（照上面编辑器
+  // 偏好的先例）：
   // 浏览器视图能导航到任意 http/https 页面、且在 CDP 端口上是一个可被脚本驱动的
   // page target —— 任何冒名 sender 能调这组 IPC 就等于能替用户开浏览器。所以判据
   // 必须是「本进程自己创建的窗口 + 主 frame」，不是「sender.id 比一下」。
@@ -324,8 +325,8 @@ export function registerIpc(
   }
   const browserCall = async (
     event: IpcMainInvokeEvent,
-    action: (controller: BuiltinBrowserController) => Promise<{ ok: boolean; error?: string }>,
-  ): Promise<{ ok: boolean; error?: string }> => {
+    action: (controller: BuiltinBrowserController) => Promise<BuiltinBrowserResult>,
+  ): Promise<BuiltinBrowserResult> => {
     if (!isOwnShellFrame(event)) throw new Error('无效的内置浏览器请求')
     try {
       return await action(builtinBrowser())
@@ -342,6 +343,14 @@ export function registerIpc(
   ipcMain.handle('corum:browser-reload', event => browserCall(event, controller => controller.reload()))
   ipcMain.handle('corum:browser-set-bounds', (event, request?: { x?: unknown; y?: unknown; width?: unknown; height?: unknown }) =>
     browserCall(event, controller => controller.setBounds(request ?? {})))
+  // 只读状态查询：与七个动作**同一档 sender 校验**（它同样能暴露「内置浏览器此刻
+  // 开在哪个 URL / 哪个 CDP target」，冒名 sender 拿到它就等于能窥探用户在看什么）。
+  // 未打开时 `state` 为 null（不是错误）——「没开」与「查失败」必须是两种答案。
+  ipcMain.handle('corum:browser-state', event =>
+    browserCall(event, async controller => {
+      const state = controller.state()
+      return state === null ? { ok: true } : { ok: true, state }
+    }))
   ipcMain.handle('corum:browser-close', event => browserCall(event, controller => controller.close()))
   const notifyFloating = (slotKey: string, detached: boolean): void => {
     sendToMain('corum:floating-change', { slotKey, detached })
