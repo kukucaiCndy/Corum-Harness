@@ -169,6 +169,14 @@ export interface EditorColumnInjected {
    * （组件 unmount 时调用）。
    */
   onFileChanged: (listener: (frame: { changes: { path: string; kind: 'rename' | 'change' }[] }) => void) => () => void
+  /**
+   * 订阅「请求在编辑器区显示内置浏览器面板」信号（`builtin-browser-signal.ts`）。
+   *
+   * 订阅即认领 pending（请求先到、区域后点亮时 EditorColumn 还没挂载）；收到即
+   * `setBrowserOpen(true)`，面板挂载后自己 `openBuiltinBrowser` + 上报 bounds。
+   * 返回 dispose。缺省未提供时 EditorColumn 只是一个普通编辑器卡（单元测试夹具可用最小注入面）。
+   */
+  onBuiltinBrowserPanelRequest?: (handler: () => void) => () => void
 }
 
 /** Full composed props of the root-scope editor slot. */
@@ -236,6 +244,24 @@ export function EditorColumn(props: EditorColumnProps): React.ReactElement {
    * 找不到入口按钮）。浏览器面板与项目文件无关，本就该在空态下也可用。
    */
   const [browserOpen, setBrowserOpen] = useState(false)
+
+  /**
+   * 「请求在编辑器区显示内置浏览器面板」信号（设置 ›「扩展」›「浏览器自动化」的面板按钮
+   * 发的；见 `builtin-browser-signal.ts` 的完整说明）。
+   *
+   * 面板**不能**自己建 view（会得到一个没有占位、没有 bounds 上报的不可见 view +
+   * 孤儿 record）——正确语义是让编辑器区显示浏览器面板，view 的建/关与 bounds 生命周期
+   * 归 `BrowserPanel`。这里只置位；区域点亮与回执由 `index.ts` 装的请求总线负责。
+   *
+   * 订阅放在本组件而不是别处：只有编辑器卡在场时才有面板可显示，认领也才成立。
+   */
+  useEffect(() => {
+    if (!props.onBuiltinBrowserPanelRequest) return
+    return props.onBuiltinBrowserPanelRequest(() => {
+      setBrowserOpen(true)
+    })
+  }, [props.onBuiltinBrowserPanelRequest])
+
   if (browserOpen) {
     return (
       <div className={css.column} data-code-editor-column="" data-editor-browser="open">
