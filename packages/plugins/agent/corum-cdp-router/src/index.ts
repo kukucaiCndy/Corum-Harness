@@ -59,6 +59,8 @@ import {
   describeViewport,
   drag,
   ensureRealViewport,
+  excludeBuiltinBrowserPages,
+  readBuiltinBrowserTargetIds,
   reloadPageAndWait,
   hover,
   insertText,
@@ -412,6 +414,29 @@ function readBridgeError(raw: unknown): string | null {
   if (raw === null || typeof raw !== 'object') return null
   const error = (raw as { error?: unknown }).error
   return typeof error === 'string' && error !== '' ? error : null
+}
+
+/**
+ * 页内表达式自报「这页没有 `window.corumDesktop` 桥」（`{ hasBridge: false }`）。
+ *
+ * 单独判它，是因为它**不是失败**而是「换一页」的信号（见 `evaluateOnMainPage` 的逐页验桥）。
+ */
+function isNoBridgeValue(raw: unknown): boolean {
+  return raw !== null && typeof raw === 'object' && (raw as { hasBridge?: unknown }).hasBridge === false
+}
+
+/**
+ * 把候选页排成「壳页面优先」：**主页面**（非 `?floating=`）在前，浮窗在后。
+ *
+ * 组内保持 `/json/list` 的原始顺序（不臆造顺序）。纯函数，可单测。
+ *
+ * @param pages - 候选页面
+ * @returns 排序后的新数组（不改原数组）
+ */
+export function orderShellPagesFirst(pages: readonly CdpPage[]): CdpPage[] {
+  const main = pages.filter(p => !p.rawUrl.includes('floating='))
+  const floating = pages.filter(p => p.rawUrl.includes('floating='))
+  return [...main, ...floating]
 }
 
 // ── runScript 类型 ───────────────────────────────────────────────────────────
@@ -1251,10 +1276,26 @@ export class CdpRouterService extends TypertRemoteService {
   // 2. **不抛、fail loud**：连接/求值失败都转成可读 error；每次调用都有超时，不会挂死。
 
   /**
-   * 连上目标实例的**主页面**（排除内置浏览器页）并执行一段页内表达式。
+   * 连上目标实例的**壳页面**（主页面优先，**绝不在内置浏览器页里执行动作**）并求值一段表达式。
+   *
+   * ## 为什么不能只靠 `connectSession` 的缺省选页
+   *
+   * 缺省选页排除内置浏览器 target 的依据是**本进程**的 `$CORUM_HOME/run/builtin-browser.json`
+   * —— 目标实例是**别的**实例时，它的记录在**它的** home 里，本地读不到，排除集就是空的，
+   * `/json/list` 顺序又不保证 ⇒ 可能连到目标的内置浏览器页。那页**没有 preload**，
+   * 在里面执行只会得到一句假错误（「目标不是 Corum 桌面实例」）。
+   *
+   * 故这里自己排序 + 逐页验桥：
+   * 1. 候选 = 全部 page target，剔除本地记录里的内置浏览器 target（读得到就排掉）；
+   * 2. 主页面（非 `?floating=`）优先，浮窗兜底（保持 `/json/list` 原序）；
+   * 3. 逐页求值：**页面自报没有 `window.corumDesktop` 桥就换下一页**（动作表达式自己会先探桥，
+   *    所以「没桥的页」上**不会**执行任何动作 —— 内置浏览器页正是这种）；
+   * 4. 全部候选都没桥 ⇒ 把最后那个 `{ hasBridge: false }` 原样交回调用方，由它给出
+   *    「目标不是 Corum 桌面实例」这一句；连接/求值**失败**则立刻 fail loud（不重试，
+   *    避免把一次有副作用的动作在另一页上重复执行）。
    *
    * @param input - `{ targetId, expression, timeoutMs? }`
-   * @returns `{ ok, value? }` 或 `{ ok:false, error:{code,message} }`
+   * @returns `{ ok, value?, pageId? }` 或 `{ ok:false, error:{code,message} }`
    */
   private async evaluateOnMainPage(input: {
     readonly targetId: string
@@ -1263,6 +1304,8 @@ export class CdpRouterService extends TypertRemoteService {
   }): Promise<{
     readonly ok: boolean
     readonly value?: unknown
+    /** 本次实际执行所在的页面 id（诊断用）。 */
+    readonly pageId?: string
     readonly error?: { readonly code: string; readonly message: string }
   }> {
     const timeoutMs = typeof input.timeoutMs === 'number' ? input.timeoutMs : 10000
@@ -1275,32 +1318,76 @@ export class CdpRouterService extends TypertRemoteService {
         error: { code: 'cdp-router/unknown-target', message: error instanceof Error ? error.message : String(error) },
       }
     }
-    let session: CdpSession
+    let pages: readonly CdpPage[]
     try {
-      // 不传任何显式选页字段 ⇒ 走 `connectSession` 的缺省分支（已排除内置浏览器 target）。
-      session = await connectSession(target.port, { ip: target.ip })
+      pages = await listPages(target.port, 2000, target.ip)
     } catch (error: unknown) {
       return {
         ok: false,
         error: {
-          code: error instanceof CdpError ? error.code : 'cdp-router/connect-failed',
+          code: error instanceof CdpError ? error.code : 'cdp-router/list-failed',
           message: error instanceof Error ? error.message : String(error),
         },
       }
     }
-    try {
-      const value = await session.evaluate(input.expression, timeoutMs)
-      return { ok: true, value }
-    } catch (error: unknown) {
+    if (pages.length === 0) {
       return {
         ok: false,
         error: {
-          code: error instanceof CdpError ? error.code : 'cdp-router/evaluate-failed',
-          message: error instanceof Error ? error.message : String(error),
+          code: 'cdp/no-page',
+          message: `:${target.port} 上没有可附加的页面 target（type=page 且带 webSocketDebuggerUrl）`,
         },
       }
-    } finally {
-      session.close()
+    }
+    // 本地记录读得到就排掉（同一台机器同一个 home 的常见形态）；读不到不猜 —— 靠下面的验桥兜底。
+    const excluded = excludeBuiltinBrowserPages(pages, readBuiltinBrowserTargetIds())
+    // 全被排除时回落全集（与 connectSession 的缺省口径一致：宁可验桥失败，也不报「找不到页面」）。
+    const candidates = orderShellPagesFirst(excluded.length > 0 ? excluded : pages)
+
+    let lastNoBridge: unknown
+    let lastConnectError: { code: string; message: string } | null = null
+    for (const page of candidates) {
+      let session: CdpSession
+      try {
+        // 显式点名这一页（按 id）：选页判据已经由上面的排序做完，不再走缺省分支。
+        session = await connectSession(target.port, { ip: target.ip, pageId: page.id })
+      } catch (error: unknown) {
+        // 页面在 list 与 connect 之间消失了：换下一个候选（此时还没有任何动作被执行）。
+        lastConnectError = {
+          code: error instanceof CdpError ? error.code : 'cdp-router/connect-failed',
+          message: error instanceof Error ? error.message : String(error),
+        }
+        continue
+      }
+      try {
+        const value = await session.evaluate(input.expression, timeoutMs)
+        if (isNoBridgeValue(value)) {
+          // 这页不是壳页面（内置浏览器页就是这种）：换下一个候选，不算失败。
+          lastNoBridge = value
+          continue
+        }
+        return { ok: true, value, pageId: page.id }
+      } catch (error: unknown) {
+        // 求值失败 = fail loud，不换页重试（动作可能有副作用，重复执行比报错更糟）。
+        return {
+          ok: false,
+          pageId: page.id,
+          error: {
+            code: error instanceof CdpError ? error.code : 'cdp-router/evaluate-failed',
+            message: error instanceof Error ? error.message : String(error),
+          },
+        }
+      } finally {
+        session.close()
+      }
+    }
+    if (lastNoBridge !== undefined) {
+      // 所有候选页都没有桥：把最后那个 `{ hasBridge:false }` 交回去，由调用方统一措辞。
+      return { ok: true, value: lastNoBridge }
+    }
+    return {
+      ok: false,
+      error: lastConnectError ?? { code: 'cdp-router/connect-failed', message: '没有可用的页面 target' },
     }
   }
 
