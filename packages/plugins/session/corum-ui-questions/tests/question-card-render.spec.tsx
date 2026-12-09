@@ -141,6 +141,18 @@ describe('★ 对照：options 数组畸形会不会吞掉多选（用户现场�
     expect(countBoxes(withOptions, 'checkbox')).toBe(4)
     expect(countBoxes(withoutOptions, 'checkbox')).toBe(0)
   })
+
+  it('多选选项被丢 ⇒ 显示可见告警（不让「模型没给出选项」静默降级成纯文本框）', () => {
+    const html = render([{ id: 'q1', question: '选哪些？', multiSelect: true }])
+    // 防线（2026-12）：多选选项缺失时给一行可见告警，同时保留自由文本兜底（不拦截回答）。
+    expect(html).toContain('模型未提供选项')
+    expect(isFreeTextForm(html), '告警只是提示，自由文本兜底仍在').toBe(true)
+  })
+
+  it('有 options 的多选不显示告警（告警只在「选项被丢」时出现）', () => {
+    const html = render([{ id: 'q1', question: '选哪些？', multiSelect: true, options: FOUR_OPTIONS }])
+    expect(html).not.toContain('模型未提供选项')
+  })
 })
 
 describe('QuestionCard 提交门槛（静态初始态）', () => {

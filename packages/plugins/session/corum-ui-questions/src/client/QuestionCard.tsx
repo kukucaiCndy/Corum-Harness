@@ -142,6 +142,14 @@ export function QuestionCard({ pending }: QuestionCardProps) {
   if (current === undefined) return null
   const kind = kindOf(current)
   const options = current.options ?? []
+  /**
+   * 多选选项缺失告警（multi_select 参数被写坏 ⇒ 上游丢 options ⇒ kindOf 降级成
+   * 自由文本）。模型把 options 数组写坏时用户会「莫名看到一个文本框」——
+   * 静默降级等于隐瞒「模型没给出选项」这个事实。给一行可见告警，但**不拦截**：
+   * 保留自由文本输入作为兜底（用户仍可用文字回答，而不是被卡住）。
+   * 判定：`multiSelect === true` 且 options 为空（kind 必然已是 'free'）。
+   */
+  const multiWithoutOptions = kind === 'free' && current.multiSelect === true && options.length === 0
 
   return (
     <div className={css.card} data-collapsed={collapsed || undefined}>
@@ -192,6 +200,9 @@ export function QuestionCard({ pending }: QuestionCardProps) {
                 )
               })}
             </div>
+          )}
+          {multiWithoutOptions && (
+            <span className={css.multiWarn}>该题应为多选，但模型未提供选项。可直接用下方文本补充回答。</span>
           )}
           <div className={css.custom} data-free={kind === 'free' || undefined}>
             <PenLine size={14} className={css.customIcon} />
