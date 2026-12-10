@@ -20,6 +20,25 @@ import { join } from 'node:path'
 /** 运行记录的文件名（落 `$CORUM_HOME/run/`）。 */
 export const BUILTIN_BROWSER_RECORD = 'builtin-browser.json'
 
+/**
+ * 主进程 → 渲染层的**内置浏览器状态推送**通道名（preload 据此订阅）。
+ *
+ * ## 为什么需要推送（2026-12-09 实测缺陷）
+ *
+ * 面板的工具条此前**只在动作返回值里**拿到 state：地址栏/后退前进只在用户自己点按钮
+ * 时同步。于是 ① view 被**别处**关掉（工具 `cdp_builtin_browser_close`、面板自己卸载）
+ * 时面板不收起，还留着上一次的报错；② view 内部发生导航（页面内链接、`location.href`、
+ * 前进/后退）时地址栏与按钮可用态不跟随 —— 用户看到的地址栏是空的或过期的。
+ *
+ * 推送把「view 现在是什么状态」变成**唯一事实源**：导航落地、标题变化、加载失败、
+ * 视图被关掉，主进程都推一条，工具条据此同步；`close` 那条让面板自己收起（否则
+ * 面板还挂着一条指向已销毁 view 的占位）。
+ *
+ * 通道名是 preload↔主进程之间的契约（跨 bundle 不共享模块状态，见 AGENTS 红线 1：
+ * 这里只发一次性事件，不承载共享可变状态）。
+ */
+export const BUILTIN_BROWSER_STATE_CHANNEL = 'corum:builtin-browser-state'
+
 /** 内置浏览器 session 的 partition 前缀（每个视图一个 uuid，互不共享）。 */
 export const BUILTIN_BROWSER_PARTITION_PREFIX = 'corum-browser-'
 
@@ -153,6 +172,112 @@ export interface BuiltinBrowserResult {
   readonly ok: boolean
   readonly error?: string
   readonly state?: BuiltinBrowserState
+}
+
+/**
+ * 主进程推给渲染层的状态事件（`BUILTIN_BROWSER_STATE_CHANNEL`）。
+ *
+ * - `kind: 'state'` —— `error` 是**此刻**的加载错误（没有则为 null）；`state` 是此刻的
+ *   url/title/历史可用性，**视图还没建 / 已销毁时为 null**（动作被拒的推送就是这种：
+ *   要报错，但此刻没有 view 可快照）；
+ * - `kind: 'closed'` —— view 已不存在（被工具、被面板自己、或随窗口销毁）。面板据此
+ *   **收起**，不留一条指向已销毁 view 的占位。`state` 为 null。
+ *
+ * ## 为什么 `error` 与 `state` 同在一条事件里（而不是分成 `state` / `error` 两种 kind）
+ *
+ * 2026-12-09 实测的两个极端都是错的：
+ *  - 修之前：面板只在动作返回值里拿 state，失败提示**永久残留**（成功也不清）；
+ *  - 第一版修法：主进程每次状态变化都推 `error: null`，于是**失败页自身的
+ *    `did-finish-load` 把刚设上的错误立刻清掉** ⇒ 根本不报错。
+ *
+ * 实测事件序列（Chromium 43.4.1，25 个事件，见 `docs/LESSONS.md` 对应条目）：
+ * - 成功：`did-start-navigation` → `did-navigate` → `page-title-updated` → `did-finish-load`
+ * - 失败：`did-start-navigation` → `did-fail-load(-100)` → `did-finish-load`（**无** `did-navigate`）
+ *
+ * ⇒ `did-finish-load` **不能**当「成功」判据（失败也发它）。所以错误态由主进程按
+ * {@link nextBuiltinBrowserError} 归约，事件只**携带**结论；消费方不做任何判断、只应用
+ * （`setError(event.error)`）——「谁清错」这件事只有主进程一个所有者。
+ *
+ * ## 为什么**动作被拒**也要推一条
+ *
+ * 白名单拒绝 / 视图未开 / 无历史 这类失败**不产生 view 事件**。面板既已不做判断，
+ * 主进程不推就等于**什么提示都没有**（实测回归：输 `file://` 后工具条毫无反应）。
+ * 所以所有拒绝路径都必须写进同一个所有者并推一条 —— `state` 允许为 null 正是为此。
+ */
+export type BuiltinBrowserEvent =
+  | { readonly kind: 'state'; readonly state: BuiltinBrowserState | null; readonly error: string | null }
+  | { readonly kind: 'closed'; readonly state: null; readonly error: null }
+
+/** Chromium 的 `net::ERR_ABORTED`（加载被后续导航取代 ⇒ **不是**失败）。 */
+export const BUILTIN_BROWSER_ERR_ABORTED = -3
+
+/**
+ * 内置 view 上与「加载错误」有关的事件（纯数据，不 import electron）。
+ *
+ * 与 electron 事件的对应关系见 {@link nextBuiltinBrowserError} 的逐条注释。
+ */
+export type BuiltinBrowserLoadEvent =
+  | { readonly kind: 'navigate-start'; readonly isMainFrame: boolean; readonly isSameDocument: boolean }
+  | { readonly kind: 'navigate-commit' }
+  | { readonly kind: 'navigate-in-page' }
+  | { readonly kind: 'title' }
+  | { readonly kind: 'finish-load' }
+  | {
+    readonly kind: 'fail-load'
+    readonly isMainFrame: boolean
+    readonly errorCode: number
+    readonly errorDescription: string
+    readonly validatedURL: string
+  }
+
+/** 把一次失败格式化成给用户看的一句话（纯函数）。 */
+export function formatBuiltinBrowserLoadError(
+  errorCode: number,
+  errorDescription: string,
+  validatedURL: string,
+): string {
+  return `加载失败：${errorDescription} (${errorCode}) loading '${validatedURL}'`
+}
+
+/**
+ * 归约「此刻该显示什么错误」（**纯函数，不 import electron**，可单测）。
+ *
+ * 规则与依据（全部来自 2026-12-09 实测的事件序列，不是推断）：
+ *
+ * | 事件 | 错误态 | 为什么 |
+ * |---|---|---|
+ * | `navigate-start`（主 frame、非 same-document） | **清空** | 新文档已在路上，旧错误不再描述当前意图 |
+ * | `navigate-commit`（`did-navigate`） | **清空** | 文档已提交成功（失败时**没有**这个事件 —— 实测） |
+ * | `fail-load`（主 frame、非 `ERR_ABORTED`） | **设为**格式化后的一句话 | 真失败 |
+ * | `fail-load`（子 frame） | 不变 | 子 frame 失败不该盖掉主 frame 的状态 |
+ * | `fail-load`（`ERR_ABORTED`） | 不变 | 被后续导航取代，**不是**失败 |
+ * | `navigate-in-page` / `title` / `finish-load` | **原样携带** | `did-finish-load` 失败时也会发 ⇒ 绝不能拿它当成功判据 |
+ *
+ * ⚠️ 唯一能清错的是「新文档开始 / 新文档提交」。`did-finish-load` 清错正是
+ * 「失败页不报错」的根因；`did-fail-load` 不设错正是「错误永久残留」的根因。
+ *
+ * @param current - 此刻的错误（null = 没有）
+ * @param event - 刚发生的事件
+ * @returns 归约后的错误（null = 没有）
+ */
+export function nextBuiltinBrowserError(
+  current: string | null,
+  event: BuiltinBrowserLoadEvent,
+): string | null {
+  switch (event.kind) {
+    case 'navigate-start':
+      return event.isMainFrame && !event.isSameDocument ? null : current
+    case 'navigate-commit':
+      return null
+    case 'fail-load':
+      if (!event.isMainFrame) return current
+      if (event.errorCode === BUILTIN_BROWSER_ERR_ABORTED) return current
+      return formatBuiltinBrowserLoadError(event.errorCode, event.errorDescription, event.validatedURL)
+    case 'navigate-in-page':
+    case 'title':
+    case 'finish-load':
+      return current
+  }
 }
 
 /** 内置浏览器控制器的公共面（ipc.ts 只用这七个方法）。 */

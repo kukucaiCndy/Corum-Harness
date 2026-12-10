@@ -32,6 +32,7 @@ import {
   NOT_CORUM_DESKTOP_MESSAGE,
   OPEN_BUILTIN_BROWSER_PANEL_EVENT,
   buildAgentTools,
+  buildBuiltinTargetIdProbeExpression,
   orderShellPagesFirst,
   type CdpPage,
 } from '../src/index.ts'
@@ -62,7 +63,13 @@ interface MockState {
   /** 每个页面 id 的页内求值行为（缺省 = 返回 null）。 */
   behaviors: Map<string, (expression: string, callIndex: number) => unknown>
   /** connectSession 的调用记录（选页判据的唯一证据）。 */
-  connectCalls: { pageId?: string; ip?: string }[]
+  connectCalls: {
+    pageId?: string
+    pageTitleIncludes?: string
+    pageUrlIncludes?: string
+    ip?: string
+    excludePageIds?: string[]
+  }[]
   /** 这些页面 id 建连即失败（页面在 list 与 connect 之间消失）。 */
   connectFailFor: Set<string>
   /** 建过的全部假 session（按创建顺序）。 */
@@ -116,17 +123,46 @@ vi.mock('../src/cdp-client.js', async (importOriginal) => {
       if (state.listError !== null) throw state.listError
       return state.pages
     },
-    connectSession: async (_port: number, options: { ip?: string; pageId?: string } = {}) => {
+    connectSession: async (
+      _port: number,
+      options: {
+        ip?: string
+        pageId?: string
+        pageTitleIncludes?: string
+        pageUrlIncludes?: string
+        excludePageIds?: readonly string[]
+      } = {},
+    ) => {
       state.connectCalls.push({
         ...(options.pageId === undefined ? {} : { pageId: options.pageId }),
+        ...(options.pageTitleIncludes === undefined ? {} : { pageTitleIncludes: options.pageTitleIncludes }),
+        ...(options.pageUrlIncludes === undefined ? {} : { pageUrlIncludes: options.pageUrlIncludes }),
         ...(options.ip === undefined ? {} : { ip: options.ip }),
+        ...(options.excludePageIds === undefined ? {} : { excludePageIds: [...options.excludePageIds] }),
       })
-      const id = options.pageId ?? '(default)'
-      if (state.connectFailFor.has(id)) {
-        throw new actual.CdpError('cdp/page-not-found', `:9350 上找不到页面（pageId=${id}）`, 'connect')
+      // 选页与真实现同口径（显式点名优先；缺省 = 排除内置页后取第一个非浮窗页）。
+      let pool = state.pages
+      if (options.pageUrlIncludes !== undefined) {
+        pool = pool.filter(p => p.rawUrl.includes(options.pageUrlIncludes!))
+      } else if (options.pageTitleIncludes !== undefined) {
+        pool = pool.filter(p => p.title.includes(options.pageTitleIncludes!))
+      } else if (options.pageId !== undefined) {
+        pool = pool.filter(p => p.id === options.pageId)
+      } else {
+        const excluded = options.excludePageIds ?? []
+        pool = pool.filter(p => !excluded.includes(p.id))
+        pool = [...pool.filter(p => !p.rawUrl.includes('floating=')), ...pool.filter(p => p.rawUrl.includes('floating='))]
       }
-      const page = state.pages.find(p => p.id === id)
-      const handle = makeSession(id, page?.safeUrl ?? '')
+      const page = pool[0]
+      if (page === undefined) {
+        const hint = options.pageTitleIncludes !== undefined ? `pageTitleIncludes=${JSON.stringify(options.pageTitleIncludes)}` : '(默认)'
+        throw new actual.CdpError('cdp/page-not-found', `:9350 上找不到页面（${hint}）`, 'connect')
+      }
+      // 页面在 list 与 connect 之间消失（既有判据：此时换下一个候选）。
+      if (state.connectFailFor.has(page.id)) {
+        throw new actual.CdpError('cdp/page-not-found', `:9350 上找不到页面（pageId=${page.id}）`, 'connect')
+      }
+      const handle = makeSession(page.id, page.safeUrl)
       state.sessions.push(handle)
       return handle as unknown as CdpSession
     },
@@ -179,11 +215,14 @@ const OPEN_STATE = {
 function makeService(): CdpRouterService {
   const inner = Object.create(CdpRouterService.prototype) as unknown as {
     requireTarget: (targetId: string) => unknown
+    endpointKindOf: (target: unknown) => Promise<string>
   }
   inner.requireTarget = (targetId: string) => {
     if (targetId !== 't1') throw new Error(`未知 targetId ${JSON.stringify(targetId)}。可用：t1`)
     return { id: 't1', ip: '127.0.0.1', port: 9350 }
   }
+  // 目标实测是 Corum 桌面端（探针只对这类目标做；单测里不真探端口）。
+  inner.endpointKindOf = async () => 'corum'
   return inner as unknown as CdpRouterService
 }
 
@@ -773,5 +812,122 @@ describe('内置浏览器工具面', () => {
       reachable: true,
       pages: [{ id: 'main', url: 'http://127.0.0.1:9350/', title: 'main' }],
     })
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ⑤ 通用工具的缺省选页必须排除**目标实例自己**的内置浏览器页（2026-12-09 实测缺陷）
+//
+// 根因：`connectSession` 的缺省排除读的是**本进程**的运行记录；目标是别的实例时读不到
+// ⇒ 排除集为空 ⇒ `/json/list` 顺序不保证 ⇒ `cdp_evaluate` / `cdp_call_rpc` /
+// `cdp_run_script` 可能落到目标的内置浏览器页（无 preload、无桥）。实测：`cdp_evaluate`
+// 求值落在 `https://example.com/`，`identity.origin = https://example.com`。
+//
+// 修法：缺省选页前向目标实例的候选页**逐页求值一个只读探针**（`builtinBrowserState()`），
+// 拿到目标侧的内置页 targetId 并排除。显式点名（pageId / pageTitleIncludes / pageUrlIncludes）
+// 绝不排除 —— 要操作内置浏览器页的人正是靠它点名。
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('跨实例缺省选页排除目标实例的内置浏览器页', () => {
+  /** 判据用**真实导出的**探针表达式（不手写形态：手写会与实现漂移，实测已踩过一次）。 */
+  const PROBE = buildBuiltinTargetIdProbeExpression()
+  const isProbe = (expression: string): boolean => expression === PROBE
+
+  /** 目标实例开着内置浏览器的现场：本地记录读不到（跨实例常态）。 */
+  async function crossInstanceWithBuiltinOpen(): Promise<MockState> {
+    const state = await mockState()
+    state.pages = await makePages([
+      PAGE('builtin', 'https://example.com/', 'Example Domain'),
+      PAGE('main', 'http://127.0.0.1:9350/?token=secret', 'DeepSeek Harness'),
+    ])
+    state.recordIds = []
+    // 内置页：没桥。壳页：探针答出内置页 targetId；其余表达式答普通值。
+    state.behaviors.set('builtin', () => NO_BRIDGE)
+    state.behaviors.set('main', (expression) => {
+      if (isProbe(expression)) return { hasBridge: true, hasMethod: true, targetId: 'builtin' }
+      return { probe: 'ok' }
+    })
+    return state
+  }
+
+  it('cdp_evaluate 缺省选页落到壳页面，而不是内置浏览器页', async () => {
+    const state = await crossInstanceWithBuiltinOpen()
+
+    const out = await makeService().evaluateRemote({ targetId: 't1', expression: '1 + 1' })
+
+    expect(out.ok).toBe(true)
+    // 主调用是**缺省选页**（不带 pageId），且带上了目标自报的内置页排除集。
+    const main = state.connectCalls.find(c => c.excludePageIds !== undefined)
+    expect(main).toBeDefined()
+    expect(main?.pageId).toBeUndefined()
+    expect(main?.excludePageIds).toEqual(['builtin'])
+    // 主会话连的是壳页（缺省选页排除内置页后取第一个非浮窗页）。
+    const last = state.sessions[state.sessions.length - 1]!
+    expect(last.pageId).toBe('main')
+    expect(last.pageUrl).toBe('http://127.0.0.1:9350/?token=<hidden>')
+    // 内置页上只跑过**只读探针**（没有执行用户的表达式）。
+    const builtin = state.sessions.find(s => s.pageId === 'builtin')
+    expect(builtin?.evalCalls.every(isProbe)).toBe(true)
+  })
+
+  it('cdp_call_rpc / cdp_run_script 同样排除（同一判据，三处调用点）', async () => {
+    for (const call of [
+      (s: CdpRouterService) => s.callRpcRemote({ targetId: 't1', namespace: 'x', method: 'y' }),
+      (s: CdpRouterService) => s.runScriptRemote({ targetId: 't1', steps: [{ action: 'eval', eval: '1' }] }),
+    ]) {
+      const state = await crossInstanceWithBuiltinOpen()
+      await call(makeService())
+      const withExclude = state.connectCalls.filter(c => c.excludePageIds !== undefined)
+      expect(withExclude.length).toBeGreaterThan(0)
+      expect(withExclude[0].excludePageIds).toEqual(['builtin'])
+    }
+  })
+
+  it('显式点名不排除（要操作内置浏览器页的人靠它点名）', async () => {
+    const state = await crossInstanceWithBuiltinOpen()
+
+    await makeService().evaluateRemote({ targetId: 't1', expression: '1', pageTitleIncludes: 'Example Domain' })
+
+    // 显式点名走 connectSession 自己的 pageTitleIncludes：既无 pageId 也无排除集。
+    expect(state.connectCalls).toHaveLength(1)
+    expect(state.connectCalls[0].pageTitleIncludes).toBe('Example Domain')
+    expect(state.connectCalls[0].excludePageIds).toBeUndefined()
+    expect(state.sessions[0]!.pageId).toBe('builtin')
+  })
+
+  it('目标没开内置浏览器 / 探针答 null ⇒ 排除集为空（不臆造 id）', async () => {
+    const state = await mockState()
+    state.pages = await makePages([PAGE('main', 'http://127.0.0.1:9350/', 'DeepSeek Harness')])
+    state.recordIds = []
+    state.behaviors.set('main', (expression) =>
+      isProbe(expression) ? { hasBridge: true, hasMethod: true, targetId: null } : { probe: 'ok' })
+
+    const out = await makeService().evaluateRemote({ targetId: 't1', expression: '1' })
+
+    expect(out.ok).toBe(true)
+    expect(state.connectCalls.some(c => c.excludePageIds !== undefined)).toBe(false)
+  })
+
+  it('本地记录与目标自报取**并集**（本地记录不阻止探测：共享 home 下它可能属于别的实例）', async () => {
+    const state = await crossInstanceWithBuiltinOpen()
+    // 本地记录里的 id 目标端口上并不存在（共享 CORUM_HOME 时可能是另一个实例写的）。
+    state.recordIds = ['local-only']
+
+    await makeService().evaluateRemote({ targetId: 't1', expression: '1' })
+
+    const main = state.connectCalls.find(c => c.excludePageIds !== undefined)
+    expect(main?.excludePageIds).toEqual(['local-only', 'builtin'])
+    // 仍然探了目标（这才是跨实例可靠的来源）；主会话最终连壳页。
+    expect(state.sessions[state.sessions.length - 1]!.pageId).toBe('main')
+  })
+
+  it('两者都报同一个 id 时去重（不出现重复排除项）', async () => {
+    const state = await crossInstanceWithBuiltinOpen()
+    state.recordIds = ['builtin']
+
+    await makeService().evaluateRemote({ targetId: 't1', expression: '1' })
+
+    const main = state.connectCalls.find(c => c.excludePageIds !== undefined)
+    expect(main?.excludePageIds).toEqual(['builtin'])
   })
 })
