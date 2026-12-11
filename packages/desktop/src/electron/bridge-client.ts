@@ -101,6 +101,47 @@ const EXIT_STEADY_RETRY_MS = 30_000
 const HOST_LOG_MAX_BYTES = 8 * 1024 * 1024
 
 /**
+ * ready 等待的**空闲**超时（毫秒）：宿主连续这么久没有任何输出才算「卡住」。
+ *
+ * ## 为什么是「空闲」而不是「墙钟」（2026-12-11 Windows 真机实测）
+ *
+ * 原实现是一个**固定 60 秒墙钟**：到点无条件 `child.kill()`，**不看宿主是否在推进**。
+ * 在 macOS（冷启动约 5 秒）上这没问题，但 Windows 慢盘 + 杀软扫描 644 MB 宿主树时，
+ * 宿主会**正常推进**却超过 60 秒 —— 于是在即将成功前被杀掉，用户看到「后台启动超时」。
+ *
+ * 实测（win10-box，host.log 23 次 spawn）：
+ * - `healProfilesModuleFallbackRegistry` 0.75–31.3 秒（5 次 >20 秒）
+ * - `boot() config-tree` 7.1–46.6 秒
+ * - 2026-12-05 那次用户实例 `heal 1331 + config-tree 46584` ⇒ 逼近 60 秒 ⇒ `launch failed`
+ * - 裸跑 `node bridge.js` 时 heal 稳定 0.75–1.2 秒 ⇒ 慢在**与 Electron 自身抢 I/O**（冷启动），
+ *   不是代码低效；连跑 5 次总耗时 31→12→9→9→9 秒（热态 9 秒）。
+ *
+ * 宿主启动期间会持续往 stderr 写 `[boot-perf]` 进度行 —— **有输出就是活着的证据**。
+ * 所以判据改成「连续 60 秒没有任何输出」才判死：冷启动再慢也不会被误杀，而真正卡死
+ * （无输出）的宿主仍然会在同样长的时间内失败。
+ */
+export const HOST_READY_IDLE_TIMEOUT_MS = 60_000
+
+/**
+ * ready 等待的**绝对上限**（毫秒）：无论宿主多活跃，超过它就判失败。
+ *
+ * 没有上限的话，一个「不断输出但永远到不了 ready」的宿主（比如某插件在装载循环里
+ * 打日志）会无限期挂住启动 —— 那是比慢启动更糟的失败模式（用户只能杀进程）。
+ *
+ * 取 10 分钟：远高于实测最坏冷启动（≈77 秒）的量级，正常机器永远碰不到；真碰上时
+ * 用户看到的是一条可读的超时错误，而不是无限转圈。
+ */
+export const HOST_READY_HARD_CAP_MS = 600_000
+
+/** 读取正整数的毫秒环境变量（非法/缺省返回 undefined，绝不猜默认值）。 */
+function readPositiveMsEnv(name: string, env: NodeJS.ProcessEnv = process.env): number | undefined {
+  const raw = env[name]
+  if (typeof raw !== 'string' || raw.trim() === '') return undefined
+  const value = Number(raw)
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : undefined
+}
+
+/**
  * The Electron main's bridge to the host child process. On construction it
  * spawns the child; `ready()` resolves once the child reports its
  * authenticatedUrl.
@@ -114,6 +155,8 @@ export class HostBridgeClient {
   private readyReject: ((error: Error) => void) | undefined
   private readyPromise!: Promise<BridgeReady>
   private readyTimer: ReturnType<typeof setTimeout> | undefined
+  /** 绝对上限的定时器（与空闲超时独立，见 {@link HOST_READY_HARD_CAP_MS}）。 */
+  private readyCapTimer: ReturnType<typeof setTimeout> | undefined
   private readonly exitListeners = new Set<ExitListener>()
   /** 运行期退出的累计次数（本实例生命周期内），用于退避与日志代数。 */
   private exitCount = 0
@@ -136,7 +179,10 @@ export class HostBridgeClient {
     // 参数 = readyTimeoutMs）。新增能力必须**追加在末尾**，不能插队——插队会让
     // `new HostBridgeClient(n, e, undefined, undefined, 100)` 的 100 被当成别的类型，
     // 超时静默退回默认值（2026-11-22 本轮实测：那条用例当场变红）。
-    private readonly readyTimeoutMs = 60_000,
+    //
+    // 语义已从「墙钟」改为「**空闲**超时」（见 HOST_READY_IDLE_TIMEOUT_MS）：宿主每
+    // 输出一次就重置它，所以第 5 个参数的含义是「连续多久没输出才算卡住」。
+    private readonly readyTimeoutMs = HOST_READY_IDLE_TIMEOUT_MS,
     /**
      * host 子进程 stderr 的落盘路径（通常是 `<home>/run/host.log`）。
      *
@@ -148,6 +194,12 @@ export class HostBridgeClient {
      * 缺省 undefined = 保持旧行为（测试与极简调用方不必落盘）。
      */
     private readonly stderrLogPath?: string,
+    /**
+     * 绝对上限（毫秒）。缺省读 `CORUM_HOST_READY_HARD_CAP_MS`，再缺省用
+     * {@link HOST_READY_HARD_CAP_MS}。追加在末尾（位置参数契约，见上）。
+     */
+    private readonly readyHardCapMs: number =
+      readPositiveMsEnv('CORUM_HOST_READY_HARD_CAP_MS') ?? HOST_READY_HARD_CAP_MS,
   ) {
     this.spawn()
   }
@@ -159,9 +211,13 @@ export class HostBridgeClient {
       this.readyReject = reject
     })
     const child = spawn(this.hostNode, [this.bridgePath], {
-      // stderr 走管道而非 inherit（见构造参数 stderrLogPath 的注释）：
-      // 'inherit' 在 launchd 拉起的打包态里等于丢进 /dev/null。
-      stdio: ['pipe', 'pipe', this.stderrLogPath === undefined ? 'inherit' : 'pipe'],
+      // stderr **恒走管道**（2026-12-11 修正）：原先 `stderrLogPath === undefined` 时
+      // 走 `'inherit'`，父进程**观察不到输出** ⇒ 空闲超时永远不重置 ⇒ 静默退化回
+      // 「固定墙钟」语义，也就是本 PR 要修的那个缺陷在未传 log 路径时**原样复活**
+      // （测试当场抓到）。'inherit' 的另一个坏处：Electron main 由 launchd 拉起时
+      // 0/1/2 全指向 /dev/null，诊断直接丢失。走管道后由 pipeStderr 转发到本进程
+      // stderr，dev 态终端照旧看得到。
+      stdio: ['pipe', 'pipe', 'pipe'],
       env: this.injectedEnv ?? process.env,
       // Windows 后台化：node.exe 是控制台子系统程序，父进程（Electron GUI，
       // 无控制台）拉起时会新开一个可见黑框；CREATE_NO_WINDOW 让它无窗口运行。
@@ -170,18 +226,41 @@ export class HostBridgeClient {
       ...(this.cwd !== undefined && this.cwd !== '' ? { cwd: this.cwd } : {}),
     })
     this.child = child
-    this.pipeStderr(child)
     let failed = false
     const failStartup = (error: Error) => {
       if (child !== this.child || this.readyState !== undefined || failed) return
       failed = true
-      clearTimeout(this.readyTimer)
+      this.clearReadyTimers()
       this.readyReject?.(error)
     }
-    this.readyTimer = setTimeout(() => {
-      failStartup(new Error('后台启动超时，请重试启动并查看启动日志。'))
+    /**
+     * 武装/重置**空闲**超时：宿主每有一次输出就重置它（见
+     * {@link HOST_READY_IDLE_TIMEOUT_MS} 的实测依据）。
+     *
+     * 三重门禁（`failed` / 代数 / 已 ready）：迟到的输出**不得**把已经判死或已经就绪的
+     * 定时器复活 —— 否则 `failStartup` 之后再收到一个 stderr chunk 就会重新挂一个
+     * 永远不会被清理的定时器。
+     */
+    const armIdle = (): void => {
+      if (failed || this.disposed || child !== this.child || this.readyState !== undefined) return
+      clearTimeout(this.readyTimer)
+      this.readyTimer = setTimeout(() => {
+        failStartup(new Error(
+          `后台启动超时：宿主连续 ${this.readyTimeoutMs}ms 没有任何输出（疑似卡死），请查看启动日志。`,
+        ))
+        child.kill()
+      }, this.readyTimeoutMs)
+    }
+    // stderr 的每一块都是「活着」的证据 ⇒ 重置空闲超时（宿主启动期持续写 [boot-perf]）。
+    this.pipeStderr(child, armIdle)
+    armIdle()
+    // 绝对上限：不看活跃度，到点必判（防「一直输出但永远不 ready」无限挂住启动）。
+    this.readyCapTimer = setTimeout(() => {
+      failStartup(new Error(
+        `后台启动超时：宿主启动超过上限 ${this.readyHardCapMs}ms 仍未就绪，请查看启动日志。`,
+      ))
       child.kill()
-    }, this.readyTimeoutMs)
+    }, this.readyHardCapMs)
     child.on('error', (error) => {
       process.stderr.write(`corum-desktop host bridge spawn error: ${String(error)}\n`)
       failStartup(error)
@@ -197,8 +276,20 @@ export class HostBridgeClient {
     })
     const readline = createInterface({ input: this.child.stdout! })
     readline.on('line', (line) => {
-      if (child === this.child && !failed) this.onLine(line)
+      if (child === this.child && !failed) {
+        // stdout 也是输出（协议消息）⇒ 同样算「活着」。
+        armIdle()
+        this.onLine(line)
+      }
     })
+  }
+
+  /** 清掉 ready 等待的两个定时器（空闲 + 绝对上限）。幂等。 */
+  private clearReadyTimers(): void {
+    clearTimeout(this.readyTimer)
+    clearTimeout(this.readyCapTimer)
+    this.readyTimer = undefined
+    this.readyCapTimer = undefined
   }
 
   /**
@@ -212,14 +303,17 @@ export class HostBridgeClient {
    * 写入流是**实例级**的（`#logSink`）：本方法会被每次 spawn/自动重启重入，
    * 每次都开新流会让 fd 随重启次数线性泄漏（host 可能一天重启几十次）。
    * @param child - 刚 spawn 的子进程。
+   * @param onOutput - 收到任何 stderr 输出时调用（用于重置 ready 的**空闲**超时）。
    */
-  private pipeStderr(child: ReturnType<typeof spawn>): void {
+  private pipeStderr(child: ReturnType<typeof spawn>, onOutput?: () => void): void {
     const stream = child.stderr
     if (stream === null || stream === undefined) return
     const sink = this.openLogSink()
     if (sink !== undefined) this.writeLogBanner(sink)
     stream.setEncoding('utf8')
     stream.on('data', (chunk: string) => {
+      // 任何输出都是「宿主活着」的证据 ⇒ 先重置空闲超时，再转发/落盘。
+      onOutput?.()
       // 本进程 stderr：dev 态直通终端；打包态本来就没有消费者，但保持旧行为不变。
       process.stderr.write(chunk)
       this.#logSink?.write(chunk)
@@ -293,7 +387,7 @@ export class HostBridgeClient {
     // 先把「已 ready」的假象清掉，再算重启策略：观察者在回调里读 readyPayload
     // 时必须已经看到 undefined。
     this.readyState = undefined
-    clearTimeout(this.readyTimer)
+    this.clearReadyTimers()
     this.failAllPending('host exited')
     const restarting = !this.disposed
     process.stderr.write(
@@ -371,7 +465,7 @@ export class HostBridgeClient {
    * @returns the new generation's ready payload (a fresh authenticatedUrl).
    */
   async restart(): Promise<BridgeReady> {
-    clearTimeout(this.readyTimer)
+    this.clearReadyTimers()
     clearTimeout(this.restartTimer)
     this.restartTimer = undefined
     this.restartPending = false
@@ -468,7 +562,7 @@ export class HostBridgeClient {
   /** Stop the child and cancel every pending automatic respawn. */
   dispose(): void {
     this.disposed = true
-    clearTimeout(this.readyTimer)
+    this.clearReadyTimers()
     clearTimeout(this.restartTimer)
     this.restartTimer = undefined
     this.restartPending = false
@@ -492,7 +586,9 @@ export class HostBridgeClient {
       return
     }
     if (message.type === 'ready') {
-      clearTimeout(this.readyTimer)
+      // 两个定时器都要清：只清空闲超时会留下绝对上限那个，它到点仍会 failStartup +
+      // kill 一个已经健康的宿主（readiness 迟到 → 健康宿主被杀）。
+      this.clearReadyTimers()
       this.readyState = message
       // 新一代已经健康起来：清掉「认领」标记，后续死亡重新走自动重启路径。
       this.restartClaimed = false
