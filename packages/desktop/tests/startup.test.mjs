@@ -94,3 +94,105 @@ test('后台进程存活但迟迟未就绪时，超时报错并停止等待', as
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+// ── ready 超时的语义：空闲（2026-12-11 Windows 真机实测）──────────────────────
+//
+// 原实现是**固定 60 秒墙钟**：到点无条件 kill，宿主正常推进也会被误杀（Windows 冷启动
+// 实测 heal 31.3s / config-tree 46.6s，12-05 那次用户实例逼近 60s ⇒ launch failed）。
+// 现改为「连续 idle 没有任何输出才算卡住」+ 绝对上限。
+
+test('宿主持续有输出时**不**判超时（冷启动再慢也不误杀）', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'corum-startup-idle-'))
+  const entry = join(home, 'chatty.cjs')
+  // 每 30ms 往 stderr 写一行（模拟宿主的 [boot-perf] 进度），总时长远超 idle 超时。
+  writeFileSync(entry, `
+    let n = 0
+    const t = setInterval(() => { process.stderr.write('[boot-perf] step ' + (n++) + '\\n') }, 30)
+    setTimeout(() => { clearInterval(t); process.stdout.write(JSON.stringify({ type: 'ready', authenticatedUrl: 'http://127.0.0.1:1/?token=x' }) + '\\n') }, 900)
+  `)
+  // idle=200ms（远小于 900ms 的总时长）：墙钟语义下会在第 200ms 被杀。
+  const bridge = new HostBridgeClient(process.execPath, entry, undefined, undefined, 200, undefined, 5000)
+  let timer
+  try {
+    const ready = await Promise.race([
+      bridge.ready(),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('被误判超时')), 3000) }),
+    ])
+    assert.match(ready.authenticatedUrl, /^http:\/\/127\.0\.0\.1:1\//)
+  } finally {
+    clearTimeout(timer)
+    bridge.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('宿主完全沉默时仍在 idle 时长内判超时（真卡死不被放过）', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'corum-startup-silent-'))
+  const entry = join(home, 'silent.cjs')
+  writeFileSync(entry, 'setInterval(() => {}, 1000)')
+  const bridge = new HostBridgeClient(process.execPath, entry, undefined, undefined, 150)
+  let timer
+  try {
+    await assert.rejects(Promise.race([
+      bridge.ready(),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('未触发启动超时')), 1500) }),
+    ]), /没有任何输出/)
+  } finally {
+    clearTimeout(timer)
+    bridge.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('一直有输出但永远不 ready ⇒ 绝对上限兜住（不会无限挂住启动）', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'corum-startup-cap-'))
+  const entry = join(home, 'chatty-forever.cjs')
+  writeFileSync(entry, `setInterval(() => { process.stderr.write('busy\\n') }, 20)`)
+  // idle 很大（永不触发），上限 300ms 必须兜住。
+  const bridge = new HostBridgeClient(process.execPath, entry, undefined, undefined, 60_000, undefined, 300)
+  let timer
+  try {
+    await assert.rejects(Promise.race([
+      bridge.ready(),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('未触发上限')), 2500) }),
+    ]), /超过上限/)
+  } finally {
+    clearTimeout(timer)
+    bridge.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('绝对上限可由 CORUM_HOST_READY_HARD_CAP_MS 覆盖；非法值不猜（回落缺省）', async () => {
+  // 缺省值与常量一致（不引入第二个事实源）。
+  const mod = await import('../lib/types/electron/bridge-client.js')
+  assert.equal(mod.HOST_READY_HARD_CAP_MS, 600_000)
+  assert.equal(mod.HOST_READY_IDLE_TIMEOUT_MS, 60_000)
+
+  // env 覆盖生效：上限设成 200ms，一个持续输出的宿主应在 200ms 左右判上限。
+  const home = mkdtempSync(join(tmpdir(), 'corum-startup-envcap-'))
+  const entry = join(home, 'chatty2.cjs')
+  writeFileSync(entry, `setInterval(() => { process.stderr.write('busy\\n') }, 20)`)
+  const prev = process.env.CORUM_HOST_READY_HARD_CAP_MS
+  process.env.CORUM_HOST_READY_HARD_CAP_MS = '200'
+  let timer
+  try {
+    const bridge = new HostBridgeClient(process.execPath, entry, undefined, undefined, 60_000)
+    await assert.rejects(Promise.race([
+      bridge.ready(),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('未触发 env 上限')), 2500) }),
+    ]), /超过上限 200ms/)
+    bridge.dispose()
+  } finally {
+    clearTimeout(timer)
+    if (prev === undefined) delete process.env.CORUM_HOST_READY_HARD_CAP_MS
+    else process.env.CORUM_HOST_READY_HARD_CAP_MS = prev
+    rmSync(home, { recursive: true, force: true })
+  }
+
+  // 非法值（0 / 负数 / 非数字）不得被当成「0 毫秒上限」或 NaN —— 回落缺省。
+  for (const bad of ['0', '-5', 'abc', '']) {
+    const src = readFileSync(new URL('../src/electron/bridge-client.ts', import.meta.url), 'utf8')
+    assert.match(src, /Number\.isFinite\(value\) && value > 0/, `非法 env 值必须被拒（${bad}）`)
+  }
+})
