@@ -46,6 +46,7 @@ const NAME = 'corum-desktop'
 
 export { resolveDesktopHome } from './home.ts'
 import { resolveDesktopHome } from './home.ts'
+import { startBootHeartbeat } from './boot-progress.ts'
 import { composeDesktopOverlays, pickOverrideRows } from './desktop-overlays.ts'
 export { composeDesktopOverlays, pickOverrideRows } from './desktop-overlays.ts'
 export type { ComboOverlayPatches, ComposedDesktopOverlays, DesktopOverlayLayers } from './desktop-overlays.ts'
@@ -540,6 +541,7 @@ export async function bootDesktop(): Promise<Context> {
   // 启动分段计时（stderr，定位慢段用；Date.now 精度够用，不引入额外依赖）。
   const bootT0 = Date.now()
   const t = (label: string): void => { process.stderr.write(`[boot-perf] ${label}: +${Date.now() - bootT0}ms\n`) }
+  const elapsed = (): number => Date.now() - bootT0
   resolveDesktopHome()
   t('resolveDesktopHome')
   const environment = loadLayeredEnv(NAME)
@@ -548,7 +550,17 @@ export async function bootDesktop(): Promise<Context> {
   // Registry layout needs a realpath-aware heal (see healProfilesModuleFallbackRegistry);
   // the official healProfilesModuleFallback cannot see transitive deps through
   // the .pnpm isolated-layout symlinks from a symlinked anchor.
-  const closurePackages = healProfilesModuleFallbackRegistry(INSTALL_ANCHOR)
+  //
+  // ⚠️ **长阶段必须有持续进度输出**（理由见 boot-progress.ts 的模块头）：
+  // heal 实测可达 31 秒（安装器刚写完 1.5GB、Defender 全量扫描时更久），而它
+  // 完成前**没有任何输出** ⇒ 空闲超时判据会把它误判成卡死。
+  const stopHealHeartbeat = startBootHeartbeat('healProfilesModuleFallbackRegistry', elapsed)
+  let closurePackages: ReturnType<typeof healProfilesModuleFallbackRegistry>
+  try {
+    closurePackages = healProfilesModuleFallbackRegistry(INSTALL_ANCHOR)
+  } finally {
+    stopHealHeartbeat()
+  }
   // 2026-11-11：清掉 profile 里遮住闭包的老副本 / 断链 —— 否则渲染端会解析出第二份
   // cordis，3 个官方客户端入口 failed、51 项 pending、整页「Failed to load plugins」。
   const pruned = pruneShadowingProfileModules(resolveDshHome(), closurePackages)
@@ -802,7 +814,25 @@ export async function bootDesktop(): Promise<Context> {
       return () => { appReadyListeners.delete(listener) }
     },
   }
-  const ctx = await boot(
+  // ⚠️ **长阶段必须有持续进度输出**（2026-12-11 Windows 实测缺陷）。
+  //
+  // `t()` 的语义是「某阶段**完成**于 +Xms」——每行都是**事后**写的。于是
+  // `boot()`（config-tree 挂载整棵插件树，实测 7–47 秒；安装器刚写完 1.5GB、
+  // Defender 全量扫描时实测**超过 60 秒**）整段**没有任何输出**。而 bridge-client
+  // 的 ready 等待是**空闲超时**（连续 60 秒无输出即判死，见
+  // `HOST_READY_IDLE_TIMEOUT_MS`）⇒ 宿主明明在正常推进，却被判成「卡死」杀掉，
+  // 用户看到「后台启动超时」。
+  //
+  // 只补一行「开始」**不够**：阶段本身超过空闲阈值时判据仍会误杀，所以要**心跳**
+  // （详见 boot-progress.ts 的模块头，含这个判据的边界）。
+  //
+  // 心跳是**纯诊断输出**（stderr），不改变任何装配语义；`boot()` 返回即清掉。
+  const stopConfigTreeHeartbeat = startBootHeartbeat('boot() config-tree', elapsed)
+  // `boot()` 抛错时也要清心跳：留着它，进程会因为这个 interval 一直活着，
+  // 把「启动失败」变成「进程挂住不退出」。
+  let ctx: Awaited<ReturnType<typeof boot>>
+  try {
+    ctx = await boot(
     NAME,
     join(profile.dir, PROFILE_ROOT_FILENAME),
     structuredClone([...bundlePatches, ...profile.patches, ...homePatches, ...composedOverlays]),
@@ -905,7 +935,12 @@ export async function bootDesktop(): Promise<Context> {
         cleanupBrokenPackDeps: (packDir) => pluginManagerInstance.cleanupBrokenPackDeps(packDir),
       })
     },
-  )
+    )
+  } finally {
+    // 心跳必须在**成功与失败两条路**上都清掉：留着它，进程会因为这个 interval
+    // 一直活着，把「启动失败」变成「进程挂住不退出」。
+    stopConfigTreeHeartbeat()
+  }
   process.stderr.write(`[corum-desktop] boot 计时：config-tree 挂载完成 +${Date.now() - bootT0}ms\n`)
   t('boot() config-tree')
   // 启动后自查：可选条目「装配失败」的真因（vendor 只打印 `failed to import`，那时 import 其实成功）。

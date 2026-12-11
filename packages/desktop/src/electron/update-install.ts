@@ -12,9 +12,19 @@
  *
  * - **darwin**：下载的是 zip（含 Corum-*.app）。解压 → 替换当前 .app → 重启。
  *   macOS 允许替换运行中的 .app bundle（运行态持有旧 inode，删除/替换不影响）。
- * - **win32**：下载的是 NSIS exe。以 `/S`（静默安装）+ `--restart` 启动；
- *   NSIS 的 runAfterFinish 会重启。我们退出，让安装器接管。
+ * - **win32**：下载的是 NSIS exe。以 `/S`（静默安装）启动；我们退出，让安装器接管。
  * - **linux**：下载的是 AppImage。替换原 AppImage 文件 + chmod +x → 重启。
+ *
+ * ## Windows 的安装后行为（2026-12-11 修正）
+ *
+ * 旧实现 spawn 时带 `--restart`，并注释「NSIS 的 runAfterFinish 会重启」。**两处都错**：
+ * electron-builder 25.1.8 的 NSIS 模板里没有 `--restart` 这个参数（实测 app-builder-lib
+ * 全包搜不到），而 `runAfterFinish` 在**静默**模式下不会重启（模板 `installSection.nsh`
+ * 的 assisted 分支要求 `isForceRun && Silent`，`isForceRun` 要显式 `--force-run`）。
+ * 结果是：**装完不重启**，应用已经退出，用户看到「应用消失了」——就是被当成闪退的那件事。
+ *
+ * 现在 Windows 走「退出时安装」（见 `exit-update.ts`）：`spawnExitInstaller` 只装不重启，
+ * 应用正常退出后由安装器接管，**下次启动就是新版**。
  *
  * ## 不做的事
  *
@@ -146,30 +156,66 @@ function installDarwin(downloadedPath: string): InstallUpdateResult {
 }
 
 /**
- * Windows 安装：NSIS exe 静默安装 + 重启。
- * electron-builder 的 NSIS 安装器支持 `/S`（静默）与 runAfterFinish。
+ * Windows 安装：NSIS exe 静默安装（`/S`），**装完不重启**。
+ *
+ * 走「退出时安装」：调用方（`main.ts` 的 `before-quit`）已经决定要退出了，这里只负责
+ * 把安装器拉起来。**不要**在这里 `app.quit()` —— 退出流程已经在进行中，再排一次 quit
+ * 会与 `before-quit` 的 flush 流程互相干扰。
+ *
+ * 为什么不给 `--restart` / `--force-run`：见模块头「Windows 的安装后行为」——
+ * 前者不存在，后者在静默模式下才生效且会让安装器自己重启应用，与「下次启动就是新版」
+ * 的语义冲突（用户会看到应用自己又冒出来）。
  */
 function installWin32(downloadedPath: string): InstallUpdateResult {
   if (!downloadedPath.endsWith('.exe')) {
     return { ok: false, error: `win32 auto-install requires a .exe asset, got: ${downloadedPath}` }
   }
-  // 直接 spawn 安装器（detached），它会在 app 退出后接管。
-  // NSIS 安装器检测到旧版本在跑会等退出；/S 静默安装；--restart 重启。
+  return spawnNsisInstaller(downloadedPath)
+}
+
+/**
+ * 拉起 NSIS 安装器（detached，不阻塞、不随 app 退出而死）。
+ *
+ * 安装器内部会 `CHECK_APP_RUNNING`：发现 `Corum.exe` 还在跑就 `taskkill`（静默模式
+ * `/SD IDOK` 默认直接杀）。所以**必须**在本进程已经退出之后再让它动手——`before-quit`
+ * 里的调用顺序保证了这一点（先 spawn 让安装器排队等，再 `app.exit(0)`）。
+ *
+ * @param downloadedPath - 已下载的 NSIS exe 绝对路径。
+ * @returns spawn 成功即 `ok:true`；安装器之后的成败由 `exit-update.ts` 的标记判定。
+ */
+export function spawnNsisInstaller(downloadedPath: string): InstallUpdateResult {
+  if (!downloadedPath.endsWith('.exe')) {
+    return { ok: false, error: `win32 auto-install requires a .exe asset, got: ${downloadedPath}` }
+  }
   try {
-    const child = spawn(downloadedPath, ['/S', '--restart'], {
+    const child = spawn(downloadedPath, ['/S'], {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
     })
-    child.on('error', () => { /* 脚本接管，忽略 */ })
+    child.on('error', () => { /* 安装器接管；成败由下次启动的版本号判定 */ })
     child.unref()
-    // 给安装器一秒初始化，然后退出 app。
-    setTimeout(() => { app.quit() }, 1000)
     return { ok: true }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     return { ok: false, error: `failed to spawn installer: ${msg}` }
   }
+}
+
+/**
+ * 仅 Windows：退出时静默安装已下载的更新（**不退出应用**——由调用方继续退出流程）。
+ *
+ * 与 `performInstallUpdate` 的差别：后者是「点重启安装」那条路（自己负责 quit），
+ * 本函数只拉起安装器，供 `before-quit` 在**用户正常退出**时调用。
+ *
+ * @param downloadedPath - 已下载的 NSIS exe 绝对路径。
+ * @returns spawn 结果。
+ */
+export function performExitInstallUpdate(request: InstallUpdateRequest): InstallUpdateResult {
+  if (process.platform !== 'win32') {
+    return { ok: false, error: `exit-time install is win32-only, got: ${process.platform}` }
+  }
+  return spawnNsisInstaller(request.downloadedPath)
 }
 
 /**

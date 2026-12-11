@@ -152,6 +152,14 @@ export interface CorumDesktopBridge {
   getDshBaselineVersion: () => Promise<string | undefined>
   /** 重启安装已下载的更新（spawn 安装脚本 → quit → 替换 → 重启）。 */
   installUpdate: (downloadedPath: string) => Promise<{ ok: boolean; error?: string }>
+  /**
+   * 上次「退出时安装」的结果（Windows，2026-12-11）。
+   *
+   * `failed` = 安装器跑过但版本没前进（装失败）。渲染层必须让用户看见。
+   */
+  getExitInstallOutcome: () => Promise<
+    { kind: 'none' } | { kind: 'applied'; version: string } | { kind: 'failed'; version: string }
+  >
   /** Dev: hot-restart the host bridge child (host-side code changed). */
   restartHost: () => Promise<{ ok: boolean }>
   /** Open one slot's content in a detached floating window (?floating=<slotKey>). */
@@ -334,6 +342,16 @@ contextBridge.exposeInMainWorld('corumDesktop', {
   /** 重启安装已下载的更新。 */
   installUpdate: (downloadedPath: string): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('corum:update-install', { downloadedPath }),
+
+  /**
+   * 上次「退出时安装」的结果（Windows）。
+   *
+   * `failed` = 安装器跑过但版本没前进（装失败）——渲染层必须让用户看见，
+   * 否则就是「点了更新、什么都没发生」。
+   */
+  getExitInstallOutcome: (): Promise<
+    { kind: 'none' } | { kind: 'applied'; version: string } | { kind: 'failed'; version: string }
+  > => ipcRenderer.invoke('corum:update-exit-install-outcome'),
 
   /** Dev: hot-restart the host bridge child (host-side code changed). */
   restartHost: (): Promise<{ ok: boolean }> =>
