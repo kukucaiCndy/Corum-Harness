@@ -53,6 +53,7 @@ const {
 function shellBridge() {
   const calls: string[] = []
   const bounds: { x: number; y: number; width: number; height: number }[] = []
+  const stateListeners = new Set<(event: unknown) => void>()
   const ok = async (): Promise<{ ok: true; state: undefined }> => ({ ok: true, state: undefined })
   const bridge = {
     openBuiltinBrowser: vi.fn(async () => { calls.push('open'); return ok() }),
@@ -66,9 +67,22 @@ function shellBridge() {
       return ok()
     }),
     closeBuiltinBrowser: vi.fn(async () => { calls.push('close'); return ok() }),
+    // 主进程推送订阅面（2026-12-09 新增）：测试侧用 push() 模拟 view 的真实变化。
+    onBuiltinBrowserState: vi.fn((callback: (event: unknown) => void) => {
+      stateListeners.add(callback)
+      return () => { stateListeners.delete(callback) }
+    }),
   }
   ;(window as unknown as { corumDesktop?: unknown }).corumDesktop = bridge
-  return { bridge, calls, bounds }
+  return {
+    bridge,
+    calls,
+    bounds,
+    /** 模拟主进程推一条状态事件。 */
+    push: (event: unknown): void => {
+      for (const listener of [...stateListeners]) listener(event)
+    },
+  }
 }
 
 /** 最小注入面（空态：未打开项目）。 */
@@ -194,6 +208,150 @@ describe('请求打开浏览器面板 → 编辑器区显示 BrowserPanel', () =
     expect(container.querySelector('[data-editor-browser="open"]')).not.toBeNull()
     expect(acks).toEqual([{ requestId: 'r-pending', ok: true }])
     expect(bridge.openBuiltinBrowser).toHaveBeenCalledTimes(1)
+    dispose()
+  })
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 主进程推送同步（2026-12-09 实测缺陷）
+//
+// 根因：工具条此前**只在动作返回值里**拿 state。于是 ① view 被别处关掉（工具
+// `cdp_builtin_browser_close`）时面板不收起、还留着报错；② view 内部导航（页面内链接 /
+// `location.href`）时地址栏与后退前进不跟随；③ 一次被后续导航取代的加载（ERR_ABORTED）
+// 报错永久挂着 —— 成功后不清。
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** 挂上浏览器面板并返回桥与推送入口（跑完记得 dispose）。 */
+async function openPanel(bus: ReturnType<typeof createBuiltinBrowserPanelBus>) {
+  const shell = shellBridge()
+  const dispose = bus.listen()
+  await mount(bus)
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent(OPEN_BUILTIN_BROWSER_PANEL_EVENT, { detail: { requestId: 'r-push' } }))
+  })
+  await act(async () => { await new Promise<void>(r => { setTimeout(r, 0) }) })
+  return { ...shell, dispose }
+}
+
+const STATE = (url: string, title: string, canGoBack: boolean, canGoForward = false) => ({
+  targetId: 'BUILTIN-TARGET',
+  url,
+  title,
+  canGoBack,
+  canGoForward,
+})
+
+describe('主进程推送 → 工具条同步', () => {
+  it('view 内部导航（不经面板动作）也同步地址栏 / 标题 / 后退前进', async () => {
+    const { push, dispose } = await openPanel(createBuiltinBrowserPanelBus({}))
+    const address = () => container.querySelector<HTMLInputElement>('[data-browser-address]')
+    const back = () => container.querySelector<HTMLButtonElement>('[data-browser-action="back"]')
+    expect(address()!.value).toBe('')
+    expect(back()!.disabled).toBe(true)
+
+    await act(async () => { push({ kind: 'state', state: STATE('https://example.com/', 'Example Domain', false), error: null }) })
+    expect(address()!.value).toBe('https://example.com/')
+    expect(address()!.title).toBe('Example Domain')
+    expect(back()!.disabled).toBe(true)
+
+    await act(async () => { push({ kind: 'state', state: STATE('https://www.iana.org/help/example-domains', 'Example Domains', true), error: null }) })
+    expect(address()!.value).toBe('https://www.iana.org/help/example-domains')
+    expect(back()!.disabled).toBe(false)
+    dispose()
+  })
+
+  it('错误态只应用主进程结论：推送带 error 就显示、推送 error:null 就清掉（面板不判断）', async () => {
+    const { push, dispose } = await openPanel(createBuiltinBrowserPanelBus({}))
+    const errorText = () => container.querySelector('[class*="browserError"]')?.textContent ?? null
+    expect(errorText()).toBeNull()
+
+    // 主进程推「此刻有错误」（真实失败序列的结论）。
+    await act(async () => {
+      push({
+        kind: 'state',
+        state: STATE('https://this-host.invalid/', 'this-host.invalid', true),
+        error: "加载失败：ERR_CONNECTION_CLOSED (-100) loading 'https://this-host.invalid/'",
+      })
+    })
+    expect(errorText()).toContain('ERR_CONNECTION_CLOSED')
+
+    // 主进程推「此刻没有错误」（新文档提交后）⇒ 面板清掉。这正是修前「残留报错」的判据。
+    await act(async () => { push({ kind: 'state', state: STATE('https://www.iana.org/', 'Example Domains', true), error: null }) })
+    expect(errorText()).toBeNull()
+    dispose()
+  })
+
+  it('动作被拒（state 为 null）时仍显示错误 —— 面板不依赖 state 存在', async () => {
+    const { push, dispose } = await openPanel(createBuiltinBrowserPanelBus({}))
+    const errorText = () => container.querySelector('[class*="browserError"]')?.textContent ?? null
+
+    // 白名单拒绝 / 视图未开：主进程推一条 state:null + error（实测回归：此前面板毫无提示）。
+    await act(async () => {
+      push({ kind: 'state', state: null, error: '只放行 http/https 公网页面（file: 被拒）' })
+    })
+    expect(errorText()).toContain('只放行 http/https')
+    // 面板没有因 state 缺失而崩掉，仍在。
+    expect(container.querySelector('[data-builtin-browser-panel="open"]')).not.toBeNull()
+    dispose()
+  })
+
+  it('动作返回值不设错（否则成了第二个所有者）：bridge 返回 ok:false 时面板不自行显示', async () => {
+    const { bridge, push, dispose } = await openPanel(createBuiltinBrowserPanelBus({}))
+    const errorText = () => container.querySelector('[class*="browserError"]')?.textContent ?? null
+    // 让下一次 navigate 的返回值带 ok:false（模拟主进程拒绝）。
+    bridge.navigateBuiltinBrowser.mockResolvedValueOnce({ ok: false, error: '动作层的错误' } as never)
+
+    const address = container.querySelector<HTMLInputElement>('[data-browser-address]')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(address, 'iana.org')
+      address.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => { address.form!.requestSubmit() })
+    await act(async () => { await new Promise<void>(r => { setTimeout(r, 0) }) })
+
+    // 面板**不**因为动作返回值显示错误 —— 错误只来自推送。
+    expect(errorText()).toBeNull()
+    // 推送来了才显示。
+    await act(async () => { push({ kind: 'state', state: null, error: '动作层的错误' }) })
+    expect(errorText()).toContain('动作层的错误')
+    dispose()
+  })
+
+  it('view 被别处关掉（工具 close）⇒ 面板自己收起，不留指向已销毁 view 的占位', async () => {
+    const { bridge, push, dispose } = await openPanel(createBuiltinBrowserPanelBus({}))
+    expect(container.querySelector('[data-builtin-browser-panel="open"]')).not.toBeNull()
+
+    await act(async () => { push({ kind: 'closed', state: null, error: null }) })
+    await act(async () => { await new Promise<void>(r => { setTimeout(r, 0) }) })
+
+    expect(container.querySelector('[data-editor-browser]')).toBeNull()
+    expect(container.querySelector('[data-builtin-browser-panel]')).toBeNull()
+    // 面板卸载时那一次 close 仍会发（幂等），但面板**不是**因为自己点的关闭按钮收起的。
+    expect(bridge.closeBuiltinBrowser).toHaveBeenCalledTimes(1)
+    dispose()
+  })
+
+  it('用户正在地址栏输入时，推送不覆盖输入（提交后恢复同步）', async () => {
+    const { bridge, push, dispose } = await openPanel(createBuiltinBrowserPanelBus({}))
+    const address = container.querySelector<HTMLInputElement>('[data-browser-address]')!
+    await act(async () => { address.focus() })
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(address, 'iana.org')
+      address.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(address.value).toBe('iana.org')
+
+    await act(async () => { push({ kind: 'state', state: STATE('https://example.com/', 'Example Domain', false), error: null }) })
+    expect(address.value).toBe('iana.org')
+
+    // 提交 ⇒ 归一化后的真实 URL 随推送回来。
+    await act(async () => { address.form!.requestSubmit() })
+    await act(async () => { await new Promise<void>(r => { setTimeout(r, 0) }) })
+    expect(bridge.navigateBuiltinBrowser).toHaveBeenCalledTimes(1)
+    await act(async () => { push({ kind: 'state', state: STATE('https://iana.org/', 'IANA', false), error: null }) })
+    expect(address.value).toBe('https://iana.org/')
     dispose()
   })
 })

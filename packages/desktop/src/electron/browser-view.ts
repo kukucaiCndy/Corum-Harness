@@ -47,8 +47,10 @@ import {
   BUILTIN_BROWSER_HOME,
   BUILTIN_BROWSER_PARTITION_PREFIX,
   BUILTIN_BROWSER_RECORD,
+  BUILTIN_BROWSER_STATE_CHANNEL,
   builtinBrowserRecordPath,
   isAllowedNavigationUrl,
+  nextBuiltinBrowserError,
   normalizeAddressInput,
   removeBuiltinBrowserRecord,
   toContentViewBounds,
@@ -56,6 +58,8 @@ import {
   type BuiltinBrowserResult,
   type BuiltinBrowserState,
   type BuiltinBrowserController,
+  type BuiltinBrowserEvent,
+  type BuiltinBrowserLoadEvent,
 } from './browser-view-policy.ts'
 
 // 判据层的公共面从这里原样再导出（调用方只认 `browser-view.ts` 这一个入口）。
@@ -63,8 +67,10 @@ export {
   BUILTIN_BROWSER_HOME,
   BUILTIN_BROWSER_PARTITION_PREFIX,
   BUILTIN_BROWSER_RECORD,
+  BUILTIN_BROWSER_STATE_CHANNEL,
   builtinBrowserRecordPath,
   isAllowedNavigationUrl,
+  nextBuiltinBrowserError,
   normalizeAddressInput,
   removeBuiltinBrowserRecord,
   toContentViewBounds,
@@ -75,6 +81,8 @@ export type {
   BuiltinBrowserResult,
   BuiltinBrowserState,
   BuiltinBrowserController,
+  BuiltinBrowserEvent,
+  BuiltinBrowserLoadEvent,
   BrowserViewRect,
   NavigationVerdict,
 } from './browser-view-policy.ts'
@@ -108,13 +116,33 @@ interface InternalBrowserView {
  * 一个窗口一个视图：重复 `open` 只导航到新地址（视图复用）。
  *
  * @param getWindow - 取当前主窗口（窗口可能还没建 / 已销毁）
+ * @param onEvent - view 的真实变化（导航落地 / 标题变化 / 加载失败 / 被关掉）推给渲染层；
+ *   只在创建时给一次。**控制器动作不自己发事件** —— 事件唯一来源是 view 自身的 electron
+ *   事件，这样「页面内链接跳转」「被工具关掉」这类不经过面板动作的变化也能同步到工具条。
  * @returns 控制器 + 清理函数
  */
-export function createBuiltinBrowser(getWindow: () => BrowserWindow | null): InternalBrowserView {
+export function createBuiltinBrowser(
+  getWindow: () => BrowserWindow | null,
+  onEvent?: (event: BuiltinBrowserEvent) => void,
+): InternalBrowserView {
   let view: WebContentsView | null = null
   let ses: Session | null = null
   let disposed = false
+  /** 此刻的加载错误（null = 没有）。主进程是唯一所有者，面板只应用。 */
+  let loadError: string | null = null
+  /** `load()` 的发起序号（防过期动作的失败覆盖新状态，见 {@link setActionError}）。 */
+  let loadSeq = 0
   const recordPath = builtinBrowserRecordPath()
+
+  /** 发事件（回调缺席/抛错都不许影响视图本身）。 */
+  const emit = (event: BuiltinBrowserEvent): void => {
+    if (onEvent === undefined) return
+    try {
+      onEvent(event)
+    } catch {
+      // 推送只是 UI 同步，失败不得连累导航/关闭。
+    }
+  }
 
   const currentContents = (): WebContents | null => {
     if (view === null) return null
@@ -154,6 +182,65 @@ export function createBuiltinBrowser(getWindow: () => BrowserWindow | null): Int
     })
   }
 
+  /**
+   * 推「view 现在的状态」，**连同此刻的加载错误**一起。
+   *
+   * 错误态由 {@link nextBuiltinBrowserError} 归约，主进程是**唯一所有者**：消费方
+   * （面板）只应用 `event.error`，不做任何「该不该清」的判断。实测依据见该函数注释
+   * —— `did-finish-load` 失败时也会发，所以「成功即清错」这条直觉是错的。
+   *
+   * `state` 允许为 null（视图还没建 / 已销毁）：动作被拒时仍要报错，而此刻没有 view
+   * 可快照。
+   */
+  const emitState = (): void => {
+    emit({ kind: 'state', state: snapshot(), error: loadError })
+  }
+
+  /**
+   * 记一次加载事件并推状态。
+   *
+   * `publishRecord` 只在**文档级**变化时跑（`did-navigate` / `did-navigate-in-page` /
+   * 标题 / 完成加载），与既有行为一致；错误归约对全部事件都跑。
+   */
+  const onLoadEvent = (event: BuiltinBrowserLoadEvent, publish = true): void => {
+    loadError = nextBuiltinBrowserError(loadError, event)
+    if (publish) publishRecord()
+    emitState()
+  }
+
+  /**
+   * **同步**拒绝一次动作（白名单拒绝 / 视图未开 / 没有可后退的历史）：把原因记进
+   * **同一个**错误所有者并推一条。
+   *
+   * 这类失败**不产生 view 事件**，主进程不推就等于面板什么提示都没有（实测回归：
+   * 输 `file://` 后工具条毫无反应）。同步路径没有「过期」问题（拒绝发生在任何
+   * `await` 之前），所以不需要序号保护；异步的 `loadURL` 失败走
+   * {@link setActionError}。
+   *
+   * @param message - 给用户看的一句话
+   * @returns 动作结果（与既有 `{ ok:false, error }` 形状一致）
+   */
+  const rejectAction = (message: string): { ok: false; error: string } => {
+    loadError = message
+    emitState()
+    return { ok: false, error: message }
+  }
+
+  /**
+   * **异步**动作失败（`loadURL` reject）时，把原因记进同一个所有者并推一条。
+   *
+   * ⚠️ 必须防「过期动作覆盖新状态」：用户连点两次时，第一次的 `loadURL` 可能在新导航
+   * 已经提交之后才 reject。故只在**本次 load 仍是最新一次**时才写。
+   *
+   * @param message - 给用户看的一句话
+   * @param seq - 发起这次动作时的序号（与 {@link loadSeq} 比对）
+   */
+  const setActionError = (message: string, seq: number): void => {
+    if (seq !== loadSeq) return
+    loadError = message
+    emitState()
+  }
+
   const guardNavigation = (contents: WebContents): void => {
     // 主 frame 与子 frame 一律过白名单（子 frame 也不能借道读本机）。
     contents.on('will-navigate', (event, url) => {
@@ -162,15 +249,30 @@ export function createBuiltinBrowser(getWindow: () => BrowserWindow | null): Int
     contents.on('will-frame-navigate', (event) => {
       if (!isAllowedNavigationUrl(event.url).allow) event.preventDefault()
     })
+    // ⚠️ 服务端 3xx 重定向**不会**触发上面两个事件（Electron 单独给 `will-redirect`）——
+    // 不补这一条，一个被放行的公网页就能用 302 把 view 带到 loopback / 其它 scheme，
+    // 整条白名单形同虚设（confused-deputy）。实测见 tests/browser-view-navigation.test.mjs。
+    contents.on('will-redirect', (details) => {
+      if (!isAllowedNavigationUrl(details.url).allow) details.preventDefault()
+    })
     contents.setWindowOpenHandler(({ url }) => {
       // 新窗口一律 deny；http/https 外链转系统浏览器（其余 scheme 丢弃）。
       if (isAllowedNavigationUrl(url).allow) void shell.openExternal(url)
       return { action: 'deny' }
     })
-    contents.on('did-navigate', () => { publishRecord() })
-    contents.on('did-navigate-in-page', () => { publishRecord() })
-    contents.on('page-title-updated', () => { publishRecord() })
-    contents.on('did-finish-load', () => { publishRecord() })
+    // ── 状态推送（工具条同步）─────────────────────────────────────────────────
+    // 每个 electron 事件都归约一次错误态并推一条 state；谁设错/谁清错见
+    // nextBuiltinBrowserError（依据 2026-12-09 实测的事件序列）。
+    contents.on('did-start-navigation', (details) => {
+      onLoadEvent({ kind: 'navigate-start', isMainFrame: details.isMainFrame, isSameDocument: details.isSameDocument }, false)
+    })
+    contents.on('did-navigate', () => { onLoadEvent({ kind: 'navigate-commit' }) })
+    contents.on('did-navigate-in-page', () => { onLoadEvent({ kind: 'navigate-in-page' }) })
+    contents.on('page-title-updated', () => { onLoadEvent({ kind: 'title' }) })
+    contents.on('did-finish-load', () => { onLoadEvent({ kind: 'finish-load' }) })
+    contents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+      onLoadEvent({ kind: 'fail-load', isMainFrame, errorCode, errorDescription, validatedURL })
+    })
   }
 
   const destroy = (): void => {
@@ -184,21 +286,19 @@ export function createBuiltinBrowser(getWindow: () => BrowserWindow | null): Int
     // removeListener 摘掉，故显式 removeAllListeners。
     if (current !== null) {
       const contents = current.webContents
-      try {
-        if (!contents.isDestroyed()) contents.removeAllListeners('did-navigate')
-      } catch { /* 已销毁 */ }
-      try {
-        if (!contents.isDestroyed()) contents.removeAllListeners('did-navigate-in-page')
-      } catch { /* 已销毁 */ }
-      try {
-        if (!contents.isDestroyed()) contents.removeAllListeners('page-title-updated')
-      } catch { /* 已销毁 */ }
-      try {
-        if (!contents.isDestroyed()) contents.removeAllListeners('did-finish-load')
-      } catch { /* 已销毁 */ }
+      for (const event of ['did-start-navigation', 'did-navigate', 'did-navigate-in-page', 'page-title-updated', 'did-finish-load', 'did-fail-load'] as const) {
+        try {
+          if (!contents.isDestroyed()) contents.removeAllListeners(event)
+        } catch { /* 已销毁 */ }
+      }
     }
     ses = null
     removeBuiltinBrowserRecord(recordPath)
+    // 视图没了，错误态也不该带进下一个视图（否则重开时闪一条上一次的报错）。
+    loadError = null
+    // view 没了 ⇒ 面板必须收起（否则留着一条指向已销毁 view 的占位 + 上一次的报错）。
+    // 放在摘监听**之后**：关闭过程里 `did-fail-load`（ERR_ABORTED 之类）不会再补发一条 state。
+    emit({ kind: 'closed', state: null, error: null })
     if (current === null) return
     try {
       if (win !== null && !win.isDestroyed()) win.contentView.removeChildView(current)
@@ -239,13 +339,21 @@ export function createBuiltinBrowser(getWindow: () => BrowserWindow | null): Int
   const load = async (raw: unknown): Promise<BuiltinBrowserResult> => {
     const url = normalizeAddressInput(typeof raw === 'string' ? raw : '')
     const verdict = isAllowedNavigationUrl(url)
-    if (!verdict.allow) return { ok: false, error: verdict.reason }
+    if (!verdict.allow) return rejectAction(verdict.reason)
     const ensured = ensureView()
-    if (!ensured.ok) return ensured
+    if (!ensured.ok) return rejectAction(ensured.error)
+    const seq = ++loadSeq
     try {
       await ensured.contents.loadURL(url)
     } catch (error: unknown) {
-      return { ok: false, error: `加载失败：${error instanceof Error ? error.message : String(error)}` }
+      const message = error instanceof Error ? error.message : String(error)
+      // 被后续导航取代（ERR_ABORTED）**不是失败**：view 马上会加载新地址，届时
+      // `did-navigate` 会推真实 state。这里若回一个 error，面板就会把「加载失败」一直
+      // 挂着（实测缺陷的第二条来源）。
+      if (/ERR_ABORTED/.test(message)) return withState()
+      const text = `加载失败：${message}`
+      setActionError(text, seq)
+      return { ok: false, error: text }
     }
     publishRecord()
     return withState()
@@ -259,25 +367,29 @@ export function createBuiltinBrowser(getWindow: () => BrowserWindow | null): Int
     navigate: async (request) => await load(request?.url),
     async back() {
       const contents = currentContents()
-      if (contents === null) return { ok: false, error: '内置浏览器未打开' }
-      if (!contents.navigationHistory.canGoBack()) return { ok: false, error: '没有可后退的历史记录' }
+      if (contents === null) return rejectAction('内置浏览器未打开')
+      if (!contents.navigationHistory.canGoBack()) return rejectAction('没有可后退的历史记录')
       contents.navigationHistory.goBack()
       return withState()
     },
     async forward() {
       const contents = currentContents()
-      if (contents === null) return { ok: false, error: '内置浏览器未打开' }
-      if (!contents.navigationHistory.canGoForward()) return { ok: false, error: '没有可前进的历史记录' }
+      if (contents === null) return rejectAction('内置浏览器未打开')
+      if (!contents.navigationHistory.canGoForward()) return rejectAction('没有可前进的历史记录')
       contents.navigationHistory.goForward()
       return withState()
     },
     async reload() {
       const contents = currentContents()
-      if (contents === null) return { ok: false, error: '内置浏览器未打开' }
+      if (contents === null) return rejectAction('内置浏览器未打开')
       contents.reload()
       return withState()
     },
     async setBounds(request) {
+      // ⚠️ `setBounds` 是**内部几何同步**（面板的 ResizeObserver / resize / scroll 都会发），
+      // 不是用户动作 —— 视图还没建好时它会被正常调用（面板挂载即上报占位矩形）。这类
+      // 「暂时做不到」**绝不能**显示给用户（否则每次打开都闪一条「内置浏览器未打开」）。
+      // 故这里保持既有的 `{ ok:false }` 返回，**不**进错误所有者。
       const contents = currentContents()
       if (contents === null || view === null) return { ok: false, error: '内置浏览器未打开' }
       view.setBounds(toContentViewBounds(request ?? {}))

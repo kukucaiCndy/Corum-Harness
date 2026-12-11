@@ -276,6 +276,21 @@ export const BUILTIN_BROWSER_POLL_INTERVAL_MS = 200
 export const BUILTIN_BRIDGE_CALL_TIMEOUT_MS = 8000
 
 /**
+ * 向目标实例问「它的内置浏览器页 targetId」时最多问几页。
+ *
+ * 只为兜住「普通浏览器开了很多标签页」的形态：那类目标上每页都会答 `hasBridge:false`，
+ * 不设上限就会为一次缺省选页逐页建连。壳页一旦答话就 break（见方法注释），所以 Corum
+ * 目标通常只问 1~2 页。
+ */
+const BUILTIN_PROBE_MAX_PAGES = 8
+
+/** 探测用的建连超时（比默认 5s 短：它只是辅助判据，不能拖慢主调用）。 */
+const BUILTIN_PROBE_CONNECT_TIMEOUT_MS = 2000
+
+/** 探测表达式的求值超时（毫秒）。 */
+const BUILTIN_PROBE_TIMEOUT_MS = 3000
+
+/**
  * 导航的页内超时（毫秒）——比状态查询长：`navigateBuiltinBrowser` 要等 `loadURL`
  * 落地（外网慢页可能好几秒），超时给太紧会把「慢」误报成「失败」。
  */
@@ -385,6 +400,60 @@ export function buildOpenBuiltinBrowserExpression(requestId: string): string {
     return { hasBridge: true, hasMethod: true, dispatched: false, error: String(e && e.message ? e.message : e) };
   }
 })()`
+}
+
+/**
+ * 构造「问这一页：目标实例的内置浏览器页 targetId 是多少」的页内表达式（**只读**）。
+ *
+ * ## 为什么需要它（2026-12-09 实测缺陷）
+ *
+ * `connectSession` 的缺省选页靠**本进程**的 `$CORUM_HOME/run/builtin-browser.json`
+ * 排除内置浏览器 target。目标实例是**别的**实例时，它的记录在**它的** home 里，本地读不到
+ * ⇒ 排除集为空 ⇒ `/json/list` 顺序又不保证 ⇒ 通用工具（`cdp_evaluate` / `cdp_call_rpc` /
+ * `cdp_run_script`）的缺省选页可能落到目标实例的**内置浏览器页**。
+ *
+ * 实测形态：目标实例开着内置浏览器（`https://example.com/`）时，`cdp_evaluate` 不带选页
+ * 参数求值落在那一页（`identity.origin = https://example.com`、没有桥），而工具描述写的
+ * 是「默认选页，自动排除内置浏览器」。那页没有 preload，后续任何依赖桥的判断都会得到
+ * 假的「不是 Corum 实例」类结论。
+ *
+ * `/json/list` 里内置页与壳页**没有可区分的静态字段**（实测：两者的 `type` / `description`
+ * 都一样，URL 形态也可以都是 http），所以只能**问壳页**：`builtinBrowserState()` 返回的
+ * `state.targetId` 就是目标实例内置浏览器页的 CDP target id。
+ *
+ * 表达式只读（只调 `builtinBrowserState`），所以在候选页上逐页求值是安全的。
+ *
+ * @returns 可交给 `Runtime.evaluate` 的表达式
+ */
+export function buildBuiltinTargetIdProbeExpression(): string {
+  return `(async () => {
+  const bridge = window.corumDesktop;
+  if (!bridge || typeof bridge !== 'object') return { hasBridge: false };
+  if (typeof bridge.builtinBrowserState !== 'function') return { hasBridge: true, hasMethod: false, targetId: null };
+  try {
+    const result = await bridge.builtinBrowserState();
+    const state = result && typeof result === 'object' ? result.state : null;
+    const targetId = state && typeof state.targetId === 'string' && state.targetId !== '' ? state.targetId : null;
+    return { hasBridge: true, hasMethod: true, targetId };
+  } catch (e) {
+    return { hasBridge: true, hasMethod: true, targetId: null };
+  }
+})()`
+}
+
+/**
+ * 读 {@link buildBuiltinTargetIdProbeExpression} 的页内应答（纯函数，可单测）。
+ *
+ * @param raw - 页内求值结果
+ * @returns `{ hasBridge, targetId }`；`targetId` 为 null = 这页没报出内置浏览器页
+ */
+export function readProbedBuiltinTargetId(raw: unknown): { hasBridge: boolean; targetId: string | null } {
+  if (raw === null || typeof raw !== 'object') return { hasBridge: false, targetId: null }
+  const r = raw as { hasBridge?: unknown; targetId?: unknown }
+  return {
+    hasBridge: r.hasBridge === true,
+    targetId: typeof r.targetId === 'string' && r.targetId !== '' ? r.targetId : null,
+  }
 }
 
 /** 壳桥返回的 `state` 形状（与 preload 的 `BuiltinBrowserBridgeResult` 同形）。 */
@@ -1090,6 +1159,83 @@ export class CdpRouterService extends TypertRemoteService {
   }
 
   /**
+   * 目标实例**自己的**内置浏览器页 targetId（跨实例也能拿到；拿不到 ⇒ 空数组）。
+   *
+   * ## 为什么本地记录不够
+   *
+   * `readBuiltinBrowserTargetIds()` 读的是**本进程**的 `$CORUM_HOME/run/builtin-browser.json`。
+   * 目标是**别的**实例时它的记录在**它的** home 里 ⇒ 本地读不到 ⇒ 缺省选页的排除集为空
+   * ⇒ `/json/list` 顺序又不保证 ⇒ 通用工具可能落到目标的内置浏览器页（无 preload、无桥）。
+   * 2026-12-09 实测：`cdp_evaluate` 不带选页参数时落在了目标实例的内置浏览器页上。
+   *
+   * ## 怎么拿
+   *
+   * 向候选页逐页求值一个**只读**探针（`builtinBrowserState()`）：
+   * - 答出 `targetId` ⇒ 那就是目标内置浏览器页的 CDP target id，立刻返回（不必再问）；
+   * - 答 `hasBridge:false`（内置浏览器页 / 普通网页）⇒ 换下一页；**这类页上只跑过只读探针**；
+   * - 建连失败 / 求值抛错 ⇒ 跳过（辅助判据不改变主调用的成败）。
+   *
+   * 最多问 {@link BUILTIN_PROBE_MAX_PAGES} 页（普通浏览器多标签场景的兜底）。
+   *
+   * @param target - 已校验的 target
+   * @returns 要排除的 target id 列表（通常 0 或 1 条）
+   */
+  private async remoteBuiltinBrowserTargetIds(target: CdpTarget): Promise<string[]> {
+    let pages: readonly CdpPage[]
+    try {
+      pages = await listPages(target.port, 2000, target.ip)
+    } catch {
+      return []
+    }
+    const candidates = orderShellPagesFirst(pages).slice(0, BUILTIN_PROBE_MAX_PAGES)
+    const expression = buildBuiltinTargetIdProbeExpression()
+    for (const page of candidates) {
+      let session: CdpSession
+      try {
+        session = await connectSession(target.port, {
+          ip: target.ip,
+          pageId: page.id,
+          connectTimeoutMs: BUILTIN_PROBE_CONNECT_TIMEOUT_MS,
+        })
+      } catch {
+        continue
+      }
+      try {
+        const probed = readProbedBuiltinTargetId(await session.evaluate(expression, BUILTIN_PROBE_TIMEOUT_MS))
+        if (probed.targetId !== null) return [probed.targetId]
+      } catch {
+        // 辅助判据：探针失败不改变主调用结果。
+      } finally {
+        session.close()
+      }
+    }
+    return []
+  }
+
+  /**
+   * 缺省选页要排除的内置浏览器 target id（**本地记录 ∪ 目标实例自报**）。
+   *
+   * - 本地记录：目标就是本进程时能读到，零额外开销；
+   * - 目标自报：目标是别的实例时唯一可行的来源（见 {@link remoteBuiltinBrowserTargetIds}）。
+   *
+   * ⚠️ 只在**缺省选页**时调用：显式点名（`pageId` / `pageTitleIncludes` / `pageUrlIncludes`）
+   * 的语义是「我就要这一页」，不许排除（要操作内置浏览器页的人正是靠它点名）。
+   *
+   * 自报只对**实测是 Corum 桌面端**的目标做（{@link endpointKindOf}）：内置浏览器是壳能力，
+   * 普通 Chrome / 别的 Electron 应用压根没有，逐页探只会白花连接（普通浏览器多标签时尤其贵）。
+   *
+   * @param target - 已校验的 target
+   * @returns 去重后的排除集
+   */
+  private async defaultExcludedPageIds(target: CdpTarget): Promise<string[]> {
+    const ids = new Set(readBuiltinBrowserTargetIds())
+    if (await this.endpointKindOf(target) === 'corum') {
+      for (const id of await this.remoteBuiltinBrowserTargetIds(target)) ids.add(id)
+    }
+    return [...ids]
+  }
+
+  /**
    * 视口判据档位**开关**（诊断/测试用，默认恒 `false`）。
    *
    * 正常运行时档位只来自 `endpointKindOf` 的**现场实测**，没有第二条来源。本方法
@@ -1165,10 +1311,15 @@ export class CdpRouterService extends TypertRemoteService {
     }
     let session
     try {
+      // 缺省选页才排除内置浏览器页（本地记录 ∪ 目标实例自报）；显式点名时不排除。
+      const excludePageIds = pageId === undefined && pageTitleIncludes === undefined
+        ? await this.defaultExcludedPageIds(target)
+        : undefined
       session = await connectSession(target.port, {
         ip: target.ip,
         ...(pageId !== undefined ? { pageId } : {}),
         ...(pageTitleIncludes !== undefined ? { pageTitleIncludes } : {}),
+        ...(excludePageIds !== undefined && excludePageIds.length > 0 ? { excludePageIds } : {}),
       })
     } catch (error: unknown) {
       return {
@@ -1234,10 +1385,15 @@ export class CdpRouterService extends TypertRemoteService {
     }
     let session
     try {
+      // 缺省选页才排除内置浏览器页（本地记录 ∪ 目标实例自报）；显式点名时不排除。
+      const excludePageIds = pageId === undefined && pageTitleIncludes === undefined
+        ? await this.defaultExcludedPageIds(target)
+        : undefined
       session = await connectSession(target.port, {
         ip: target.ip,
         ...(pageId !== undefined ? { pageId } : {}),
         ...(pageTitleIncludes !== undefined ? { pageTitleIncludes } : {}),
+        ...(excludePageIds !== undefined && excludePageIds.length > 0 ? { excludePageIds } : {}),
       })
     } catch (error: unknown) {
       return {
@@ -1757,11 +1913,15 @@ export class CdpRouterService extends TypertRemoteService {
 
     let session: CdpSession
     try {
+      // 缺省选页才排除内置浏览器页（本地记录 ∪ 目标实例自报）；显式点名时不排除。
+      const explicit = pageUrlIncludes !== undefined || pageId !== undefined || pageTitleIncludes !== undefined
+      const excludePageIds = explicit ? undefined : await this.defaultExcludedPageIds(target)
       session = await connectSession(target.port, {
         ip: target.ip,
         ...(pageUrlIncludes !== undefined ? { pageUrlIncludes } : {}),
         ...(pageId !== undefined ? { pageId } : {}),
         ...(pageTitleIncludes !== undefined ? { pageTitleIncludes } : {}),
+        ...(excludePageIds !== undefined && excludePageIds.length > 0 ? { excludePageIds } : {}),
       })
     } catch (error: unknown) {
       return {
@@ -2780,7 +2940,7 @@ export function buildAgentTools(service: CdpRouterService): ToolDefinition[] {
       targetId: { type: 'string', description: '目标 id（先用 cdp_list_targets 查看）' },
       expression: { type: 'string', description: '要执行的 JS 表达式（可 await）' },
       timeoutMs: { type: 'number', description: '求值超时，默认 15000' },
-      pageId: { type: 'string', description: '显式选页：/json/list 的 target id（内置浏览器页用它点名；不给 = 默认选页，自动排除内置浏览器）' },
+      pageId: { type: 'string', description: '显式选页：/json/list 的 target id（内置浏览器页用它点名；不给 = 默认选页，自动排除内置浏览器 —— 含**目标实例自己**的内置浏览器页）' },
       pageTitleIncludes: { type: 'string', description: '显式选页：页面标题子串（内置浏览器页与主界面同端口，靠标题区分）' },
     },
     output: {
@@ -2807,7 +2967,7 @@ export function buildAgentTools(service: CdpRouterService): ToolDefinition[] {
       shapeKey: { type: 'string', description: 'args 要包在哪个键下（留空=无参）。如 _request / request / input' },
       payloadJson: { type: 'string', description: 'args 内容（JSON 字符串），无参时留空' },
       timeoutMs: { type: 'number', description: '页内超时，默认 20000' },
-      pageId: { type: 'string', description: '显式选页：/json/list 的 target id（内置浏览器页用它点名；不给 = 默认选页，自动排除内置浏览器）' },
+      pageId: { type: 'string', description: '显式选页：/json/list 的 target id（内置浏览器页用它点名；不给 = 默认选页，自动排除内置浏览器 —— 含**目标实例自己**的内置浏览器页）' },
       pageTitleIncludes: { type: 'string', description: '显式选页：页面标题子串（内置浏览器页与主界面同端口，靠标题区分）' },
     },
     output: {
@@ -3009,7 +3169,7 @@ export function buildAgentTools(service: CdpRouterService): ToolDefinition[] {
     parameters: {
       targetId: { type: 'string', description: '目标 id' },
       pageUrlIncludes: { type: 'string', description: '页面 URL 子串匹配（如 floating=someSlot），用于多窗口/浮窗分流' },
-      pageId: { type: 'string', description: '显式选页：/json/list 的 target id（内置浏览器页用它点名；不给 = 默认选页，自动排除内置浏览器）' },
+      pageId: { type: 'string', description: '显式选页：/json/list 的 target id（内置浏览器页用它点名；不给 = 默认选页，自动排除内置浏览器 —— 含**目标实例自己**的内置浏览器页）' },
       pageTitleIncludes: { type: 'string', description: '显式选页：页面标题子串（内置浏览器页与主界面同端口，靠标题区分）' },
       stepsJson: {
         type: 'string',

@@ -154,16 +154,163 @@ test('导航钩子 + 弹窗一律 deny（外链转系统浏览器，只放行白
   assert.match(source, /shell\.openExternal\(url\)/)
 })
 
+test('服务端重定向也过白名单（will-redirect 单独事件，漏了整条白名单形同虚设）', () => {
+  // Electron 的 `will-redirect` **不会**触发 `will-navigate` / `will-frame-navigate`：
+  // 一个被放行的公网页只要 302 到 loopback / 其它 scheme 就能绕过去（confused-deputy）。
+  const redirect = source.slice(source.indexOf("contents.on('will-redirect'"), source.indexOf('contents.setWindowOpenHandler'))
+  assert.match(redirect, /contents\.on\('will-redirect', \(details\) => \{/)
+  assert.match(redirect, /isAllowedNavigationUrl\(details\.url\)\.allow/)
+  assert.match(redirect, /details\.preventDefault\(\)/)
+})
+
 test('close 走 removeChildView + webContents.close()，且先摘记录再关（防记录被写回来）', () => {
   assert.match(source, /win\.contentView\.removeChildView\(current\)/)
   assert.match(source, /current\.webContents\.close\(\)/)
   assert.match(source, /removeBuiltinBrowserRecord\(recordPath\)/)
   // 关闭前必须摘掉会重新写记录的导航监听，否则陈旧记录会让 cdp-router 永久排除一个
-  // 已不存在的页。
+  // 已不存在的页。`did-fail-load` 同样要摘：关闭过程里它仍可能触发并补发一条 error。
   const destroy = source.slice(source.indexOf('const destroy = ()'), source.indexOf('const ensureView'))
-  for (const event of ['did-navigate', 'did-navigate-in-page', 'page-title-updated', 'did-finish-load']) {
-    assert.ok(destroy.includes(`removeAllListeners('${event}')`), `destroy 未摘 ${event} 监听`)
+  for (const event of ['did-navigate', 'did-navigate-in-page', 'page-title-updated', 'did-finish-load', 'did-fail-load']) {
+    assert.ok(destroy.includes(`'${event}'`), `destroy 未摘 ${event} 监听`)
   }
+  assert.match(destroy, /removeAllListeners\(event\)/)
+})
+
+// ── ③ 状态推送（2026-12-09 实测缺陷：面板不随 view 关闭而收起 / 残留报错 / 地址栏不同步）──
+
+test('通道名常量与 preload 字面量逐字相同（跨 bundle 契约，漂了就静默失效）', () => {
+  assert.equal(impl.BUILTIN_BROWSER_STATE_CHANNEL, 'corum:builtin-browser-state')
+  const preload = readFileSync(new URL('../src/electron/preload.ts', import.meta.url), 'utf8')
+  assert.match(preload, /ipcRenderer\.on\('corum:builtin-browser-state'/)
+  // preload 暴露订阅面（返回退订函数）。
+  assert.match(preload, /onBuiltinBrowserState: \(callback: \(event: BuiltinBrowserBridgeEvent\) => void\): \(\(\) => void\) => \{/)
+})
+
+test('view 的真实变化全部推送（开始 / 提交 / 页内 / 标题 / 完成 / 失败）', () => {
+  const guard = source.slice(source.indexOf('const guardNavigation = (contents: WebContents)'), source.indexOf('const destroy = ()'))
+  for (const event of ['did-start-navigation', 'did-navigate', 'did-navigate-in-page', 'page-title-updated', 'did-finish-load', 'did-fail-load']) {
+    assert.ok(guard.includes(`contents.on('${event}'`), `${event} 未接监听`)
+  }
+  // 每个事件都走 onLoadEvent（归约错误态 + 推一条 state），不是各自直接 emit。
+  assert.equal((guard.match(/onLoadEvent\(/g) ?? []).length, 6, '六个事件都必须走 onLoadEvent')
+})
+
+test('错误态是主进程单一所有者：面板只应用 event.error，不自己判断', () => {
+  // 判据：emitState 携带归约后的 loadError（而不是恒 null），且面板不再 setError 动作返回值。
+  const emitState = source.slice(source.indexOf('const emitState = ()'), source.indexOf('const onLoadEvent'))
+  assert.match(emitState, /emit\(\{ kind: 'state', state: snapshot\(\), error: loadError \}\)/)
+  const panel = readFileSync(new URL('../src/client/editor/BrowserPanel.tsx', import.meta.url), 'utf8')
+  // 订阅里只应用（setError(event.error)），不按 kind 分支判断。
+  assert.match(panel, /setError\(event\.error\)/)
+  assert.ok(!panel.includes("event.kind === 'error'"), '面板不得按 kind 自行判断错误态')
+  // 动作返回值同步 state 但**不**设错。
+  const applyState = panel.slice(panel.indexOf('const applyState = useCallback'), panel.indexOf('const report = useCallback'))
+  assert.ok(!applyState.includes('setError'), 'applyState 不得设错（否则成了第二个所有者）')
+})
+
+test('动作被拒（loadURL 真失败）也进同一个所有者，且防过期动作覆盖新状态', () => {
+  const load = source.slice(source.indexOf('const load = async'), source.indexOf('const controller: BuiltinBrowserController'))
+  // ERR_ABORTED 不是失败（被后续导航取代）。
+  assert.match(load, /if \(\/ERR_ABORTED\/\.test\(message\)\) return withState\(\)/)
+  // 真失败必须记进 loadError 并推一条，否则面板什么都看不到。
+  assert.match(load, /setActionError\(text, seq\)/)
+  const setActionError = source.slice(source.indexOf('const setActionError ='), source.indexOf('const guardNavigation'))
+  assert.match(setActionError, /if \(seq !== loadSeq\) return/)
+  assert.match(setActionError, /loadError = message/)
+})
+
+test('setBounds 不进错误所有者（内部几何同步，不是用户动作）', () => {
+  // 面板挂载即上报占位矩形（ResizeObserver / resize / scroll），此时视图可能还没建好。
+  // 这类「暂时做不到」若进错误所有者，用户每次打开都会看到一条「内置浏览器未打开」。
+  const controller = source.slice(source.indexOf('const controller: BuiltinBrowserController = {'), source.indexOf('return {\n    controller,'))
+  const setBounds = controller.slice(controller.indexOf('async setBounds('), controller.indexOf('async close()'))
+  assert.ok(!setBounds.includes('rejectAction'), 'setBounds 不得写错误所有者')
+  assert.match(setBounds, /return \{ ok: false, error: '内置浏览器未打开' \}/)
+  // 用户动作（back / forward / reload）的拒绝仍必须进所有者。
+  for (const action of ['async back()', 'async forward()', 'async reload()']) {
+    const body = controller.slice(controller.indexOf(action), controller.indexOf(action) + 400)
+    assert.ok(body.includes('rejectAction'), `${action} 的拒绝必须进错误所有者`)
+  }
+})
+
+test('view 被关掉时推 closed（面板据此收起），且清掉错误态（不把上一次的报错带进下一个视图）', () => {
+  const destroy = source.slice(source.indexOf('const destroy = ()'), source.indexOf('const ensureView'))
+  assert.match(destroy, /emit\(\{ kind: 'closed', state: null, error: null \}\)/)
+  assert.match(destroy, /loadError = null/)
+  // 控制器动作里不得出现 emit（否则「动作返回 state」与「推送 state」两条通路会打架）。
+  const controller = source.slice(source.indexOf('const controller: BuiltinBrowserController = {'), source.indexOf('return {\n    controller,'))
+  assert.ok(!controller.includes('emit('), '控制器动作不得自己发事件')
+  // main.ts 把事件送到主窗（通道取自判据层常量）。
+  const main = readFileSync(new URL('../src/electron/main.ts', import.meta.url), 'utf8')
+  assert.match(main, /wc\.send\(BUILTIN_BROWSER_STATE_CHANNEL, event\)/)
+  assert.match(main, /createBuiltinBrowser\(\(\) => mainWindow, publishBuiltinBrowserEvent\)/)
+})
+
+// ── ④ 错误态归约（纯函数真跑；序列取自 2026-12-09 实机探针）─────────────────────
+//
+// 实测序列（Chromium 43.4.1，25 个事件）：
+//   成功：did-start-navigation → did-navigate → page-title-updated → did-finish-load
+//   失败：did-start-navigation → did-fail-load(-100) → did-finish-load（**无** did-navigate）
+// ⇒ `did-finish-load` 失败时也会发，绝不能当成功判据（第一版修法就是这么错的）。
+
+/** 按实测序列折叠事件，返回最终错误。 */
+function fold(events) {
+  let err = null
+  for (const e of events) err = impl.nextBuiltinBrowserError(err, e)
+  return err
+}
+const START = (isMainFrame = true, isSameDocument = false) => ({ kind: 'navigate-start', isMainFrame, isSameDocument })
+const FAIL = (code, isMainFrame = true, url = 'https://x.invalid/') => ({
+  kind: 'fail-load', isMainFrame, errorCode: code, errorDescription: 'ERR_CONNECTION_CLOSED', validatedURL: url,
+})
+
+test('纯函数面存在：nextBuiltinBrowserError 可加载', () => {
+  assert.equal(typeof impl.nextBuiltinBrowserError, 'function')
+  assert.equal(impl.BUILTIN_BROWSER_ERR_ABORTED, -3)
+})
+
+test('实测成功序列 ⇒ 无错误', () => {
+  assert.equal(fold([START(), { kind: 'navigate-commit' }, { kind: 'title' }, { kind: 'finish-load' }]), null)
+})
+
+test('实测失败序列 ⇒ 报错，且 did-finish-load 不得清掉它（第一版修法的根因）', () => {
+  const err = fold([START(), FAIL(-100), { kind: 'finish-load' }])
+  assert.ok(typeof err === 'string' && err.includes('ERR_CONNECTION_CLOSED'), `失败必须留下错误，实际：${JSON.stringify(err)}`)
+})
+
+test('失败后恢复（实测序列）⇒ 错误被清掉（修前「永久残留」的根因）', () => {
+  const err = fold([
+    START(), FAIL(-100), { kind: 'finish-load' },
+    START(), { kind: 'navigate-commit' }, { kind: 'title' }, { kind: 'finish-load' },
+  ])
+  assert.equal(err, null)
+})
+
+test('新文档开始导航即清错（不必等到提交）', () => {
+  assert.equal(fold([FAIL(-100), START()]), null)
+  // 同文档导航（锚点 / pushState）不清错：它不换文档。
+  assert.ok(fold([FAIL(-100), START(true, true)]) !== null)
+  // 子 frame 的导航不清主 frame 的错误。
+  assert.ok(fold([FAIL(-100), START(false, false)]) !== null)
+})
+
+test('ERR_ABORTED（被后续导航取代）不算失败；子 frame 失败不盖主 frame 状态', () => {
+  assert.equal(fold([START(), FAIL(-3)]), null)
+  assert.equal(fold([START(), FAIL(-3), { kind: 'finish-load' }]), null)
+  const mainErr = fold([FAIL(-100)])
+  assert.equal(fold([FAIL(-100), FAIL(-2, false)]), mainErr, '子 frame 失败不得改写主 frame 的错误')
+})
+
+test('页内导航 / 标题 / 完成加载原样携带错误（只有新文档开始或提交才清）', () => {
+  const base = fold([FAIL(-100)])
+  for (const e of [{ kind: 'navigate-in-page' }, { kind: 'title' }, { kind: 'finish-load' }]) {
+    assert.equal(fold([FAIL(-100), e]), base, `${e.kind} 不得改写错误态`)
+  }
+})
+
+test('失败信息格式含错误码、描述与 URL（给用户看的一句话）', () => {
+  const err = fold([FAIL(-100, true, 'https://this-host.invalid/')])
+  assert.match(err, /加载失败：ERR_CONNECTION_CLOSED \(-100\) loading 'https:\/\/this-host\.invalid\/'/)
 })
 
 test('写运行记录用 getOrCreateDevToolsTargetId（cdp-router 按它排除内置页）', () => {

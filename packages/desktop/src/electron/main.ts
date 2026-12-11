@@ -32,7 +32,7 @@ import { findCombo, loadAllCombos, sanitizeComboEnv, touchCombo, type Combo } fr
 import { resolveMasterKeyB64, MASTER_KEY_ENV, KEY_UNAVAILABLE_POLICY_ENV } from './credentials-key.ts'
 import { getPlatformModule } from './platform/index.ts'
 import { createStartupScreen } from './startup-screen.ts'
-import { createBuiltinBrowser, type BuiltinBrowserController } from './browser-view.ts'
+import { createBuiltinBrowser, BUILTIN_BROWSER_STATE_CHANNEL, type BuiltinBrowserController, type BuiltinBrowserEvent } from './browser-view.ts'
 import { readStartupAnimationEnabled } from './startup-settings.ts'
 import { resolveStartupTheme } from './startup-themes.ts'
 import { resolveDesktopHome } from '../host/home.ts'
@@ -222,8 +222,26 @@ let startupScreen: ReturnType<typeof createStartupScreen> | null = null
  * 平时不占任何资源；窗口 closed / 退出时 dispose（删 run/builtin-browser.json）。
  */
 let builtinBrowser: { controller: BuiltinBrowserController; dispose: () => void } | null = null
+/**
+ * 把内置浏览器 view 的真实变化推给主窗渲染层（工具条据此同步地址栏/后退前进/错误，
+ * 并在 view 被关掉时收起面板）。
+ *
+ * 通道名从 `browser-view-policy.ts` 的常量取（主进程内同一条打包链，不存在跨 bundle 拆分）；
+ * preload 那侧是 sandboxed CJS，**字面量**写着同一个通道名（两处逐字相同是契约）。
+ */
+function publishBuiltinBrowserEvent(event: BuiltinBrowserEvent): void {
+  const win = mainWindow
+  if (win === null || win.isDestroyed()) return
+  const wc = win.webContents
+  if (wc.isDestroyed() || wc.isCrashed()) return
+  try {
+    wc.send(BUILTIN_BROWSER_STATE_CHANNEL, event)
+  } catch {
+    // Render frame disposed mid-send — drop the message（与 sendToMain 同款处理）。
+  }
+}
 function getBuiltinBrowser(): BuiltinBrowserController | null {
-  if (builtinBrowser === null) builtinBrowser = createBuiltinBrowser(() => mainWindow)
+  if (builtinBrowser === null) builtinBrowser = createBuiltinBrowser(() => mainWindow, publishBuiltinBrowserEvent)
   return builtinBrowser.controller
 }
 

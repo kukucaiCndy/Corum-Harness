@@ -13,6 +13,7 @@ const floatingDragListeners = new Set<(payload: { slotKey: string; dragging: boo
 const nativeNotificationClickListeners = new Set<(payload: { notificationId: string | null }) => void>()
 const notificationCenterListeners = new Set<() => void>()
 const maximizeListeners = new Set<(maximized: boolean) => void>()
+const builtinBrowserStateListeners = new Set<(event: BuiltinBrowserBridgeEvent) => void>()
 /** 启动诊断的渲染层视图（字段与 host 侧 `BootDiagnostics` 一致）。 */
 export interface BootDiagnosticsInfo {
   generatedAt: string
@@ -52,6 +53,23 @@ export interface BuiltinBrowserBridgeResult {
     readonly canGoForward: boolean
   }
 }
+
+/**
+ * 主进程推来的内置浏览器状态事件（与 `browser-view-policy.ts` 的 `BuiltinBrowserEvent` 同形）。
+ *
+ * 通道名在这里**字面量**写死（不 import 主进程模块）：preload 是 sandboxed CJS，只认
+ * `ipcRenderer`；跨 bundle 共享常量会按红线 1 拆成两份，故契约是「两处逐字相同」。
+ *
+ * `error` 是**此刻**的加载错误（null = 没有）：主进程是唯一所有者，渲染层只应用。
+ * `state` 为 null = 此刻没有视图可快照（动作被拒 / 视图未开），此时仍要显示 `error`。
+ */
+export type BuiltinBrowserBridgeEvent =
+  | { readonly kind: 'state'; readonly state: NonNullable<BuiltinBrowserBridgeResult['state']> | null; readonly error: string | null }
+  | { readonly kind: 'closed'; readonly state: null; readonly error: null }
+
+ipcRenderer.on('corum:builtin-browser-state', (_event, payload: BuiltinBrowserBridgeEvent) => {
+  for (const listener of [...builtinBrowserStateListeners]) listener(payload)
+})
 const startupListeners = new Set<(status: StartupStatus) => void>()
 ipcRenderer.on('corum:startup-status', (_event, status: StartupStatus) => {
   for (const listener of startupListeners) listener(status)
@@ -235,6 +253,15 @@ export interface CorumDesktopBridge {
    * 「查失败」必须是两种答案，调用方据此判断 `open: false` 还是报错。
    */
   builtinBrowserState: () => Promise<BuiltinBrowserBridgeResult>
+  /**
+   * 订阅主进程推来的内置浏览器状态（导航落地 / 标题变化 / 加载失败 / 被关掉）。
+   *
+   * 为什么必须有它：面板此前**只在动作返回值里**拿 state，于是 view 内部发生的导航
+   * （页面内链接、`location.href`、前进/后退）与**别处**关掉 view（工具
+   * `cdp_builtin_browser_close`）都不会同步到工具条 —— 地址栏是空的、面板不收起、
+   * 失败提示一直挂着（2026-12-09 实测缺陷）。返回退订函数。
+   */
+  onBuiltinBrowserState: (callback: (event: BuiltinBrowserBridgeEvent) => void) => () => void
 }
 
 /**
@@ -461,4 +488,10 @@ contextBridge.exposeInMainWorld('corumDesktop', {
     ipcRenderer.invoke('corum:browser-close'),
   builtinBrowserState: (): Promise<BuiltinBrowserBridgeResult> =>
     ipcRenderer.invoke('corum:browser-state'),
+  onBuiltinBrowserState: (callback: (event: BuiltinBrowserBridgeEvent) => void): (() => void) => {
+    builtinBrowserStateListeners.add(callback)
+    return () => {
+      builtinBrowserStateListeners.delete(callback)
+    }
+  },
 })
