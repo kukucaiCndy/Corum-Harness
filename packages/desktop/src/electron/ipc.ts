@@ -20,7 +20,8 @@ import { createInputHal, type InputHal } from './input-hal.ts'
 import { getPlatformModule } from './platform/index.ts'
 import { takeTrayResidentHint, type CorumTray } from './tray.ts'
 import type { CorumDock } from './dock.ts'
-import { readStartupAnimationEnabled, writeStartupAnimationEnabled, readEditorDisplayPrefs, writeEditorDisplayPrefs } from './startup-settings.ts'
+import { readStartupAnimationEnabled, writeStartupAnimationEnabled, readEditorDisplayPrefs, writeEditorDisplayPrefs, settingsHome } from './startup-settings.ts'
+import { readLastSession, writeLastSession } from './last-session.ts'
 import type { createStartupScreen } from './startup-screen.ts'
 import { listStartupThemes, importStartupTheme, selectStartupTheme, deleteStartupTheme, resolveStartupTheme } from './startup-themes.ts'
 import { performInstallUpdate } from './update-install.ts'
@@ -311,6 +312,24 @@ export function registerIpc(
   ipcMain.handle('corum:editor-display-set', (event, prefs: unknown) => {
     if (!isOwnShellFrame(event) || typeof prefs !== 'object' || prefs === null || Array.isArray(prefs)) throw new Error('无效的编辑器设置请求')
     writeEditorDisplayPrefs(prefs)
+  })
+
+  // ── 上次选中的会话（#258：host 重启后整页重载，把用户带回原会话）──────────
+  //
+  // **为什么必须落 home**：渲染层从 host 的 webserver 加载，而它绑临时端口
+  // （`port: 0`）。同源判定含端口 ⇒ 每次 host 重启都是全新 origin，`localStorage`
+  // 天然为空（2026-12-11 实测：端口 49294 写的键，端口 49560 读回 null）。
+  //
+  // 记录**只存取、不判有效性** —— 「这个会话还在不在」是会话控制器的事实，
+  // 由渲染层用 `ISessions.list` 判定（见 last-session.ts 的判据边界）。
+  ipcMain.handle('corum:last-session-get', event => {
+    if (!isOwnShellFrame(event)) throw new Error('无效的会话记录请求')
+    return readLastSession(settingsHome())
+  })
+  ipcMain.handle('corum:last-session-set', (event, sessionId: unknown) => {
+    // 空串 = 清掉记录（对应 clearSelection）；其余必须是字符串。
+    if (!isOwnShellFrame(event) || typeof sessionId !== 'string') throw new Error('无效的会话记录请求')
+    writeLastSession(settingsHome(), sessionId)
   })
 
   // ── 内置浏览器（真 WebContentsView，右侧编辑器/资源浏览器区域拉起）──────────
