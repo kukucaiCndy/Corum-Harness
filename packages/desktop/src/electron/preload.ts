@@ -105,6 +105,18 @@ ipcRenderer.on('corum:open-notification-center', () => {
 export interface CorumDesktopBridge {
   getEditorDisplayPrefs: () => Promise<unknown>
   setEditorDisplayPrefs: (prefs: unknown) => Promise<void>
+  /**
+   * 读「上次选中的会话」（#258：host 重启后整页重载，把用户带回原会话）。
+   *
+   * 落在 home 而非渲染层：webserver 绑临时端口，同源判定含端口 ⇒ 每次重启都是
+   * 全新 origin，`localStorage` 天然为空（2026-12-11 实测）。
+   *
+   * 返回 `null` = 没有记录 / 记录损坏；**记录里的会话可能已不存在**，有效性由
+   * 调用方用会话列表判定。
+   */
+  getLastSession: () => Promise<{ sessionId: string; at: number } | null>
+  /** 记下当前选中的会话；**空串 = 清掉记录**（对应 clearSelection）。 */
+  setLastSession: (sessionId: string) => Promise<void>
   listStartupThemes: () => Promise<StartupThemeCatalog>
   importStartupTheme: () => Promise<{ cancelled: boolean; theme?: StartupThemeInfo }>
   selectStartupTheme: (id: string) => Promise<void>
@@ -287,6 +299,10 @@ const BAKED_TARGET_PLATFORM: 'darwin' | 'linux' | 'win32' | undefined =
 contextBridge.exposeInMainWorld('corumDesktop', {
   getEditorDisplayPrefs: (): Promise<unknown> => ipcRenderer.invoke('corum:editor-display-get'),
   setEditorDisplayPrefs: (prefs: unknown): Promise<void> => ipcRenderer.invoke('corum:editor-display-set', prefs),
+  getLastSession: (): Promise<{ sessionId: string; at: number } | null> =>
+    ipcRenderer.invoke('corum:last-session-get'),
+  setLastSession: (sessionId: string): Promise<void> =>
+    ipcRenderer.invoke('corum:last-session-set', sessionId),
   listStartupThemes: (): Promise<StartupThemeCatalog> => ipcRenderer.invoke('corum:startup-themes-list'),
   importStartupTheme: (): Promise<{ cancelled: boolean; theme?: StartupThemeInfo }> => ipcRenderer.invoke('corum:startup-themes-import'),
   selectStartupTheme: (id: string): Promise<void> => ipcRenderer.invoke('corum:startup-themes-select', id),
