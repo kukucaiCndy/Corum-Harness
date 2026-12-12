@@ -91,9 +91,10 @@ async function render(state: UpdateState, bridge: Record<string, unknown> | null
     IS_REACT_ACT_ENVIRONMENT: true,
   })
   ;(win as unknown as { corumDesktop?: unknown }).corumDesktop = bridge ?? undefined
-  container = win.document.createElement('div')
-  win.document.body.appendChild(container)
-  root = createRoot(container)
+  const host = win.document.createElement('div')
+  win.document.body.appendChild(host)
+  container = host
+  root = createRoot(host)
   await act(async () => {
     root!.render(<UpdatePanel api={apiOf(state)} onClose={() => {}} heroImageSrc={HERO} editor={null} />)
   })
@@ -237,7 +238,7 @@ describe('UpdatePanel · 退出时安装失败必须看得见', () => {
     })
     container = win.document.createElement('div')
     win.document.body.appendChild(container)
-    root = createRoot(container)
+    root = createRoot(container as HTMLElement)
     await act(async () => {
       root!.render(<UpdatePanel api={apiOf(readyState())} onClose={() => {}} heroImageSrc={HERO} editor={null} />)
     })
