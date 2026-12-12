@@ -40,6 +40,7 @@ import type {} from '@corum/corum-ui-conversation/client'
 import type {} from '@corum/corum-api-remotes/client'
 import type { DistillArchiveCapableLayout, DistillPendingJob } from './contract.ts'
 import { DistillCard } from './DistillCard.tsx'
+import { AutoWrittenBar } from './AutoWrittenBar.tsx'
 import { en, NS, zh } from './locales.ts'
 
 export type { DistillArchiveCapableLayout, DistillPendingJob } from './contract.ts'
@@ -175,6 +176,66 @@ function DistillDock({
 }
 
 /**
+ * A 写入方直写常驻条（dock 槽，order 6：排在沉淀卡之后）。
+ *
+ * 数据来自 `corum/memory/auto-written` 事件（host → client，emit 通道），
+ * 按 sessionId 过滤。**不轮询**：直写是一次性事件，轮询没有对应状态可查
+ * （已写入的记忆不会回到「刚写入」这个态）。
+ *
+ * **只显示最近一次**（同会话多次直写覆盖而非堆叠）—— 这条是知情提示，
+ * 堆叠 N 条历史通知会让它变成噪音。
+ */
+function AutoWrittenDock({
+  sessionId,
+  remote,
+  layout,
+}: {
+  sessionId: SessionId
+  remote: ClientContext['remote']
+  layout: DistillArchiveCapableLayout | undefined
+}) {
+  const [state, setState] = useState<{ written: number; rejected: number; reviewCount: number } | null>(null)
+  const sidRef = useRef(sessionId)
+  sidRef.current = sessionId
+
+  useEffect(() => {
+    setState(null)
+    const onAutoWritten = (data: {
+      sessionId?: string
+      written?: number
+      rejected?: number
+      reviewCount?: number
+    }): void => {
+      if (data?.sessionId === undefined) return
+      if (String(data.sessionId) !== String(sidRef.current)) return
+      const written = typeof data.written === 'number' ? data.written : 0
+      if (written <= 0) return
+      setState({
+        written,
+        rejected: typeof data.rejected === 'number' ? data.rejected : 0,
+        reviewCount: typeof data.reviewCount === 'number' ? data.reviewCount : 0,
+      })
+    }
+    const disposeListener = remote.$on('corum/memory/auto-written', onAutoWritten as never)
+    return () => { disposeListener() }
+  }, [remote, sessionId])
+
+  if (state === null) return null
+
+  return (
+    <AutoWrittenBar
+      written={state.written}
+      rejected={state.rejected}
+      reviewCount={state.reviewCount}
+      onDismiss={() => { setState(null) }}
+      {...(layout === undefined ? {} : {
+        onOpenMemory: () => { layout.openSettingsSection?.('memory-agent') },
+      })}
+    />
+  )
+}
+
+/**
  * Client plugin body: register dictionaries + the input-dock distill card.
  * @param ctx - client root context。
  */
@@ -192,6 +253,15 @@ export function apply(ctx: ClientContext): void {
       props.sessionId === undefined
         ? null
         : <DistillDock sessionId={props.sessionId} call={call} layout={layout} remote={ctx.remote} />
+    ),
+  ))
+  // A 写入方直写常驻条：同槽，order 6（排在沉淀卡之后）。
+  ctx.slots.inject('conversation.input.dock', () => ctx.slots.register(
+    { name: 'conversation.input.dock', id: 'auto-written-bar', order: 6, locale: NS },
+    (props: { sessionId?: SessionId }) => (
+      props.sessionId === undefined
+        ? null
+        : <AutoWrittenDock sessionId={props.sessionId} remote={ctx.remote} layout={layout} />
     ),
   ))
 }

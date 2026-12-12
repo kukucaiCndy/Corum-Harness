@@ -32,6 +32,7 @@ import {
   CORUM_MEMORY_SETTINGS_SCHEMA,
   type CorumMemorySettings,
   type DecayStrength,
+  type MemoryDistillModel,
   type OverflowPolicy,
   type InjectionMode,
 } from './memory-config.ts'
@@ -54,6 +55,14 @@ export interface Config {
   autoDistillOnCompress: Volatile<boolean | undefined>
   injectionMode: Volatile<InjectionMode | undefined>
   injectionBudget: Volatile<number | undefined>
+  /** A 写入方总开关（默认关）。 */
+  autoWriterEnabled: Volatile<boolean | undefined>
+  /** A 分档阈值（0-100，开发者选项）。 */
+  autoWriterReviewThreshold: Volatile<number | undefined>
+  /** A 直写后是否通知（常驻条）。 */
+  autoWriterNotify: Volatile<boolean | undefined>
+  /** 记忆专用模型；`null` = 显式清掉配置。 */
+  distillModel: Volatile<MemoryDistillModel | null | undefined>
 }
 
 /**
@@ -61,6 +70,12 @@ export interface Config {
  *
  * 与 `CORUM_MEMORY_SETTINGS_SCHEMA` 同一份声明，但加了 `.volatile()` 标记——
  * rc3 要求 volatile 字段才能被 settings form 读写。
+ *
+ * ⚠️ **本声明是设置面的唯一真源**（rc3 的 ns 由插件 Config 自动产生）。少声明一个
+ * 字段 ⇒ `settings.describe()` 的 schema 里没有它 ⇒ **经 UI / `settings.mutate` 写入
+ * 会被拒**，而 `resolveMemoryConfig`（纯函数）仍会返回默认值 —— 看起来「读得到」，
+ * 实际「写不进」。2026-12-12 实机验证抓到过一次（新增 4 个 A 字段时漏改这里）。
+ * `memory-config.spec.ts` 的守卫测试钉住两份声明逐键对齐。
  */
 // eslint-disable-next-line @typescript-eslint/no-redundant-type-constituents
 export const Config = z.object({
@@ -81,6 +96,19 @@ export const Config = z.object({
   injectionMode: z.union([z.const('session-start'), z.const('recall'), z.const('never')])
     .default(undefined as unknown as InjectionMode).volatile(),
   injectionBudget: z.number().step(1).min(100).max(2000).default(undefined as unknown as number).volatile(),
+  autoWriterEnabled: z.boolean().default(undefined as unknown as boolean).volatile(),
+  autoWriterReviewThreshold: z.number().step(1).min(0).max(100)
+    .default(undefined as unknown as number).volatile(),
+  autoWriterNotify: z.boolean().default(undefined as unknown as boolean).volatile(),
+  // 记忆专用模型：与 corum-tool-subagent 的 defaultModel 同款形态（纯 z.object，
+  // 不套 z.union —— union 会让推断类型引用 cosmokit 的 Dict，触发 TS2883 不可移植）。
+  // 「未配置」用 `undefined`（omission）表达，不用 `null`：settings 面的 unset 语义
+  // 就是删键；显式 null 由 resolveMemoryConfig 归一成「未配置」。
+  distillModel: z.object({
+    provider: z.string(),
+    model: z.string(),
+    reasoningEffort: z.string().min(1).default(undefined as unknown as string),
+  }).default(undefined as unknown as MemoryDistillModel).volatile(),
 })
 
 /**

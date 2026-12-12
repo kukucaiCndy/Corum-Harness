@@ -258,7 +258,7 @@ async function waitForJobFile(jobId: string, timeoutMs = 5000): Promise<string> 
 // ── 测试 ──────────────────────────────────────────────────────────────────
 
 describe('候选生成', () => {
-  it('LLM 产出 facts → candidates（默认 importance 5 / retention short / state pending）', async () => {
+  it('★ 旧契约（裸字符串数组）仍收：importance/retention 回落兜底值', async () => {
     const { ctx } = makeCtx({
       llmOutput: '["用户偏好 tabs","项目用 pnpm"]',
       sessions: {
@@ -278,6 +278,92 @@ describe('候选生成', () => {
     expect(c0.state).toBe('pending')
     expect(c0.fact).toBe('用户偏好 tabs')
     expect(job!.origin).toBe('manual')
+  })
+
+  it('★ 新契约（对象数组）取模型给的 importance / retention', async () => {
+    const { ctx } = makeCtx({
+      llmOutput: JSON.stringify([
+        { fact: '存储：不得跨 bundle 做运行时 import', importance: 96, retention: 'permanent' },
+        { fact: '项目用 pnpm', importance: 45, retention: 'short' },
+      ]),
+      sessions: {
+        'sess-1': { events: [msgEvent('user/message', 'hello', 1)] },
+      },
+    })
+    const { jobId } = startManualDistill(ctx, { sessionId: 'sess-1' })
+    const job = await waitForJob(ctx, jobId)
+    expect(job!.status).toBe('done')
+    expect(job!.candidates).toHaveLength(2)
+    expect(job!.candidates![0]!.importance).toBe(96)
+    expect(job!.candidates![0]!.retention).toBe('permanent')
+    expect(job!.candidates![1]!.importance).toBe(45)
+    expect(job!.candidates![1]!.retention).toBe('short')
+  })
+
+  it('★ 字段非法逐字段回落兜底，不丢整条', async () => {
+    const { ctx } = makeCtx({
+      llmOutput: JSON.stringify([
+        { fact: '越界重要度', importance: 999, retention: 'long' },
+        { fact: '未知档位', importance: 80, retention: 'forever' },
+        { fact: '小数重要度', importance: 70.6, retention: 'permanent' },
+        { fact: '缺字段', retention: 'long' },
+        { fact: '非数字重要度', importance: 'high', retention: 'short' },
+      ]),
+      sessions: {
+        'sess-1': { events: [msgEvent('user/message', 'hello', 1)] },
+      },
+    })
+    const { jobId } = startManualDistill(ctx, { sessionId: 'sess-1' })
+    const job = await waitForJob(ctx, jobId)
+    expect(job!.candidates).toHaveLength(5)
+    // 越界 ⇒ importance 兜底，retention 保留模型给的
+    expect(job!.candidates![0]!.importance).toBe(5)
+    expect(job!.candidates![0]!.retention).toBe('long')
+    // 未知档位 ⇒ retention 兜底，importance 保留
+    expect(job!.candidates![1]!.importance).toBe(80)
+    expect(job!.candidates![1]!.retention).toBe('short')
+    // 小数 ⇒ 四舍五入
+    expect(job!.candidates![2]!.importance).toBe(71)
+    // 缺 importance ⇒ 兜底
+    expect(job!.candidates![3]!.importance).toBe(5)
+    // 非数字 ⇒ 兜底
+    expect(job!.candidates![4]!.importance).toBe(5)
+  })
+
+  it('★ fact 缺失 / 空串 / 非对象的条目被丢弃（不产生空候选）', async () => {
+    const { ctx } = makeCtx({
+      llmOutput: JSON.stringify([
+        { importance: 90, retention: 'long' },
+        { fact: '   ', importance: 90, retention: 'long' },
+        { fact: 42, importance: 90, retention: 'long' },
+        null,
+        '裸字符串仍收',
+        { fact: '正常条目', importance: 60, retention: 'short' },
+      ]),
+      sessions: {
+        'sess-1': { events: [msgEvent('user/message', 'hello', 1)] },
+      },
+    })
+    const { jobId } = startManualDistill(ctx, { sessionId: 'sess-1' })
+    const job = await waitForJob(ctx, jobId)
+    expect(job!.candidates).toHaveLength(2)
+    expect(job!.candidates!.map(c => c.fact)).toEqual(['裸字符串仍收', '正常条目'])
+  })
+
+  it('★ 新旧混合：裸字符串与对象同在一个数组', async () => {
+    const { ctx } = makeCtx({
+      llmOutput: JSON.stringify(['旧格式', { fact: '新格式', importance: 88, retention: 'permanent' }]),
+      sessions: {
+        'sess-1': { events: [msgEvent('user/message', 'hello', 1)] },
+      },
+    })
+    const { jobId } = startManualDistill(ctx, { sessionId: 'sess-1' })
+    const job = await waitForJob(ctx, jobId)
+    expect(job!.candidates).toHaveLength(2)
+    expect(job!.candidates![0]!.importance).toBe(5)
+    expect(job!.candidates![0]!.retention).toBe('short')
+    expect(job!.candidates![1]!.importance).toBe(88)
+    expect(job!.candidates![1]!.retention).toBe('permanent')
   })
 
   it('0 条候选时行为照旧：status done、factCount 0、事件照发', async () => {

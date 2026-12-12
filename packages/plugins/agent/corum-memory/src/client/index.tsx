@@ -65,7 +65,7 @@ import type { MemoryCall, MemorySettingsFace } from './MemorySettingsPage.tsx'
 import { MemoryAgentList } from './MemoryAgentList.tsx'
 import type { AgentSummary } from './MemoryAgentList.tsx'
 import { MemorySpace } from './MemorySpace.tsx'
-import { DistillArchiveView } from './DistillArchiveView.tsx'
+import { LightTable } from './LightTable.tsx'
 import { distillArchiveLayout, type DistillArchiveCapableLayout, type DistillArchivePayload } from './distill-face.ts'
 
 /**
@@ -225,7 +225,7 @@ function DistillArchiveOccupant(props: DistillArchiveOccupantProps): ReactNode {
   if (payload === null) return null
 
   return (
-    <DistillArchiveView
+    <LightTable
       call={call}
       close={handleClose}
       {...(payload.jobId !== undefined && { jobId: payload.jobId })}

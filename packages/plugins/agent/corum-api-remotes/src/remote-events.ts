@@ -93,4 +93,7 @@ export const API_REMOTE_FORWARDED_EVENTS = [
   { event: 'corum/acl/elevation-required', mode: 'emit' },
   // 经验沉淀完成通知（corum-agent emit；UI 发通知 + 点击跳转记忆页）
   { event: 'corum/distill/completed', mode: 'emit' },
+  // A 写入方直写成功（corum-agent emit；UI 在 conversation.input.dock 挂常驻条）。
+  // 与 distill/completed 分开：那个要用户去取舍，这个只需知情。
+  { event: 'corum/memory/auto-written', mode: 'emit' },
 ] as const satisfies readonly TypertForwardableEventEntry[]

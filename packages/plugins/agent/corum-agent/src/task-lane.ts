@@ -99,7 +99,7 @@ export interface TaskLaneHost {
    * @param memory - 窄记忆面（`ctx.memory`；未挂载时为 undefined，seam 保守跳过）。
    * @param profile - Agent profile（官方 preset 无 profile 时为 undefined，保守跳过）。
    */
-  applyMemory(agentCtx: Context, memory: MemoryRecallFace | undefined, profile: AgentProfile | undefined): void
+  applyMemory(agentCtx: Context, memory: MemoryRecallFace | undefined, profile: AgentProfile | undefined, sessionId?: string): void
 }
 
 /**
@@ -143,7 +143,7 @@ export async function resolveTaskSession(
     registry.registerTask(entry)
     host.applyConductor(sessionId, activated.ctx, conductor, activated as never)
     // fork（corum）：记忆召回 seam —— 与指挥模式同入口（activated 复用路径）。
-    host.applyMemory(activated.ctx, ctx.memory, profile)
+    host.applyMemory(activated.ctx, ctx.memory, profile, sessionId)
     return { ...entry, conductor }
   }
   // ④ 不可恢复：非官方 preset 且 corum profile 缺失。
@@ -182,7 +182,7 @@ export async function resolveTaskSession(
     // ⚠️ 必须在 setup 内注册（组装期），不能事后补 —— 见模块头注「为什么必须在 setup 里调」。
     host.applyConductor(sessionId, agentCtx, conductor, agent as never)
     // fork（corum）：记忆召回 seam —— 与指挥模式同入口（resume setup 内）。
-    host.applyMemory(agentCtx, ctx.memory, profile)
+    host.applyMemory(agentCtx, ctx.memory, profile, sessionId)
   }
   const agentOptions = {
     provider: resumeEffective.provider,
