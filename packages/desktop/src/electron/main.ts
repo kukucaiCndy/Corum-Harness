@@ -36,8 +36,11 @@ import { createBuiltinBrowser, BUILTIN_BROWSER_STATE_CHANNEL, type BuiltinBrowse
 import { readStartupAnimationEnabled } from './startup-settings.ts'
 import { resolveStartupTheme } from './startup-themes.ts'
 import { resolveDesktopHome } from '../host/home.ts'
-import { performInstallUpdate } from './update-install.ts'
-import { judgePendingUpdate } from './startup-update.ts'
+import { performExitInstallUpdate } from './update-install.ts'
+import {
+  clearAttemptMarker, judgeAttemptOutcome, planExitInstall, readAttemptMarker, writeAttemptMarker,
+  type AttemptOutcome,
+} from './exit-update.ts'
 import { planUserDataDir, prepareUserDataDir } from './user-data-dir.ts'
 import { resolveAcpCliPath } from './acp-paths.ts'
 
@@ -222,6 +225,14 @@ let startupScreen: ReturnType<typeof createStartupScreen> | null = null
  * 平时不占任何资源；窗口 closed / 退出时 dispose（删 run/builtin-browser.json）。
  */
 let builtinBrowser: { controller: BuiltinBrowserController; dispose: () => void } | null = null
+/**
+ * 上次「退出时安装」的结果（启动时判定一次，渲染层经 IPC 读走）。
+ *
+ * 只在 `failed` 时有意义：安装器是 detached + `stdio: 'ignore'`，主进程拿不到它的
+ * 退出码，所以靠「标记里的版本 vs 当前版本」判定。`failed` 必须让用户看见 ——
+ * 否则就是「点了更新、什么都没发生」。
+ */
+let lastExitInstallOutcome: AttemptOutcome = { kind: 'none' }
 /**
  * 把内置浏览器 view 的真实变化推给主窗渲染层（工具条据此同步地址栏/后退前进/错误，
  * 并在 view 被关掉时收起面板）。
@@ -870,38 +881,27 @@ async function main(): Promise<void> {
   protocols = registerProtocols(monacoWorkersPath(), shellAssetsPath())
   // 壳层 IPC 一次性注册：bridge 通过 getter 解析（combo 切换换实例）；托盘同理
   // 走 getter（托盘在 createWindow 之后才建，但 IPC 可能更早被调用）。
-  registerIpc(() => bridge, () => mainWindow, { launchCombo, getTray: () => tray, getDock: () => dock, getStartupScreen: () => startupScreen, startupAssetsDir: shellAssetsPath(), getBuiltinBrowser })
+  registerIpc(() => bridge, () => mainWindow, { launchCombo, getTray: () => tray, getDock: () => dock, getStartupScreen: () => startupScreen, startupAssetsDir: shellAssetsPath(), getBuiltinBrowser, getExitInstallOutcome: () => lastExitInstallOutcome })
 
-  // ── 启动期自动安装待应用更新（强制更新，用户 2026-10-17 要求）──────────
+  // ── 启动期：**不再**自动安装待应用更新（2026-12-11 用户定调「B+C」）──────
   //
-  // 时机：**建窗之前**。这样用户下次打开应用时，要么直接进入新版，要么（判断
-  // 不成立时）正常启动旧版；不会出现「用了一会儿突然被替换」。
+  // 旧实现会在**建窗之前**直接 `app.quit()` 交给安装脚本 —— 用户双击图标后什么都
+  // 没出来就退了，与「应用闪退」无法区分（正是用户报的那件事）。现在：
+  //   - **Windows**：改走「退出时安装」（Chrome 式）——见 `before-quit` 里的
+  //     `applyExitInstall`。用户正常退出时才装，下次启动就是新版。
+  //   - **macOS / Linux**：点「重启安装」显式触发（`performInstallUpdate`），不隐式抢跑。
   //
-  // 与既有机制的关系（两者并存，互不冲突）：
-  //   - 后台自动查询/下载 + 提醒：不变（host 插件负责，用户使用中完成）。
-  //   - 本次新增：把「已下载完成」的那次更新在下次启动时**自动装掉**，
-  //     不需要用户再点「重启安装」。
-  //
-  // 安全性：`judgePendingUpdate` 只做保守判断（状态文件 + 文件存在 + 大小一致 +
-  // 版本确实更新），任何一条不满足就不装。安装脚本本身也改成「先备份、失败回滚」
-  // （见 update-install.ts），保证最坏情况仍是旧版可用。
-  // 开发版继续运行本地代码；只有安装版在启动时应用已下载的更新。
-  // smoke 不装：那条路径要的是可预期的「起→握手→退」。
+  // 这里只保留一件事：**读上次「退出时安装」的结果**。安装器是 detached +
+  // `stdio: 'ignore'`，主进程拿不到它的退出码，所以靠「标记里的版本 vs 当前版本」
+  // 判定（装成功 ⇒ 版本必然前进）。失败必须让用户看见 —— 否则就是「点了更新、
+  // 什么都没发生」。判定后清标记，保证失败只提示一次。
   if (!SMOKE && isPackaged()) {
-    const verdict = judgePendingUpdate(join(resolveDesktopHome(), 'updates'), readAppVersion())
-    if (verdict.kind === 'ready') {
-      process.stderr.write(`[corum-desktop] applying pending update ${verdict.version} before window creation\n`)
-      const result = performInstallUpdate({ downloadedPath: verdict.path })
-      if (result.ok) {
-        // 安装脚本已 spawn（它会等本进程退出、替换、再重启）。这里直接退出，
-        // 不再建窗——避免用户看到一闪而过的旧界面。
-        app.quit()
-        return
-      }
-      // 安装起不来：降级为正常启动（更新失败不能变成应用打不开）。
-      process.stderr.write(`[corum-desktop] pending update install failed, starting normally: ${result.error ?? 'unknown'}\n`)
-    } else if (verdict.kind === 'invalid') {
-      process.stderr.write(`[corum-desktop] ignoring pending update: ${verdict.reason}\n`)
+    const updatesDir = join(resolveDesktopHome(), 'updates')
+    const outcome = judgeAttemptOutcome(readAttemptMarker(updatesDir), readAppVersion())
+    clearAttemptMarker(updatesDir)
+    lastExitInstallOutcome = outcome
+    if (outcome.kind === 'failed') {
+      process.stderr.write(`[corum-desktop] exit-time update to ${outcome.version} did not apply (still ${readAppVersion()})\n`)
     }
   }
 
@@ -1018,6 +1018,48 @@ app.on('window-all-closed', () => {
   app.quit()
 })
 
+/**
+ * Windows「退出时安装」：用户正常退出时，把已下载的更新交给 NSIS 安装器静默装掉。
+ *
+ * ## 为什么必须在 `app.exit(0)` 的**前一行** spawn
+ *
+ * NSIS 安装器内部会 `CHECK_APP_RUNNING`（模板 `allowOnlyOneInstallerInstance.nsh`）：
+ * 发现 `Corum.exe` 还在跑就**立刻** `taskkill` —— 静默模式下 `MessageBox ... /SD IDOK`
+ * 默认直接走 `doStopProcess`，没有任何等待（`--updated` 才给 1.3s 宽限，我们不传它）。
+ *
+ * 所以**不能**在 `before-quit` 开头 spawn：那时 session flush 还没做完，安装器会把
+ * 正在 flush 的进程杀掉，丢失会话尾部日志。必须等到 `finally` 里、`app.exit(0)`
+ * 的前一行 —— 那里本进程马上消失，而安装器启动（读归档头）要零点几秒，等它走到
+ * `CHECK_APP_RUNNING` 时我们已经不在了。
+ *
+ * ## 什么情况下不装
+ *
+ * - 非 Windows：macOS/Linux 走「重启安装」显式路径，不在退出时偷跑。
+ * - dev / smoke：dev 跑的是本地代码，smoke 要的是可预期的「起→握手→退」。
+ * - `planExitInstall` 判不出 `ready`（状态文件缺失/文件不在/大小不符/版本不更新）：
+ *   任何一条不满足就不装 —— 装错比不装糟得多。
+ */
+function applyExitInstall(): void {
+  if (process.platform !== 'win32') return
+  if (SMOKE || !isPackaged()) return
+  const updatesDir = join(resolveDesktopHome(), 'updates')
+  const verdict = planExitInstall(updatesDir, readAppVersion())
+  if (verdict.kind !== 'ready') {
+    if (verdict.kind === 'invalid') {
+      process.stderr.write(`[corum-desktop] exit-time install skipped: ${verdict.reason}\n`)
+    }
+    return
+  }
+  const result = performExitInstallUpdate({ downloadedPath: verdict.path })
+  if (!result.ok) {
+    process.stderr.write(`[corum-desktop] exit-time install could not start: ${result.error ?? 'unknown'}\n`)
+    return
+  }
+  // 标记必须在 spawn 之后写：spawn 失败却写了标记，下次启动会误报「装失败了」。
+  writeAttemptMarker(updatesDir, verdict.version)
+  process.stderr.write(`[corum-desktop] exit-time install started for ${verdict.version}\n`)
+}
+
 app.on('before-quit', (event) => {
   if (quitting) return
   event.preventDefault()
@@ -1045,6 +1087,10 @@ app.on('before-quit', (event) => {
       // 继续攥着打开过的 session.lock，下一次启动就读不到那些会话
       // （2026-09-09 用户报「模型选择失败」；PROGRESS 第 60 轮）。
       bridge?.dispose()
+      // Windows「退出时安装」（2026-12-11 B）：**必须在 app.exit(0) 的前一行** ——
+      // 安装器一发现 Corum.exe 在跑就 taskkill，放早了会把正在 flush 的进程杀掉
+      // （见 applyExitInstall 的完整说明）。装完**不重启**：下次启动就是新版。
+      applyExitInstall()
       app.exit(0)
     }
   })()

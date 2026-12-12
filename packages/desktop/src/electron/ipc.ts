@@ -78,6 +78,11 @@ export function registerIpc(
     startupAssetsDir?: string
     /** 内置浏览器控制器（未接 = 该壳没有内置浏览器能力，面板按钮会拿到 ok:false）。 */
     getBuiltinBrowser?: () => BuiltinBrowserController | null
+    /**
+     * 上次「退出时安装」的结果（Windows）。启动时判定一次存在主进程内存里，
+     * 渲染层读一次；`failed` 必须让用户看见（见 handler 处的完整说明）。
+     */
+    getExitInstallOutcome?: () => { readonly kind: 'none' } | { readonly kind: 'applied'; readonly version: string } | { readonly kind: 'failed'; readonly version: string }
   },
 ): void {
   const startupCaller = (event: IpcMainInvokeEvent): BrowserWindow => {
@@ -805,8 +810,21 @@ export function registerIpc(
   // 已把资产下载到 CORUM_UPDATES_DIR，渲染层经 RPC getUpdateState 拿到路径后，
   // 经此 IPC 让主进程执行平台相关的「spawn 安装脚本 → quit → 替换 → 重启」。
   // host 子进程无法直接退出 Electron 壳（它的父进程），故安装动作走主进程。
+  //
+  // ⚠️ Windows 上这条路径**仍然可用**，但**不是推荐路径**：Windows 锁运行中的
+  // `.exe`，安装器只能「先退出再装」，用户看到的是应用消失。Windows 的推荐路径是
+  // 「退出时安装」（`before-quit` 的 `applyExitInstall`）—— 用户正常退出时自动装，
+  // 下次启动就是新版。面板在 Windows 上不再展示「重启安装」按钮（见 UpdatePanel）。
   ipcMain.handle('corum:update-install', (_event, request: { downloadedPath: string }) =>
     performInstallUpdate(request))
+
+  // ── 应用更新 · 上次「退出时安装」的结果 ─────────────────────────────────
+  //
+  // Windows 走「退出时安装」后，安装器是 detached + `stdio: 'ignore'`，主进程拿不到
+  // 它的退出码 —— 下次启动靠「标记里的版本 vs 当前版本」判定（装成功 ⇒ 版本必然
+  // 前进）。判定结果存在主进程内存里，渲染层启动时读一次：`failed` 必须让用户看见，
+  // 否则就是「点了更新、什么都没发生」。
+  ipcMain.handle('corum:update-exit-install-outcome', () => options?.getExitInstallOutcome?.() ?? { kind: 'none' })
 
   // ── 壳层 combo 管理（纯壳页面使用；进程级切换，废弃旧的进程内 comboLoad）──
 

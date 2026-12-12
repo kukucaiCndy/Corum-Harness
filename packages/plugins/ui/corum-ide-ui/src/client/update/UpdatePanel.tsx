@@ -31,7 +31,7 @@ import { createPortal } from 'react-dom'
 import { Download, ExternalLink, RotateCw, RefreshCw, CircleCheck, Info, X, History, FileText, FolderOpen } from 'lucide-react'
 import {
   readDshBaselineVersion, readChangelog, openChangelogInEditor, parseChangelog,
-  canInstallInPlace, manualInstallHint,
+  manualInstallHint,
   type ChangelogDoc, type ChangelogSection, type CorumEditorCapable,
   type UpdateApi, type UpdateState,
 } from './update-api.ts'
@@ -52,11 +52,27 @@ interface UpdatePanelProps {
 const POLL_FAST_MS = 800
 const POLL_SLOW_MS = 3000
 
-/** `window.corumDesktop` 的窄化面（只用到安装动作一项）。 */
+/** `window.corumDesktop` 的窄化面（只用到安装动作与平台判定）。 */
 interface InstallBridge {
   installUpdate?: (downloadedPath: string) => Promise<{ ok: boolean; error?: string }>
   /** 在系统文件管理器中揭示已下载的包（「打开所在目录」按钮）。 */
   showItemInFolder?: (path: string) => Promise<{ ok: boolean; error?: string }>
+  /**
+   * 实际运行平台（`process.platform`，同步）。
+   *
+   * Windows 走「退出时安装」，面板要据此**不展示**「重启安装」——Windows 锁运行中的
+   * `.exe`，安装器只能先退出再装，用户看到的是应用凭空消失。
+   */
+  getPlatform?: () => 'darwin' | 'linux' | 'win32'
+  /** 上次「退出时安装」的结果；`failed` 必须让用户看见（见 preload 的说明）。 */
+  getExitInstallOutcome?: () => Promise<
+    { kind: 'none' } | { kind: 'applied'; version: string } | { kind: 'failed'; version: string }
+  >
+}
+
+/** 取 `window.corumDesktop`（缺席 = 非桌面壳 / 老 preload）。 */
+function installBridge(): InstallBridge | undefined {
+  return (window as unknown as { corumDesktop?: InstallBridge }).corumDesktop
 }
 
 export function UpdatePanel({ api, onClose, heroImageSrc, editor = null }: UpdatePanelProps) {
@@ -70,6 +86,14 @@ export function UpdatePanel({ api, onClose, heroImageSrc, editor = null }: Updat
   const [openError, setOpenError] = useState<string | null>(null)
   /** 「重启安装」被拒/失败的原因（issue #151：失败必须看得见，不能只剩应用消失）。 */
   const [installError, setInstallError] = useState<string | null>(null)
+  /**
+   * 上次「退出时安装」失败的目标版本（非空 ⇒ 面板顶部给一条醒目提示）。
+   *
+   * 安装器是 detached + `stdio: 'ignore'`，主进程拿不到它的退出码 —— 下次启动靠
+   * 「标记里的版本 vs 当前版本」判定。失败必须看得见，否则就是「点了更新、什么都没
+   * 发生」。挂载时读一次即可（主进程启动时已判定完）。
+   */
+  const [exitInstallFailure, setExitInstallFailure] = useState<string | null>(null)
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
   const poll = useCallback(async () => {
@@ -95,6 +119,19 @@ export function UpdatePanel({ api, onClose, heroImageSrc, editor = null }: Updat
       setDshVersion(v)
       setChangelog(doc)
     })()
+    return () => { cancelled = true }
+  }, [])
+
+  // 上次「退出时安装」的结果（Windows）：主进程启动时已判定，这里读一次。
+  // `failed` ⇒ 面板顶部给一条醒目提示（失败必须看得见）。
+  useEffect(() => {
+    let cancelled = false
+    const bridge = installBridge()
+    if (typeof bridge?.getExitInstallOutcome !== 'function') return
+    void bridge.getExitInstallOutcome().then((outcome) => {
+      if (cancelled) return
+      if (outcome.kind === 'failed') setExitInstallFailure(outcome.version)
+    }).catch(() => { /* 老 preload / 读取失败：静默降级，不编造 */ })
     return () => { cancelled = true }
   }, [])
 
@@ -126,7 +163,7 @@ export function UpdatePanel({ api, onClose, heroImageSrc, editor = null }: Updat
   const handleInstall = useCallback(async () => {
     const file = state?.downloadedFile
     if (file === null || file === undefined) return
-    const bridge = (window as unknown as { corumDesktop?: InstallBridge }).corumDesktop
+    const bridge = installBridge()
     if (bridge?.installUpdate === undefined) return
     setInstallError(null)
     const result = await bridge.installUpdate(file.path)
@@ -146,7 +183,7 @@ export function UpdatePanel({ api, onClose, heroImageSrc, editor = null }: Updat
   const handleRevealDownload = useCallback(async () => {
     const file = state?.downloadedFile
     if (file === null || file === undefined) return
-    const bridge = (window as unknown as { corumDesktop?: InstallBridge }).corumDesktop
+    const bridge = installBridge()
     if (bridge?.showItemInFolder === undefined) {
       notifyError('无法打开所在目录', '当前壳不支持该操作（老版本 preload）')
       return
@@ -188,12 +225,27 @@ export function UpdatePanel({ api, onClose, heroImageSrc, editor = null }: Updat
    *
    * `.deb` 仍是**不能**应用内安装的（root 属主目录无法原地替换）—— 那是真限制，
    * 这一条原判定是对的，保留。
+   *
+   * ## Windows 例外（2026-12-11）
+   *
+   * Windows **能**应用内安装，但走的是「退出时安装」而不是「重启安装」按钮：
+   * Windows 锁运行中的 `.exe`，安装器只能先退出再装 —— 点「重启安装」后应用会
+   * 凭空消失（用户以为闪退）。所以 Windows 上 `installInPlace` 仍为 true（决定
+   * 「要不要手动装」），但**不展示**「重启安装」按钮，改为告诉用户「退出应用时自动安装」。
    */
   const downloadedPath = state?.downloadedFile?.path ?? null
   const assetPlatform = state?.downloadAsset?.platform ?? null
   const installAssetExt = INSTALLABLE_ASSET_EXT[assetPlatform ?? ''] ?? null
   const installInPlace = downloadedPath === null
     || (installAssetExt !== null && downloadedPath.endsWith(installAssetExt))
+  /**
+   * 是否走「退出时安装」（Windows）。
+   *
+   * 判据取**实际运行平台**（`getPlatform()`，即 `process.platform`），不是资产标注的平台：
+   * 「用户会不会看到应用凭空消失」是宿主平台的性质，与下载到哪份资产无关。
+   * 拿不到平台（老 preload / 非桌面壳）⇒ false，沿用旧行为，不猜。
+   */
+  const exitInstallPlatform = installBridge()?.getPlatform?.() === 'win32'
   const failed = phase === 'check-failed' || phase === 'download-failed'
   /** 当前版本的日志节（用于面板内摘要）；匹配不到时取最新一节。 */
   const sections: ChangelogSection[] = changelog !== null ? parseChangelog(changelog.content) : []
@@ -289,35 +341,48 @@ export function UpdatePanel({ api, onClose, heroImageSrc, editor = null }: Updat
               <div className={css.noteBox}>
                 <Info size={14} className={css.noteIcon} />
                 <span className={css.noteText}>
-                  {installInPlace
-                    ? '重启应用后自动完成安装，当前会话进度不会丢失。'
-                    : manualInstallHint(assetPlatform, downloadedPath)}
+                  {!installInPlace
+                    ? manualInstallHint(assetPlatform, downloadedPath)
+                    : exitInstallPlatform
+                      ? '关闭应用时自动完成安装（不会打断当前工作），下次启动即为新版。'
+                      : '重启应用后自动完成安装，当前会话进度不会丢失。'}
                 </span>
               </div>
               <Actions>
-                <button type="button" className={`${css.btn} ${css.btnSecondary}`} onClick={onClose}>
-                  {installInPlace ? '稍后重启' : '关闭'}
-                </button>
-                {installInPlace
+                {!installInPlace
                   ? (
-                    <button
-                      type="button"
-                      className={`${css.btn} ${css.btnPrimary}`}
-                      onClick={handleInstall}
-                    >
-                      <RotateCw size={12} /> 重启安装
-                    </button>
+                    <>
+                      <button type="button" className={`${css.btn} ${css.btnSecondary}`} onClick={onClose}>关闭</button>
+                      <button
+                        type="button"
+                        className={`${css.btn} ${css.btnPrimary}`}
+                        onClick={handleRevealDownload}
+                        title={downloadedPath ?? undefined}
+                      >
+                        <FolderOpen size={12} /> 打开所在目录
+                      </button>
+                    </>
                     )
-                  : (
-                    <button
-                      type="button"
-                      className={`${css.btn} ${css.btnPrimary}`}
-                      onClick={handleRevealDownload}
-                      title={downloadedPath ?? undefined}
-                    >
-                      <FolderOpen size={12} /> 打开所在目录
-                    </button>
-                    )}
+                  : exitInstallPlatform
+                    ? (
+                      // Windows：没有「重启安装」按钮 —— 装了就在退出时自动装，
+                      // 不给用户「点了会凭空消失」的入口。
+                      <button type="button" className={`${css.btn} ${css.btnPrimary}`} onClick={onClose}>
+                        知道了
+                      </button>
+                      )
+                    : (
+                      <>
+                        <button type="button" className={`${css.btn} ${css.btnSecondary}`} onClick={onClose}>稍后重启</button>
+                        <button
+                          type="button"
+                          className={`${css.btn} ${css.btnPrimary}`}
+                          onClick={handleInstall}
+                        >
+                          <RotateCw size={12} /> 重启安装
+                        </button>
+                      </>
+                      )}
               </Actions>
             </>
           )}
@@ -371,6 +436,16 @@ export function UpdatePanel({ api, onClose, heroImageSrc, editor = null }: Updat
                 )}
               </Actions>
             </>
+          )}
+
+          {/* 上次「退出时安装」失败（Windows）：必须看得见 —— 否则就是「点了更新、
+              什么都没发生」。安装器是 detached + stdio:'ignore'，主进程拿不到退出码，
+              靠「标记里的版本 vs 当前版本」判定（装成功 ⇒ 版本必然前进）。 */}
+          {exitInstallFailure !== null && (
+            <p className={css.hint} data-update-exit-install-failed="true">
+              上次退出时自动安装 v{exitInstallFailure} 没有成功（当前仍是 v{state?.currentVersion ?? ''}）。
+              请点「重新检查」重新下载后再试；仍失败可点「打开所在目录」手动运行安装包。
+            </p>
           )}
 
           {openError !== null && <p className={css.hint} data-update-error="true">{openError}</p>}
