@@ -3,7 +3,14 @@
    颜色全用 CSS 变量，零硬编码 hex；font-size 用 calc(Npx * var(--corum-ui-font-scale, 1))。 */
 
 .shell {
+  /* 宽度对齐 composer 输入卡（--dsh-composer-card-max-width，由 corum-ui-conversation
+     的 .root 发布，= 对话列宽 + 32px）。挂在 conversation.input.dock 时是 composerStack
+     的直接子元素，`width:100%` 会铺满整个对话区（实测 977px），与上方对话流 / 下方
+     输入卡（684px）的宽度轴都不一致 —— 用户 2026-12-13 截图指出「卡片宽度有问题」。
+     限到同一宽度轴并水平居中。fallback 720px 与 InputBar / QuestionCard 同款。 */
   width: 100%;
+  max-width: var(--dsh-composer-card-max-width, 720px);
+  margin-inline: auto;
   box-sizing: border-box;
 }
 
