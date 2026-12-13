@@ -6,13 +6,30 @@
    上方，不能抢对话的视觉重心，也不该像沉淀卡那样需要用户必须行动。 */
 
 .shell {
-  /* 同 DistillCard：限到 composer 输入卡的宽度轴并居中（`width:100%` 会铺满整个
-     对话区 977px，与输入框 684px 不一致 —— 用户 2026-12-13 截图指出）。
-     fallback 720px 与 InputBar / QuestionCard 同款。 */
-  width: 100%;
-  max-width: var(--dsh-composer-card-max-width, 720px);
-  margin-inline: auto;
+  /* 同 DistillCard / GitPanel .dockWrapper / ReviewCard .reviewCardWrapper：
+     dock 槽的同一个宽度算式（比输入框窄 4×inset，两侧各收 16px）。
+     实测：输入卡 712px @430、变更卡 680px @446 —— 本条必须跟变更卡同宽。 */
+  flex: none;
+  display: flex;
+  flex-direction: column;
   box-sizing: border-box;
+  margin: 0 auto;
+  width: calc(
+    100% -
+    var(--dsh-composer-side-clearance) -
+    var(--dsh-composer-side-clearance) -
+    var(--dsh-composer-dock-inset) -
+    var(--dsh-composer-dock-inset) -
+    var(--dsh-composer-dock-inset) -
+    var(--dsh-composer-dock-inset)
+  );
+  max-width: calc(
+    var(--dsh-composer-card-max-width) -
+    var(--dsh-composer-dock-inset) -
+    var(--dsh-composer-dock-inset) -
+    var(--dsh-composer-dock-inset) -
+    var(--dsh-composer-dock-inset)
+  );
 }
 
 .bar {
