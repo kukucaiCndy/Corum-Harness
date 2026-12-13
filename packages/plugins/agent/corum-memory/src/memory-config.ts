@@ -95,7 +95,63 @@ export const MEMORY_CONFIG_DEFAULTS = {
   injectionMode: 'recall' as InjectionMode,
   /** 注入预算字符数（100~2000）。 */
   injectionBudget: 500,
+  /**
+   * A 写入方（会话沉淀器）总开关：**默认关**（2026-12-12 用户定调）。
+   *
+   * 自动沉淀要花 LLM 成本、且会往记忆库里写东西 —— 必须用户显式开启。
+   * 开启的前提是配了 {@link distillModel}（见 {@link canEnableAutoWriter}）。
+   */
+  autoWriterEnabled: false,
+  /**
+   * A 写入方的分档阈值：importance **低于**它直写，**高于等于**它进取片台复核。
+   *
+   * 默认 70。属开发者选项（用户 2026-12-12 定调）—— 「多重要才算重要」是产品判断，
+   * 不该由实现写死。
+   */
+  autoWriterReviewThreshold: 70,
+  /** 直写后是否通知用户（常驻条）。 */
+  autoWriterNotify: true,
+  /** 记忆专用模型：默认**未配置**（`null`）—— A 写入方因此默认不可开启。 */
+  distillModel: null as MemoryDistillModel | null,
 } as const
+
+/** A 写入方分档阈值的合法区间（0-100，与 importance 同域）。 */
+export const AUTO_WRITER_THRESHOLD_MIN = 0
+export const AUTO_WRITER_THRESHOLD_MAX = 100
+
+/**
+ * 记忆专用模型（provider / model / reasoningEffort）。
+ *
+ * `null` = 未配置。**A 写入方开启的前提**（见 {@link autoWriterBlockReason}）：
+ * 未配模型就不允许开自动写入 —— 否则会静默回落到全局默认模型，用户以为在用
+ * 自己配的模型，实际不是。
+ *
+ * ⚠️ **残缺配置（空串 provider / model）由 `resolveMemoryConfig` 归一成 `null`**，
+ * 与「未配置」同义。类型契约是「非 null 即可用」—— 保留残缺对象既没法给 UI 用
+ * （读出来已经是 null），又会让下游每次都得再判一次空串。
+ */
+export interface MemoryDistillModel {
+  readonly provider: string
+  readonly model: string
+  readonly reasoningEffort?: string
+}
+
+/**
+ * 判定「A 写入方能不能开启」。
+ *
+ * 判据：必须配了记忆专用模型。返回**不可开启的原因**（给 UI 显示），
+ * 可开启时返回 `null`。
+ *
+ * 只有两种结果（残缺配置已被归一成 `null`，所以**没有**「配置不完整」这个第三态）：
+ * - 未配置 ⇒ 不可开启；
+ * - 已配置 ⇒ 可开启。
+ *
+ * @param config - 已解析配置。
+ * @returns 不可开启的原因；`null` = 可开启。
+ */
+export function autoWriterBlockReason(config: Pick<ResolvedMemoryConfig, 'distillModel'>): string | null {
+  return config.distillModel === null ? '未配置记忆专用模型' : null
+}
 
 /**
  * 用户层设置形（全键可选——未设置的键由 {@link MEMORY_CONFIG_DEFAULTS} 兜底，
@@ -122,6 +178,14 @@ export interface CorumMemorySettings {
   readonly injectionMode?: InjectionMode
   /** 注入预算字符数（100~2000，默认500）。 */
   readonly injectionBudget?: number
+  /** A 写入方总开关（默认关；开启前提 = 配了 {@link distillModel}）。 */
+  readonly autoWriterEnabled?: boolean
+  /** A 写入方分档阈值（0-100，默认 70；开发者选项）。 */
+  readonly autoWriterReviewThreshold?: number
+  /** A 直写后是否通知用户（常驻条）。 */
+  readonly autoWriterNotify?: boolean
+  /** 记忆专用模型；缺省 = 未配置（清配置走 `unset` 删键）。 */
+  readonly distillModel?: MemoryDistillModel
 }
 
 /**
@@ -148,6 +212,20 @@ export const CORUM_MEMORY_SETTINGS_SCHEMA: z<CorumMemorySettings> = z.object({
   injectionMode: z.union([z.const('session-start'), z.const('recall'), z.const('never')])
     .default(undefined as unknown as InjectionMode),
   injectionBudget: z.number().step(1).min(100).max(2000).default(undefined as unknown as number),
+  autoWriterEnabled: z.boolean().default(undefined as unknown as boolean),
+  autoWriterReviewThreshold: z.number().step(1)
+    .min(AUTO_WRITER_THRESHOLD_MIN).max(AUTO_WRITER_THRESHOLD_MAX)
+    .default(undefined as unknown as number),
+  autoWriterNotify: z.boolean().default(undefined as unknown as boolean),
+  // 记忆专用模型：三字段全可选（缺省 = 未配置）。
+  // **不声明 `null`**：`settings-registrar.ts` 的 Config 与本 schema 必须逐键同形，
+  // 而那边用纯 `z.object`（套 union 会触发 TS2883 不可移植类型）。「清掉配置」由
+  // 设置面 `unset`（删键）表达，语义等价。
+  distillModel: z.object({
+    provider: z.string(),
+    model: z.string(),
+    reasoningEffort: z.string().min(1).default(undefined as unknown as string),
+  }).default(undefined as unknown as MemoryDistillModel),
 }) as z<CorumMemorySettings>
 
 /**
@@ -165,6 +243,14 @@ export interface ResolvedMemoryConfig {
   readonly autoDistillOnCompress: boolean
   readonly injectionMode: InjectionMode
   readonly injectionBudget: number
+  /** A 写入方总开关（默认关）。 */
+  readonly autoWriterEnabled: boolean
+  /** A 写入方分档阈值（0-100，默认 70）。 */
+  readonly autoWriterReviewThreshold: number
+  /** A 直写后是否通知用户。 */
+  readonly autoWriterNotify: boolean
+  /** 记忆专用模型；`null` = 未配置。 */
+  readonly distillModel: MemoryDistillModel | null
 }
 
 /**
@@ -177,6 +263,11 @@ export interface ResolvedMemoryConfig {
  */
 export function resolveMemoryConfig(user: CorumMemorySettings | undefined): ResolvedMemoryConfig {
   const d = MEMORY_CONFIG_DEFAULTS
+  // 阈值夹到合法区间：设置面可能写了越界值（老版本 / 手改 yaml），不能让下游判据炸。
+  const rawThreshold = user?.autoWriterReviewThreshold
+  const threshold = typeof rawThreshold === 'number' && Number.isFinite(rawThreshold)
+    ? Math.min(AUTO_WRITER_THRESHOLD_MAX, Math.max(AUTO_WRITER_THRESHOLD_MIN, Math.round(rawThreshold)))
+    : d.autoWriterReviewThreshold
   return {
     enabled: user?.enabled ?? d.enabled,
     defaultRetention: user?.defaultRetention ?? d.defaultRetention,
@@ -188,6 +279,31 @@ export function resolveMemoryConfig(user: CorumMemorySettings | undefined): Reso
     autoDistillOnCompress: user?.autoDistillOnCompress ?? d.autoDistillOnCompress,
     injectionMode: user?.injectionMode ?? d.injectionMode,
     injectionBudget: user?.injectionBudget ?? d.injectionBudget,
+    autoWriterEnabled: user?.autoWriterEnabled ?? d.autoWriterEnabled,
+    autoWriterReviewThreshold: threshold,
+    autoWriterNotify: user?.autoWriterNotify ?? d.autoWriterNotify,
+    // 缺省 / undefined / null 一律归一为 null（未配置）。
+    distillModel: normalizeDistillModel(user?.distillModel),
+  }
+}
+
+/**
+ * 模型配置归一：字段缺失 / 空串 / 非法对象 ⇒ 视为未配置（`null`）。
+ *
+ * 运行时可能读到 `null`（老版本写进 yaml 的 / 手改的），尽管 schema 不再声明它 ——
+ * 归一必须容错，不能假设输入形状。
+ */
+function normalizeDistillModel(value: MemoryDistillModel | null | undefined): MemoryDistillModel | null {
+  if (value === null || value === undefined) return null
+  if (typeof value !== 'object') return null
+  if (typeof value.provider !== 'string' || value.provider === '') return null
+  if (typeof value.model !== 'string' || value.model === '') return null
+  return {
+    provider: value.provider,
+    model: value.model,
+    ...(typeof value.reasoningEffort === 'string' && value.reasoningEffort !== ''
+      ? { reasoningEffort: value.reasoningEffort }
+      : {}),
   }
 }
 

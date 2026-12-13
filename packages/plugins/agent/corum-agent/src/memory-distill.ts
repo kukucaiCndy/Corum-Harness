@@ -34,6 +34,7 @@ import { loadProfile } from './profile-store.ts'
 import { findSession } from './session-index.ts'
 import { corumHome } from './home.ts'
 import type { ProfileModel } from './profile.ts'
+import { buildOutcome, shouldRunAutoWriter, splitByImportance } from './memory-auto-writer.ts'
 
 // ── 类型 ──────────────────────────────────────────────────────────────────────
 
@@ -86,7 +87,8 @@ export interface DistillJob {
   /** 候选事实列表（status='done' 时填充；含 pending/committed/discarded 全状态）。 */
   candidates?: DistillCandidate[]
   /** 来源：`'auto'` 自动沉淀 / `'manual'` 手动触发。 */
-  origin?: 'auto' | 'manual'
+  /** 来源：`'auto'` 自动沉淀 / `'manual'` 手动触发 / `'agent-proposal'` Agent 主动提案（C）。 */
+  origin?: 'auto' | 'manual' | 'agent-proposal'
 }
 
 /** putFact 入参的最小面（与 MemoryService.putFact 同形，窄化避免耦合实现包）。 */
@@ -441,6 +443,29 @@ async function readPersistedEvents(
 // ── LLM 调用（照 polish-service.ts 的 generateOnline 范式 + assembler.finish 检查）──────
 
 /**
+ * LLM 提炼出的一条事实（**已解析**，含模型给的重要度与留存档）。
+ *
+ * 2026-12-12：旧契约只让模型输出裸字符串数组，importance 被硬编码成 5
+ * （见旧 `factsToCandidates`），导致「按重要度分档」没有任何依据——A 写入方
+ * 无法判断哪条该直写、哪条该进取片台复核。现在让模型显式给出这两个字段。
+ */
+export interface DistilledFact {
+  readonly fact: string
+  /** 0-100；模型未给或越界时由 {@link parseFactsEnvelope} 兜底为 {@link DEFAULT_IMPORTANCE}。 */
+  readonly importance: number
+  readonly retention: MemoryRetention
+}
+
+/** 留存四档（与 memory-entities 的 `memoryRetentionSchema` 同值）。 */
+export type MemoryRetention = 'temporary' | 'short' | 'long' | 'permanent'
+
+/** 模型未给 importance 时的兜底值（沿用旧硬编码值，保持向后行为）。 */
+export const DEFAULT_IMPORTANCE = 5
+
+/** 模型未给 retention 时的兜底档（沿用旧硬编码值）。 */
+export const DEFAULT_RETENTION: MemoryRetention = 'short'
+
+/**
  * 调用 LLM 提炼经验。
  *
  * 照 `polish-service.ts` 的 `generateOnline` 范式（ctx.llm.stream + BlockAssembler），
@@ -450,21 +475,25 @@ async function readPersistedEvents(
  * @param ctx - 承载 `llm` 服务的上下文。
  * @param model - 模型路由（provider / model / reasoningEffort）。
  * @param content - 待提炼的会话内容文本。
- * @returns 提炼出的事实列表（每条一行，JSON 数组）。
+ * @returns 提炼出的事实列表（含模型给的重要度与留存档）。
  */
 async function distillViaLlm(
   ctx: Context,
   model: ProfileModel,
   content: string,
-): Promise<readonly string[]> {
+): Promise<readonly DistilledFact[]> {
   const llm = ctx.get('llm' as never) as unknown as LlmFace | undefined
   if (llm === undefined) throw new Error('llm 服务不可用（无法调用线上模型）')
   const system = [
     'You are an experience distillation assistant. You are given a conversation transcript (or a compaction summary).',
     'Extract reusable facts, lessons learned, preferences, and important decisions from it.',
     'Each fact should be a concise, self-contained statement that would be useful in future sessions.',
-    'Output a JSON array of strings, each string is one fact. No markdown code fence, no extra text.',
-    'Example output: ["User prefers tabs over spaces for indentation","The project uses pnpm as package manager"]',
+    'Output a JSON array of objects. Each object has exactly these keys:',
+    '"fact" (string, the fact itself),',
+    '"importance" (integer 0-100: 100 = a core constraint or hard-won lesson that must never be forgotten; 50 = an ordinary reusable fact; below 30 = trivia that is barely worth keeping),',
+    '"retention" (one of "permanent", "long", "short", "temporary": permanent = a discipline or permanent fact; long = stable conventions and preferences; short = a phase conclusion; temporary = immediate context).',
+    'No markdown code fence, no extra text.',
+    'Example output: [{"fact":"User prefers tabs over spaces","importance":60,"retention":"long"},{"fact":"The project uses pnpm","importance":45,"retention":"short"}]',
     'If there is nothing worth remembering, output an empty array: []',
   ].join(' ')
   const assembler = new BlockAssembler()
@@ -494,22 +523,59 @@ async function distillViaLlm(
 
 /**
  * 解析 LLM 返回的事实 JSON 数组。
+ *
  * 模型可能把 JSON 包在代码块或前后加解释文字，先抓第一个平衡的 `[...]`。
+ *
+ * **宽容解析**（2026-12-12）：新契约要对象 `{fact, importance, retention}`，但模型
+ * 可能仍回裸字符串（旧格式 / 小模型不听话）。两种都收：
+ * - 裸字符串 ⇒ importance/retention 用兜底值（等同旧行为）；
+ * - 对象 ⇒ 字段缺失或非法（越界 / 非整数 / 未知档位）**逐字段**回落兜底，
+ *   **不丢整条** —— 一条事实的 importance 写坏了不值得丢掉它。
+ *
  * @param raw - 模型原始输出。
- * @returns 事实字符串列表；解析失败返回空数组。
+ * @returns 事实列表；解析失败返回空数组。
  */
-function parseFactsEnvelope(raw: string): readonly string[] {
+function parseFactsEnvelope(raw: string): readonly DistilledFact[] {
   const start = raw.indexOf('[')
   const end = raw.lastIndexOf(']')
   if (start < 0 || end <= start) return []
   try {
     const parsed = JSON.parse(raw.slice(start, end + 1)) as unknown
     if (!Array.isArray(parsed)) return []
-    return parsed.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
-      .map(item => item.trim())
+    const out: DistilledFact[] = []
+    for (const item of parsed) {
+      if (typeof item === 'string') {
+        const fact = item.trim()
+        if (fact !== '') out.push({ fact, importance: DEFAULT_IMPORTANCE, retention: DEFAULT_RETENTION })
+        continue
+      }
+      if (typeof item !== 'object' || item === null) continue
+      const rec = item as { fact?: unknown; importance?: unknown; retention?: unknown }
+      if (typeof rec.fact !== 'string' || rec.fact.trim() === '') continue
+      out.push({
+        fact: rec.fact.trim(),
+        importance: normalizeImportance(rec.importance),
+        retention: normalizeRetention(rec.retention),
+      })
+    }
+    return out
   } catch {
     return []
   }
+}
+
+/** importance 归一：非有限数 / 越界 / 非整数 ⇒ 兜底值；小数四舍五入到整数。 */
+function normalizeImportance(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_IMPORTANCE
+  const n = Math.round(value)
+  if (n < 0 || n > 100) return DEFAULT_IMPORTANCE
+  return n
+}
+
+/** retention 归一：未知档位 ⇒ 兜底档。 */
+function normalizeRetention(value: unknown): MemoryRetention {
+  if (value === 'temporary' || value === 'short' || value === 'long' || value === 'permanent') return value
+  return DEFAULT_RETENTION
 }
 
 // ── 候选生成 ───────────────────────────────────────────────────────────────────
@@ -517,16 +583,194 @@ function parseFactsEnvelope(raw: string): readonly string[] {
 /**
  * 把 LLM 产出的事实列表转成候选对象。
  *
- * 每条候选 id = `${jobId}:${index}`，默认 importance 5 / retention 'short' / state 'pending'。
+ * 每条候选 id = `${jobId}:${index}`，state 固定 'pending'（等用户取舍）。
+ * importance / retention **取模型给的值**（经 {@link parseFactsEnvelope} 归一）。
  */
-function factsToCandidates(jobId: string, facts: readonly string[]): DistillCandidate[] {
-  return facts.map((fact, index) => ({
+function factsToCandidates(jobId: string, facts: readonly DistilledFact[]): DistillCandidate[] {
+  return facts.map((f, index) => ({
     id: `${jobId}:${index}`,
-    fact,
-    importance: 5,
-    retention: 'short' as const,
+    fact: f.fact,
+    importance: f.importance,
+    retention: f.retention,
     state: 'pending' as const,
   }))
+}
+
+// ── A 写入方（会话沉淀器，2026-12-12）─────────────────────────────────────────
+
+/** A 写入方一次运行的入参。 */
+export interface AutoWriterInput {
+  /** 刚结束一轮的会话 id。 */
+  readonly sessionId: string
+  /** 那一轮的轮次号（`turn/end` 事件的 `turn`）。 */
+  readonly turn: number
+  /** 已解析的记忆配置（由调用方从 settings scope 读出）。 */
+  readonly config: {
+    readonly autoWriterEnabled: boolean
+    readonly autoWriterReviewThreshold: number
+    readonly autoWriterNotify: boolean
+    readonly distillModel: { provider: string; model: string; reasoningEffort?: string } | null
+  }
+}
+
+/** A 写入方需要的能力面（窄化，避免耦合实现包）。 */
+interface AutoWriterFaces {
+  readonly memory: MemoryFace | undefined
+  readonly persistence: PersistenceFace | undefined
+}
+
+/**
+ * A 写入方：会话一轮结束时提炼记忆，**按重要度分档**落库。
+ *
+ * - `importance < 阈值` ⇒ **直写** `putFact`；
+ * - `importance >= 阈值` ⇒ **进候选**，由用户在取片台复核。
+ *
+ * **fire-and-forget**：调用方不 await（`session/event` 的返回值被 void 丢弃，
+ * 无法阻塞），内部异步执行。任何失败都**静默降级** —— 自动写入是后台动作，
+ * 不该因为它失败而打扰用户或影响会话。
+ *
+ * **只在 `turn/end` 的 `reason.kind === 'completed'` 时由调用方触发**：
+ * aborted / error / interrupted 的轮次不该沉淀（那是失败现场，不是经验）。
+ *
+ * @param ctx - 承载 `llm` / `memory` / `sessionPersistence` 的上下文。
+ * @param input - 会话 id + 轮次 + 已解析配置。
+ */
+export function runAutoWriterOnTurnEnd(ctx: Context, input: AutoWriterInput): void {
+  const { sessionId, turn, config } = input
+  // 配置闸门（enabled + 配了模型）：不满足 ⇒ 静默不跑，连会话都不读。
+  if (!shouldRunAutoWriter(config, 'gate')) return
+  const memory = ctx.get('memory' as never) as unknown as MemoryFace | undefined
+  if (memory === undefined) return
+  const persistence = ctx.get('sessionPersistence' as never) as unknown as PersistenceFace | undefined
+  if (persistence === undefined) return
+  // 记忆策略 scope==='none' 的 profile 跳过（chat 模式不产沉淀，同 autoDistillOnCompaction）。
+  const sessionEntry = findSession(sessionId)
+  if (sessionEntry !== undefined) {
+    const profile = loadProfile(sessionEntry.profileId)
+    if (profile?.memoryPolicy?.scope === 'none') return
+  }
+  void (async () => {
+    try {
+      // 1. 只读这一轮的内容（不是整棵树 —— 每轮都跑，读全树会越来越贵）。
+      const events = await readPersistedEvents(persistence, sessionId)
+      const content = eventsToTextForTurn(events, turn)
+      // 内容闸门（空内容 ⇒ 不跑）：配置闸门已过，这里再判一次内容。
+      if (!shouldRunAutoWriter(config, content)) return
+      // 2. LLM 提炼（用**记忆专用模型**，不再回落全局默认）。
+      const facts = await distillViaLlmSafe(ctx, content, config.distillModel ?? undefined)
+      if (facts.length === 0) return
+      // 3. 分档。
+      const split = splitByImportance(facts, config.autoWriterReviewThreshold)
+      // 4. 直写（逐条 putFact；单条失败不中断后续）。
+      const source = `auto-writer:${sessionId}`
+      const author = `agent:${sessionId}`
+      let written = 0
+      let rejected = 0
+      for (const f of split.direct) {
+        try {
+          const result = await memory.putFact({
+            fact: f.fact,
+            importance: f.importance,
+            source,
+            author,
+            retention: f.retention,
+          })
+          if (result.rejected.length === 0) written += 1
+          else rejected += 1
+        } catch {
+          // 单条写入失败不中断后续（逐条 putFact 语义）。
+          rejected += 1
+        }
+      }
+      // 5. 待复核的建 job（走既有候选流程，用户在取片台取舍）。
+      if (split.review.length > 0) {
+        const jobId = newJobId()
+        const candidates = factsToCandidates(jobId, split.review)
+        const job: DistillJob & PersistExtras = {
+          jobId,
+          status: 'done',
+          factCount: candidates.length,
+          phase: `已产出 ${candidates.length} 条候选`,
+          sessionId,
+          candidates,
+          origin: 'auto',
+          source,
+          author,
+        }
+        distillJobs.set(jobId, job)
+        distillJobStamps.set(jobId, Date.now())
+        emitDistillCompleted(ctx, { jobId, sessionId, factCount: candidates.length })
+        await persistJob(job)
+      }
+      // 6. 直写完成事件（渲染层挂常驻条）。只在真写了东西时发。
+      const outcome = buildOutcome(split, written, rejected)
+      if (outcome.written > 0 && config.autoWriterNotify) {
+        emitAutoWritten(ctx, { sessionId, written: outcome.written, rejected: outcome.rejected, reviewCount: outcome.reviewCount })
+      }
+    } catch (e) {
+      // 自动写入失败：**不弹错、不阻塞会话**（用户没主动触发）—— 但**必须留日志**。
+      // 完全静默会让「A 没跑」无法诊断（2026-12-12 实机：一轮 turn/end 没产出候选，
+      // 日志里什么都没有，只能靠排除法猜是 LLM 调用失败）。
+      console.warn(
+        `[corum-agent] A 写入方失败（已静默降级，不影响会话）: session=${sessionId} turn=${turn}`,
+        e instanceof Error ? e.message : String(e),
+      )
+    }
+  })()
+}
+
+/**
+ * 取某一轮的内容文本（只 user/assistant 的文本，工具调用不提取）。
+ *
+ * **按事件区间精确取**，不靠字段猜：`turn/start{turn}` 与下一个 `turn/start`
+ * （或 `turn/end{turn}`）之间的事件就是那一轮。
+ *
+ * 为什么不用 `user/message` 上的 turn 字段：它的 data 是 `UserMessage` 本身，
+ * **不带 turn**（见 dsh-session types:295），所以区间法是唯一可靠口径。
+ *
+ * 与 {@link eventsToText} 同口径（只取消息文本、工具调用不提取），区别是限定轮次：
+ * A 每轮都跑，读全量会随会话增长越来越贵。
+ */
+function eventsToTextForTurn(events: readonly SessionEvent[], turn: number): string {
+  const lines: string[] = []
+  let inTurn = false
+  for (const event of events) {
+    if (event.type === 'turn/start') {
+      // 进入目标轮次；遇到更大的轮次即结束。
+      inTurn = event.data.turn === turn
+      continue
+    }
+    if (!inTurn) continue
+    if (event.type === 'turn/end') {
+      if (event.data.turn === turn) break
+      continue
+    }
+    if (event.type === 'user/message') {
+      const text = extractMessageText(event.data)
+      if (text !== '') lines.push(`用户: ${text}`)
+    } else if (event.type === 'assistant/message') {
+      const text = extractMessageText(event.data.message)
+      if (text !== '') lines.push(`助手: ${text}`)
+    }
+  }
+  return lines.join('\n')
+}
+
+/**
+ * 发射 `corum/memory/auto-written` 事件（载荷非法时跳过 + warn，不让 lossless 校验炸掉异步体）。
+ */
+function emitAutoWritten(
+  ctx: Context,
+  payload: { readonly sessionId: string; readonly written: number; readonly rejected: number; readonly reviewCount: number },
+): void {
+  if (
+    typeof payload.sessionId !== 'string' || payload.sessionId.trim() === ''
+    || !Number.isFinite(payload.written) || !Number.isFinite(payload.rejected) || !Number.isFinite(payload.reviewCount)
+  ) {
+    console.warn('[corum-agent] 跳过 corum/memory/auto-written emit（载荷非法）:', payload)
+    return
+  }
+  (ctx.emit as never as (event: string, data: unknown) => void)('corum/memory/auto-written', payload)
 }
 
 // ── 公开 API ───────────────────────────────────────────────────────────────────
@@ -704,11 +948,17 @@ async function runManualDistill(ctx: Context, job: DistillJob & PersistExtras, i
 }
 
 /**
- * 安全的 LLM 提炼调用：取模型路由（polish 配置 > 全局默认），失败抛错。
+ * 安全的 LLM 提炼调用：取模型路由（记忆专用 > polish 配置 > 全局默认），失败抛错。
+ *
+ * @param modelOverride - 记忆专用模型（用户在记忆设置里显式配的）；给了就**优先**，
+ *   不再回落 —— 用户配了专用模型就是要它，别让 polish 配置盖掉。
  */
-async function distillViaLlmSafe(ctx: Context, content: string): Promise<readonly string[]> {
-  const polishConfig = loadPolishConfig()
-  const model: ProfileModel = polishConfig ?? globalDefaultModelOf(ctx)
+async function distillViaLlmSafe(
+  ctx: Context,
+  content: string,
+  modelOverride?: ProfileModel,
+): Promise<readonly DistilledFact[]> {
+  const model: ProfileModel = modelOverride ?? loadPolishConfig() ?? globalDefaultModelOf(ctx)
   return distillViaLlm(ctx, model, content)
 }
 
@@ -905,6 +1155,85 @@ async function getDistillJobWithExtras(jobId: string): Promise<(DistillJob & Per
   // 与 getDistillJob 同一入口（resolveJob），commit/discard 不得看到与
   // distillStatus 不同的快照（BUG-6：同 job 多 RPC 口径必须一致）。
   return resolveJob(jobId)
+}
+
+// ── C 写入方：Agent 主动提案（2026-12-12）──────────────────────────────────────
+
+/** 模型提案的一条候选（工具入参的窄化面）。 */
+export interface MemoryProposalInput {
+  readonly fact: string
+  readonly importance?: number
+  readonly retention?: MemoryRetention
+}
+
+/**
+ * C 写入方：Agent 在对话中主动调 `memory` 工具的 `write` action，**产出候选**
+ * （**不直接写库**）。
+ *
+ * ## 为什么不直接写
+ *
+ * 模型自主写入有滥用面：可能把临时推测当事实写进去，且会被 `readCount` 促销
+ * 固化（方案文档 §3.1 列的风险）。所以 C 的产物与 B/A 的高重要度项一样
+ * **进取片台由用户复核**。
+ *
+ * ## 与 B / A 的关系
+ *
+ * 三者共用同一个候选池与同一个 `distillCommit` 落库路径 —— 用户只在**一个**
+ * 地方取舍，不会看到三套并行的待办。
+ *
+ * - `origin: 'agent-proposal'`（区别于 B 的 `'manual'` 与 A 的 `'auto'`）；
+ * - `source` 形如 `agent-proposal:<sessionId>`（`deleteBySource` 按它撤销）。
+ *
+ * @param ctx - 承载 `memory` 服务的上下文（只用于探测服务在不在，本函数不写库）。
+ * @param input - 会话 id + 归属 agentId + 提案列表。
+ * @returns 提案结果：建了几个候选、被拒了几条。
+ */
+export function proposeMemoryCandidates(
+  ctx: Context,
+  input: {
+    readonly sessionId: string
+    readonly agentId?: string
+    readonly proposals: readonly MemoryProposalInput[]
+  },
+): { readonly jobId: string | null; readonly accepted: number; readonly rejected: number } {
+  assertSessionId(input?.sessionId, 'proposeMemoryCandidates')
+  // memory 服务不在 ⇒ 如实拒收（不建空 job 假装成功）。
+  const memory = ctx.get('memory' as never) as unknown as MemoryFace | undefined
+  if (memory === undefined) return { jobId: null, accepted: 0, rejected: input.proposals.length }
+
+  // 逐条归一 + 过滤：空 fact 丢弃（不算 rejected，因为它本来就没内容）。
+  const facts: DistilledFact[] = []
+  let rejected = 0
+  for (const p of input.proposals) {
+    if (typeof p?.fact !== 'string' || p.fact.trim() === '') continue
+    facts.push({
+      fact: p.fact.trim(),
+      importance: normalizeImportance(p.importance),
+      retention: normalizeRetention(p.retention),
+    })
+  }
+  if (facts.length === 0) return { jobId: null, accepted: 0, rejected }
+
+  const jobId = newJobId()
+  const candidates = factsToCandidates(jobId, facts)
+  const job: DistillJob & PersistExtras = {
+    jobId,
+    status: 'done',
+    factCount: candidates.length,
+    phase: `Agent 提议 ${candidates.length} 条候选`,
+    sessionId: input.sessionId,
+    candidates,
+    origin: 'agent-proposal',
+    source: `agent-proposal:${input.sessionId}`,
+    author: `agent:${input.sessionId}`,
+    ...(input.agentId === undefined ? {} : { agentId: input.agentId }),
+  }
+  distillJobs.set(jobId, job)
+  distillJobStamps.set(jobId, Date.now())
+  emitDistillCompleted(ctx, { jobId, sessionId: input.sessionId, factCount: candidates.length })
+  // 落盘失败不阻断（与其它路径同款：persistJob 内部已 warn）。
+  void persistJob(job)
+  return { jobId, accepted: candidates.length, rejected }
 }
 
 // ── 辅助：事件 → 文本 ─────────────────────────────────────────────────────────

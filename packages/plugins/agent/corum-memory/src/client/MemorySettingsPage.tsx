@@ -20,8 +20,16 @@
  * **未就绪的条目一律「禁用 + 标注未上线」，禁止「能点但不落盘」**。本页三类落点：
  *   1. **已接线**（真源 = `corum-memory` settings ns，改了立刻生效）：
  *      启用记忆 / 存续期默认档 / 读取升级阈值 / 衰减强度 / 容量上限 / 超限策略 /
- *      自动清理已到期 / 压缩时自动提炼 / 注入模式 / 注入预算。
+ *      自动清理已到期 / 压缩时自动提炼 / 注入模式 / 注入预算 /
+ *      **A 写入方（会话沉淀器）：开关 + 记忆专用模型**（2026-12-12）。
  *   2. **禁用占位**：「发起做梦」能力未实现 ⇒ disabled + 标「能力未上线 · 规划中」。
+ *
+ * ## A 写入方（会话沉淀器，2026-12-12）
+ *
+ * 默认**关闭**，且开启的前提是配了「记忆专用模型」：
+ * - 未配模型时开关**禁用并写明原因**（不只变灰）；
+ * - 阈值（多重要才要人复核）在**开发者选项**里改，不放本页（用户 2026-12-12 定调：
+ *   「多重要才算重要」是产品判断，不该出现在普通设置里）。
  *
  * @module @corum/corum-memory/client/MemorySettingsPage
  */
@@ -38,6 +46,13 @@ type DecayStrength = 'fast' | 'standard' | 'slow'
 type OverflowPolicy = 'oldest' | 'least-used' | 'stop'
 type InjectionMode = 'session-start' | 'recall' | 'never'
 
+/** 记忆专用模型（与 host `MemoryDistillModel` 同形）。 */
+interface DistillModelView {
+  provider: string
+  model: string
+  reasoningEffort?: string
+}
+
 /** host `ResolvedMemoryConfig` 的同形投影。 */
 interface MemoryConfigView {
   enabled: boolean
@@ -50,6 +65,14 @@ interface MemoryConfigView {
   autoDistillOnCompress: boolean
   injectionMode: InjectionMode
   injectionBudget: number
+  /** A 写入方总开关（默认关；开启前提 = 配了 distillModel）。 */
+  autoWriterEnabled: boolean
+  /** A 分档阈值（开发者选项；本页只读展示）。 */
+  autoWriterReviewThreshold: number
+  /** 直写后是否通知（常驻条）。 */
+  autoWriterNotify: boolean
+  /** 记忆专用模型；`null` = 未配置。 */
+  distillModel: DistillModelView | null
 }
 
 /** 设置面的窄化能力接口（红线 3：不耦合官方 SettingsScope 实现的全面）。 */
@@ -131,6 +154,10 @@ const DEFAULTS: MemoryConfigView = {
   autoDistillOnCompress: false,
   injectionMode: 'recall',
   injectionBudget: 500,
+  autoWriterEnabled: false,
+  autoWriterReviewThreshold: 70,
+  autoWriterNotify: true,
+  distillModel: null,
 }
 
 /** 受设置面管理的键（「恢复默认」逐个 unset 这些键）。 */
@@ -138,7 +165,17 @@ const MANAGED_KEYS: readonly (keyof MemoryConfigView)[] = [
   'enabled', 'defaultRetention', 'readPromoteThreshold', 'decayStrength',
   'capacity', 'overflowPolicy', 'autoCleanExpired', 'autoDistillOnCompress',
   'injectionMode', 'injectionBudget',
+  // A 写入方：阈值 `autoWriterReviewThreshold` **故意不进** MANAGED_KEYS ——
+  // 它在开发者选项里改，「恢复默认」不该跨页清掉开发者的调参。
+  'autoWriterEnabled', 'autoWriterNotify', 'distillModel',
 ]
+
+/** 模型目录的 provider 投影（`corumAgent/listModels` 返回形状）。 */
+interface ProviderCatalogView {
+  id: string
+  name: string
+  models: Array<{ id: string; name: string }>
+}
 
 /** 从设置面快照里取出本 ns 的**用户层**（presence = 被覆盖过）。 */
 function userLayer(settings: MemorySettingsFace): Partial<Record<keyof MemoryConfigView, unknown>> {
@@ -158,14 +195,47 @@ export function MemorySettingsPage({ settings, call }: { settings: MemorySetting
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
+  /** 模型目录（`corumAgent/listModels`）；加载失败留空数组 ⇒ 下拉只有「未配置」。 */
+  const [providers, setProviders] = useState<ProviderCatalogView[]>([])
 
   useEffect(() => settings.subscribe(() => force(v => v + 1)), [settings])
+
+  // 模型目录只拉一次（设置页生命周期内不变；换模型后用户重进本页即可）。
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      try {
+        const catalog = await call<{ providers: ProviderCatalogView[] }>('corumAgent', 'listModels', {})
+        if (!cancelled) setProviders(catalog.providers ?? [])
+      } catch {
+        // 拉取失败静默降级：下拉只剩「未配置」，不阻断页面（不弹错）。
+        if (!cancelled) setProviders([])
+      }
+    })()
+    return () => { cancelled = true }
+  }, [call])
 
   const snapshot = settings.getSnapshot()
   const resolved: MemoryConfigView = { ...DEFAULTS, ...(snapshot.value as Partial<MemoryConfigView> | undefined ?? {}) }
   const user = userLayer(settings)
   const writable = snapshot.writable === true && snapshot.status !== 'loading' && snapshot.status !== 'unavailable'
   const disabled = !writable || busy
+
+  /** A 写入方当前能否开启（必须配了记忆专用模型）；不能时给出原因。 */
+  const autoWriterBlocked = resolved.distillModel === null
+    ? '未配置记忆专用模型'
+    : (resolved.distillModel.provider === '' || resolved.distillModel.model === '')
+      ? '记忆专用模型配置不完整'
+      : null
+
+  /** 模型下拉选项：`provider::model` 复合值（provider 与 model 必须成对写）。 */
+  const modelOptions = providers.flatMap(p => p.models.map(m => ({
+    value: `${p.id}::${m.id}`,
+    label: `${p.name} · ${m.name}`,
+  })))
+  const currentModelValue = resolved.distillModel === null
+    ? 'none'
+    : `${resolved.distillModel.provider}::${resolved.distillModel.model}`
 
   /** 是否被用户覆盖过（presence 判定——值等于默认仍算覆盖，与官方语义一致）。 */
   const overridden = useCallback((key: keyof MemoryConfigView) => user[key] !== undefined, [user])
@@ -214,6 +284,36 @@ export function MemorySettingsPage({ settings, call }: { settings: MemorySetting
       setBusy(false)
     }
   }, [call])
+
+  /**
+   * 写记忆专用模型。
+   *
+   * `none` ⇒ 写 `null`（清掉配置）；其余按 `provider::model` 拆分。
+   * **关掉模型时一并关掉 A 写入方** —— 否则会留下「开关开着、模型没配」的
+   * 死状态（运行时判据会静默不跑，用户以为在自动记）。
+   */
+  const writeModel = useCallback(async (value: string) => {
+    setBusy(true); setError(null); setNote(null)
+    try {
+      if (value === 'none') {
+        // 「清除」= unset（删键），不是写 null —— schema 不声明 null（见 memory-config）。
+        await settings.unset('distillModel')
+        if (resolved.autoWriterEnabled) await settings.set('autoWriterEnabled', false)
+        setNote('已清除记忆专用模型，自动写入已关闭')
+        return
+      }
+      const sep = value.indexOf('::')
+      if (sep <= 0) return
+      await settings.set('distillModel', {
+        provider: value.slice(0, sep),
+        model: value.slice(sep + 2),
+      })
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }, [settings, resolved.autoWriterEnabled])
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12, position: 'relative' }}>
@@ -352,6 +452,66 @@ export function MemorySettingsPage({ settings, call }: { settings: MemorySetting
         <Row control={<Toggle checked={resolved.autoDistillOnCompress} disabled={disabled} onChange={v => void write('autoDistillOnCompress', v)} />}>
           <RowLabel>压缩时自动提炼经验{overridden('autoDistillOnCompress') && <Badge tone="brand">已修改</Badge>}</RowLabel>
           <RowDesc>会话上下文压缩完成时，自动把被压缩的内容提炼成记忆写入（后台并行执行，不阻塞压缩）。</RowDesc>
+        </Row>
+      </GroupCard>
+
+      {/* ── A 写入方 · 会话沉淀器（2026-12-12）────────────────────── */}
+      <GroupCard title="自动记忆（会话沉淀器）">
+        <Row control={
+          <Select
+            width={260}
+            value={currentModelValue}
+            disabled={disabled}
+            options={[
+              { value: 'none', label: '未配置' },
+              ...modelOptions,
+              // 已配但目录里没有（provider 下线 / 手改 yaml）：保留当前值，否则下拉会「显示未配置」但实际有配置。
+              ...(currentModelValue !== 'none' && !modelOptions.some(o => o.value === currentModelValue)
+                ? [{ value: currentModelValue, label: `${resolved.distillModel!.provider} · ${resolved.distillModel!.model}（当前配置）` }]
+                : []),
+            ]}
+            onChange={v => void writeModel(v)}
+          />
+        }>
+          <RowLabel>记忆专用模型{overridden('distillModel') && <Badge tone="brand">已修改</Badge>}</RowLabel>
+          <RowDesc>
+            自动沉淀用哪个模型提炼。必须显式配置 —— 未配置时自动写入保持关闭，
+            不会悄悄回落到全局默认模型（否则你以为在用自己配的模型，实际不是）。
+            清除模型会一并关闭自动写入。
+          </RowDesc>
+        </Row>
+        <Divider />
+        <Row control={
+          <Toggle
+            checked={resolved.autoWriterEnabled}
+            disabled={disabled || autoWriterBlocked !== null}
+            onChange={v => void write('autoWriterEnabled', v)}
+          />
+        }>
+          <RowLabel>
+            每轮结束自动沉淀
+            {overridden('autoWriterEnabled') && <Badge tone="brand">已修改</Badge>}
+            {autoWriterBlocked !== null && <Badge tone="neutral">需先配置模型</Badge>}
+          </RowLabel>
+          <RowDesc>
+            会话每一轮正常结束时，把这一轮提炼成记忆。<strong>默认关闭</strong>：自动写库要花模型成本、
+            且会往记忆库里写东西，必须你显式开启。
+            {autoWriterBlocked !== null && (
+              <>
+                <br />
+                <strong>当前不可开启：{autoWriterBlocked}。</strong>
+                先在上面选一个模型。
+              </>
+            )}
+            <br />
+            按重要度分档：低于阈值的直接写入并在输入框上方提示；达到阈值的进「取片台」由你取舍。
+            当前阈值 <strong>{resolved.autoWriterReviewThreshold}</strong>（在开发者选项里调整）。
+          </RowDesc>
+        </Row>
+        <Divider />
+        <Row control={<Toggle checked={resolved.autoWriterNotify} disabled={disabled} onChange={v => void write('autoWriterNotify', v)} />}>
+          <RowLabel>直写后提示{overridden('autoWriterNotify') && <Badge tone="brand">已修改</Badge>}</RowLabel>
+          <RowDesc>直接写入记忆后，在输入框上方挂一条提示告知条数。关掉后静默写入，你不会知道库里多了东西。</RowDesc>
         </Row>
       </GroupCard>
 

@@ -282,3 +282,175 @@ describe('memory tool: getConfig 每次调用现读', () => {
     expect(mem.searchCalls).toHaveLength(1) // 没有新增
   })
 })
+
+// ── C 写入方：write action（2026-12-12）───────────────────────────────────────
+//
+// 模型提出的记忆**不直接写库**：转成候选，由用户在取片台复核。
+// 工具面刻意不暴露任何写入能力（`MemoryProposalCapable` 里没有 putFact）。
+
+/** 造假提案能力面：记录收到的提案。 */
+function makeProposerStub(result: { accepted: number; rejected: number } = { accepted: 1, rejected: 0 }) {
+  const calls: Array<readonly { fact: string; importance?: number; retention?: string }[]> = []
+  return {
+    calls,
+    async propose(proposals: readonly { fact: string; importance?: number; retention?: string }[]) {
+      calls.push(proposals)
+      return result
+    },
+  }
+}
+
+describe('memory tool: write action（C 提案）', () => {
+  it('★ 提案转给 proposer，不直接写库（工具面无 putFact）', async () => {
+    const proposer = makeProposerStub({ accepted: 2, rejected: 0 })
+    const tool = createMemoryRecallTool(makeMemoryStub(), 'pm', makeConfig(), proposer)
+    const r = await tool.execute({
+      action: 'write',
+      proposals: [
+        { fact: '存储：不得跨 bundle 做运行时 import', importance: 96, retention: 'permanent' },
+        { fact: '项目用 pnpm', importance: 45, retention: 'short' },
+      ],
+    } as never, execStub) as { kind: string; accepted: number; rejected: number }
+    expect(r.kind).toBe('proposed')
+    expect(r.accepted).toBe(2)
+    expect(proposer.calls).toHaveLength(1)
+    expect(proposer.calls[0]).toHaveLength(2)
+    expect(proposer.calls[0]![0]!.fact).toBe('存储：不得跨 bundle 做运行时 import')
+  })
+
+  it('★ 工具面不暴露写入能力（无 putFact / writeFact 字段）', () => {
+    const proposer = makeProposerStub()
+    const tool = createMemoryRecallTool(makeMemoryStub(), 'pm', makeConfig(), proposer) as unknown as Record<string, unknown>
+    // execute 里只能经 proposer.propose 提案；窄接口本身不含写方法。
+    expect(Object.keys(tool)).not.toContain('putFact')
+    expect(Object.keys(proposer)).not.toContain('putFact')
+  })
+
+  it('★ proposer 缺席 ⇒ write 如实返回 disabled（不伪造「已提案」）', async () => {
+    const tool = createMemoryRecallTool(makeMemoryStub(), 'pm', makeConfig())
+    const r = await tool.execute({
+      action: 'write',
+      proposals: [{ fact: 'x' }],
+    } as never, execStub) as { kind: string; reason: string }
+    expect(r.kind).toBe('disabled')
+    expect(r.reason).toContain('not available')
+  })
+
+  it('★ proposals 键缺省 / 空数组 ⇒ accepted 0，不调 proposer', async () => {
+    const proposer = makeProposerStub()
+    const tool = createMemoryRecallTool(makeMemoryStub(), 'pm', makeConfig(), proposer)
+    // 键**缺省**（不是 undefined 值 —— 框架的 lossless JSON 校验拒绝 undefined 值）。
+    const r1 = await tool.execute({ action: 'write' } as never, execStub) as { kind: string; accepted: number }
+    expect(r1.kind).toBe('proposed')
+    expect(r1.accepted).toBe(0)
+    const r2 = await tool.execute({ action: 'write', proposals: [] } as never, execStub) as { kind: string; accepted: number }
+    expect(r2.kind).toBe('proposed')
+    expect(r2.accepted).toBe(0)
+    expect(proposer.calls).toHaveLength(0)
+  })
+
+  it('★ proposals 类型非法（null / 字符串）⇒ 框架在 execute 前就抛 ToolArgsError（fail-loud）', async () => {
+    // 工具框架先做 lossless JSON 校验，非法参数到不了 execute —— 这是**更好**的
+    // 行为（模型立刻收到参数错误，而不是静默「0 条」）。
+    const proposer = makeProposerStub()
+    const tool = createMemoryRecallTool(makeMemoryStub(), 'pm', makeConfig(), proposer)
+    for (const proposals of [null, 'not-array', 42]) {
+      await expect(tool.execute({ action: 'write', proposals } as never, execStub)).rejects.toThrow()
+    }
+    expect(proposer.calls).toHaveLength(0)
+  })
+
+  it('★ 条目缺 fact / fact 非字符串 ⇒ 整批被框架拒（fail-loud），不静默丢条', async () => {
+    // 静默丢条会让模型以为「提了 5 条、成功 1 条」，实际是参数写错了。
+    const proposer = makeProposerStub({ accepted: 1, rejected: 0 })
+    const tool = createMemoryRecallTool(makeMemoryStub(), 'pm', makeConfig(), proposer)
+    await expect(tool.execute({
+      action: 'write',
+      proposals: [{ importance: 90 }, { fact: 42 }, { fact: '合法条目' }],
+    } as never, execStub)).rejects.toThrow()
+    expect(proposer.calls).toHaveLength(0)
+  })
+
+  it('★ 合法条目照提（多条、字段齐全）', async () => {
+    const proposer = makeProposerStub({ accepted: 2, rejected: 0 })
+    const tool = createMemoryRecallTool(makeMemoryStub(), 'pm', makeConfig(), proposer)
+    await tool.execute({
+      action: 'write',
+      proposals: [
+        { fact: '条目一', importance: 90, retention: 'permanent' },
+        { fact: '条目二' },
+      ],
+    } as never, execStub)
+    expect(proposer.calls[0]).toHaveLength(2)
+    expect(proposer.calls[0]![0]).toEqual({ fact: '条目一', importance: 90, retention: 'permanent' })
+    // 缺省字段不进对象（不补 undefined 键）。
+    expect(proposer.calls[0]![1]).toEqual({ fact: '条目二' })
+  })
+
+  it('★ 非法 retention 档位 ⇒ 框架拒（schema enum），不猜档', async () => {
+    const proposer = makeProposerStub()
+    const tool = createMemoryRecallTool(makeMemoryStub(), 'pm', makeConfig(), proposer)
+    await expect(tool.execute({
+      action: 'write',
+      proposals: [{ fact: 'x', retention: 'forever' }],
+    } as never, execStub)).rejects.toThrow()
+    expect(proposer.calls).toHaveLength(0)
+  })
+
+  it('★ 四档 retention 都能通过', async () => {
+    const proposer = makeProposerStub({ accepted: 4, rejected: 0 })
+    const tool = createMemoryRecallTool(makeMemoryStub(), 'pm', makeConfig(), proposer)
+    await tool.execute({
+      action: 'write',
+      proposals: [
+        { fact: 'a', retention: 'temporary' },
+        { fact: 'b', retention: 'short' },
+        { fact: 'c', retention: 'long' },
+        { fact: 'd', retention: 'permanent' },
+      ],
+    } as never, execStub)
+    expect(proposer.calls[0]!.map(p => p.retention)).toEqual(['temporary', 'short', 'long', 'permanent'])
+  })
+
+  it('★ 记忆关闭时 write 也拒（与 search/get 同闸门）', async () => {
+    const proposer = makeProposerStub()
+    const tool = createMemoryRecallTool(makeMemoryStub(), 'pm', makeConfig({ enabled: false }), proposer)
+    const r = await tool.execute({ action: 'write', proposals: [{ fact: 'x' }] } as never, execStub) as { kind: string }
+    expect(r.kind).toBe('disabled')
+    expect(proposer.calls).toHaveLength(0)
+  })
+
+  it('★ 模型可见文案必须说清「还没写进库」（否则模型会当成已保存）', async () => {
+    const proposer = makeProposerStub({ accepted: 1, rejected: 0 })
+    const tool = createMemoryRecallTool(makeMemoryStub(), 'pm', makeConfig(), proposer)
+    const r = await tool.execute({ action: 'write', proposals: [{ fact: 'x' }] } as never, execStub)
+    const blocks = tool.output.render({} as never, r) as Array<{ type: string; text?: string }>
+    const text = blocks.map(b => b.text ?? '').join('\n')
+    expect(text).toContain('NOT saved')
+    expect(text).toContain('review')
+  })
+
+  it('★ 0 条被接受时文案不谎报', async () => {
+    const proposer = makeProposerStub({ accepted: 0, rejected: 0 })
+    const tool = createMemoryRecallTool(makeMemoryStub(), 'pm', makeConfig(), proposer)
+    const r = await tool.execute({ action: 'write', proposals: [{ fact: 'x' }] } as never, execStub)
+    const blocks = tool.output.render({} as never, r) as Array<{ type: string; text?: string }>
+    const text = blocks.map(b => b.text ?? '').join('\n')
+    expect(text).toContain('No memory was proposed')
+    expect(text).toContain('Nothing is saved')
+  })
+
+  it('★ 工具 description 声明 write 不立即保存', () => {
+    const tool = createMemoryRecallTool(makeMemoryStub(), 'pm', makeConfig(), makeProposerStub())
+    expect(tool.description).toContain('NOT written immediately')
+    expect(tool.description).toContain('user reviews')
+  })
+
+  it('★ action enum 含 write（defineTool 归一成 JSON Schema 形态）', () => {
+    const tool = createMemoryRecallTool(makeMemoryStub(), 'pm', makeConfig(), makeProposerStub()) as unknown as {
+      parameters: { type: string; properties: { action: { enum: string[] }; proposals?: { type: string } } }
+    }
+    expect(tool.parameters.properties.action.enum).toEqual(['search', 'get', 'write'])
+    expect(tool.parameters.properties.proposals?.type).toBe('array')
+  })
+})

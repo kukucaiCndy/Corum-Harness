@@ -3,8 +3,35 @@
    颜色全用 CSS 变量，零硬编码 hex；font-size 用 calc(Npx * var(--corum-ui-font-scale, 1))。 */
 
 .shell {
-  width: 100%;
+  /* 宽度用 dock 槽的**同一个算式**（与 GitPanel.module.css 的 .dockWrapper /
+     .reviewCardWrapper 逐字一致），保证与变更卡 / TodoPanel / 输入卡左右边缘严格对齐。
+     dock 卡**故意**比输入框窄 4×--dsh-composer-dock-inset（两侧各收 16px）——
+     实测：输入卡 712px @430、变更卡 680px @446，沉淀卡必须跟变更卡同宽。
+
+     ⚠️ 2026-12-13 两次走偏：① 首版 `width:100%` 铺满整个对话区（977px）；
+     ② 改成 `max-width: var(--dsh-composer-card-max-width)`（712px）对齐了输入框，
+     但 dock 槽的约定是再减 4 个 inset ⇒ 比变更卡宽 32px（用户指出「视觉上不是同宽」）。 */
+  flex: none;
+  display: flex;
+  flex-direction: column;
   box-sizing: border-box;
+  margin: 0 auto;
+  width: calc(
+    100% -
+    var(--dsh-composer-side-clearance) -
+    var(--dsh-composer-side-clearance) -
+    var(--dsh-composer-dock-inset) -
+    var(--dsh-composer-dock-inset) -
+    var(--dsh-composer-dock-inset) -
+    var(--dsh-composer-dock-inset)
+  );
+  max-width: calc(
+    var(--dsh-composer-card-max-width) -
+    var(--dsh-composer-dock-inset) -
+    var(--dsh-composer-dock-inset) -
+    var(--dsh-composer-dock-inset) -
+    var(--dsh-composer-dock-inset)
+  );
 }
 
 /* ── 卡片容器：glass-1 底 + glass-border 1px + r14 + pad12 + gap10 + 竖向 ── */

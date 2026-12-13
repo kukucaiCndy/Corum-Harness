@@ -66,6 +66,7 @@ export interface MemoryRecallDetail {
 export type MemoryToolResult =
   | { kind: 'search'; clues: MemoryRecallClue[] }
   | { kind: 'get'; detail?: MemoryRecallDetail }
+  | { kind: 'proposed'; accepted: number; rejected: number }
   | { kind: 'disabled'; reason: string }
 
 /**
@@ -84,6 +85,29 @@ export interface MemoryRecallCapable {
   getFactForAgent(id: string, agentId: string): Promise<MemoryFactView | null>
 }
 
+/**
+ * `write` action 的提案面（**窄化**，红线 3）。
+ *
+ * **不直接写库**：模型提出的候选要经用户复核才落库（见 `MemoryProposalCapable`
+ * 的实现与 `proposeMemoryCandidates`）。所以这里**没有** `putFact` ——
+ * 工具面刻意不暴露写入能力，模型不可能绕过复核直接写。
+ */
+export interface MemoryWriteProposal {
+  readonly fact: string
+  readonly importance?: number
+  readonly retention?: MemoryRetention
+}
+
+/**
+ * `write` action 需要的提案能力面。
+ *
+ * 实现方（corum-agent）把模型提案转成候选 job，用户在取片台取舍。
+ * **本接口故意不含任何直接写库的方法** —— 写入只能经用户确认。
+ */
+export interface MemoryProposalCapable {
+  propose(proposals: readonly MemoryWriteProposal[]): Promise<{ accepted: number; rejected: number }>
+}
+
 /** getConfig 每次调用现读，返回 enabled + injectionMode。 */
 export interface MemoryToolConfig {
   readonly enabled: boolean
@@ -92,12 +116,13 @@ export interface MemoryToolConfig {
 
 /** 工具 description：英文，表达「仅在可能有帮助时使用；不强制每次使用」。 */
 const TOOL_DESCRIPTION = [
-  'Search and retrieve your own past experience (memory) by keyword, or fetch a specific memory by id.',
-  'Use only when past experience may help; not required for every task.',
+  'Search and retrieve your own past experience (memory) by keyword, fetch a specific memory by id, or propose a new memory worth keeping.',
+  'Use only when past experience may help or when you learned something durable; not required for every task.',
   '',
   'Actions:',
   '- search: query your memories by keyword. Returns progressive clues (id + fact snippet + retention/importance/score) — NOT full evidence. Use `get` with an id to read the full text.',
   '- get: fetch the full text and metadata of one memory by id.',
+  '- write: propose one or more new memories. Proposals are NOT written immediately — they become pending candidates the user reviews and approves. Do not assume a proposal is saved.',
   '',
   'You can only access memories belonging to your own agent scope. Memories are not injected automatically — you decide when to look them up.',
 ].join('\n')
@@ -128,12 +153,15 @@ function disabledReason(config: MemoryToolConfig): string {
  * @param memory - 窄记忆接口（满足 MemoryRecallCapable 的服务实例）。
  * @param agentId - 绑定的 Agent id（模型无法覆盖）。
  * @param getConfig - 每次调用现读配置（返回 enabled + injectionMode）。
+ * @param proposer - `write` action 的提案能力面；**缺省则 write 不可用**
+ *   （工具仍注册 search/get，写入请求返回 disabled 并说明原因 —— 不伪造行为）。
  * @returns dsh `defineTool` 工具定义。
  */
 export function createMemoryRecallTool(
   memory: MemoryRecallCapable,
   agentId: string,
   getConfig: () => MemoryToolConfig,
+  proposer?: MemoryProposalCapable,
 ) {
   return defineTool({
     name: 'memory',
@@ -142,20 +170,33 @@ export function createMemoryRecallTool(
       action: {
         type: 'string',
         required: true,
-        enum: ['search', 'get'],
-        description: 'Which operation to perform: "search" to query memories by keyword, or "get" to fetch one memory by id.',
+        enum: ['search', 'get', 'write'],
+        description: 'Which operation to perform: "search" to query memories by keyword, "get" to fetch one memory by id, or "write" to propose new memories for the user to review.',
       },
       query: {
         type: 'string',
-        description: 'Search query (keyword to match against fact/entity/relation/source). Optional for "search" action; ignored for "get".',
+        description: 'Search query (keyword to match against fact/entity/relation/source). Optional for "search" action; ignored for "get" and "write".',
       },
       id: {
         type: 'string',
-        description: 'Memory id to fetch (required for "get" action; ignored for "search").',
+        description: 'Memory id to fetch (required for "get" action; ignored for "search" and "write").',
       },
       limit: {
         type: 'integer',
-        description: 'Max number of clues to return for "search" (1-20, default 10). Ignored for "get".',
+        description: 'Max number of clues to return for "search" (1-20, default 10). Ignored for "get" and "write".',
+      },
+      proposals: {
+        type: 'array',
+        description: 'Memories to propose (required for "write" action; ignored otherwise). Each item: { fact: string, importance?: 0-100, retention?: "temporary"|"short"|"long"|"permanent" }. Proposals become pending candidates the user reviews — they are not written immediately.',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            fact: { type: 'string', required: true, description: 'The fact to remember. A concise, self-contained statement.' },
+            importance: { type: 'integer', description: '0-100. 100 = a core constraint or hard-won lesson; 50 = an ordinary reusable fact; below 30 = barely worth keeping.' },
+            retention: { type: 'string', enum: ['temporary', 'short', 'long', 'permanent'], description: 'permanent = a discipline or permanent fact; long = stable convention; short = phase conclusion; temporary = immediate context.' },
+          },
+        },
       },
     },
     output: {
@@ -213,6 +254,15 @@ export function createMemoryRecallTool(
             type: 'object',
             additionalProperties: false,
             properties: {
+              kind: { type: 'string', required: true, const: 'proposed' },
+              accepted: { type: 'integer', required: true },
+              rejected: { type: 'integer', required: true },
+            },
+          },
+          {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
               kind: { type: 'string', required: true, const: 'disabled' },
               reason: { type: 'string', required: true },
             },
@@ -221,6 +271,17 @@ export function createMemoryRecallTool(
       } as const,
       render(_args: unknown, value: unknown): ContentBlock[] {
         const v = value as MemoryToolResult
+        if (v.kind === 'proposed') {
+          // 模型可见文案必须说清「还没写进库」，否则模型会当成已保存并在后续对话里引用它。
+          if (v.accepted === 0) {
+            return [{ type: 'text', text: 'No memory was proposed (every proposal was empty or invalid). Nothing is saved.' }]
+          }
+          const tail = v.rejected > 0 ? ` ${v.rejected} proposal(s) were rejected.` : ''
+          return [{
+            type: 'text',
+            text: `Proposed ${v.accepted} memory candidate(s). They are NOT saved yet — the user must review and approve them first.${tail}`,
+          }]
+        }
         if (v.kind === 'search') {
           if (v.clues.length === 0) {
             return [{ type: 'text', text: 'No matching memories found.' }]
@@ -263,6 +324,33 @@ export function createMemoryRecallTool(
       // 每次调用现读：enabled=false 或 injectionMode !== 'recall' ⇒ 不执行读取。
       if (!config.enabled || config.injectionMode !== 'recall') {
         return { kind: 'disabled', reason: disabledReason(config) }
+      }
+
+      if (action === 'write') {
+        // 提案能力缺席（未接线）⇒ 如实说明，不伪造「已提案」。
+        if (proposer === undefined) {
+          return { kind: 'disabled', reason: 'Memory proposals are not available in this deployment. Do not claim you can save memories.' }
+        }
+        const raw = args.proposals
+        if (!Array.isArray(raw) || raw.length === 0) {
+          return { kind: 'proposed', accepted: 0, rejected: 0 }
+        }
+        const proposals: MemoryWriteProposal[] = []
+        for (const item of raw) {
+          if (typeof item !== 'object' || item === null) continue
+          const rec = item as { fact?: unknown; importance?: unknown; retention?: unknown }
+          if (typeof rec.fact !== 'string') continue
+          proposals.push({
+            fact: rec.fact,
+            ...(typeof rec.importance === 'number' ? { importance: rec.importance } : {}),
+            ...(rec.retention === 'temporary' || rec.retention === 'short' || rec.retention === 'long' || rec.retention === 'permanent'
+              ? { retention: rec.retention }
+              : {}),
+          })
+        }
+        if (proposals.length === 0) return { kind: 'proposed', accepted: 0, rejected: 0 }
+        const result = await proposer.propose(proposals)
+        return { kind: 'proposed', accepted: result.accepted, rejected: result.rejected }
       }
 
       if (action === 'search') {

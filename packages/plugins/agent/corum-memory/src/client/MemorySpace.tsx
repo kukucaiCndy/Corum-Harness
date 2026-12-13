@@ -67,12 +67,17 @@ export interface SpaceFact {
 /**
  * 四个星环 = 四档存续期（用户选定）。**顺序即半径**：永久最内、临时最外。
  * 半径/颜色定义在 `starfield.ts` 的 `RING_STYLE`（渲染器与 UI 共用同一份，避免两处漂移）。
+ *
+ * **落点命名**（2026-12-12 用户裁定，与取片台设计稿统一）：
+ * 永久 → 中心球；长期 → 长期外壳；短期 → 短期外壳；临时 → 临时外壳。
+ * 旧文案用的是「内核壳 / 中壳 / 外壳」（按半径顺序编号），已改 —— 两处
+ * （本页与取片台）用同一套名字，用户不必在两个界面之间做心智映射。
  */
 const RING_LABELS: readonly { key: string, label: string, hint: string, color: string }[] = [
   { key: 'permanent', label: '永久', hint: '中心球 · 永不遗忘的纪律与永久事实', color: 'var(--dsw-alias-brand-primary)' },
-  { key: 'long', label: '长期', hint: '内核壳 · 1 年，反复用到的事实', color: 'var(--dsw-alias-state-success-primary)' },
-  { key: 'short', label: '短期', hint: '中壳 · 3 个月，阶段性结论', color: 'var(--dsw-alias-state-warn-primary)' },
-  { key: 'temporary', label: '临时', hint: '外壳 · 2 天，当下上下文', color: 'var(--dsw-alias-label-tertiary)' },
+  { key: 'long', label: '长期', hint: '长期外壳 · 1 年，反复用到的事实', color: 'var(--dsw-alias-state-success-primary)' },
+  { key: 'short', label: '短期', hint: '短期外壳 · 3 个月，阶段性结论', color: 'var(--dsw-alias-state-warn-primary)' },
+  { key: 'temporary', label: '临时', hint: '临时外壳 · 2 天，当下上下文', color: 'var(--dsw-alias-label-tertiary)' },
 ]
 
 /* ── 组件 ─────────────────────────────────────────────────────────── */

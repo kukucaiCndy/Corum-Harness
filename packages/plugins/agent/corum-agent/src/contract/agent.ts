@@ -209,7 +209,7 @@ export interface DistillJob {
   /** 候选事实列表（status='done' 时填充；含 pending/committed/discarded 全状态）。 */
   candidates?: DistillCandidate[]
   /** 来源：`'auto'` 自动沉淀 / `'manual'` 手动触发。 */
-  origin?: 'auto' | 'manual'
+  origin?: 'auto' | 'manual' | 'agent-proposal'
 }
 
 /** distillStart 入参：对哪棵会话树做沉淀。 */

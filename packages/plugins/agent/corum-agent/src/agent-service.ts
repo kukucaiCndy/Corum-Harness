@@ -125,6 +125,7 @@ import {
   distillReplay as distillReplayImpl,
   distillListPending as distillListPendingImpl,
   assertSessionId,
+  runAutoWriterOnTurnEnd,
   type DistillJob,
 } from './memory-distill.ts'
 import type { AgentProfile, ProfileModel, ProfileChildModel, SkillBinding } from './profile.ts'
@@ -981,6 +982,32 @@ export class CorumAgentService extends TypertRemoteService {
       }
     })
     /**
+     * A 写入方（会话沉淀器，2026-12-12）：一轮正常结束时提炼记忆并分档落库。
+     *
+     * **只在 `reason.kind === 'completed'` 时触发**：aborted / error / interrupted
+     * 的轮次是失败现场，不是经验，沉淀它们只会往库里灌噪声。
+     *
+     * **fire-and-forget**：`session/event` 的返回值被 void 丢弃、不能 await，
+     * 所以 `runAutoWriterOnTurnEnd` 内部 void async，任何失败静默降级 ——
+     * 自动写入是后台动作，不该影响会话。
+     *
+     * 与上面的 `autoDistillOnCompaction` 互不干扰：那个管压缩场景、全部走复核；
+     * 这个管每轮结束、按重要度分档（低于阈值直写，高于等于阈值走复核）。
+     */
+    ctx.on('session/event', (session, event) => {
+      if (event.type !== 'turn/end') return
+      const data = event.data as { turn?: unknown; reason?: { kind?: unknown } }
+      if (data.reason?.kind !== 'completed') return
+      const turn = data.turn
+      if (typeof turn !== 'number' || !Number.isSafeInteger(turn)) return
+      const sid = String(session.id)
+      const config = this.readAutoWriterConfig()
+      // 判据在 runAutoWriterOnTurnEnd 内部（纯函数 shouldRunAutoWriter）；
+      // 这里先读配置是为了避免未开启时白跑一趟。
+      if (!config.autoWriterEnabled || config.distillModel === null) return
+      runAutoWriterOnTurnEnd(this.ctx, { sessionId: sid, turn, config })
+    })
+    /**
      * 委派角色记账（`corum/subagent/child` 帧 → childSessionId → 角色）。
      *
      * 帧里带的是父侧工具名派生的角色（见 `SubagentChildEvent.role`）。这里留存一份，
@@ -1215,6 +1242,39 @@ export class CorumAgentService extends TypertRemoteService {
   }
 
   /**
+   * 读 A 写入方（会话沉淀器）的配置。
+   *
+   * 与 {@link isAutoDistillEnabled} 同款兜底语义：settings 未挂载 / ns 未注册时
+   * 回落**关闭**（`autoWriterEnabled: false`）——自动写库是用户必须显式开启的动作，
+   * 「读不到配置」绝不能当成「已开启」。
+   *
+   * @returns 已解析配置；读不到时返回关闭态。
+   */
+  private readAutoWriterConfig(): {
+    readonly autoWriterEnabled: boolean
+    readonly autoWriterReviewThreshold: number
+    readonly autoWriterNotify: boolean
+    readonly distillModel: { provider: string; model: string; reasoningEffort?: string } | null
+  } {
+    const off = { autoWriterEnabled: false, autoWriterReviewThreshold: 70, autoWriterNotify: true, distillModel: null }
+    try {
+      const settings = this.ctx.get('settings') as { describe?: () => readonly { ns: string; value?: unknown }[] } | undefined
+      if (settings === undefined || settings.describe === undefined) return off
+      const scope = acquireMemorySettingsScope(settings)
+      if (scope === undefined) return off
+      const c = resolveMemoryConfig(scope.get())
+      return {
+        autoWriterEnabled: c.autoWriterEnabled,
+        autoWriterReviewThreshold: c.autoWriterReviewThreshold,
+        autoWriterNotify: c.autoWriterNotify,
+        distillModel: c.distillModel,
+      }
+    } catch {
+      return off
+    }
+  }
+
+  /**
    * 从 AgentProfile id 创建（或复用）一个 root Agent。
    * @param profileId - AgentProfile id。
    * @param extraSetup - 可选：在 mount preset 之后、模型选择之前注入的额外
@@ -1310,7 +1370,7 @@ export class CorumAgentService extends TypertRemoteService {
         extraSetup?.(agentCtx)
         // fork（corum）：运行时记忆召回 seam（协议段 + 按需 memory 工具），
         // 在 mount preset 之后注册（消费 root cordis ctx.memory）。
-        applyMemory(agentCtx, this.ctx.memory, profile)
+        applyMemory(agentCtx, this.ctx.memory, profile, String(sessionId))
         // 官方模型选择安装：把 provider/model/reasoningEffort 绑定到该 Agent 作用域。
         installTaskModelSelection(agentCtx, agent, selection)
       },
@@ -2323,7 +2383,7 @@ export class CorumAgentService extends TypertRemoteService {
           )
           // fork（corum）：记忆召回 seam 也跟随新 profile（旧段/工具随 agent scope 撤销，
           // 新 profile 的记忆能力在此注册）。
-          applyMemory(resolved.agent.ctx, this.ctx.memory, profile)
+          applyMemory(resolved.agent.ctx, this.ctx.memory, profile, String(resolved.sessionId))
           this.ctx.logger.info(`corum-agent(task): reused lane preset switched — ${reuse} → ${profile.id}`)
         }
         const reusedModel = {
@@ -2379,8 +2439,8 @@ export class CorumAgentService extends TypertRemoteService {
         conductorModeOf(profile.id, isOfficialPreset, effectiveExecutionTools(profile)),
         agent as never,
       )
-      // fork（corum）：记忆召回 seam（协议段 + 按需 memory 工具）。
-      applyMemory(agentCtx, this.ctx.memory, profile)
+      // fork（corum）：记忆召回 seam（协议段 + 按需 memory 工具 + C 提案）。
+      applyMemory(agentCtx, this.ctx.memory, profile, String(sessionId))
     }
     // BUG-25（2026-09-11）：`agentOptions` 必须带上 reasoningEffort——此前只传
     // provider/model，Agent 自身的模型配置就丢了档位（表单填 High、会话里却是默认档）。
@@ -2552,7 +2612,7 @@ export class CorumAgentService extends TypertRemoteService {
         agent as never,
       )
       // fork（corum）：记忆召回 seam（协议段 + 按需 memory 工具）。
-      applyMemory(agentCtx, this.ctx.memory, profile)
+      applyMemory(agentCtx, this.ctx.memory, profile, String(childId))
     }
     const agentOptions = {
       provider: effectiveModel.provider,
@@ -2713,7 +2773,7 @@ export class CorumAgentService extends TypertRemoteService {
       // fork（corum）：记忆召回 seam —— 与指挥模式同入口。disposer 由 memory-recall
       // 模块内部的 per-agentCtx WeakMap 生命周期 owner 管理（重复进入同一 agentCtx 先撤旧能力再注册新的）；
       // 设置变更的即时收权由 guard 现读 config 实现（不需要显式撤销工具）。
-      applyMemory: (agentCtx, memory, profile) => applyMemory(agentCtx, memory, profile),
+      applyMemory: (agentCtx, memory, profile, sessionId) => applyMemory(agentCtx, memory, profile, sessionId),
     }, sessionId)
   }
 

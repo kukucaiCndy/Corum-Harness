@@ -35,6 +35,7 @@ import {
   CORUM_MEMORY_SETTINGS_NAMESPACE,
   DECAY_STRENGTH_MULTIPLIER,
   MEMORY_CONFIG_DEFAULTS,
+  autoWriterBlockReason,
   resolveMemoryConfig,
 } from '../src/memory-config.ts'
 import type { CorumMemorySettings } from '../src/memory-config.ts'
@@ -198,6 +199,110 @@ describe('resolveMemoryConfig 配置合成（纯函数）', () => {
     expect(c.injectionMode).toBe('recall')
     expect(c.injectionBudget).toBeGreaterThan(0)
     expect(c.injectionBudget).toBeLessThanOrEqual(2000)
+  })
+
+  // ── A 写入方（会话沉淀器）配置（2026-12-12）──────────────────────────────
+  //
+  // 用户定调：默认关闭 + 必须配模型才能开 + 阈值在开发者选项里可改。
+
+  it('★ A 写入方默认关闭（自动写库要花 LLM 成本，必须用户显式开）', () => {
+    expect(MEMORY_CONFIG_DEFAULTS.autoWriterEnabled).toBe(false)
+    expect(resolveMemoryConfig(undefined).autoWriterEnabled).toBe(false)
+  })
+
+  it('★ 默认未配记忆专用模型 ⇒ A 不可开启并给出原因', () => {
+    const c = resolveMemoryConfig(undefined)
+    expect(c.distillModel).toBeNull()
+    expect(autoWriterBlockReason(c)).toBe('未配置记忆专用模型')
+  })
+
+  it('★ 配了模型 ⇒ 可开启（返回 null）', () => {
+    const c = resolveMemoryConfig({ distillModel: { provider: 'deepseek', model: 'v4' } })
+    expect(c.distillModel).toEqual({ provider: 'deepseek', model: 'v4' })
+    expect(autoWriterBlockReason(c)).toBeNull()
+  })
+
+  it('★ 残缺模型配置（空串 provider / model）被归一成「未配置」⇒ 不可开启', () => {
+    // 归一发生在 resolveMemoryConfig：残缺对象保留不下来（UI 读出来已经是 null），
+    // 所以判据只有两态 —— 没有「配置不完整」这个第三态。
+    expect(resolveMemoryConfig({ distillModel: { provider: '', model: 'v4' } }).distillModel).toBeNull()
+    expect(resolveMemoryConfig({ distillModel: { provider: 'deepseek', model: '' } }).distillModel).toBeNull()
+    expect(autoWriterBlockReason(resolveMemoryConfig({ distillModel: { provider: '', model: 'v4' } })))
+      .toBe('未配置记忆专用模型')
+  })
+
+  it('★ 运行时读到 null（老 yaml / 手改）⇒ 归一成未配置（schema 不声明 null，但归一必须容错）', () => {
+    expect(resolveMemoryConfig({ distillModel: null as never }).distillModel).toBeNull()
+    // 非对象的脏数据也不许漏进判据。
+    expect(resolveMemoryConfig({ distillModel: 'deepseek' as never }).distillModel).toBeNull()
+    expect(resolveMemoryConfig({ distillModel: 42 as never }).distillModel).toBeNull()
+  })
+
+  it('★ reasoningEffort 可选：空串 / 缺失都不进配置', () => {
+    expect(resolveMemoryConfig({ distillModel: { provider: 'p', model: 'm' } }).distillModel)
+      .toEqual({ provider: 'p', model: 'm' })
+    expect(resolveMemoryConfig({ distillModel: { provider: 'p', model: 'm', reasoningEffort: '' } }).distillModel)
+      .toEqual({ provider: 'p', model: 'm' })
+    expect(resolveMemoryConfig({ distillModel: { provider: 'p', model: 'm', reasoningEffort: 'high' } }).distillModel)
+      .toEqual({ provider: 'p', model: 'm', reasoningEffort: 'high' })
+  })
+
+  it('★ 阈值默认 70（低于它直写，高于等于它走复核）', () => {
+    expect(MEMORY_CONFIG_DEFAULTS.autoWriterReviewThreshold).toBe(70)
+    expect(resolveMemoryConfig(undefined).autoWriterReviewThreshold).toBe(70)
+  })
+
+  it('★ 阈值可被设置项覆盖（开发者选项）', () => {
+    expect(resolveMemoryConfig({ autoWriterReviewThreshold: 40 }).autoWriterReviewThreshold).toBe(40)
+    expect(resolveMemoryConfig({ autoWriterReviewThreshold: 0 }).autoWriterReviewThreshold).toBe(0)
+    expect(resolveMemoryConfig({ autoWriterReviewThreshold: 100 }).autoWriterReviewThreshold).toBe(100)
+  })
+
+  it('★ 阈值越界被夹到 [0,100]（手改 yaml / 老版本不得让下游判据炸）', () => {
+    expect(resolveMemoryConfig({ autoWriterReviewThreshold: -5 }).autoWriterReviewThreshold).toBe(0)
+    expect(resolveMemoryConfig({ autoWriterReviewThreshold: 999 }).autoWriterReviewThreshold).toBe(100)
+  })
+
+  it('★ 阈值小数四舍五入（避免「69.5 算高还是低」这种边界歧义）', () => {
+    expect(resolveMemoryConfig({ autoWriterReviewThreshold: 69.6 }).autoWriterReviewThreshold).toBe(70)
+    expect(resolveMemoryConfig({ autoWriterReviewThreshold: 69.4 }).autoWriterReviewThreshold).toBe(69)
+  })
+
+  it('★ 阈值非有限数回落默认（NaN / Infinity 不许漏进判据）', () => {
+    expect(resolveMemoryConfig({ autoWriterReviewThreshold: Number.NaN }).autoWriterReviewThreshold).toBe(70)
+    expect(resolveMemoryConfig({ autoWriterReviewThreshold: Number.POSITIVE_INFINITY }).autoWriterReviewThreshold).toBe(70)
+  })
+
+  // ── 守卫：settings-registrar 的 Config 声明必须逐键覆盖 CorumMemorySettings ──
+  //
+  // 根因（2026-12-12 实机验证抓到）：rc3 的 settings ns 由**插件 Config 声明**自动
+  // 产生。新增 4 个 A 字段时只改了 `CORUM_MEMORY_SETTINGS_SCHEMA`（纯函数侧），
+  // 漏改 `settings-registrar.ts` 的 `Config` ⇒ `settings.describe()` 的 schema 里
+  // 没有这 4 个字段 ⇒ **经 UI / mutate 写入被拒**，而 `resolveMemoryConfig` 仍返回
+  // 默认值 —— 读得到、写不进。纯函数测试测不到这条（它不经过注册行）。
+  it('★ Config 声明的键 ⊇ CorumMemorySettings 的键（漏键 = 写不进）', async () => {
+    const { Config } = await import('../src/settings-registrar.ts')
+    const { CORUM_MEMORY_SETTINGS_SCHEMA } = await import('../src/memory-config.ts')
+    // schemastery 的 object schema 把键挂在 dict 上。
+    const declared = Object.keys((Config as unknown as { dict?: Record<string, unknown> }).dict ?? {})
+    const expected = Object.keys((CORUM_MEMORY_SETTINGS_SCHEMA as unknown as { dict?: Record<string, unknown> }).dict ?? {})
+    expect(expected.length).toBeGreaterThan(0)
+    for (const key of expected) {
+      expect(declared, `Config 漏声明 "${key}"（写入会被 settings 拒）`).toContain(key)
+    }
+  })
+
+  it('★ A 的 4 个新字段在 Config 声明里（直接钉这条缺陷）', async () => {
+    const { Config } = await import('../src/settings-registrar.ts')
+    const declared = Object.keys((Config as unknown as { dict?: Record<string, unknown> }).dict ?? {})
+    for (const key of ['autoWriterEnabled', 'autoWriterReviewThreshold', 'autoWriterNotify', 'distillModel']) {
+      expect(declared).toContain(key)
+    }
+  })
+
+  it('直写通知默认开（用户有权知道库里多了东西）', () => {
+    expect(resolveMemoryConfig(undefined).autoWriterNotify).toBe(true)
+    expect(resolveMemoryConfig({ autoWriterNotify: false }).autoWriterNotify).toBe(false)
   })
 
   it('injectionMode 可覆盖为 session-start / never', () => {

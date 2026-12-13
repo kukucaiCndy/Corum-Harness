@@ -1,0 +1,129 @@
+/* AutoWrittenBar —— A 写入方直写常驻条（conversation.input.dock）。
+   与 DistillCard / ReviewDock 同族玻璃拟态：glass-1 底 + glass-border + 圆角；
+   颜色全用 CSS 变量，零硬编码 hex；font-size 用 calc(Npx * var(--corum-ui-font-scale, 1))。
+
+   形态刻意压成**单行矮条**（与「文件变更」ReviewDock 收起态同款）：常驻在输入框
+   上方，不能抢对话的视觉重心，也不该像沉淀卡那样需要用户必须行动。 */
+
+.shell {
+  /* 同 DistillCard / GitPanel .dockWrapper / ReviewCard .reviewCardWrapper：
+     dock 槽的同一个宽度算式（比输入框窄 4×inset，两侧各收 16px）。
+     实测：输入卡 712px @430、变更卡 680px @446 —— 本条必须跟变更卡同宽。 */
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  margin: 0 auto;
+  width: calc(
+    100% -
+    var(--dsh-composer-side-clearance) -
+    var(--dsh-composer-side-clearance) -
+    var(--dsh-composer-dock-inset) -
+    var(--dsh-composer-dock-inset) -
+    var(--dsh-composer-dock-inset) -
+    var(--dsh-composer-dock-inset)
+  );
+  max-width: calc(
+    var(--dsh-composer-card-max-width) -
+    var(--dsh-composer-dock-inset) -
+    var(--dsh-composer-dock-inset) -
+    var(--dsh-composer-dock-inset) -
+    var(--dsh-composer-dock-inset)
+  );
+}
+
+.bar {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--corum-glass-border, var(--dsw-alias-border-l1));
+  background: var(--corum-glass-1, var(--dsw-alias-bg-layer-1));
+  box-sizing: border-box;
+}
+
+/* 图标：14×14，brand-accent（自动写入是系统行为，不是告警）。 */
+.icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  color: var(--corum-brand-accent, var(--dsw-alias-brand-primary));
+}
+
+/* 文字区：横排，标题 + 明细。 */
+.text {
+  display: flex;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.title {
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 明细（失败 / 待取舍）：次级标签色，不放大。 */
+.detail {
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+
+/* 「查看」：文字按钮，不占主按钮视觉权重（这条只是知情，不是必须行动）。 */
+.link {
+  flex: none;
+  border: 0;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--corum-brand-accent, var(--dsw-alias-brand-primary));
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.link:hover {
+  background: var(--corum-brand-bg, transparent);
+}
+
+.link:focus-visible,
+.close:focus-visible {
+  outline: 2px solid var(--corum-brand-accent, var(--dsw-alias-brand-primary));
+  outline-offset: 2px;
+}
+
+/* 关闭：18×18 透明底，hover 才显底。 */
+.close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.close:hover {
+  background: var(--corum-glass-2, transparent);
+  color: var(--dsw-alias-label-primary);
+}

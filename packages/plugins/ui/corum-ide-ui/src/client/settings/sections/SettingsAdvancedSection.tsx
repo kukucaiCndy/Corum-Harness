@@ -59,6 +59,30 @@ const TRANSCRIPT_OPTIONS = [
 const OFFLINE = <Badge label="未上线" variant="offline" />
 
 /**
+ * 记忆 settings 命名空间（`corum-memory-settings`，由 `corum-memory` 插件声明）。
+ *
+ * 与 chat ns 不同：它**不是** entry id 派生的，是插件显式声明的常量
+ * （`CORUM_MEMORY_SETTINGS_NAMESPACE`），所以单值即可 —— 不需要候选列表解析。
+ */
+const MEMORY_NS = 'corum-memory-settings'
+
+/** A 写入方分档阈值的字段名（`corum-memory` settings ns）。 */
+const AUTO_WRITER_THRESHOLD_FIELD = 'autoWriterReviewThreshold'
+
+/** 阈值档位（0-100；与 importance 同域）。 */
+const AUTO_WRITER_THRESHOLD_OPTIONS = [
+  { id: '0', label: '0 · 全部要人复核（最保守）' },
+  { id: '30', label: '30 · 低于 30 才直写' },
+  { id: '50', label: '50 · 低于 50 才直写' },
+  { id: '70', label: '70 · 低于 70 才直写（默认）' },
+  { id: '85', label: '85 · 低于 85 才直写' },
+  { id: '100', label: '100 · 全部直写（最激进）' },
+]
+
+/** 默认阈值（与 `MEMORY_CONFIG_DEFAULTS.autoWriterReviewThreshold` 同值）。 */
+const AUTO_WRITER_THRESHOLD_DEFAULT = '70'
+
+/**
  * 高级分区：配置文件 / 诊断 / 对话显示。
  *
  * @returns the advanced settings section.
@@ -86,6 +110,51 @@ export function AdvancedSection() {
   const disabled = !writable || busy || loading || ns === undefined
   const transcript = user.transcriptView ?? resolved.transcriptView ?? 'compact'
   const transcriptOverridden = user.transcriptView !== undefined
+
+  // ── A 写入方分档阈值（开发者选项，2026-12-12）──────────────────────────
+  //
+  // 用户定调：阈值放开发者选项，不进普通记忆设置（「多重要才算重要」是产品判断）。
+  // ns 不在册时**如实禁用并说明**，不猜一个 ns 去写（照轨迹视图的教训）。
+  const memoryNs = snapshot?.view?.namespaces?.find(n => n.ns === MEMORY_NS)
+  const memoryUser = (memoryNs?.user ?? {}) as { autoWriterReviewThreshold?: number }
+  const memoryResolved = (memoryNs?.value ?? {}) as { autoWriterReviewThreshold?: number }
+  const threshold = String(
+    memoryUser.autoWriterReviewThreshold
+      ?? memoryResolved.autoWriterReviewThreshold
+      ?? AUTO_WRITER_THRESHOLD_DEFAULT,
+  )
+  const thresholdOverridden = memoryUser.autoWriterReviewThreshold !== undefined
+  const thresholdDisabled = !writable || busy || loading || memoryNs === undefined
+
+  /**
+   * 写入 A 写入方分档阈值。
+   *
+   * @param value - 阈值字符串（0-100）。
+   */
+  const applyThreshold = async (value: string): Promise<void> => {
+    if (settings === null) return
+    if (memoryNs === undefined) {
+      setError(`记忆设置命名空间「${MEMORY_NS}」不在册，无法保存该阈值。`)
+      return
+    }
+    const n = Number(value)
+    if (!Number.isFinite(n) || n < 0 || n > 100) return
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await settings.mutate(
+        MEMORY_NS,
+        [{ op: 'set' as const, path: [AUTO_WRITER_THRESHOLD_FIELD], value: Math.round(n) }],
+        memoryNs.revision,
+      )
+      if (!res.ok) setError(res.error?.message ?? '写入失败')
+      else if (res.value !== undefined) settings.describe.acceptView(res.value)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   /**
    * 写入轨迹视图模式。
@@ -146,9 +215,29 @@ export function AdvancedSection() {
         <SettingRow label="打开日志目录" desc="在文件管理器中显示日志目录。" badge={OFFLINE}>
           <GlassButton disabled>打开</GlassButton>
         </SettingRow>
-        <SettingRow label="开发者模式" desc="开启后 Agent 预设显示「继承自」，可编排非标准模式" divider={false}>
+        <SettingRow label="开发者模式" desc="开启后 Agent 预设显示「继承自」，可编排非标准模式">
           <Switch checked={developerMode} onChange={v => setDeveloperMode(v)} />
         </SettingRow>
+        {/* 开发者选项：只在开发者模式下显示（用户 2026-12-12 定调「阈值在开发者选项里改」）。 */}
+        {developerMode && (
+          <SettingRow
+            label="自动记忆 · 复核阈值"
+            desc={
+              memoryNs === undefined
+                ? `记忆设置命名空间「${MEMORY_NS}」不在册，无法调整（自动记忆不可用）。`
+                : '会话沉淀器提炼出的记忆，重要度低于该值直接写入，达到该值则进「取片台」由你取舍。调低更保守（更多要人看），调高更激进（更多直接写进库）。'
+            }
+            badge={thresholdOverridden ? <Badge label="已修改" /> : undefined}
+            divider={false}
+          >
+            <SelectField
+              value={threshold}
+              options={AUTO_WRITER_THRESHOLD_OPTIONS}
+              disabled={settings === null || thresholdDisabled}
+              onChange={id => { void applyThreshold(id) }}
+            />
+          </SettingRow>
+        )}
       </SettingGroup>
     </>
   )

@@ -757,6 +757,33 @@ export interface CorumDistillCompletedEvent {
   readonly factCount: number
 }
 
+/**
+ * `corum/memory/auto-written` 的 host → client 载荷（emit 通道）。
+ *
+ * A 写入方（会话沉淀器）**直写**成功后 emit。渲染层据此在
+ * `conversation.input.dock` 挂常驻条告知用户「已自动记入 N 条」。
+ *
+ * **为什么不复用 `corum/distill/completed`**：那个事件面向「候选待取舍」
+ * （用户要去取片台处理）；这个面向「已经写进库了」（用户只需知情）。
+ * 两者语义相反（一个要行动、一个只需知道），合用一个事件会让渲染层
+ * 靠 `factCount` 猜状态 —— 那是把判据放进调用方。
+ *
+ * **非 waterfall**：A 是宿主后台动作，不产生 `tool/call`，瀑布流里不可见
+ * （伪造工具调用会让官方 repair 把未配对调用补成「outcome is unknown」）。
+ *
+ * **非 review 的条数不进这里**：待复核的候选走 `corum/distill/completed`。
+ */
+export interface CorumMemoryAutoWrittenEvent {
+  /** 关联的会话 id（触发那一轮所在的会话）。 */
+  readonly sessionId: string
+  /** 直写成功条数。 */
+  readonly written: number
+  /** 直写被记忆库拒绝的条数。 */
+  readonly rejected: number
+  /** 进候选待复核的条数（同一轮里高于阈值的那部分）。 */
+  readonly reviewCount: number
+}
+
 // ── cordis Events 声明（host emit 与 renderer $on 共享的事实签名）────────────
 
 declare module '@deepseek-ai/cordis' {
@@ -844,6 +871,16 @@ declare module '@deepseek-ai/cordis' {
      * @mode emit
      */
     'corum/distill/completed'(data: CorumDistillCompletedEvent): void
+    /**
+     * corum/memory/auto-written：A 写入方直写成功。
+     *
+     * 渲染层据此在 `conversation.input.dock` 挂常驻条告知用户「已自动记入 N 条」。
+     * 与 `corum/distill/completed` 分开是因为语义相反：一个要用户去取舍，
+     * 一个只需知情。
+     * @param data - sessionId / written / rejected / reviewCount。
+     * @mode emit
+     */
+    'corum/memory/auto-written'(data: CorumMemoryAutoWrittenEvent): void
   }
 }
 
@@ -890,6 +927,7 @@ export type CorumForwardedEvent =
   | 'corum/escalation/ask'
   | 'corum/acl/elevation-required'
   | 'corum/distill/completed'
+  | 'corum/memory/auto-written'
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface TypertRemoteEventSelection extends Record<CorumForwardedEvent, true> {}

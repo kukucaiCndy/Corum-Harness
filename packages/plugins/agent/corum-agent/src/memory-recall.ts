@@ -60,9 +60,10 @@ import type { Context } from '@deepseek-ai/cordis'
 // 必须自证依赖，不靠邻居文件的偶然 import。
 import type {} from '@deepseek-ai/dsh-tools'
 import { createMemoryRecallTool } from '@corum/corum-memory/memory-tool'
-import type { MemoryRecallCapable, MemoryToolConfig } from '@corum/corum-memory/memory-tool'
+import type { MemoryRecallCapable, MemoryProposalCapable, MemoryToolConfig } from '@corum/corum-memory/memory-tool'
 import type { InjectionMode, MemoryFactView } from '@corum/corum-memory'
 import type { AgentProfile } from './profile.ts'
+import { proposeMemoryCandidates } from './memory-distill.ts'
 
 /**
  * 本 seam 消费的窄记忆面（getConfig + MemoryRecallCapable）。
@@ -118,6 +119,8 @@ const PROTOCOL_RECALL = [
   'Persistent memory is available for this agent.',
   'Use the memory tool only when past experience may be relevant; it is not required for every task.',
   'Memories belong to your own agent scope and are not injected automatically — you decide when to look them up.',
+  'You may propose a memory with the tool\'s write action when you learn something durable (a constraint, a stable convention, a hard-won lesson).',
+  'A proposal is NOT saved: it becomes a pending candidate the user reviews. Never state that you saved something — say you proposed it.',
 ].join('\n')
 
 /** session-start 模式的协议文本（英文；不提工具，只说记忆存在）。 */
@@ -234,12 +237,15 @@ const memoryEffects = new WeakMap<Context, () => void>()
  * @param agentCtx - 主 Agent 的 scoped 上下文（tools / systemPrompt 在此注册）。
  * @param memory - 窄记忆面（`ctx.memory`，MemoryService 实例）。
  * @param profile - Agent profile（undefined = 官方 preset，保守跳过）。
+ * @param sessionId - 该 Agent 绑定的会话 id（C 提案要用它建候选 job 的归属）。
+ *   缺省时 `write` action 不可用（提案要落到某个会话的候选池里）。
  * @returns disposer（撤销段 + 工具 + guard）；跳过时返回 `undefined`（无需撤销）。
  */
 export function applyMemory(
   agentCtx: Context,
   memory: MemoryRecallFace | undefined,
   profile: AgentProfile | undefined,
+  sessionId?: string,
 ): (() => void) | undefined {
   // 先撤销同一 agentCtx 上一次注册的能力（防重复注册）。
   const previousDispose = memoryEffects.get(agentCtx)
@@ -271,10 +277,26 @@ export function applyMemory(
   const toolConfig = makeGetToolConfig(memory)
   const currentConfig = memory.getConfig()
   if (currentConfig.enabled && currentConfig.injectionMode === 'recall') {
+    // C 写入方（2026-12-12）：提案能力只在拿到 sessionId 时接线 —— 提案要落到
+    // 某个会话的候选池里（用户在取片台按会话看到）。没有 sessionId ⇒ 不给
+    // proposer ⇒ 工具的 write action 如实返回 disabled（不伪造行为）。
+    const proposer: MemoryProposalCapable | undefined = sessionId === undefined
+      ? undefined
+      : {
+        propose: async (proposals) => {
+          const r = proposeMemoryCandidates(agentCtx, {
+            sessionId,
+            agentId: profileId,
+            proposals,
+          })
+          return { accepted: r.accepted, rejected: r.rejected }
+        },
+      }
     const tool = createMemoryRecallTool(
       memory,
       profileId,
       toolConfig,
+      proposer,
     )
     disposers.push(agentCtx.tools.register(tool))
   }

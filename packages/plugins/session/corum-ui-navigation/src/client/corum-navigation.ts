@@ -45,6 +45,7 @@ import type {
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { createSnapshotStore, type ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
+import { loadLastSession, persistLastSession, shouldRestoreSelection } from './last-session-store.ts'
 
 /**
  * fork（corum）：声明合并 `SessionReferenceSourceMap`，新增 `'splitPane'` 源。
@@ -104,6 +105,18 @@ declare module '@deepseek-ai/cordis' {
 class CorumSessionNavigationServiceImpl extends Service implements CorumSessionNavigation {
   private readonly store = createSnapshotStore<CorumMainSelection>({})
   private mainReference: SessionReference | undefined
+  /**
+   * 用户是否已经主动操作过选择（切会话 / 清选择）。
+   *
+   * **竞态**：恢复是异步的（先读 IPC，再等列表 `ready`）。若用户在它完成前
+   * 就切了会话，恢复**必须让路** —— 否则用户刚切过去就被拉回旧会话。
+   *
+   * ⚠️ 「只试一次」**不靠标志位，靠退订**：恢复成功后 `tryRestore` 返回 true
+   * ⇒ 订阅回调里立刻 `unsubscribe()`，之后列表再怎么变都不会再进这个函数。
+   * （变异验证：去掉 `restoreAttempted` 标志后行为不变 —— 真正兜住的是退订。
+   * 所以这里只留 `userTouched` 一个标志，语义单一。）
+   */
+  private userTouched = false
 
   constructor(ctx: Context, private readonly sessions: ISessions) {
     super(ctx, 'corumNavigation')
@@ -113,13 +126,65 @@ class CorumSessionNavigationServiceImpl extends Service implements CorumSessionN
       this.mainReference = undefined
       ref?.release()
     }, 'corum-navigation: main reference lifecycle')
+    // ⚠️ **订阅必须在 dispose 时退掉**：restoreLastSelection 会订阅会话列表直到
+    // `ready`。fiber teardown 后服务已不再持有 mainReference，若订阅还在，
+    // 列表变化会回调到一个已废弃的实例上（轻则空转，重则在 teardown 后又
+    // retain 一个引用 ⇒ 泄漏）。
+    let unsubscribeList: (() => void) | undefined
+    ctx.effect(() => () => {
+      unsubscribeList?.()
+      unsubscribeList = undefined
+    }, 'corum-navigation: restore subscription lifecycle')
+    this.restoreLastSelection((unsub) => { unsubscribeList = unsub })
   }
 
   get selection(): ObservableSnapshot<CorumMainSelection> {
     return this.store
   }
 
-  openSession(target: SessionTarget): void {
+  /**
+   * 启动时把选择恢复到「上次选中的会话」（#258）。
+   *
+   * host 重启 → 外壳整页重载 → 选择是纯内存的、已归零。没有这一步，用户会被
+   * 带回默认会话、丢掉任务上下文。
+   *
+   * **只试一次**，且必须等会话列表 `ready`（`pending` 时 `ids` 是空的，判
+   * 「不存在」会误杀有效会话）。判据在 `shouldRestoreSelection`（纯函数，可单测）。
+   * 失败一律静默：恢复不了就退回默认行为，**绝不**去 retain 一个不存在的会话。
+   */
+  private restoreLastSelection(registerUnsubscribe: (unsub: () => void) => void): void {
+    void (async () => {
+      const record = await loadLastSession()
+      if (record === null) return
+      // 订阅列表直到 ready（或用户已主动操作）：pending 阶段的 ids 不可信。
+      const tryRestore = (): boolean => {
+        // 用户已经主动操作过 ⇒ 恢复作废（否则会把用户拉回旧会话）。
+        if (this.userTouched) return true
+        const state = this.sessions.list.getSnapshot()
+        if (state.phase !== 'ready') return false
+        if (!shouldRestoreSelection(record.sessionId, state)) return true
+        try {
+          // 走内部路径而非 openSession：恢复不应再写一次记录（值相同，纯冗余），
+          // 更不能把 userTouched 置位（那会让「用户操作过」的语义失真）。
+          this.applySelection(record.sessionId as SessionTarget)
+        } catch {
+          // retain 失败（会话刚被删 / 换了 home）：静默退回默认行为。
+        }
+        return true
+      }
+      if (tryRestore()) return
+      const unsubscribe = this.sessions.list.subscribe(() => {
+        // 返回 true ⇒ 恢复已定局（成功 / 不该恢复 / 用户已操作）⇒ 立刻退订。
+        // 「只试一次」靠这一步，不是靠标志位（见 userTouched 的说明）。
+        if (tryRestore()) unsubscribe()
+      })
+      // 交给构造器登记：dispose 时必须退订（见构造器里的说明）。
+      registerUnsubscribe(unsubscribe)
+    })()
+  }
+
+  /** retain + 更新选择 + 换引用（不含持久化、不含 userTouched）。 */
+  private applySelection(target: SessionTarget): void {
     const reference = this.sessions.retain(target, { source: 'mainView' })
     // If retain resolved a different generation (e.g. target was a subagent
     // address), use the reference's sessionId for selection.
@@ -131,11 +196,24 @@ class CorumSessionNavigationServiceImpl extends Service implements CorumSessionN
     previous?.release()
   }
 
+  openSession(target: SessionTarget): void {
+    // 用户主动操作：恢复必须让路（见 userTouched 的竞态说明）。
+    this.userTouched = true
+    this.applySelection(target)
+    const sessionId = this.store.getSnapshot().sessionId
+    // 记下选择（落 home，跨 host 重启/整页重载可恢复）。失败静默：
+    // 记不住不该挡住用户切会话。
+    if (sessionId !== undefined) void persistLastSession(sessionId)
+  }
+
   clearSelection(): void {
+    this.userTouched = true
     const previous = this.mainReference
     this.mainReference = undefined
     this.store.set({})
     previous?.release()
+    // 清选择也要清记录，否则下次启动会把用户拉回他刚关掉的会话。
+    void persistLastSession('')
   }
 }
 
