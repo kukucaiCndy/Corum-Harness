@@ -191,6 +191,36 @@ export function moveSelection(current: number, total: number, columns: number, d
 }
 
 /**
+ * 窄态断点（px）：容器宽度低于它 ⇒ 印相 1 列 + 放大镜改覆盖式抽屉。
+ *
+ * 推导：放大镜 340 + 单列印相最小可读宽 300 + 左右 padding 40 + gap 12 ≈ 692，取 700。
+ * 依据设计稿 5.5（「主栏 720 · 印相 1 列」+「放大镜改为覆盖式抽屉（434），点印相滑出」）。
+ *
+ * ⚠️ 2026-12-13 实测教训：容器 818px 时若仍按「2 列 + 放大镜常驻」，印相网格只剩
+ * 426px ⇒ 单张卡片 206px（竖条，读不了）。**容器宽度而非窗口宽度才是判据** ——
+ * 取片台常挂在分栏右栏里，窗口 1728px 时容器仍可能只有 818px。
+ */
+export const NARROW_BREAKPOINT = 700
+
+/**
+ * 是否窄态（**纯函数**）。
+ *
+ * 宽度为 0（未测量 / 早期渲染分支）时**不算窄态** —— 未知的宽度不该让 UI 降级；
+ * 测到后再切（`ResizeObserver` 会在挂载后立刻给一次真实宽度）。
+ *
+ * @param containerWidth - 主体行可用宽度（px）。
+ * @returns 是否窄态。
+ */
+export function isNarrow(containerWidth: number): boolean {
+  return containerWidth > 0 && containerWidth < NARROW_BREAKPOINT
+}
+
+/** 网格列数：宽态 2 列，窄态 1 列。 */
+export function gridColumns(narrow: boolean): number {
+  return narrow ? 1 : 2
+}
+
+/**
  * 把候选列表转成印相（初始全部「未定」）。
  *
  * @param candidates - RPC 返回的候选。

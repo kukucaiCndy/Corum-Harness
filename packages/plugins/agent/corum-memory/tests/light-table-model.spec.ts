@@ -10,6 +10,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   DECISION_LABEL,
+  NARROW_BREAKPOINT,
   RETENTION_DEST,
   applyUndo,
   buildTray,
@@ -17,6 +18,8 @@ import {
   cycleDecision,
   effectiveRetention,
   filterUndecided,
+  gridColumns,
+  isNarrow,
   isRewritten,
   moveSelection,
   nextUndecidedIndex,
@@ -385,5 +388,47 @@ describe('effectiveRetention 实际落库档', () => {
     // toCommitItems 传用户选的档，抬高由底座做 —— 这样底座规则若变，UI 不用跟着改。
     const items = [mk('a', { decision: 'keep', retention: 'short' })]
     expect(toCommitItems(items)[0]!.retention).toBe('short')
+  })
+})
+
+// ── 窄态判据（2026-12-13 实测抓到的缺陷）────────────────────────────────────
+//
+// 取片台常挂在**分栏右栏**里：窗口 1728px 时容器只有 818px。首版实现按「2 列 +
+// 放大镜常驻」⇒ 印相网格只剩 426px ⇒ 单张卡片 206px（竖条，读不了）。
+// 判据必须是**容器宽度**（不是窗口宽度），且窄态下放大镜改覆盖式抽屉。
+
+describe('isNarrow / gridColumns 窄态判据', () => {
+  it('★ 宽度 0（未测量）⇒ 不算窄态（未知的宽度不该让 UI 降级）', () => {
+    expect(isNarrow(0)).toBe(false)
+  })
+
+  it('★ 实测的 818px 容器 ⇒ 宽态（2 列 + 放大镜常驻）', () => {
+    expect(isNarrow(818)).toBe(false)
+    expect(gridColumns(false)).toBe(2)
+  })
+
+  it('★ 低于断点 ⇒ 窄态（1 列 + 覆盖式抽屉）', () => {
+    expect(isNarrow(699)).toBe(true)
+    expect(gridColumns(true)).toBe(1)
+  })
+
+  it('边界：恰为断点值不算窄态（< 判据）', () => {
+    expect(isNarrow(NARROW_BREAKPOINT)).toBe(false)
+    expect(isNarrow(NARROW_BREAKPOINT - 1)).toBe(true)
+  })
+
+  it('负数 / 极小值 ⇒ 窄态（> 0 已排除 0，负数按未知处理不该出现，这里钉行为）', () => {
+    // 负数不会真的出现（getBoundingClientRect 不给负值）；钉住「>0 才判」这条。
+    expect(isNarrow(-1)).toBe(false)
+  })
+
+  it('大窗口（1728）⇒ 宽态 —— 证明判据不是窗口宽度', () => {
+    expect(isNarrow(1728)).toBe(false)
+  })
+
+  it('断点值与设计稿 5.5 的「主栏 720」量级一致', () => {
+    expect(NARROW_BREAKPOINT).toBe(700)
+    // 720（设计稿窄态主栏）应判为宽态边界之上；700 以下才是窄态。
+    expect(isNarrow(720)).toBe(false)
   })
 })

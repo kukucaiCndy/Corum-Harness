@@ -43,6 +43,8 @@ import {
   countDecided,
   cycleDecision,
   effectiveRetention,
+  gridColumns,
+  isNarrow,
   filterUndecided,
   isRewritten,
   moveSelection,
@@ -64,6 +66,8 @@ import {
 
 const T = {
   glass1: 'var(--corum-glass-1, rgba(255,255,255,0.08))',
+  /** 不透明底（窄态抽屉用；壳的 `--dsw-alias-bg-base` 深浅双值均不透明）。 */
+  bgBase: 'var(--dsw-alias-bg-base, #0D0817)',
   glass2: 'var(--corum-glass-2, rgba(255,255,255,0.12))',
   glass3: 'var(--corum-glass-3, rgba(255,255,255,0.18))',
   border: 'var(--corum-glass-border, rgba(255,255,255,0.14))',
@@ -86,8 +90,10 @@ const T = {
 const FONT = 'var(--corum-ui-font-family, Inter, -apple-system, sans-serif)'
 const MONO = 'var(--corum-code-font-family, "JetBrains Mono", monospace)'
 
-/** 网格列数（设计稿 2.4：2 列；窄态 1 列）。 */
+/** 网格列数（设计稿 2.4：宽态 2 列；窄态由 `narrow` 切 1 列）。 */
 const COLUMNS = 2
+
+
 
 /** 运行态轮询间隔（毫秒）。 */
 const POLL_INTERVAL_MS = 2000
@@ -158,10 +164,26 @@ export function LightTable(props: LightTableProps): ReactNode {
   const [onlyUndecided, setOnlyUndecided] = useState(false)
   /** 撤销栈（设计稿 2.3：可连续撤销、跨印相）。 */
   const [undoStack, setUndoStack] = useState<UndoStep[]>([])
-  /** 放大镜是否展开（✕ 只收起放大镜，不清空选择与决定 —— 设计稿 3.1）。 */
+  /**
+   * 放大镜是否展开（✕ 只收起放大镜，不清空选择与决定 —— 设计稿 3.1）。
+   *
+   * ⚠️ 窄态下默认**收起**：抽屉是覆盖式的，默认展开会盖住印相（2026-12-13 实测
+   * 截图坐实）。设计稿 5.5 的语义是「点印相滑出」—— 用户主动点才出现。
+   * 宽态常驻占位，默认展开。
+   */
   const [loupeOpen, setLoupeOpen] = useState(true)
+  /** 窄态判定后是否已应用过默认收起（只做一次，避免用户手动展开后又被收起）。 */
+  const narrowDefaultApplied = useRef(false)
   /** 改写中（放大镜事实区变输入框）。 */
   const [rewriting, setRewriting] = useState(false)
+  /**
+   * 容器宽度（px）。**决定窄态**（设计稿 5.5）：
+   * 宽态 → 印相 2 列 + 放大镜常驻；窄态 → 印相 1 列 + 放大镜**覆盖式抽屉**。
+   *
+   * ⚠️ 2026-12-13 实测：取片台挂在右栏分栏（818px），而放大镜固定 340px 常驻
+   * ⇒ 印相网格只剩 426px ⇒ 单张卡片 206px（竖条）。必须按容器宽度切换。
+   */
+  const [containerWidth, setContainerWidth] = useState(0)
 
   const [submitting, setSubmitting] = useState(false)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
@@ -185,6 +207,23 @@ export function LightTable(props: LightTableProps): ReactNode {
 
   /** 选中的印相（可见列表越界时回落最后一条 —— 设计稿 2.4「过滤掉选中的印相时放大镜保留最后一条」）。 */
   const current = visible.length === 0 ? null : visible[Math.min(selected, visible.length - 1)] ?? null
+
+  /**
+   * 窄态判据（设计稿 5.5：主栏 720 时印相 1 列 + 放大镜抽屉）。
+   *
+   * 阈值取 `Loupe 340 + 最小可读印相 300 + padding/gap 52 ≈ 692`，取 700：
+   * 低于它时两列印相会窄到读不了（实测 206px），必须切 1 列 + 抽屉。
+   */
+  const narrow = isNarrow(containerWidth)
+  /** 网格列数：宽态 2 列，窄态 1 列。 */
+  const columns = gridColumns(narrow)
+
+  // 首次判定为窄态时收起放大镜（抽屉覆盖印相，默认不该挡住内容）。
+  useEffect(() => {
+    if (!narrow || narrowDefaultApplied.current) return
+    narrowDefaultApplied.current = true
+    setLoupeOpen(false)
+  }, [narrow])
 
   /** 拉取 job。 */
   const refreshJob = useCallback(async (jid: string): Promise<void> => {
@@ -367,12 +406,13 @@ export function LightTable(props: LightTableProps): ReactNode {
     if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(); return }
     if (mod && e.key === 'Enter') { e.preventDefault(); void commit(); return }
     switch (e.key) {
-      case 'ArrowLeft': e.preventDefault(); setSelected(s => moveSelection(s, visible.length, COLUMNS, -1)); break
-      case 'ArrowRight': e.preventDefault(); setSelected(s => moveSelection(s, visible.length, COLUMNS, 1)); break
-      case 'ArrowUp': e.preventDefault(); setSelected(s => moveSelection(s, visible.length, COLUMNS, -COLUMNS)); break
-      case 'ArrowDown': e.preventDefault(); setSelected(s => moveSelection(s, visible.length, COLUMNS, COLUMNS)); break
-      case 'j': case 'J': e.preventDefault(); setSelected(s => moveSelection(s, visible.length, COLUMNS, COLUMNS)); break
-      case 'k': case 'K': e.preventDefault(); setSelected(s => moveSelection(s, visible.length, COLUMNS, -COLUMNS)); break
+      // 步长用**当前列数**：窄态 1 列时上下键就是 ±1（否则会跳过看不见的格子）。
+      case 'ArrowLeft': e.preventDefault(); setSelected(s => moveSelection(s, visible.length, columns, -1)); break
+      case 'ArrowRight': e.preventDefault(); setSelected(s => moveSelection(s, visible.length, columns, 1)); break
+      case 'ArrowUp': e.preventDefault(); setSelected(s => moveSelection(s, visible.length, columns, -columns)); break
+      case 'ArrowDown': e.preventDefault(); setSelected(s => moveSelection(s, visible.length, columns, columns)); break
+      case 'j': case 'J': e.preventDefault(); setSelected(s => moveSelection(s, visible.length, columns, columns)); break
+      case 'k': case 'K': e.preventDefault(); setSelected(s => moveSelection(s, visible.length, columns, -columns)); break
       case 'p': case 'P': e.preventDefault(); setDecision(current.id, 'keep', true); break
       case '?': case '/': e.preventDefault(); setDecision(current.id, 'hold', true); break
       case 'x': case 'X': e.preventDefault(); setDecision(current.id, 'discard', true); break
@@ -387,10 +427,37 @@ export function LightTable(props: LightTableProps): ReactNode {
       case 'Escape': e.preventDefault(); close(); break
       default: break
     }
-  }, [rewriting, current, visible, selected, undo, commit, setDecision, close])
+  }, [rewriting, current, visible, selected, columns, undo, commit, setDecision, close])
 
   /** 挂载时聚焦容器（键盘立即可用）。 */
   useEffect(() => { rootRef.current?.focus() }, [])
+
+  /**
+   * 观察**实际可用宽度**（ResizeObserver）→ 决定窄态。
+   *
+   * ⚠️ 两个坑（2026-12-13 实测）：
+   * 1. **不能测 rootRef 自己**：容器由外层 `position: absolute` 的分栏 cell 定宽，
+   *    早期渲染分支（加载/空态）时 rootRef 还没挂上，`useEffect(..., [])` 跑一次
+   *    就固定了 ⇒ 量到 0 ⇒ 窄态永不生效。
+   * 2. **不能用 `window.innerWidth`**：取片台常挂在分栏右栏，窗口 1728px 时
+   *    容器只有 818px。
+   *
+   * 故：观察 **bodyRef（主体行）** —— 它在主界面分支才挂载，且宽度就是网格可用宽。
+   */
+  const bodyRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = bodyRef.current
+    if (el === null) return undefined
+    setContainerWidth(el.getBoundingClientRect().width)
+    if (typeof ResizeObserver === 'undefined') return undefined
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width
+      if (typeof w === 'number') setContainerWidth(w)
+    })
+    ro.observe(el)
+    return () => { ro.disconnect() }
+  })
+
 
   // ── 渲染分支 ──
 
@@ -484,43 +551,52 @@ export function LightTable(props: LightTableProps): ReactNode {
         </div>
       )}
 
-      {/* ── 主体：印相网格 + 放大镜 ── */}
-      <div style={{ display: 'flex', flex: 1, minHeight: 0, gap: 12, padding: '0 20px' }}>
+      {/* ── 主体：印相网格 + 放大镜（窄态：放大镜改覆盖式抽屉，不挤占网格宽度）── */}
+      <div ref={bodyRef} style={{ display: 'flex', flex: 1, minHeight: 0, gap: 12, padding: '0 20px', position: 'relative' }}>
         {/* 接触印相 */}
-        <div style={{ flex: 1, minWidth: 0, overflowY: 'auto', display: 'grid', gridTemplateColumns: `repeat(${COLUMNS}, minmax(0, 1fr))`, gap: 12, alignContent: 'start' }}>
+        <div style={{ flex: 1, minWidth: 0, overflowY: 'auto', display: 'grid', gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`, gap: 12, alignContent: 'start' }}>
           {visible.map((p, i) => (
             <PrintCard
               key={p.id}
               item={p}
               index={i}
               selected={i === Math.min(selected, visible.length - 1)}
-              onSelect={() => setSelected(i)}
+              onSelect={() => { setSelected(i); if (narrow) setLoupeOpen(true) }}
               onDecide={(d) => setDecision(p.id, d, true)}
-              onRewrite={() => { setSelected(i); setRewriting(true) }}
+              onRewrite={() => { setSelected(i); setRewriting(true); if (narrow) setLoupeOpen(true) }}
             />
           ))}
           {visible.length === 0 && (
-            <div style={{ gridColumn: `span ${COLUMNS}`, padding: 24, textAlign: 'center', fontSize: 11, color: T.labelTertiary }}>
+            <div style={{ gridColumn: `span ${columns}`, padding: 24, textAlign: 'center', fontSize: 11, color: T.labelTertiary }}>
               没有未定的印相了
             </div>
           )}
         </div>
 
-        {/* 放大镜 */}
+        {/* 放大镜：宽态常驻占位；窄态覆盖式抽屉（设计稿 5.5：点印相滑出，关掉回原位置）。 */}
         {loupeOpen && current !== null && (
-          <Loupe
-            item={current}
-            index={Math.min(selected, visible.length - 1)}
-            total={visible.length}
-            rewriting={rewriting}
-            onClose={() => setLoupeOpen(false)}
-            onRewrite={rewrite}
-            onStartRewrite={() => setRewriting(true)}
-            onEndRewrite={() => setRewriting(false)}
-            onRetention={(r) => setRetention(current.id, r)}
-            onImportance={(n) => setImportance(current.id, n)}
-            onDecide={(d) => setDecision(current.id, d, true)}
-          />
+          <div
+            data-loupe-host=""
+            data-narrow={narrow || undefined}
+            style={narrow
+              ? { position: 'absolute', top: 0, right: 20, bottom: 0, zIndex: 2, display: 'flex' }
+              : { display: 'flex', flex: 'none' }}
+          >
+            <Loupe
+              item={current}
+              index={Math.min(selected, visible.length - 1)}
+              total={visible.length}
+              rewriting={rewriting}
+              opaque={narrow}
+              onClose={() => setLoupeOpen(false)}
+              onRewrite={rewrite}
+              onStartRewrite={() => setRewriting(true)}
+              onEndRewrite={() => setRewriting(false)}
+              onRetention={(r) => setRetention(current.id, r)}
+              onImportance={(n) => setImportance(current.id, n)}
+              onDecide={(d) => setDecision(current.id, d, true)}
+            />
+          </div>
         )}
         {!loupeOpen && (
           <button type="button" onClick={() => setLoupeOpen(true)} style={{ ...ghostButtonStyle, alignSelf: 'flex-start' }}>
@@ -528,7 +604,6 @@ export function LightTable(props: LightTableProps): ReactNode {
           </button>
         )}
       </div>
-
       {/* ── 取材盘 ── */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '12px 20px 16px', borderTop: `1px solid ${T.border}`, marginTop: 12 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -707,6 +782,8 @@ function Loupe(props: {
   readonly index: number
   readonly total: number
   readonly rewriting: boolean
+  /** 覆盖式抽屉（窄态）：用不透明底，避免透出下面的印相文字。 */
+  readonly opaque: boolean
   readonly onClose: () => void
   readonly onRewrite: (id: string, fact: string) => void
   readonly onStartRewrite: () => void
@@ -715,7 +792,7 @@ function Loupe(props: {
   readonly onImportance: (n: number) => void
   readonly onDecide: (d: Decision) => void
 }): ReactNode {
-  const { item, index, total, rewriting, onClose, onRewrite, onStartRewrite, onEndRewrite, onRetention, onImportance, onDecide } = props
+  const { item, index, total, rewriting, opaque, onClose, onRewrite, onStartRewrite, onEndRewrite, onRetention, onImportance, onDecide } = props
   const [draft, setDraft] = useState(item.fact)
   useEffect(() => { setDraft(item.fact) }, [item.id, item.fact])
 
@@ -724,7 +801,10 @@ function Loupe(props: {
       data-loupe=""
       style={{
         width: 340, flex: 'none', display: 'flex', flexDirection: 'column', gap: 14, padding: '14px 16px',
-        borderRadius: 14, background: T.glass1, border: `1px solid ${T.border}`, overflowY: 'auto',
+        borderRadius: 14, border: `1px solid ${T.border}`, overflowY: 'auto',
+        // 窄态抽屉叠在印相上 ⇒ 必须**不透明**（glass-1 只有 62% 会透出下面的文字，
+        // 2026-12-13 截图坐实）。宽态常驻在空白处，用玻璃即可。
+        background: opaque ? T.bgBase : T.glass1,
       }}
     >
       {/* 头 */}
