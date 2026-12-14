@@ -88,7 +88,7 @@ function installFake(profileDir, name, { client, dshClient = true, exportsClient
         './package.json': './package.json',
       },
       dsh: dshClient ? { client: { platform: 'web' } } : { bundle: { patch: 'cordis.patch.yml' } },
-      corum: { plugin: { api: 1, host: '>=0.6.0 <0.9.0', kind: 'builtin' } },
+      corum: { plugin: { api: 1, host: '>=0.6.0 <1.0.0', kind: 'builtin' } },
     }, null, 2)}\n`,
   )
   writeFileSync(join(dir, 'lib', 'index.js'), 'export const apply = () => {}\n')

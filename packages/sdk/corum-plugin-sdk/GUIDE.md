@@ -378,7 +378,7 @@ cd ~/.corum/profiles/web && pnpm add @you/my-plugin
 ## 8. 版本与兼容
 
 ```jsonc
-"corum": { "plugin": { "api": 1, "host": ">=0.6.0 <0.9.0", "kind": "bundle" } }
+"corum": { "plugin": { "api": 1, "host": ">=0.6.0 <1.0.0", "kind": "bundle" } }
 ```
 
 启动预检会校验：包可解析 / 有 `dsh.bundle.patch` / patch 可读 / 兼容声明满足。

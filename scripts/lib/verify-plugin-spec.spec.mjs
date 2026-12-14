@@ -429,7 +429,7 @@ test('C.1-HOST-UNSATISFIED：语法合法但不覆盖宿主版本 ⇒ error（�
       // 消息必须能让作者当场改：给出实际 range、当前宿主版本、以及改法示例。
       assert.ok(hits[0].message.includes(host), `消息里要有实际 range：${hits[0].message}`)
       assert.match(hits[0].message, /0\.8\.3/, `消息里要有当前宿主版本：${hits[0].message}`)
-      assert.match(hits[0].message, />=0\.6\.0 <0\.9\.0/, `消息里要给改法：${hits[0].message}`)
+      assert.match(hits[0].message, />=0\.6\.0 <1\.0\.0/, `消息里要给改法：${hits[0].message}`)
     }
   }
 })
@@ -437,7 +437,7 @@ test('C.1-HOST-UNSATISFIED：语法合法但不覆盖宿主版本 ⇒ error（�
 test('C.1-HOST-UNSATISFIED：range 覆盖宿主版本 ⇒ 不命中（正对照，两档）', () => {
   // 本仓现行写法 + 开放上界 + 通配 + 「当前段命中」的联合 range + 给更老宿主的窄 range。
   const cases = [
-    ['>=0.6.0 <0.9.0', '0.8.3'],
+    ['>=0.6.0 <1.0.0', '0.9.0'],
     ['>=0.6.0', '0.8.3'],
     ['*', '0.8.3'],
     ['0.8.x || >=9.0.0', '0.8.3'],
@@ -492,8 +492,8 @@ test('C.1-HOST-UNSATISFIED：基准版本读自本仓 desktop 包，且现行 ra
   // 这条断言就是「宿主升 0.x 大版本时必须同步抬上界」的机械提醒：它红了 = 58 个插件包的
   // `corum.plugin.host`（+ 脚手架 HOST_RANGE + examples）要一起改，不是把这条断言删掉。
   assert.ok(
-    satisfies(desktopVersion, '>=0.6.0 <0.9.0'),
-    `本仓 host 写法 >=0.6.0 <0.9.0 已不覆盖宿主 ${desktopVersion} —— 同步抬上界`,
+    satisfies(desktopVersion, '>=0.6.0 <1.0.0'),
+    `本仓 host 写法 >=0.6.0 <1.0.0 已不覆盖宿主 ${desktopVersion} —— 同步抬上界`,
   )
 })
 

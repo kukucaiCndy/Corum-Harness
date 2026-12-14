@@ -81,8 +81,11 @@ const service = `${camel}Service`
  *
  * **改宿主大版本（0.8.x → 0.9.x）时，这里必须同步放宽**，并且 `scripts/verify-plugin-spec.mjs`
  * 的 `C.1-HOST-UNSATISFIED` 会把仓里所有没跟上的包打红（构建期判据，不是运行期才发现）。
+ * 2026-12-14：宿主上 0.9.0 时这里没跟上（仍 `<0.9.0`），按骨架建出来的插件在 0.9.0 宿主上
+ * 全部静默跳过 ⇒ 放宽到 `<1.0.0`（与 `scripts/normalize-plugin-packages.mjs` 的
+ * `COMPAT_DECLARATION` 同值，两处必须一起改）。
  */
-const HOST_RANGE = '>=0.6.0 <0.9.0'
+const HOST_RANGE = '>=0.6.0 <1.0.0'
 
 const files = []
 

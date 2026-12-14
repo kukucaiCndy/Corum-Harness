@@ -726,7 +726,7 @@ export function verifyPackage(dir, opts = {}) {
           'error', name, 'C.1-HOST-UNSATISFIED',
           `corum.plugin.host ${JSON.stringify(hostRange)} 不覆盖当前宿主版本 ${targetHostVersion}` +
             '——宿主启动时 checkCompat() 判 incompatible ⇒ 这个包进 skipped[]、永不加载（且零诊断）。' +
-            `改法：把 range 放宽到覆盖 ${targetHostVersion}（本仓现行写法 ">=0.6.0 <0.9.0"；` +
+            `改法：把 range 放宽到覆盖 ${targetHostVersion}（本仓现行写法 ">=0.6.0 <1.0.0"；` +
             '宿主每一次上 0.x 大版本，range 的上界就要同步抬一次；依据 docs/PLUGIN-SPEC.md §11「兼容声明」）',
         )
       }

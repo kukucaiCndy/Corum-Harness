@@ -100,7 +100,7 @@ function makeLocalPlugin(root) {
         bundle: { patch: 'cordis.patch.yml' },
         client: { platform: 'web', inject: ['@deepseek-ai/dsh-client-ui-slots'] },
       },
-      corum: { plugin: { api: 1, host: '>=0.6.0 <0.9.0', kind: 'bundle' } },
+      corum: { plugin: { api: 1, host: '>=0.6.0 <1.0.0', kind: 'bundle' } },
     }, null, 2)}\n`,
   )
   writeFileSync(join(root, 'lib', 'index.js'), 'export function apply(ctx) {}\n')
