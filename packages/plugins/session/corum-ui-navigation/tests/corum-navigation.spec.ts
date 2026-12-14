@@ -97,6 +97,10 @@ function createMockList() {
       state = { phase: 'ready', ids }
       for (const fn of [...subscribers]) fn()
     },
+    /** 不改状态、只通知订阅者（模拟官方 `publishRetention` → `list.set` 的同步通知）。 */
+    notify(): void {
+      for (const fn of [...subscribers]) fn()
+    },
     subscriberCount: () => subscribers.size,
   }
 }
@@ -365,6 +369,33 @@ describe('corum-navigation 启动恢复（#258）', () => {
     // 列表一直 pending ⇒ 订阅还挂着。
     expect(list.subscriberCount()).toBe(1)
     await fiber.dispose()
+    expect(list.subscriberCount()).toBe(0)
+  })
+
+  it('★ retain 同步通知列表（官方 publishRetention）不重入成死循环', async () => {
+    const list = createMockList()
+    const { nav, mockSessions } = await setupNavigation({ lastSession: { sessionId: 'session-a', at: 1 }, list })
+
+    // 官方 `ClientSessions.publishRetention` 在 `retainedBy` 变化时**同步** `list.set`
+    // 并通知订阅者；retain 与 release 都会走到它。这里让 mock 复现同一时序。
+    const base = mockSessions.retain.getMockImplementation()!
+    let retainCalls = 0
+    mockSessions.retain.mockImplementation((target, options) => {
+      retainCalls += 1
+      const ref = base(target, options)
+      const release = ref.release.bind(ref)
+      ref.release = () => { release(); list.notify() }
+      list.notify()
+      return ref
+    })
+
+    // 修复前：恢复回调在 retain 期间被重入 ⇒ 无限递归（栈溢出后被 tryRestore 的
+    // catch 吞掉），retainCalls 会是成百上千。修复后定局先于 retain ⇒ 只 retain 一次。
+    list.becomeReady(['session-a'])
+
+    expect(retainCalls).toBe(1)
+    expect(mockSessions.allRefs()).toHaveLength(1)
+    expect(nav.selection.getSnapshot().sessionId).toBe('session-a')
     expect(list.subscriberCount()).toBe(0)
   })
 })

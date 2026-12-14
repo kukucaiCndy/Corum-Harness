@@ -111,10 +111,11 @@ class CorumSessionNavigationServiceImpl extends Service implements CorumSessionN
    * **竞态**：恢复是异步的（先读 IPC，再等列表 `ready`）。若用户在它完成前
    * 就切了会话，恢复**必须让路** —— 否则用户刚切过去就被拉回旧会话。
    *
-   * ⚠️ 「只试一次」**不靠标志位，靠退订**：恢复成功后 `tryRestore` 返回 true
-   * ⇒ 订阅回调里立刻 `unsubscribe()`，之后列表再怎么变都不会再进这个函数。
-   * （变异验证：去掉 `restoreAttempted` 标志后行为不变 —— 真正兜住的是退订。
-   * 所以这里只留 `userTouched` 一个标志，语义单一。）
+   * ⚠️ 「只试一次」靠**闭包里的 `settled` 标志**（在 retain 之前置位）：恢复定局后
+   * `tryRestore` 返回 true ⇒ 订阅回调里立刻 `unsubscribe()`，之后列表再怎么变都不会
+   * 再进这个函数。**不能只靠退订**：`applySelection` → `retain` 会同步通知列表订阅者
+   * （官方 `publishRetention` → `list.set`），重入发生在 `tryRestore` 返回之前，退订
+   * 根本来不及 ⇒ 无限递归（2026-12-14 实测事故，见 `restoreLastSelection` 内的注释）。
    */
   private userTouched = false
 
@@ -157,11 +158,21 @@ class CorumSessionNavigationServiceImpl extends Service implements CorumSessionN
       const record = await loadLastSession()
       if (record === null) return
       // 订阅列表直到 ready（或用户已主动操作）：pending 阶段的 ids 不可信。
+      //
+      // ⚠️ **重入**：`applySelection` → `sessions.retain` → 官方 `publishRetention`
+      // 会**同步** `list.set` 并通知本订阅（retainedBy 变化即发）。所以「定局」必须
+      // 发生在 retain **之前** —— 否则重入的回调会再进 `applySelection`，无限递归
+      // （2026-12-14 实测：启动刷 ~35 条 Maximum call stack size exceeded，恢复的会话
+      // 卡在「载入历史…」）。`settled` 是这条防线，退订只是收尾。
+      let settled = false
       const tryRestore = (): boolean => {
+        if (settled) return true
         // 用户已经主动操作过 ⇒ 恢复作废（否则会把用户拉回旧会话）。
-        if (this.userTouched) return true
+        if (this.userTouched) { settled = true; return true }
         const state = this.sessions.list.getSnapshot()
         if (state.phase !== 'ready') return false
+        // 先定局再动 retain：retain 期间的重入回调直接返回 true，不会再 retain。
+        settled = true
         if (!shouldRestoreSelection(record.sessionId, state)) return true
         try {
           // 走内部路径而非 openSession：恢复不应再写一次记录（值相同，纯冗余），
@@ -173,10 +184,10 @@ class CorumSessionNavigationServiceImpl extends Service implements CorumSessionN
         return true
       }
       if (tryRestore()) return
-      const unsubscribe = this.sessions.list.subscribe(() => {
+      let unsubscribe: (() => void) | undefined
+      unsubscribe = this.sessions.list.subscribe(() => {
         // 返回 true ⇒ 恢复已定局（成功 / 不该恢复 / 用户已操作）⇒ 立刻退订。
-        // 「只试一次」靠这一步，不是靠标志位（见 userTouched 的说明）。
-        if (tryRestore()) unsubscribe()
+        if (tryRestore()) unsubscribe?.()
       })
       // 交给构造器登记：dispose 时必须退订（见构造器里的说明）。
       registerUnsubscribe(unsubscribe)
