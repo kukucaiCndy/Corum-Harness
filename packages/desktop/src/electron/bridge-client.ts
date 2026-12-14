@@ -13,7 +13,9 @@
 import { spawn } from 'node:child_process'
 import { createWriteStream, existsSync, mkdirSync, renameSync, statSync } from 'node:fs'
 import { createInterface } from 'node:readline'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { homedir } from 'node:os'
+import { recordDefaultSessionDirectoryFailure } from '../host/default-session-directory-status.ts'
 import { fileURLToPath } from 'node:url'
 
 /** One ready payload from the child: the authenticated loopback URL to load. */
@@ -25,6 +27,9 @@ export interface BridgeReady {
 /** One session-archive op result (flush/export/batch-export/import/delete). */
 export interface SessionOpResult {
   ok: boolean
+  noOp?: boolean
+  teardown?: boolean
+  migrationId?: string
   error?: string
   flushed?: number
   zipBase64?: string
@@ -48,6 +53,7 @@ const SESSION_FLUSH_TIMEOUT_MS = 10_000
 /** The child's stdout message union. */
 type ChildMessage =
   | { type: 'ready'; authenticatedUrl: string }
+  | { type: 'default-directory-migration'; active: boolean }
   | ({ type: 'session-op-result'; id: string } & SessionOpResult)
   | { type: 'error'; message: string }
 
@@ -147,6 +153,8 @@ function readPositiveMsEnv(name: string, env: NodeJS.ProcessEnv = process.env): 
  * authenticatedUrl.
  */
 export class HostBridgeClient {
+  readonly home: string
+  private migrationRunning = false
   private child!: ReturnType<typeof spawn>
   private readonly pendingSessionOp = new Map<string, (result: SessionOpResult) => void>()
   private readonly readyListeners = new Set<ReadyListener>()
@@ -155,6 +163,7 @@ export class HostBridgeClient {
   private readyReject: ((error: Error) => void) | undefined
   private readyPromise!: Promise<BridgeReady>
   private readyTimer: ReturnType<typeof setTimeout> | undefined
+  private startReadyTimer: (() => void) | undefined
   /** 绝对上限的定时器（与空闲超时独立，见 {@link HOST_READY_HARD_CAP_MS}）。 */
   private readyCapTimer: ReturnType<typeof setTimeout> | undefined
   private readonly exitListeners = new Set<ExitListener>()
@@ -169,11 +178,13 @@ export class HostBridgeClient {
   private restartClaimed = false
   /** 实例级 host.log 写入流（跨 spawn/自动重启复用，见 pipeStderr）。 */
   #logSink: ReturnType<typeof createWriteStream> | undefined
+  /** 当前 child 的 stdout readline（dispose 时必须关，否则父进程事件循环被挂住）。 */
+  #readline: ReturnType<typeof createInterface> | undefined
 
   constructor(
     private readonly hostNode: string,
     private readonly bridgePath: string,
-    private readonly injectedEnv?: Record<string, string>,
+    private injectedEnv?: Record<string, string>,
     private readonly cwd?: string,
     // ⚠️ 位置参数一经公开就被测试与调用方按序使用（tests/startup.test.mjs 传第 5 个
     // 参数 = readyTimeoutMs）。新增能力必须**追加在末尾**，不能插队——插队会让
@@ -201,11 +212,17 @@ export class HostBridgeClient {
     private readonly readyHardCapMs: number =
       readPositiveMsEnv('CORUM_HOST_READY_HARD_CAP_MS') ?? HOST_READY_HARD_CAP_MS,
   ) {
+    // 算出本实例的 CORUM_HOME：优先 injectedEnv / process.env 里显式配置的，否则
+    // 默认 ~/.corum。配置值可能是 ~ 开头（展开成 home），且相对于 cwd 解析。
+    // 写回 injectedEnv 确保子进程拿到的是绝对路径。
+    const configured = injectedEnv?.CORUM_HOME ?? process.env.CORUM_HOME
+    this.home = resolve(cwd ?? process.cwd(), configured?.trim() ? configured.replace(/^~(?=[\\/]|$)/, homedir()) : join(homedir(), '.corum'))
+    this.injectedEnv = { ...(injectedEnv ?? process.env), CORUM_HOME: this.home } as Record<string, string>
     this.spawn()
   }
 
   /** Spawn (or respawn) the host child and wire its stdout protocol. */
-  private spawn(): void {
+  private spawn(recovery?: { migrationId: string; error: string }): void {
     this.readyPromise = new Promise<BridgeReady>((resolve, reject) => {
       this.readyResolve = resolve
       this.readyReject = reject
@@ -218,7 +235,7 @@ export class HostBridgeClient {
       // 0/1/2 全指向 /dev/null，诊断直接丢失。走管道后由 pipeStderr 转发到本进程
       // stderr，dev 态终端照旧看得到。
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: this.injectedEnv ?? process.env,
+      env: { ...(this.injectedEnv ?? process.env), ...(recovery ? { CORUM_DEFAULT_SESSION_DIRECTORY_RECOVERY: JSON.stringify(recovery) } : {}) },
       // Windows 后台化：node.exe 是控制台子系统程序，父进程（Electron GUI，
       // 无控制台）拉起时会新开一个可见黑框；CREATE_NO_WINDOW 让它无窗口运行。
       // 非 Windows 平台忽略此选项，故无需按平台分支（三平台同代码）。
@@ -253,19 +270,25 @@ export class HostBridgeClient {
     }
     // stderr 的每一块都是「活着」的证据 ⇒ 重置空闲超时（宿主启动期持续写 [boot-perf]）。
     this.pipeStderr(child, armIdle)
-    armIdle()
     // 绝对上限：不看活跃度，到点必判（防「一直输出但永远不 ready」无限挂住启动）。
-    this.readyCapTimer = setTimeout(() => {
-      failStartup(new Error(
-        `后台启动超时：宿主启动超过上限 ${this.readyHardCapMs}ms 仍未就绪，请查看启动日志。`,
-      ))
-      child.kill()
-    }, this.readyHardCapMs)
+    // 两个 ready 预算都收进 startReadyTimer，让迁移的新代在收到迁移结束帧后才启动。
+    this.startReadyTimer = () => {
+      armIdle()
+      this.readyCapTimer = setTimeout(() => {
+        failStartup(new Error(
+          `后台启动超时：宿主启动超过上限 ${this.readyHardCapMs}ms 仍未就绪，请查看启动日志。`,
+        ))
+        child.kill()
+      }, this.readyHardCapMs)
+    }
+    // 明确迁移的新代在收到迁移结束帧后才开始业务 ready 预算。
+    if (!this.migrationRunning) this.startReadyTimer()
     child.on('error', (error) => {
       process.stderr.write(`corum-desktop host bridge spawn error: ${String(error)}\n`)
       failStartup(error)
     })
     child.on('exit', (code, signal) => {
+      if (child === this.child) this.failAllPending('host exited')
       if (child !== this.child) return
       // ready 之前退出 = 启动失败（原有语义，保持不改）。
       if (this.readyState === undefined) {
@@ -275,6 +298,7 @@ export class HostBridgeClient {
       this.onHostExit(code, signal)
     })
     const readline = createInterface({ input: this.child.stdout! })
+    this.#readline = readline
     readline.on('line', (line) => {
       if (child === this.child && !failed) {
         // stdout 也是输出（协议消息）⇒ 同样算「活着」。
@@ -465,6 +489,7 @@ export class HostBridgeClient {
    * @returns the new generation's ready payload (a fresh authenticatedUrl).
    */
   async restart(): Promise<BridgeReady> {
+    if (this.migrationRunning) throw new Error('默认会话目录正在迁移')
     this.clearReadyTimers()
     clearTimeout(this.restartTimer)
     this.restartTimer = undefined
@@ -477,6 +502,67 @@ export class HostBridgeClient {
     this.failAllPending('host restarted')
     this.spawn()
     return this.readyPromise
+  }
+
+  /** 迁移只走正常停机；超时绝不 kill 后启动下一代。 */
+  async migrateDefaultSessionDirectory(path: string, shutdownTimeoutMs = 10_000): Promise<BridgeReady> {
+    if (this.migrationRunning) throw new Error('默认会话目录正在迁移')
+    if (!this.readyState || this.child.exitCode !== null || this.child.signalCode !== null) throw new Error('会话服务尚未就绪，请重试')
+    this.migrationRunning = true
+    // 认领旧代的退出：迁移自己持有旧代的 exit 责任（exited promise + 可选 recovery
+    // respawn），不能让 onHostExit 触发 main 新增的自动重启阶梯——否则 boot-slow /
+    // ordinary-stuck 场景里旧代退出 → 自动重启 → 新代再次退出 → 循环，干扰迁移的
+    // ready/超时语义。ready 帧到达时 onLine 会清掉这个标记，后续退出恢复自动重启。
+    this.restartClaimed = true
+    let stopped = false
+    let migrationId: string | undefined
+    let recovery: { migrationId: string; error: string } | undefined
+    try {
+      // flush/扫描可能很慢；必须保留迟到 ACK 和 migrationId 的责任。
+      const prepared = await this.sessionOp({ type: 'default-directory-prepare', path }, 0)
+      if (!prepared.ok) throw new Error(prepared.error ?? '会话日志保存失败，请重试')
+      if (prepared.noOp) return this.readyState!
+      if (!prepared.migrationId) throw new Error('会话服务未返回本次迁移标识')
+      migrationId = prepared.migrationId
+      const child = this.child
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let recoveryError: string | undefined
+      let statusWrite: Promise<void> | undefined
+      let onExit: (code: number | null) => void = () => {}
+      const exited = new Promise<void>(resolveExit => {
+        onExit = code => {
+          stopped = true
+          if (code !== 0) recoveryError ??= `会话服务停机失败：${String(code)}`
+          resolveExit()
+        }
+        child.once('exit', onExit)
+        timer = setTimeout(() => {
+          recoveryError = '会话服务停机超时，正在等待旧进程退出并恢复原位置'
+          statusWrite = recordDefaultSessionDirectoryFailure(this.home, recoveryError).catch(error => { process.stderr.write(`corum-desktop: ${String(error)}\n`) })
+        }, shutdownTimeoutMs)
+      })
+      // 超时只切换到恢复分支，继续持有退出责任；串行 readline 里的 cancel 无法抢占 teardown。
+      try {
+        const shutdown = await this.sessionOp({ type: 'default-directory-shutdown' }, 0)
+        if (!shutdown.ok && !shutdown.teardown && child.exitCode === null && child.signalCode === null) throw new Error(shutdown.error ?? '会话服务停机准备失败')
+        if (!shutdown.ok) recoveryError ??= shutdown.error ?? '会话服务停机失败'
+        await exited
+        await statusWrite
+        if (recoveryError) recovery = { migrationId, error: recoveryError }
+      } finally { clearTimeout(timer); child.removeListener('exit', onExit) }
+      this.readyState = undefined
+      this.spawn(recovery)
+      return await this.ready()
+    } catch (error) {
+      if (!stopped && migrationId && this.child.exitCode === null && this.child.signalCode === null) await this.sessionOp({ type: 'default-directory-cancel', migrationId, error: String(error) }, shutdownTimeoutMs)
+      if (stopped && !recovery) await recordDefaultSessionDirectoryFailure(this.home, String(error))
+      throw error
+    } finally {
+      this.migrationRunning = false
+      // 未走到 respawn 的路径（noOp / prepare 前 fail / shutdown 前 fail）需要释放
+      // 认领标记，让旧代后续退出仍走 main 的自动重启路径。
+      if (!stopped) this.restartClaimed = false
+    }
   }
 
   /** Flush every live session's buffered log to durable storage (quit hook). */
@@ -517,16 +603,17 @@ export class HostBridgeClient {
 
   /** Shared session-op dispatch (timeout-guarded). */
   private sessionOp(request: Record<string, unknown>, timeoutMs = SESSION_OP_TIMEOUT_MS): Promise<SessionOpResult> {
+    if (this.child.exitCode !== null || this.child.signalCode !== null || !this.child.stdin?.writable) return Promise.resolve({ ok: false, error: 'host offline' })
     if (typeof request.type !== 'string') {
       // 防御：类型本由 TS 保证，这里只断言存在性，避免发出无 type 的帧。
       return Promise.resolve({ ok: false, error: 'bad session op request' })
     }
     const id = crypto.randomUUID()
     const result = new Promise<SessionOpResult>((resolve) => {
-      const timer = setTimeout(() => {
+      const timer = timeoutMs > 0 ? setTimeout(() => {
         if (!this.pendingSessionOp.delete(id)) return // 已被正常回复/restart 清掉
         resolve({ ok: false, error: 'session op timed out' })
-      }, timeoutMs)
+      }, timeoutMs) : undefined
       this.pendingSessionOp.set(id, (opResult) => {
         clearTimeout(timer)
         resolve(opResult)
@@ -572,6 +659,13 @@ export class HostBridgeClient {
     // 依赖顺序；先 fail 再 kill 语义最干净（先让所有 op 失败，再杀进程）。
     this.failAllPending('host disposed')
     this.child.kill()
+    // 关掉 readline 与 stdin 管道：只 kill 子进程不够 —— readline 仍持有 stdout 的
+    // 引用、stdin 管道也还开着，父进程的事件循环被这些句柄挂住 ⇒ before-quit 之后
+    // 进程迟迟不退出（2026-12-14 从 PR #153 移植时实测：restart 迁移测试跑完断言
+    // 全过却永不退出，真因就是这里）。
+    try { this.#readline?.close() } catch { /* 已关闭 */ }
+    this.#readline = undefined
+    try { this.child.stdin?.end() } catch { /* 已结束 */ }
     // 关掉实例级日志流：否则 before-quit 之后 fd 仍开着，进程可能迟迟不退出。
     try { this.#logSink?.end() } catch { /* 关闭失败不影响退出 */ }
     this.#logSink = undefined
@@ -594,6 +688,10 @@ export class HostBridgeClient {
       this.restartClaimed = false
       this.readyResolve?.(message)
       for (const listener of [...this.readyListeners]) listener(message)
+    } else if (message.type === 'default-directory-migration') {
+      if (this.readyState !== undefined) return
+      clearTimeout(this.readyTimer)
+      if (!message.active) this.startReadyTimer?.()
     } else if (message.type === 'session-op-result') {
       const pending = this.pendingSessionOp.get(message.id)
       if (pending === undefined) return
@@ -602,6 +700,10 @@ export class HostBridgeClient {
       pending(result)
     } else if (message.type === 'error') {
       process.stderr.write(`corum-desktop host bridge error: ${message.message}\n`)
+      if (this.readyState === undefined) {
+        clearTimeout(this.readyTimer)
+        this.readyReject?.(new Error(message.message))
+      }
     }
   }
 }

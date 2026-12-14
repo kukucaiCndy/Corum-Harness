@@ -189,6 +189,25 @@ export interface SplitPaneOpenPayload {
 }
 
 /**
+ * AppFrame 接线前到达的一条订阅：listener 本体 + 接线后从 grid actions 拿到的退订句柄。
+ *
+ * ## 为什么必须连退订句柄一起存
+ *
+ * 接线前 `onOpenXxx` 返回的退订函数只会从 pending 集合里删自己；`attachGrid` 把
+ * listener 补订阅进 grid actions 后就 `clear()` 了集合 ⇒ 那时**旧退订函数再也够不到
+ * grid 里的订阅** ⇒ 调用它等于什么都没做，listener 变成永远退不掉的 ghost（每次信号都
+ * 重复触发）。故这里存下补订阅时 grid 返回的 `dispose`，退订时用它真正解除。
+ *
+ * 2026-12-14 从 PR #153 移植时抓到：main 的四处 pending 订阅（插件中心 / 新建任务表单 /
+ * 分栏视图 / 记忆归档）都是这个形态，全部一并修。
+ */
+interface PendingSubscription<L> {
+  listener: L
+  /** attachGrid 补订阅时 grid actions 返回的退订句柄；接线前为 undefined。 */
+  dispose?: () => void
+}
+
+/**
  * 记忆归档打开 payload（跨 bundle 打开 API 的参数载体，照 SplitPaneOpenPayload）。
  *
  * 跨 bundle 语义（红线 1：跨 bundle 共享状态走 cordis 服务）：
@@ -566,7 +585,7 @@ export class LayoutController implements ILayout {
   /** chrome 监听者集（字段变化时广播）。 */
   #chromeListeners = new Set<() => void>()
   /** AppFrame 接线前到达的插件中心订阅（attachGrid 时补进 grid actions）。 */
-  #pendingPluginManagerListeners = new Set<() => void>()
+  #pendingPluginManagerListeners = new Set<PendingSubscription<() => void>>()
   /**
    * 插件中心订阅者的**活跃计数标记集**（每个已注册 listener 一个唯一 symbol）。
    *
@@ -581,9 +600,9 @@ export class LayoutController implements ILayout {
   /** 上一次广播出去的能力值（只在语义翻转时通知订阅者）。 */
   #pluginManagerAvailable = false
   /** AppFrame 接线前到达的「新建任务表单」订阅（attachGrid 时补进 grid actions）。 */
-  #pendingNewTaskListeners = new Set<() => void>()
+  #pendingNewTaskListeners = new Set<PendingSubscription<() => void>>()
   /** AppFrame 接线前到达的分栏视图订阅（attachGrid 时补进 grid actions，照 #pendingPluginManagerListeners）。 */
-  #pendingSplitPaneListeners = new Set<(p: SplitPaneOpenPayload) => void>()
+  #pendingSplitPaneListeners = new Set<PendingSubscription<(p: SplitPaneOpenPayload) => void>>()
   /**
    * 当前分栏视图 payload（内存快照；openSplitPane 写入、closeSplitPane 清空）。
    * 不持久化——刷新后由消费端重新打开（照 brief 的 payload 存内存即可要求）。
@@ -591,7 +610,7 @@ export class LayoutController implements ILayout {
   #splitPanePayload: SplitPaneOpenPayload | null = null
   // ── 记忆归档（照分栏视图五件套逐行同构）──
   /** AppFrame 接线前到达的记忆归档订阅（attachGrid 时补进 grid actions，照 #pendingSplitPaneListeners）。 */
-  #pendingDistillListeners = new Set<(p: DistillArchivePayload) => void>()
+  #pendingDistillListeners = new Set<PendingSubscription<(p: DistillArchivePayload) => void>>()
   /**
    * 当前记忆归档 payload（内存快照；openDistillArchive 写入、closeDistillArchive 清空）。
    * 不持久化——刷新后由消费端重新打开（照 #splitPanePayload）。
@@ -636,29 +655,30 @@ export class LayoutController implements ILayout {
     this.#grid = actions
     // 补订阅：接线前到达的插件中心 listener 全部挂进 grid actions（pending
     // 认领逻辑在 grid actions 的 onOpenPluginManager 内部，补订阅即继承）。
+    // 退订句柄记进 entry.dispose —— 否则接线前拿到的退订函数够不到 grid 里的订阅。
     if (this.#pendingPluginManagerListeners.size > 0) {
-      for (const listener of this.#pendingPluginManagerListeners) actions.onOpenPluginManager(listener)
+      for (const entry of this.#pendingPluginManagerListeners) entry.dispose = actions.onOpenPluginManager(entry.listener)
       this.#pendingPluginManagerListeners.clear()
     }
     // 补订阅：接线前到达的「新建任务表单」listener 全部挂进 grid actions
     // （pending 认领逻辑在 grid actions 的 onOpenNewTaskForm 内部，补订阅即
     // 继承——与上方插件中心同模式）。
     if (this.#pendingNewTaskListeners.size > 0) {
-      for (const listener of this.#pendingNewTaskListeners) actions.onOpenNewTaskForm(listener)
+      for (const entry of this.#pendingNewTaskListeners) entry.dispose = actions.onOpenNewTaskForm(entry.listener)
       this.#pendingNewTaskListeners.clear()
     }
     // 补订阅：接线前到达的分栏视图 listener 全部挂进 grid actions（pending
     // 认领逻辑在 grid actions 的 onOpenSplitPane 内部，补订阅即继承——与上方
     // 插件中心/新建任务表单同模式）。
     if (this.#pendingSplitPaneListeners.size > 0) {
-      for (const listener of this.#pendingSplitPaneListeners) actions.onOpenSplitPane(listener)
+      for (const entry of this.#pendingSplitPaneListeners) entry.dispose = actions.onOpenSplitPane(entry.listener)
       this.#pendingSplitPaneListeners.clear()
     }
     // 补订阅：接线前到达的记忆归档 listener 全部挂进 grid actions（pending
     // 认领逻辑在 grid actions 的 onOpenDistillArchive 内部，补订阅即继承——
     // 与上方分栏视图同模式）。
     if (this.#pendingDistillListeners.size > 0) {
-      for (const listener of this.#pendingDistillListeners) actions.onOpenDistillArchive(listener)
+      for (const entry of this.#pendingDistillListeners) entry.dispose = actions.onOpenDistillArchive(entry.listener)
       this.#pendingDistillListeners.clear()
     }
   }
@@ -751,8 +771,14 @@ export class LayoutController implements ILayout {
    */
   onOpenNewTaskForm(listener: () => void): () => void {
     if (this.#grid === undefined) {
-      this.#pendingNewTaskListeners.add(listener)
-      return () => { this.#pendingNewTaskListeners.delete(listener) }
+      const entry: PendingSubscription<() => void> = { listener }
+      this.#pendingNewTaskListeners.add(entry)
+      return () => {
+        // 接线后 listener 已补订阅进 grid：必须用那时记下的 dispose 真正解除，
+        // 只从 pending 集合删自己够不到 grid 里的订阅（ghost listener）。
+        entry.dispose?.()
+        this.#pendingNewTaskListeners.delete(entry)
+      }
     }
     return this.#grid.onOpenNewTaskForm(listener)
   }
@@ -786,9 +812,15 @@ export class LayoutController implements ILayout {
     // AppFrame 挂载是合法时序（cordis 激活序不定），接线后补订阅并照常
     // 认领 pending——不能让 #requireGrid 把插件 activate 打崩。
     const grid = this.#grid
-    if (grid === undefined) this.#pendingPluginManagerListeners.add(listener)
+    const entry: PendingSubscription<() => void> = { listener }
+    if (grid === undefined) this.#pendingPluginManagerListeners.add(entry)
     const disposeUpstream = grid === undefined
-      ? (): void => { this.#pendingPluginManagerListeners.delete(listener) }
+      ? (): void => {
+        // 接线后 listener 已补订阅进 grid：用那时记下的 dispose 真正解除，
+        // 只从 pending 集合删自己够不到 grid 里的订阅（ghost listener）。
+        entry.dispose?.()
+        this.#pendingPluginManagerListeners.delete(entry)
+      }
       : grid.onOpenPluginManager(listener)
     let disposed = false
     return () => {
@@ -847,8 +879,13 @@ export class LayoutController implements ILayout {
    */
   onOpenSplitPane(listener: (p: SplitPaneOpenPayload) => void): () => void {
     if (this.#grid === undefined) {
-      this.#pendingSplitPaneListeners.add(listener)
-      return () => { this.#pendingSplitPaneListeners.delete(listener) }
+      const entry: PendingSubscription<(p: SplitPaneOpenPayload) => void> = { listener }
+      this.#pendingSplitPaneListeners.add(entry)
+      return () => {
+        // 接线后用补订阅时记下的 dispose 真正解除（见 PendingSubscription 说明）。
+        entry.dispose?.()
+        this.#pendingSplitPaneListeners.delete(entry)
+      }
     }
     return this.#grid.onOpenSplitPane(listener)
   }
@@ -909,8 +946,13 @@ export class LayoutController implements ILayout {
    */
   onOpenDistillArchive(listener: (p: DistillArchivePayload) => void): () => void {
     if (this.#grid === undefined) {
-      this.#pendingDistillListeners.add(listener)
-      return () => { this.#pendingDistillListeners.delete(listener) }
+      const entry: PendingSubscription<(p: DistillArchivePayload) => void> = { listener }
+      this.#pendingDistillListeners.add(entry)
+      return () => {
+        // 接线后用补订阅时记下的 dispose 真正解除（见 PendingSubscription 说明）。
+        entry.dispose?.()
+        this.#pendingDistillListeners.delete(entry)
+      }
     }
     return this.#grid.onOpenDistillArchive(listener)
   }

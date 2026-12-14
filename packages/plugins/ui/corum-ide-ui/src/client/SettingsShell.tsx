@@ -34,6 +34,7 @@ import type { SettingsKey } from './settings-locales.ts'
 import { NAV_GROUP_BY_ID, type SettingsNavGroup } from './settings/SettingsSections.tsx'
 import { OPEN_SETTINGS_SECTION_EVENT } from './service.ts'
 import css from './SettingsShell.module.css'
+import { DefaultDirectoryNoticeContext, consumeDefaultDirectoryResume, type DefaultDirectoryNotice } from './settings/default-directory-resume.ts'
 
 /**
  * 公开独立版降级：`plugin-center` 这一行**只在**插件中心 occupant 在场时出现。
@@ -351,6 +352,7 @@ export function SettingsShell(props: SettingsRootComponentProps) {
     renderSlot, openPluginManager,
   } = props
   const [open, setOpen] = useState(false)
+  const [directoryNotice, setDirectoryNotice] = useState<DefaultDirectoryNotice | null>(null)
   const [activeId, setActiveId] = useState<string | undefined>(undefined)
   const [completedOnboarding, setCompletedOnboarding] = useState<ReadonlySet<string>>(() => new Set())
   const close = useCallback(() => {
@@ -383,6 +385,14 @@ export function SettingsShell(props: SettingsRootComponentProps) {
     window.addEventListener(OPEN_SETTINGS_SECTION_EVENT, handler)
     return () => { window.removeEventListener(OPEN_SETTINGS_SECTION_EVENT, handler) }
   }, [openSection, accountFace])
+
+  // 默认会话目录迁移完成后，宿主 reload 到带标记的 URL ⇒ 这里消费标记、打开数据管理页
+  // 显示结果，并**清掉 URL 标记**（`consumeDefaultDirectoryResume` 走 history.replaceState），
+  // 故刷新不会重复提示。
+  useEffect(() => {
+    const notice = consumeDefaultDirectoryResume(window.location, window.history)
+    if (notice) { setDirectoryNotice(notice); openSection('data') }
+  }, [openSection])
 
   const allRows = useSections(s => s)
   /**
@@ -440,16 +450,18 @@ export function SettingsShell(props: SettingsRootComponentProps) {
       </button>
       {/* 面板经 createPortal 到 document.body */}
       {open && createPortal(
-        <SettingsPanel
-          rows={rows}
-          renderSlot={renderSlot}
-          activeId={activeId}
-          onSelect={setActiveId}
-          onClose={close}
-          onOpenPluginManager={openPluginManager}
-          accountFace={accountFace}
-          t={t}
-        />,
+        <DefaultDirectoryNoticeContext.Provider value={directoryNotice}>
+          <SettingsPanel
+            rows={rows}
+            renderSlot={renderSlot}
+            activeId={activeId}
+            onSelect={setActiveId}
+            onClose={close}
+            onOpenPluginManager={openPluginManager}
+            accountFace={accountFace}
+            t={t}
+          />
+        </DefaultDirectoryNoticeContext.Provider>,
         document.body,
       )}
       {onboardingStep !== undefined && renderSlot('settings.onboarding', {

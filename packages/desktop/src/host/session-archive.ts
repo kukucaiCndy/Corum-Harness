@@ -199,9 +199,14 @@ export class CorumSessionArchive extends Service {
    * Durably flush every live session's buffered events. The Electron main
    * calls this from its before-quit hook and waits for the promise before
    * exiting, so a Cmd+Q / window close never strands the un-flushed tail.
+   *
+   * `strict` = 迁移停机路径专用（2026-12-14 从 PR #153 移植）：默认会话目录迁移要**搬走
+   * 会话目录**，任何一条会话没落盘都会丢数据 ⇒ 这里必须抛出让迁移中止，而不是只记一条
+   * warn 就继续。退出钩子保持宽容语义（一个会话 flush 失败不该拦住整个退出）。
+   * @param strict - flush 失败时抛出而非只记日志。
    * @returns the number of sessions flushed.
    */
-  async flushAll(): Promise<number> {
+  async flushAll(strict = false): Promise<number> {
     const live = this.sessions.list()
     let flushed = 0
     for (const session of live) {
@@ -209,6 +214,7 @@ export class CorumSessionArchive extends Service {
         await this.sessions.flush(session)
         flushed += 1
       } catch (error) {
+        if (strict) throw error
         this.ctx.logger.warn(`corum-session-archive: flush of "${session.id}" failed: ${String(error)}`)
       }
     }

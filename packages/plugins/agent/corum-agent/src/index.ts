@@ -30,6 +30,16 @@ export { ensureTaskProfile, ensurePmProfile, PM_PROFILE_ID, simplifyEventData } 
 // 事件投影）。它们本来就是 agent-service 的再导出面（`export { … } from`），
 // 这里只是把它接到包根——不再由 project-service / runtime 这两个已迁出的消费方间接转发。
 export { loadProfile, listProfiles, saveProfile, deleteProfile, agentDirPath } from './profile-store.ts'
+// 默认会话目录（无工作区会话的独立目录分配 + 可迁移能力）。host 侧的迁移/门禁/状态
+// 模块按**包名** `@corum/corum-agent` 取这些符号（不是相对路径），故必须在包根导出。
+// 2026-12-14 从 PR #153 移植：main 的 `default-session-directories.ts` 是「最小移植」
+// （含 `withDefaultSessionDirectory`），`default-session-storage.ts` 是迁移所需的 KV 读写面。
+export {
+  readDefaultSessionDirectories, withDefaultSessionDirectory, writeDirectoryJson,
+} from './default-session-directories.ts'
+export type { DefaultSessionDirectories, DefaultSessionDirectoryStatus } from './default-session-directories.ts'
+export { readDirectoryStorage, writeDirectoryStorage } from './default-session-storage.ts'
+export type { DirectoryStorageBackend, DirectoryStorageSnapshot } from './default-session-storage.ts'
 // 团队（CorumTeam 实体 + 团队服务）——项目模式用它组项目组，故必须暴露给闭源仓。
 export type { CorumTeam } from './team.ts'
 export { isValidTeamId, slugifyTeamId } from './team.ts'
