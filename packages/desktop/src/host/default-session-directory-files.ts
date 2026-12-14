@@ -5,9 +5,20 @@ import { realpathSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 export interface DirectoryMove { from: string; to: string }
-/** realpathSync 的安全包装：路径不存在时退回 resolve（不解析 symlink），与 canonicalDirectory 的语义一致。 */
+/**
+ * realpathSync 的安全包装：路径不存在时退回 resolve（不解析 symlink），与 canonicalDirectory 的语义一致。
+ *
+ * 必须用 `.native` 变体：默认的 `realpathSync` 在 Windows 上用 JS 实现的 lstat 链解析，
+ * 不展开 8.3 短名（`RUNNER~1`）也不归一大小写——而 `canonicalDirectory` 用的异步
+ * `realpath` 走 libuv 原生路径解析、两者都展开。同步/异步解析口径不一致会导致
+ * `within`（走 safeRealpath）与 `canonicalDirectory`（走 async realpath）对同一
+ * 物理路径给出不同字符串，`mapDirectoryPath` 找不到 move、`validateJournal` 的
+ * `same(after.sessions[id], move.to)` 恒假 ⇒ 迁移被拒（CI windows-latest 的
+ * `C:\Users\RUNNER~1\...` 路径即此因）。`.native` 在所有平台上都与异步 `realpath`
+ * 同源（libuv `uv_fs_realpath`），macOS 上 `/tmp → /private/tmp` 也一致。
+ */
 function safeRealpath(path: string): string {
-  try { return realpathSync(path) } catch { return resolve(path) }
+  try { return realpathSync.native(path) } catch { return resolve(path) }
 }
 function key(path: string): string { return process.platform === 'win32' ? safeRealpath(path).toLowerCase() : safeRealpath(path) }
 export function within(path: string, root: string): boolean {
@@ -17,7 +28,7 @@ export function within(path: string, root: string): boolean {
 export function mapDirectoryPath(path: string, moves: DirectoryMove[]): string {
   const move = moves.find(move => within(path, move.from))
   if (!move) return path
-  // within 已用 realpathSync 比对，但 relative 不解析 symlink（move.from 是 canonical、
+  // within 已用 safeRealpath 比对，但 relative 不解析 symlink（move.from 是 canonical、
   // path 可能是未解析的 /var/... 形式）。对 path 也走 safeRealpath 再算 relative，
   // 保证 join(move.to, relative(...)) 的结果落在 move.to 之下。
   const canonicalPath = safeRealpath(path)
