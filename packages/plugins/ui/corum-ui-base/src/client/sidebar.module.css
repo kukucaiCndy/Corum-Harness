@@ -16,12 +16,32 @@
   flex-direction: column;
   height: 100%;
   min-width: 0;
-  /* **水平**内边距固定 14px、不随密度缩放：侧栏宽度被锁死 220px，若水平 padding
-     也跟着密度放大（宽松档 14→15.75），内容宽就被吃掉、品牌区的产品名会被截断
-     （实测宽松档下可用 111 < 需 113）。垂直方向照旧随密度走 —— 那里只影响留白，
-     不影响「放不放得下」。 */
-  padding: calc(14px * var(--corum-density-scale, 1)) 14px;
-  gap: calc(8px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  /* 候选38（2026-12-09 定稿候选）几何：宽 244（壳 SIDEBAR_LOCKED_WIDTH 锁）、
+     内边距 [12,10,10,10]、间距 8。度量固定 px、不随密度缩放 —— 设计稿的行高/间距
+     是按 244 宽排的，跟着密度放大只会把内容挤到截断。 */
+  padding: 12px 10px 10px;
+  gap: 8px;
+  /* 侧栏盘：直接消费全局 token（2026-12-13 全量换盘后不再需要侧栏自带的过渡盘）。
+     --sb-* 只是本样式表内部的语义别名，值全部来自 theme.css / theme-layer.ts。 */
+  --sb-bg: var(--dsw-alias-bg-base);
+  --sb-glass-1: var(--corum-glass-1);
+  --sb-glass-2: var(--corum-glass-2);
+  --sb-glass-3: var(--corum-glass-3);
+  --sb-border: var(--corum-glass-border);
+  --sb-border-active: var(--corum-glass-border-active);
+  --sb-label-primary: var(--dsw-alias-label-primary);
+  --sb-label-secondary: var(--dsw-alias-label-secondary);
+  --sb-label-tertiary: var(--dsw-alias-label-tertiary);
+  --sb-brand: var(--dsw-alias-brand-primary);
+  --sb-on-brand: var(--corum-label-on-brand);
+  --sb-state-idle: var(--corum-state-idle);
+  --sb-state-warn: var(--dsw-alias-state-warn-primary);
+  --sb-state-success: var(--dsw-alias-state-success-primary);
+  --sb-kbd: #FFFFFF26;
+  /* 侧栏平铺一列：自铺窗口底色（纯色 bg-base），右缘 1px = 设计稿的 vline。 */
+  background: var(--sb-bg);
+  border-right: 1px solid var(--sb-border);
 }
 
 /* 窄轨只保留品牌；完整的任务/项目工作流需要宽侧栏。 */
@@ -31,55 +51,40 @@
 .sidebar:not([data-wide]) > :not(.brandRow) {
   display: none;
 }
-/* 窄轨只保留品牌卡；品牌行新增的版本小字与档位徽标一并隐去（PR1 不改窄轨形态，
-   折叠态维持原样，不让 11px 小字挤进窄轨）。 */
 .sidebar:not([data-wide]) .brandCol,
 .sidebar:not([data-wide]) .modeSwitch,
 .sidebar:not([data-wide]) .editionBadge {
   display: none;
 }
 
-/* ── 品牌标题行（产品名 + 版本号 + 档位徽标；模式切换见下方 modeSwitch 组）── */
+/* ── 品牌标题行（候选38 brand-row：产品名 + 档位徽标 / 版本号 + 复制诊断）── */
 
 .brandRow {
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: calc(6px * var(--corum-density-scale, 1));
-  min-height: 40px;
+  gap: 3px;
+  min-height: 34px;
+  padding: 0 2px;
 }
-/* 品牌标题区（纯文案，用户 2026-10-03 定调：撤图改文案）。
-   形态参考 WorkBuddy：上行产品名（主标题 15px/600）、下行版本号（次级 11px），
-   右端与产品名同一行放档位徽标 + 复制按钮。原 2172×724 品牌卡图片撑满整行过高，
-   已撤；样式表里 `.brand` / `.brandImg` 两条规则一并删除（无引用者）。 */
 .brandTitleRow {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: calc(8px * var(--corum-density-scale, 1));
+  gap: 6px;
   min-width: 0;
 }
 .brandName {
-  /* 主标题「Corum Harness」。
-     侧栏锁 220px 是**死的**，故这一行的可用宽是固定的：标题行 188 − 档位徽标 − 间隙。
-     默认字号下刚好放得下（113px 可用 = 113px 需要，余量 0）；一旦用户把「界面密度」
-     或字号调大，徽标与文字一起变宽就会把产品名挤到截断（实测 density 1.25 时可用 104
-     而需 113）。故这里用 `flex: 1 1 auto` 让它**先占满可用宽**，并以 `overflow: hidden`
-     + 省略号兜底 —— 宁可省略号，也不要半截字。
-     字号用 clamp 把下限压住：字号放大时优先保证**放得下**，而不是无限变大到被切。 */
   flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
-  color: var(--dsw-alias-label-primary);
-  /* 字号**封顶在 15px**：侧栏锁 220 放不下更大的字号（实测字号 ×1.3 时需 147px、
-     可用仅 119px）。用 `min(1, fontScale)` 让放大到 1 倍为止——宁可这个品牌词不随
-     「界面字号」放大，也不要它被截断（会话名等正文仍正常跟随该设置）。 */
-  font-size: calc(15px * min(1, var(--corum-ui-font-scale, 1)));
+  color: var(--sb-label-primary);
+  font-size: calc(14px * var(--corum-ui-font-scale, 1));
   font-weight: 600;
   line-height: 1.2;
   letter-spacing: 0.01em;
   white-space: nowrap;
   text-overflow: ellipsis;
-  min-width: 0;
 }
 /* 标题区列容器：标题行（产品名 + 徽标）在上、版本号在下。 */
 .brandCol {
@@ -87,12 +92,9 @@
   width: 100%;
   display: flex;
   flex-direction: column;
-  gap: calc(6px * var(--corum-density-scale, 1));
+  gap: 3px;
   min-width: 0;
 }
-/* 标题行右端成组（档位徽标）：被标题行的 space-between 推到右端，与左端产品名
-   分列两侧。`flex: none` 让它保持自身宽度、不参与压缩（被压缩的应是产品名那侧，
-   且产品名有省略号兜底）。 */
 .brandMetaEnd {
   flex: none;
   display: inline-flex;
@@ -100,19 +102,17 @@
   gap: 6px;
   min-width: 0;
 }
-/* 版本号一行：左版本、右复制按钮。复制按钮移到这一行（原在标题行）是为了
-   在侧栏锁 220 的宽度下先保住产品名不被截断。 */
+/* 版本号一行：左版本、右复制按钮（复制按钮 hover 才显形，不常驻抢视线）。 */
 .brandSubRow {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: calc(6px * var(--corum-density-scale, 1));
+  gap: 6px;
   min-width: 0;
 }
 .brandVersion {
   overflow: hidden;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  color: var(--sb-label-tertiary);
+  font-size: 11px;
   line-height: 1;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -128,7 +128,7 @@
   border: none;
   border-radius: 50%;
   background: transparent;
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--sb-label-tertiary);
   cursor: pointer;
   opacity: 0;
   transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease;
@@ -138,28 +138,22 @@
   opacity: 1;
 }
 .copyDiag:hover {
-  background: var(--corum-glass-2);
-  color: var(--dsw-alias-label-secondary);
+  background: var(--sb-glass-2);
+  color: var(--sb-label-secondary);
 }
-/* 档位徽标胶囊（PR1）：与 .modeSwitch 同形的玻璃底、999 圆角、22 高。
-   社区版 = 中性灰；PRO = brand 描边 + brand 字 + 星形图标（data-edition 区分）。 */
+/* 档位徽标（候选38 editionBadge：18 高、999 圆角、纯文字）。两个档位同一套结构，
+   只换描边/字色（PRO = 激活描边 + 主标签色）。 */
 .editionBadge {
   flex: none;
   display: inline-flex;
   align-items: center;
-  /* ⚠️ 本徽标的 gap / 内边距 / 图标**不随 `--corum-density-scale` 缩放**（用固定 px）。
-     原因：侧栏宽度被锁死 220px，标题行只有 188px，产品名「Corum Harness」在 15px 下
-     需要 113px。徽标一旦随密度变大，就会把产品名挤到截断（实测 density 1.25 时
-     可用从 115 掉到 104，产品名被切）。徽标是 22px 的小标签，固定尺寸在两种密度下
-     都合适，把宽度让给主标题更划算。 */
-  gap: 4px;
-  height: 22px;
+  height: 18px;
   padding: 0 6px;
-  border: 1px solid var(--corum-glass-border);
+  border: 1px solid var(--sb-border);
   border-radius: 999px;
-  background: var(--corum-glass-2);
-  color: var(--dsw-alias-label-tertiary);
-  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  background: var(--sb-glass-2);
+  color: var(--sb-label-tertiary);
+  font-size: 11px;
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
@@ -167,25 +161,13 @@
   -webkit-user-select: none;
 }
 .editionBadge[data-edition='pro'] {
-  border-color: var(--dsw-alias-brand-primary);
-  color: var(--dsw-alias-brand-primary);
-}
-/* 档位图标（社区版 = 品牌「C」位图；PRO = 星形矢量）统一尺寸与基线：
-   两个档位共用同一盒模型，故图标换成位图也不会让文字位移或基线跳动。 */
-/* 档位图标（社区版 = 品牌「C」位图；PRO = 星形矢量）统一尺寸与基线：
-   两个档位共用同一盒模型，故图标换成位图也不会让文字位移或基线跳动。
-   固定 14px（不随密度缩放，理由见 .editionBadge）。 */
-.editionBadgeIcon {
-  flex: none;
-  display: block;
-  width: 14px;
-  height: 14px;
-  object-fit: contain;
+  border-color: var(--sb-border-active);
+  color: var(--sb-label-primary);
 }
 .brandDivider {
   flex: none;
   height: 1px;
-  background: var(--corum-glass-border);
+  background: var(--sb-border);
 }
 
 /* PR1：modeSwitch「项目|任务」滑块已从 SidebarSkeleton 删除（模式切换改由活动栏
@@ -203,9 +185,6 @@
   background: var(--corum-glass-2);
   box-sizing: border-box;
 }
-/* 激活段品牌色底滑动补位（DESIGN §7.10：translateX 250ms easeOutExpo；
-   与 §7.5 tab 指示条同法）。分段盖在指示条之上（grid item + z-index）。
-   grid 无 gap 时指示条 calc(50% - 2px) + translateX(100%) 与两侧分段精确对位。 */
 .modeSwitch::before {
   content: '';
   position: absolute;
@@ -217,7 +196,6 @@
   background: var(--dsw-alias-button-primary-fill, var(--dsw-alias-brand-primary));
   transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1);
 }
-/* 分段顺序 [项目, 任务]：指示条自然位置 = 首段（项目）；任务模式时滑到次段。 */
 .modeSwitch[data-mode='task']::before {
   transform: translateX(100%);
 }
@@ -242,7 +220,6 @@
 }
 .modeSegActive {
   color: var(--corum-label-on-brand);
-  /* 激活微回弹（DESIGN §7.10：scale 1→1.02→1 200ms easeOutBack）。 */
   animation: segBounce 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 .modeSegActive:hover {
@@ -251,54 +228,114 @@
 .modeSeg:focus-visible,
 .copyDiag:focus-visible,
 .sr:focus-visible {
-  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline: 2px solid var(--sb-border-active);
   outline-offset: 2px;
 }
-/* 搜索输入框不要 focus outline：focus 高亮由容器 .searchBox:focus-within
-   （圆角胶囊边框变色）承载，input 的方形 outline 套在圆角外既重复又突兀。 */
+/* 搜索输入框不要 focus outline：focus 高亮由容器 .searchBox:focus-within 承载。 */
 .searchInput:focus-visible {
   outline: none;
 }
 
-/* ── 任务模式：扁平会话列表（新建会话按钮已移至 panel-head .headBtnNew）── */
-
+/* ── 任务模式（候选38）：新建对话主入口 → 提示 → 搜索 → 会话时间流 → 工作区 ── */
 
 .secSessions {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: calc(4px * var(--corum-density-scale, 1));
-  padding-top: calc(6px * var(--corum-density-scale, 1));
-  animation: contentEnter 0.2s ease-out both;
+  gap: 8px;
 }
-/* panel-head（design.pen DG1ku tWMKe）：面板标题 + spacer + 操作按钮组
-   （视图选项 + 添加工作区 + 新建会话小按钮）。标题左、操作组右。
-   2026-10 改：按设计稿 E 区域定稿，旧的「区头图标 + 搜索胶囊点击展开」
-   已退役——搜索改成常驻搜索框（.searchBox），新建改成 panel-head 小按钮。 */
+
+/* 主入口（候选38 btn-new-chat）：品牌色底（明度翻转，非彩色）+ ⌘N 键位提示。 */
+.newChat {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 9px;
+  background: var(--sb-brand);
+  color: var(--sb-on-brand);
+  font: inherit;
+  cursor: pointer;
+  transition: opacity 0.12s ease;
+}
+.newChat:hover {
+  opacity: 0.9;
+}
+.newChat:focus-visible {
+  outline: 2px solid var(--sb-border-active);
+  outline-offset: 2px;
+}
+.newChatLabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.newChatKbd {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--sb-kbd);
+  color: var(--sb-on-brand);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+/* 区头（候选38 secHead）：标题 + spacer + 22×22 图标钮。 */
 .secHead {
   flex: none;
   display: flex;
   align-items: center;
-  gap: calc(4px * var(--corum-density-scale, 1));
-  padding: calc(2px * var(--corum-density-scale, 1)) calc(4px * var(--corum-density-scale, 1)) calc(2px * var(--corum-density-scale, 1));
+  gap: 4px;
+  min-height: 24px;
+  padding: 0 2px;
 }
 .secHeadTitle {
-  font-size: calc(13.5px * var(--corum-ui-font-scale, 1));
-  font-weight: 600;
-  color: var(--dsw-alias-label-primary);
+  color: var(--sb-label-secondary);
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 700;
+  letter-spacing: 0.4px;
   white-space: nowrap;
 }
-.secHeadBadge {
+.secHeadBtn {
   flex: none;
-  min-width: 16px;
-  padding: 0 calc(4px * var(--corum-density-scale, 1));
-  border-radius: 8px;
-  background: var(--corum-glass-2);
-  color: var(--dsw-alias-label-tertiary);
-  font-size: calc(10px * var(--corum-ui-font-scale, 1));
-  line-height: 16px;
-  text-align: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sb-label-secondary);
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.secHeadBtn:hover {
+  background: var(--sb-glass-2);
+  color: var(--sb-label-primary);
+}
+.secHeadBtn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.secHeadBtn:focus-visible {
+  outline: 2px solid var(--sb-border-active);
+  outline-offset: 1px;
 }
 .secSpacer {
   flex: 1;
@@ -320,30 +357,27 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-/* ── 常驻搜索框（design.pen DG1ku cgXwA）──────────────────────────────
-   fill_container×34 胶囊：glass-2 底 + glass-border 边框 + r9 + 14px search
-   图标 + placeholder「搜索会话」+ 清除按钮（有输入时）。focus 时边框转
-   glass-border-active。替代旧的「区头搜索胶囊点击展开」（.headSearch* 已删）。 */
+/* ── 常驻搜索框（候选38 searchBox：30 高、r8、glass-2 底 + 1px 描边）────────── */
 .searchBox {
   flex: none;
   display: flex;
   align-items: center;
-  gap: calc(6px * var(--corum-density-scale, 1));
+  gap: 6px;
   width: 100%;
-  height: calc(34px * var(--corum-density-scale, 1));
-  padding: 0 calc(10px * var(--corum-density-scale, 1));
-  border: 1px solid var(--corum-glass-border, var(--dsw-alias-border-l1));
-  border-radius: 9px;
-  background: var(--corum-glass-2, var(--dsw-alias-bg-layer-2));
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--sb-border);
+  border-radius: 8px;
+  background: var(--sb-glass-2);
   box-sizing: border-box;
   transition: border-color 0.12s ease;
 }
 .searchBox:focus-within {
-  border-color: var(--corum-glass-border-active, var(--dsw-alias-brand-primary));
+  border-color: var(--sb-border-active);
 }
 .searchBoxIcon {
   flex: none;
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--sb-label-tertiary);
 }
 .searchBoxInput {
   flex: 1;
@@ -352,12 +386,12 @@
   border: none;
   outline: none;
   background: transparent;
-  color: var(--dsw-alias-label-primary);
+  color: var(--sb-label-primary);
   font: inherit;
-  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
 }
 .searchBoxInput::placeholder {
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--sb-label-tertiary);
 }
 .searchBoxClear {
   flex: none;
@@ -370,81 +404,111 @@
   border: none;
   border-radius: 50%;
   background: transparent;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--sb-label-secondary);
   cursor: pointer;
 }
 .searchBoxClear:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
+  background: var(--sb-glass-3);
 }
 
-/* ── panel-head 操作按钮（design.pen DG1ku tWMKe 操作组）────────────── */
-
-/* 头部操作组：视图选项 + 添加工作区 + 新建会话小按钮。 */
-.headActions {
+/* ── 列表区：会话时间流（主区）+ 工作区（第二区）───────────────────────── */
+.sessionList {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 1px 0;
+}
+/* 2026-09-27 多轮/多会话卡顿（PENDING-ui-lag-multiround 的 H5）：屏外区块不参与
+   布局与绘制；`auto` 记住实测高度，滚动条长度稳定。 */
+.sessionList > * {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
+}
+.sec {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-top: 4px;
+}
+.secDivider {
+  flex: none;
+  height: 1px;
+  background: var(--sb-border);
+}
+/* 时间流的一个分桶（tg 标签 + 行 + 溢出控件）。 */
+.flowGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+/* 时间分组标签（候选38 tg：今天 / 昨天 / 更早）。 */
+.tg {
+  padding: 3px 2px 0;
+  color: var(--sb-label-tertiary);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+}
+/* 时间流里的「更早 N 条 / 收起」（候选38 more-archived）。 */
+.flowMore {
   flex: none;
   display: flex;
   align-items: center;
-  gap: calc(4px * var(--corum-density-scale, 1));
-}
-/* 视图选项 / 添加工作区按钮：26×26 r8 glass-2 底 + glass-border 边框（design.pen
-   panel-head 操作按钮口径，与新建会话同盒模型）。 */
-.headBtn,
-.headBtnNew {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: calc(26px * var(--corum-density-scale, 1));
-  height: calc(26px * var(--corum-density-scale, 1));
-  padding: 0;
-  border: 1px solid var(--corum-glass-border, var(--dsw-alias-border-l1));
+  gap: 5px;
+  min-height: 26px;
+  padding: 0 10px;
+  border: none;
   border-radius: 8px;
-  background: var(--corum-glass-2, var(--dsw-alias-bg-layer-2));
-  color: var(--dsw-alias-label-secondary);
+  background: transparent;
+  color: var(--sb-label-tertiary);
+  font: inherit;
+  font-size: 11px;
+  text-align: left;
   cursor: pointer;
-  transition: border-color 0.12s ease, color 0.12s ease;
 }
-.headBtn:hover,
-.headBtnNew:hover {
-  border-color: var(--corum-glass-border-active, var(--dsw-alias-brand-primary));
-  color: var(--dsw-alias-label-primary);
+.flowMore:hover {
+  background: var(--sb-glass-2);
+  color: var(--sb-label-secondary);
 }
-.headBtn:disabled {
-  opacity: 0.5;
-  cursor: default;
+.flowMoreChevOpen {
+  transform: rotate(90deg);
 }
-.headBtn:disabled:hover {
-  border-color: var(--corum-glass-border, var(--dsw-alias-border-l1));
-  color: var(--dsw-alias-label-secondary);
+.flowEmpty {
+  padding: 4px 10px 6px;
+  color: var(--sb-label-tertiary);
+  font-size: 11px;
+  line-height: 1.5;
 }
 
-/* ── 工作区分组行（design d-*：chevron + folder + 名称 + 行尾操作）────── */
-
+/* ── 工作区分组（候选38 ws 行：chevron + folder + 名称 + 计数；组内会话行）── */
 .groupSection {
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: calc(2px * var(--corum-density-scale, 1));
+  gap: 2px;
 }
 .groupRow {
   display: flex;
   align-items: center;
-  gap: calc(6px * var(--corum-density-scale, 1));
-  height: 30px;
-  padding: 0 calc(10px * var(--corum-density-scale, 1)) 0 calc(12px * var(--corum-density-scale, 1));
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 6px 0 8px;
   border-radius: 8px;
-  color: var(--dsw-alias-label-primary);
+  color: var(--sb-label-primary);
   cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
 }
 .groupRow:hover,
 .groupRowMenuOpen {
-  background: var(--corum-glass-2);
+  background: var(--sb-glass-2);
 }
 .groupChev {
   flex: none;
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--sb-label-tertiary);
   transition: transform 0.15s ease;
 }
 .groupChevOpen {
@@ -452,27 +516,37 @@
 }
 .groupFolder {
   flex: none;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--sb-label-secondary);
 }
 .groupTitle {
   flex: 1;
   min-width: 0;
-  font-size: calc(16px * var(--corum-ui-font-scale, 1));
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* 行尾操作（官方：hover / 菜单展开时显现；未分组组只有 plus）。 */
+.groupCount {
+  flex: none;
+  color: var(--sb-label-tertiary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+/* 行尾操作（hover / 菜单展开时显现，替掉计数）。 */
 .groupActions {
   flex: none;
   display: none;
   align-items: center;
-  gap: calc(2px * var(--corum-density-scale, 1));
+  gap: 2px;
 }
 .groupRow:hover .groupActions,
 .groupRowMenuOpen .groupActions {
   display: inline-flex;
+}
+.groupRow:hover .groupCount,
+.groupRowMenuOpen .groupCount {
+  display: none;
 }
 .groupBtn {
   flex: none;
@@ -485,91 +559,73 @@
   border: none;
   border-radius: 6px;
   background: transparent;
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--sb-label-tertiary);
   cursor: pointer;
 }
 .groupBtn:hover {
-  background: var(--dsw-alias-interactive-bg-hover, var(--corum-glass-2));
-  color: var(--dsw-alias-label-secondary);
+  background: var(--sb-glass-3);
+  color: var(--sb-label-primary);
 }
 .groupSessions {
   display: flex;
   flex-direction: column;
-  gap: calc(2px * var(--corum-density-scale, 1));
+  gap: 2px;
 }
-/* 「展开其余 N 个会话 / 收起」溢出控件（2026-09-15 用户指示：会话栏只展示最近 5 条）。
-   缩进与组内会话行对齐（32px，同 groupEmpty 的左内边距），字号比会话行小一档，
-   颜色走三级标签色 —— 它是**辅助动作**，不该抢会话行的视觉权重。 */
+/* 「展开其余 N 个会话 / 收起」溢出控件：辅助动作，不抢会话行的视觉权重。 */
 .groupMore {
   display: flex;
   align-items: center;
-  padding: calc(3px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1)) calc(3px * var(--corum-density-scale, 1)) calc(32px * var(--corum-density-scale, 1));
+  min-height: 26px;
+  padding: 0 10px;
   border: none;
   background: transparent;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--sb-label-tertiary);
+  font: inherit;
+  font-size: 11px;
   text-align: left;
   cursor: pointer;
-  border-radius: 6px;
+  border-radius: 8px;
 }
 .groupMore:hover {
-  color: var(--dsw-alias-label-primary);
-  background: var(--corum-glass-2);
+  color: var(--sb-label-secondary);
+  background: var(--sb-glass-2);
 }
 .groupMore:focus-visible {
-  outline: 2px solid var(--corum-glass-border-active);
+  outline: 2px solid var(--sb-border-active);
   outline-offset: -2px;
 }
 .groupEmpty {
-  padding: calc(4px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1)) calc(6px * var(--corum-density-scale, 1)) calc(32px * var(--corum-density-scale, 1));
-  color: var(--dsw-alias-label-tertiary);
-  font-size: calc(13px * var(--corum-ui-font-scale, 1));
-}
-.sessionList {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: calc(3px * var(--corum-density-scale, 1));
-  padding: calc(1px * var(--corum-density-scale, 1)) 0;
+  padding: 4px 10px 6px;
+  color: var(--sb-label-tertiary);
+  font-size: 11px;
 }
 
-/* 2026-09-27 多轮/多会话卡顿（PENDING-ui-lag-multiround 的 H5）：57+ 会话行时，
-   屏外行不参与布局与绘制；`auto` 记住实测高度，滚动条长度稳定。 */
-.sessionList > * {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 48px;
-}
-
-/* 状态点（7px；brand/success/warn/idle）。 */
+/* 状态点（候选38 status-dot 6px；brand/success/warn/idle）。 */
 .dot {
   flex: none;
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
 }
-.dotBrand { background: var(--dsw-alias-brand-primary); }
-.dotSuccess { background: var(--dsw-alias-state-success-primary); }
-.dotWarn { background: var(--dsw-alias-state-warn-primary); }
-.dotIdle { background: var(--corum-state-idle); }
+.dotBrand { background: var(--sb-label-primary); }
+.dotSuccess { background: var(--sb-state-success); }
+.dotWarn { background: var(--sb-state-warn); }
+.dotIdle { background: var(--sb-state-idle); }
 
+/* 会话行（候选38 sr：状态点 + 标题 + 时间；选中 = glass-2 底 + 1px 描边）。 */
 .sr {
   flex: none;
   display: flex;
   align-items: center;
-  gap: calc(8px * var(--corum-density-scale, 1));
+  gap: 8px;
   width: 100%;
-  /* width:100% 必须 box-sizing:border-box——否则 padding（嵌套行 paddingLeft:32
-     + paddingRight:10）加在 width 之外，行实际宽 = 容器宽 + 42px，溢出 list 容器
-     （曾致行右缘 330 > 侧栏 300、时间/标题被裁——「会话栏布局与设计稿不符」）。 */
   box-sizing: border-box;
-  min-height: 34px;
-  padding: calc(8px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1)) calc(12px * var(--corum-density-scale, 1));
+  min-height: 29px;
+  padding: 7px 8px 7px 10px;
   border: 1px solid transparent;
-  border-radius: 12px;
+  border-radius: 10px;
   background: transparent;
-  color: var(--dsw-alias-label-primary);
+  color: var(--sb-label-primary);
   font: inherit;
   text-align: left;
   cursor: pointer;
@@ -577,13 +633,15 @@
   animation: rowEnter 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 .sr:hover {
-  background: var(--corum-glass-2);
+  background: var(--sb-glass-2);
 }
-.srActive {
-  background: var(--corum-glass-2);
-  border-color: var(--corum-glass-border);
+.srActive,
+.srActive:hover {
+  background: var(--sb-glass-2);
+  border-color: var(--sb-border);
 }
-/* 组内会话行（design sr padding [8,10,8,32]）：左缩进 32 对齐组行 folder 右缘。 */
+/* 组内会话行（design sr padding [8,10,8,32]）：左缩进 32 对齐组行 folder 右缘。
+   候选38 起本仓不再使用（组内行与组行左缘对齐），保留给闭源项目面板。 */
 .srNested {
   padding-left: calc(32px * var(--corum-density-scale, 1));
 }
@@ -593,11 +651,11 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: calc(2px * var(--corum-density-scale, 1));
+  gap: 2px;
 }
 .srResultTitle {
-  color: var(--dsw-alias-label-primary);
-  font-size: calc(16px * var(--corum-ui-font-scale, 1));
+  color: var(--sb-label-primary);
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -605,13 +663,13 @@
 .srResultMeta {
   display: flex;
   align-items: center;
-  gap: calc(6px * var(--corum-density-scale, 1));
+  gap: 6px;
   min-width: 0;
 }
 .srResultCtx {
   flex: none;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: calc(14px * var(--corum-ui-font-scale, 1));
+  color: var(--sb-label-tertiary);
+  font-size: 11px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -620,8 +678,8 @@
 .srResultSnippet {
   flex: 1;
   min-width: 0;
-  color: var(--dsw-alias-label-secondary);
-  font-size: calc(14px * var(--corum-ui-font-scale, 1));
+  color: var(--sb-label-secondary);
+  font-size: 11px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -630,21 +688,18 @@
 .srRename {
   flex: 1;
   min-width: 0;
-  color: var(--dsw-alias-label-primary);
+  color: var(--sb-label-primary);
   font: inherit;
-  font-size: calc(16px * var(--corum-ui-font-scale, 1));
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.srTitleDim {
-  color: var(--dsw-alias-label-secondary);
 }
 /* 分叉会话标识（2026-10-29）：分叉出的会话继承源会话标题，侧栏会出现多条同名行，
    故此在标题前加一个 git-fork 小图标以示区分。用次要标签色，不抢标题权重。 */
 .srForkMark {
   flex: none;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--sb-label-secondary);
   margin-right: 4px;
 }
 /* 跑马灯（2026-08-28）：标题溢出时 srTitle 作裁剪窗（去 ellipsis，由滚动轨
@@ -681,25 +736,25 @@
 }
 .srTime {
   flex: none;
-  color: var(--dsw-alias-label-secondary);
-  font-size: calc(14px * var(--corum-ui-font-scale, 1));
+  color: var(--sb-label-tertiary);
+  font-size: 11px;
 }
 /* 会话行项目徽标胶囊（PR7，design.pen row · 徽标 KKC/矩道）：品牌描边 999 圆角
    小胶囊，位于时间左侧、标题与时间之间。点它切到项目工作面（见 SessionsPane 的
-   ProjectBadge）。深浅两态都读 brand 系列 token，不写死颜色。 */
+   ProjectBadge）。深浅两态都读侧栏盘 token，不写死颜色。 */
 .projectBadge {
   flex: none;
   display: inline-flex;
   align-items: center;
-  height: calc(18px * var(--corum-density-scale, 1));
+  height: 18px;
   max-width: calc(72px * var(--corum-ui-font-scale, 1));
-  padding: 0 calc(6px * var(--corum-density-scale, 1));
-  border: 1px solid var(--dsw-alias-brand-primary);
+  padding: 0 6px;
+  border: 1px solid var(--sb-border-active);
   border-radius: 999px;
-  background: var(--corum-glass-2);
-  color: var(--dsw-alias-brand-text, var(--dsw-alias-brand-primary));
+  background: var(--sb-glass-2);
+  color: var(--sb-label-primary);
   font-family: inherit;
-  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-size: 11px;
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
@@ -709,20 +764,64 @@
   transition: background 0.12s ease, color 0.12s ease;
 }
 .projectBadge:hover {
-  background: var(--corum-glass-3);
+  background: var(--sb-glass-3);
 }
 .projectBadge:focus-visible {
-  outline: 2px solid var(--corum-glass-border-active);
+  outline: 2px solid var(--sb-border-active);
   outline-offset: 1px;
 }
 .srRename {
   padding: 0;
   border: none;
-  border-bottom: 1px solid var(--dsw-alias-brand-primary);
+  border-bottom: 1px solid var(--sb-border-active);
   outline: none;
   background: transparent;
 }
 
+/* ── 归档入口（候选38 footer：已归档 n 条 · 查看）────────────────────────── */
+.archiveFooter {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 8px;
+  color: var(--sb-label-tertiary);
+  font-size: 11px;
+}
+.archiveLabel {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.archiveAction {
+  flex: none;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sb-label-primary);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.archiveAction:hover {
+  background: var(--sb-glass-2);
+}
+.archiveAction:focus-visible {
+  outline: 2px solid var(--sb-border-active);
+  outline-offset: 2px;
+}
+.archiveNote {
+  margin: 0;
+  padding: 4px 10px 6px;
+  color: var(--sb-label-tertiary);
+  font-size: 11px;
+  line-height: 1.5;
+}
 /* ── 空态与项目模式 ─────────────────────────────────────────────────── */
 
 .empty,
@@ -1513,7 +1612,7 @@
   padding: calc(6px * var(--corum-density-scale, 1));
   border: 1px solid var(--corum-glass-border);
   border-radius: 12px;
-  background: var(--corum-glass-1, var(--dsw-alias-bg-base));
+  background: var(--corum-popup-bg, var(--corum-glass-1, var(--dsw-alias-bg-base)));
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
   animation: menuEnter 0.14s cubic-bezier(0.22, 1, 0.36, 1) both;
 }

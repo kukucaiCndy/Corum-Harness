@@ -5,8 +5,8 @@
   flex-direction: column;
   gap: calc(6px * var(--corum-density-scale, 1));
   padding: calc(10px * var(--corum-density-scale, 1));
-  background: var(--corum-glass-2, rgba(42, 24, 64, 0.85));
-  border: 1px solid var(--corum-glass-border, rgba(185, 140, 255, 0.18));
+  background: var(--corum-glass-2);
+  border: 1px solid var(--corum-glass-border);
   border-radius: 10px;
 }
 

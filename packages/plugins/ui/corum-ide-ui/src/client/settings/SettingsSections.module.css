@@ -2923,7 +2923,7 @@ body[data-ds-dark-theme] .btnDeleteGhost {
   transition: border-color 0.12s, background 0.12s, color 0.12s;
 }
 .wizardSegmentBtn:hover {
-  border-color: var(--dsw-alias-brand-primary, rgba(139, 92, 246, 0.4));
+  border-color: var(--dsw-alias-brand-primary);
   color: var(--dsw-alias-label-primary);
 }
 /* 选中 = 紫描边白底胶囊（设计稿 P5） */
@@ -3110,7 +3110,7 @@ body[data-ds-dark-theme] .btnDeleteGhost {
   display: flex;
   align-items: center;
   padding-left: calc(10px * var(--corum-density-scale, 1));
-  background: rgba(239, 68, 68, 0.08);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent);
   font-family: var(--corum-ui-font-family, 'Inter', -apple-system, sans-serif);
   font-size: calc(10px * var(--corum-ui-font-scale, 1));
   font-weight: 700;
@@ -3123,7 +3123,7 @@ body[data-ds-dark-theme] .btnDeleteGhost {
   display: flex;
   align-items: center;
   padding-left: calc(10px * var(--corum-density-scale, 1));
-  background: rgba(34, 197, 94, 0.08);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 8%, transparent);
   font-family: var(--corum-ui-font-family, 'Inter', -apple-system, sans-serif);
   font-size: calc(10px * var(--corum-ui-font-scale, 1));
   font-weight: 700;
@@ -3205,10 +3205,10 @@ body[data-ds-dark-theme] .btnDeleteGhost {
 }
 /* 行背景：del=红、add=绿、same=灰、占位空行=浅 */
 .diffDelBg {
-  background: rgba(239, 68, 68, 0.08);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent);
 }
 .diffAddBg {
-  background: rgba(34, 197, 94, 0.08);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 8%, transparent);
 }
 .diffSameBg {
   background: transparent;

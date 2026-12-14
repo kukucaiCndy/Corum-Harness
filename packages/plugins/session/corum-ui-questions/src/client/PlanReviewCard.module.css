@@ -32,7 +32,7 @@
   width: 30px;
   height: 30px;
   border-radius: 9px;
-  background: rgba(1, 205, 254, 0.1);
+  background: var(--corum-accent-tint); /* 原设计稿叠加色 */
   color: var(--dsw-alias-state-business-primary);
 }
 .headTx {

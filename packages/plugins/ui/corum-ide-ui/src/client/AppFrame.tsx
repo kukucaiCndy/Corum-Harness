@@ -26,7 +26,7 @@ interface SessionListState {
 import type { createLayoutStore } from './stores.ts'
 import type { ActivityItem, ChromeState, DistillArchivePayload, GridActions, SidebarMode, SplitPaneOpenPayload } from './service.ts'
 import { ArrowDownToLine, Blocks, FlaskConical, FolderKanban, Lock, MessageSquare, RefreshCw, Search, Settings, Star, User, X } from 'lucide-react'
-import { GridView } from '@corum/corum-ui-base/client'
+import { BrandMark, GridView } from '@corum/corum-ui-base/client'
 import {
   loadGrid, saveGrid, dropLeaf, resizeBranch, findLeafBySlot,
   rescaleGrid, setLeafHidden, addSlotAt, hiddenSlots,
@@ -87,7 +87,7 @@ const TITLEBAR_CLEARANCE: readonly number[] = [40, 40, 40, 0]
  * 会话列表固定宽（px，用户 2026-10-03 定调）：锁死后两侧 sash 隐藏、不可拖拽。
  * 改这个值即可调整侧栏宽；它不是「最小宽」而是「唯一宽」。
  */
-const SIDEBAR_LOCKED_WIDTH = 220
+const SIDEBAR_LOCKED_WIDTH = 244
 
 /**
  * 活动栏宽（px）：与标题栏红绿灯让位区严格同宽（2026-09-30 定案）。
@@ -176,9 +176,6 @@ type WorkbenchFace = 'task' | 'project' | 'integrations' | 'testsuite'
  */
 type SidebarFace = Extract<WorkbenchFace, SidebarMode>
 
-/** 活动栏 logo 落点（corumapp:// 壳静态资源；与 brand_card / 环境背景同通路）。 */
-const ACTIVITY_BAR_LOGO_SRC = 'corumapp://app/assets/icon.png'
-
 /**
  * 默认用户头像（design.pen img-general = generated-6.png，通用助手立绘；
  * 代码侧对应 packages/desktop/assets/avatars/general-assistant.png）。
@@ -230,7 +227,7 @@ export function UserMenuHead({ account, accountAvailable, edition }: {
       <span className={css.railEditionBadge} data-edition={edition.edition} title={edition.title}>
         {edition.edition === 'pro'
           ? <Star className={css.railEditionBadgeIcon} size={14} strokeWidth={2} aria-hidden="true" />
-          : <img className={css.railEditionBadgeIcon} src="corumapp://app/assets/edition-community.png" alt="" aria-hidden="true" />}
+          : <BrandMark className={css.railEditionBadgeIcon} size={14} />}
         {edition.label}
       </span>
     </div>
@@ -488,8 +485,8 @@ function ActivityBar({ face, projectAvailable, account, accountAvailable, sideba
       {/* 全屏工作面（集成中心 / 测试中心）打开时补回栏顶窗口拖拽（会话布局下由
           titlebarRow 的拖拽段覆盖，该行此时整行隐藏——见 .railDragBand 注释）。 */}
       {(integrationsActive || testSuiteActive) && <div className={css.railDragBand} aria-hidden="true" />}
-      {/* 鲸鱼小 logo（design a2DfYc：28 圆形 + glass-border 描边）。 */}
-      <img className={css.railLogo} src={ACTIVITY_BAR_LOGO_SRC} alt="" draggable={false} />
+      {/* 品牌标识 v3（裸标识 28px；design.lib.pen 32 px 菜单栏 / 活动栏）。 */}
+      <BrandMark className={css.railLogo} size={28} color="var(--dsw-alias-label-primary)" />
 
       {/* 主导航组（注册驱动：activityItems 里 group='nav' 的入口）。 */}
       <div className={css.railGroup}>
@@ -555,7 +552,7 @@ function ActivityBar({ face, projectAvailable, account, accountAvailable, sideba
             aria-label="更新就绪，点击重启安装"
             onClick={openUpdatePanelFromRail}
           >
-            <ArrowDownToLine size={20} strokeWidth={2.5} style={{ color: 'var(--dsw-alias-brand-primary, #6c8cff)' }} />
+            <ArrowDownToLine size={20} strokeWidth={2.5} style={{ color: 'var(--dsw-alias-brand-primary)' }} />
           </button>
         )}
         {/* 用户入口（design.pen item「用户」：btn 40×40 r10 + 28 圆形头像 + user
@@ -631,7 +628,7 @@ function ActivityBar({ face, projectAvailable, account, accountAvailable, sideba
                 <span
                   className={css.railUserMenuDot}
                   aria-hidden="true"
-                  style={{ background: 'var(--dsw-alias-brand-primary, #6c8cff)', width: 7, height: 7 }}
+                  style={{ background: 'var(--dsw-alias-brand-primary)', width: 7, height: 7 }}
                 />
               )}
             </span>
@@ -642,7 +639,7 @@ function ActivityBar({ face, projectAvailable, account, accountAvailable, sideba
               <span className={css.railUserMenuVersion}>v{updateVerLabel} 可用</span>
             )}
             {showReadyBadge && updateVerLabel !== null && (
-              <span className={css.railUserMenuVersion} style={{ color: 'var(--dsw-alias-brand-primary, #6c8cff)', fontWeight: 600 }}>
+              <span className={css.railUserMenuVersion} style={{ color: 'var(--dsw-alias-brand-primary)', fontWeight: 600 }}>
                 v{updateVerLabel} 已就绪
               </span>
             )}
@@ -1947,8 +1944,9 @@ export function IdeAppFrame({
     }
     return merged
   }, [detached, hiddenByDefault, testSuiteOpen, splitPaneOpen])
-  // 会话列表**恒锁 220**（用户 2026-10-03：「把 session list 的最小宽度再调小，
-  // 然后固定，不允许变更宽度」）。原先只在「右侧三栏全隐藏」时才锁 300；现在改为
+  // 会话列表**恒锁 244**（用户 2026-10-03：「把 session list 的最小宽度再调小，
+  // 然后固定，不允许变更宽度」；宽度值随候选38「Codex 式会话栏」由 220 改为 244）。
+  // 原先只在「右侧三栏全隐藏」时才锁 300；现在改为
   // **无条件锁**（折叠态除外）：
   //   - 走 lockedSlots 而非 SlotMeta.minWidth —— locked 格宽度锁定、不参与 weight
   //     分配、**两侧 sash 隐藏不可拖**，正是「不允许变更宽度」的现成机制；

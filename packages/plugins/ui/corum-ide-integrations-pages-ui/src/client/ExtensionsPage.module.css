@@ -156,7 +156,7 @@
   padding: calc(4px * var(--corum-density-scale, 1));
   border: 1px solid var(--corum-glass-border);
   border-radius: calc(8px * var(--corum-density-scale, 1));
-  background: var(--corum-glass-1);
+  background: var(--corum-popup-bg, var(--corum-glass-1));
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
 }
 .importMenuItem {
@@ -293,7 +293,7 @@
   inset: 0;
   pointer-events: none;
   background: radial-gradient(circle at 72% 30%,
-    color-mix(in srgb, var(--dsw-alias-brand-primary) 30%, transparent) 0%,
+    var(--corum-brand-glow, color-mix(in srgb, var(--dsw-alias-brand-primary) 30%, transparent)) 0%,
     transparent 60%);
 }
 .detailHeroBadge {
@@ -349,16 +349,14 @@
   inset: 0;
   pointer-events: none;
   background: radial-gradient(circle at 50% 42%,
-    color-mix(in srgb, var(--dsw-alias-brand-primary) 34%, transparent) 0%,
+    var(--corum-brand-glow, color-mix(in srgb, var(--dsw-alias-brand-primary) 34%, transparent)) 0%,
     transparent 62%);
 }
 .detailEmptyLogo {
   position: relative;
-  width: 72px;
-  height: 72px;
-  border-radius: 999px;
-  border: 1px solid var(--corum-glass-border);
-  object-fit: cover;
+  display: block;
+  width: 56px;
+  height: 56px;
   box-sizing: border-box;
   user-select: none;
   -webkit-user-drag: none;
@@ -476,9 +474,9 @@
 /* ── 导入结果 inline 面板（详情面板顶部）────────────────────────── */
 
 .outcomeOk {
-  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-success-primary, #22C55E) 40%, transparent);
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-success-primary) 40%, transparent);
   border-radius: calc(8px * var(--corum-density-scale, 1));
-  background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #22C55E) 8%, var(--corum-glass-2));
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 8%, var(--corum-glass-2));
   padding: calc(10px * var(--corum-density-scale, 1)) calc(12px * var(--corum-density-scale, 1));
   margin-bottom: calc(10px * var(--corum-density-scale, 1));
 }
@@ -541,7 +539,7 @@
 .outcomeRestart {
   margin: calc(4px * var(--corum-density-scale, 1)) 0 0;
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
-  color: var(--dsw-alias-state-warning-primary, #F59E0B);
+  color: var(--dsw-alias-state-warn-primary);
 }
 .outcomeWarnings {
   padding-top: calc(4px * var(--corum-density-scale, 1));

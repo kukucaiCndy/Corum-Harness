@@ -34,6 +34,7 @@ import type { CorumRpcCall } from '@corum/corum-rpc-client/client'
 import {
   buildMosaic, MosaicTileBody, MosaicWall, mosaicStyles, mosaicTileClass, useMosaicColumns, tintForName,
 } from '@corum/corum-ui-base/client'
+import { BrandMark } from '@corum/corum-ui-base/client'
 import type { MosaicItemHint, MosaicSize } from '@corum/corum-ui-base/client'
 import css from './McpPage.module.css'
 import shared from './IntegrationsPages.module.css'
@@ -407,7 +408,7 @@ function DetailEmpty({ title, desc }: { title: string; desc: string }) {
   return (
     <div className={css.detailEmpty}>
       <div className={css.detailEmptyHero}>
-        <img className={css.detailEmptyLogo} src="corumapp://app/assets/icon.png" alt="" draggable={false} />
+        <BrandMark className={css.detailEmptyLogo} size={56} color="var(--dsw-alias-label-primary)" />
       </div>
       <p className={css.detailEmptyTitle}>{title}</p>
       {desc !== '' && <p className={css.detailEmptyDesc}>{desc}</p>}

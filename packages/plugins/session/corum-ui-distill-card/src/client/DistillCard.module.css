@@ -64,7 +64,7 @@
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: var(--dsw-alias-state-success-primary, var(--corum-state-success, #22c55e));
+  background: var(--dsw-alias-state-success-primary);
   color: var(--corum-label-on-brand, #fff);
 }
 

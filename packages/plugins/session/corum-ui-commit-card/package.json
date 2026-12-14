@@ -1,6 +1,6 @@
 {
   "name": "@corum/corum-ui-commit-card",
-  "version": "0.8.4",
+  "version": "0.9.0",
   "description": "Git 面板：输入框工具栏 git 按钮 + 向上展开面板（分支切换/手动提交/注入 Agent）。Agent 空闲时可切分支/提交，操作在下一轮对话开始时注入。",
   "type": "module",
   "dsh": {
@@ -41,6 +41,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@corum/corum-ui-base": "workspace:*",
     "clsx": "^2.1.1",
     "lucide-react": "^0.460.0"
   },
@@ -79,7 +80,7 @@
   "corum": {
     "plugin": {
       "api": 1,
-      "host": ">=0.6.0 <0.9.0",
+      "host": ">=0.6.0 <1.0.0",
       "kind": "builtin"
     }
   },

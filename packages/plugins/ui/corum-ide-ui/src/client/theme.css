@@ -1,10 +1,13 @@
 /*
- * 矩道 Corum Harness — 液态玻璃主题样式。
+ * 矩道 Celer Harness — 主题样式（设计库 `A · 设计系统` 权威盘 · 2026-12-13 全量换盘）。
  *
- * 本文件只定义 corum 自己的设计变量（--corum-*）、字体栈、环境光斑背景、
- * 与 .glass-card 辅助类。官方 --dsw-alias-* 的取值由 client/index.ts 的
- * overrideTokens 层映射（深浅双值随 body[data-ds-dark-theme] 翻转），二者
- * 分工：token 层改官方组件的取色，这里改 corum 专属的玻璃质感。
+ * 盘：墨 `#0E0E1C` / 米白 `#F2EFE5` + **唯一彩色**靖蓝 accent（浅 `#3A3EA8` / 深
+ * `#A9ACFF`）。霓虹紫 `#5B21F5` / 霓虹青 `#01CDFE` / 淡紫文字族 / 蒸汽波环境底全部退场。
+ *
+ * 窗口底色 = **纯色 bg-base**（用户 2026-12-13 定调）：不再叠环境图与光斑。
+ *
+ * 本文件只定义 corum 自己的设计变量（`--corum-*`）；官方 `--dsw-alias-*` 的取值由
+ * `theme-layer.ts` 的 overrideTokens 层映射（深浅双值随 body[data-ds-dark-theme] 翻转）。
  */
 
 /* ── 字体 ─────────────────────────────────────────────────────────── */
@@ -22,148 +25,93 @@ code, pre, kbd, samp,
 /* ── 设计 token（深/浅双值，跟随 body[data-ds-dark-theme]）──────────── */
 
 body {
-  /* 玻璃卡片层 */
-  --corum-glass-1: #FFFFFFE6;
-  --corum-glass-2: #FFFFFFCC;
-  --corum-glass-3: #FFFFFFB3;
-  /* 工作区大面板透出统一环境色，浮层和消息卡继续使用 glass 层级。 */
+  /* 玻璃卡片层（设计库 glass-1..4 + glass） */
+  --corum-glass-1: #FFFFFFA8;
+  --corum-glass-2: #FFFFFF95;
+  --corum-glass-3: #FFFFFF82;
+  --corum-glass-4: #FFFFFFA8;
+  --corum-glass: #FFFFFF95;
+  --corum-glass-border: #0E0E1C1A;
+  --corum-glass-border-active: #0E0E1C;
+  --corum-brand-border-30: #0E0E1C4D;
+  /* 工作区大面板透出统一环境色；代码面是「比卡片更深一层」的内嵌面。 */
   --corum-workspace-surface: #FFFFFF45;
-  --corum-code-surface: #FFFFFF26;
+  --corum-code-surface: #0E0E1C0F;
   --corum-workspace-blur: blur(12px) saturate(110%);
-  /*
-   * glass-4：比 glass-1 更不透明一档（活动栏用户头像专用 · design.pen G 区域
-   * 2026-10-01 专题）。头像作为「用户入口」需要比按钮/栏底更深一档形成层次
-   * （头像 glass-4 → 按钮 glass-2 → 栏底 glass-2），浅色下与 glass-1 同值
-   * （浅色层级靠边框而非不透明度区分）。
-   */
-  --corum-glass-4: #FFFFFFE6;
-  --corum-glass-border: #FFFFFF;
-  --corum-glass-border-active: #5B21F5;
-  /*
-   * 集成中心磁贴的 4 档语义底色（design.pen 集成中心四帧的磁贴 fill）。
-   *
-   * 这四档在 design.pen 里是**写死的 hex**（不在设计变量表里），四帧的磁贴按
-   * 语义分派：紫 `#5B21F5` / 深紫 `#7C3AED` / 灰蓝 `#3B3663` / 堇 `#4C1D95`，
-   * 各自带 15~25% 的 alpha。因为是**带 alpha 的色**，叠在浅色底上自然变浅紫、
-   * 叠在深色底上保持霓虹紫，故深浅两套共用同一组值、不需要主题分叉。
-   */
-  --corum-tile-violet: #5B21F533;
-  --corum-tile-deep: #7C3AED26;
-  --corum-tile-slate: #3B366340;
-  --corum-tile-mauve: #4C1D9530;
-  /*
-   * 2026-10-24：磁贴配色扩到 9 档（用户反馈「配色太单一」）。
-   * 仍是带 alpha 的色，深浅底共用；命名按色相，不绑定语义。
-   */
-  --corum-tile-blue: #3B82F62E;
-  --corum-tile-cyan: #06B6D42B;
-  --corum-tile-emerald: #10B9812B;
-  --corum-tile-amber: #F59E0B2B;
-  --corum-tile-rose: #B3261E2B;
-  /*
-   * 毛玻璃的 backdrop 滤镜（**深浅共用一处**，2026-09-15 抽成变量）。
-   *
-   * 由来：此前 `blur(20px) saturate(140%)` 这**同一个值**硬编码在 **14 个文件的 25 处**
-   * （卡片/面板/浮层/输入区…），想调一次就得改 25 个地方 ⇒ 抽成变量后**一处生效**。
-   *
-   * 浅色保持 20px 不动（2026-09-15 用户定调「浅色不调」）；深色提到 28px ——
-   * 因为深色卡片透明度同步调高了（见下），**底座越透就越需要更强的模糊**，
-   * 否则背景的光斑/文字细节会穿进卡片、干扰读代码。
-   */
+  /* 纯色底下模糊没有可见收益，但玻璃卡的半透明叠层仍靠它柔化背后内容；保持原值。 */
   --corum-glass-blur: blur(20px) saturate(140%);
 
+  /* 集成中心磁贴 tint：accent / 中性 / 三态（不再有霓虹色相）。 */
+  --corum-tile-violet: #3A3EA81F;
+  --corum-tile-deep: #3A3EA82E;
+  --corum-tile-slate: #0E0E1C14;
+  --corum-tile-mauve: #0E0E1C0F;
+  --corum-tile-blue: #3A3EA81F;
+  --corum-tile-cyan: #3A3EA82E;
+  --corum-tile-emerald: #1F6B4F1F;
+  --corum-tile-amber: #8A5A121F;
+  --corum-tile-rose: #B3261E1F;
+
+  /* 品牌光晕（大磁贴 / 详情 hero 的 radial glow）：深色 = 米白光晕；浅色只留极淡一层
+     墨色——原值是 `brand-primary 36%`，换盘后 brand-primary 变成墨，浅卡上会读成脏斑。 */
+  --corum-brand-glow: #0E0E1C14;
+
+  /* 下拉菜单 / 浮层底色：**不透明**（2026-12-14 用户定调：下拉菜单不要透明度）。
+     取 glass-2 的色相但去掉 alpha —— 半透明浮层会把底下内容透上来，很不好看。 */
+  --corum-popup-bg: #FFFFFF;
+
   /* 背景 / 品牌 / 状态 */
-  /* 预留：最深层背景（当前无消费方，供后续最底层背景使用） */
-  --corum-bg-deep: #DDDCE8;
+  --corum-bg-deep: #E6E0D0;
+  /* 强调色：界面里唯一的彩色，只承担「需要你注意」（未读 / 已修改 / 当前态 / 链接 / 进度）。 */
   --corum-brand-accent: #3A3EA8;
-  --corum-label-on-brand: #FFFFFF;
-  --corum-on-brand-muted: #FFFFFFB3;
-  --corum-state-idle: #9AA0B5;
-  --corum-state-running: #5B21F5;
-  /* 环境光斑 */
-  --corum-glow-1: rgba(184, 198, 255, 0.7);
-  --corum-glow-2: rgba(58, 62, 168, 0.12);
-  --corum-glow-3: rgba(192, 242, 232, 0.6);
+  --corum-accent-tint: #3A3EA81F;
+  --corum-label-on-brand: #F2EFE5;
+  --corum-on-brand-muted: #F2EFE5B3;
+  --corum-state-idle: #9A948A;
+  /* 运行中 = brand-primary（过程态只走顶栏，明度翻转不做彩色大底）。 */
+  --corum-state-running: #0E0E1C;
 }
 
 body[data-ds-dark-theme] {
-  /*
-   * 2026-09-15 用户定调：**浅色不动，深色提高透明度**（「玻璃透明效果很弱，需要加强」）。
-   *
-   * 换算（实测数值，不是感觉）：原来 alpha D9 = 217/255 = **85.1% 不透明 ⇒ 只透出 14.9%**，
-   * 那个不透明度下 `backdrop-filter` 的 20px 模糊**根本看不出来** —— 这才是「玻璃很弱」的机制原因。
-   * 现改为 9E = 158/255 = **62.0% ⇒ 透出 38.0%**（用户选定的「明显档」）。
-   * `glass-2`/`glass-3` 按**同一比例**（0.7286）缩放，保持原有三层层次关系不变。
-   */
-  --corum-glass-1: #1D112B9E;
-  --corum-glass-2: #2A18409E;
-  --corum-glass-3: #37205095;
-  --corum-workspace-surface: #1D112B45;
-  --corum-code-surface: #0D081726;
-  /* glass-4（深色）：比 glass-1 更不透明（D9=217 vs 9E=158），活动栏用户头像底色
-     —— design.pen G 区域 avatar 28 的 #1D112BD9。 */
-  --corum-glass-4: #1D112BD9;
-  --corum-glass-border: #B98CFF2E;
-  --corum-glass-border-active: #01CDFE;
-  /* 深色底座更透了，模糊相应加强（20px → 28px）以免背景细节穿进卡片干扰读代码。 */
+  --corum-glass-1: #1919249E;
+  --corum-glass-2: #2121319E;
+  --corum-glass-3: #2A2A3A95;
+  --corum-glass-4: #191924D9;
+  --corum-glass: #212131D9;
+  --corum-glass-border: #F2EFE52E;
+  --corum-glass-border-active: #F2EFE5;
+  --corum-brand-border-30: #F2EFE54D;
+  --corum-workspace-surface: #19192445;
+  --corum-code-surface: #10101880;
+  --corum-workspace-blur: blur(12px) saturate(110%);
   --corum-glass-blur: blur(28px) saturate(150%);
-  --corum-bg-deep: #0A0612;
+
+  --corum-tile-violet: #A9ACFF24;
+  --corum-tile-deep: #A9ACFF33;
+  --corum-tile-slate: #F2EFE51F;
+  --corum-tile-mauve: #F2EFE514;
+  --corum-tile-blue: #A9ACFF24;
+  --corum-tile-cyan: #A9ACFF33;
+  --corum-tile-emerald: #5FD3A61F;
+  --corum-tile-amber: #F0B25C1F;
+  --corum-tile-rose: #FF7B6E1F;
+
+  --corum-brand-glow: #F2EFE55C;
+
+  --corum-popup-bg: #212131;
+
+  --corum-bg-deep: #08080F;
   --corum-brand-accent: #A9ACFF;
-  --corum-label-on-brand: #0A0612;
-  --corum-on-brand-muted: #0A0612B3;
-  --corum-state-idle: #6E6392;
-  --corum-state-running: #01CDFE;
-  --corum-glow-1: rgba(169, 172, 255, 0.18);
-  --corum-glow-2: rgba(1, 205, 254, 0.22);
-  --corum-glow-3: rgba(255, 158, 107, 0.18);
+  --corum-accent-tint: #A9ACFF24;
+  --corum-label-on-brand: #0E0E1CB3;
+  --corum-on-brand-muted: #0E0E1CB3;
+  --corum-state-idle: #6E6960;
+  --corum-state-running: #F2EFE5;
 }
 
-/* ── 环境光斑背景（ambient 挂载层）───────────────────────────────────── */
-
-/*
- * 设计稿 ambient 层 = bg-base 底 + 三个大柔边椭圆光斑 + 背景图 + 60% 蒙版。
- * 这里在 body 上还原：蒸汽波背景图（corumapp://assets 静态服务，浅/深各一张，
- * 随 body[data-ds-dark-theme] 翻转）+ 径向渐变光斑（--corum-glow-1/2/3 一一
- * 对应）+ 60% bg-base 蒙版（光斑/背景之上叠半透明底色保证文字可读）。
- */
+/* ── 窗口底色：纯色 bg-base（原环境图 + 光斑 + 蒙版三层已移除）─────────── */
 body {
   background-color: var(--dsw-alias-bg-base);
-  background-image:
-    radial-gradient(ellipse 700px 700px at -8% -12%, var(--corum-glow-1), transparent 70%),
-    radial-gradient(ellipse 620px 620px at 108% 12%, var(--corum-glow-2), transparent 70%),
-    radial-gradient(ellipse 520px 520px at 55% 115%, var(--corum-glow-3), transparent 70%);
-  background-attachment: fixed;
-}
-
-/* 蒸汽波背景图：浅色页（generated-1786893760104.png）。 */
-body {
-  --corum-ambient-image: url('corumapp://app/assets/generated-1786893760104.png');
-}
-/* 深色页（generated-1786893762526.png）。 */
-body[data-ds-dark-theme] {
-  --corum-ambient-image: url('corumapp://app/assets/generated-1786893762526.png');
-}
-/* 60% bg-base 蒙版：把背景图亮度压到可读，同时保留蒸汽波色彩。
-   蒙版不透明度降到 0.4（原 0.6 偏闷，背景图几乎看不出），背景图 opacity 提到 1，
-   让蒸汽波环境底色清晰透出，玻璃卡的 backdrop-blur 仍保证文字可读。 */
-body::before {
-  content: '';
-  position: fixed;
-  inset: 0;
-  z-index: -2;
-  background-image: var(--corum-ambient-image);
-  background-size: cover;
-  background-position: center;
-  background-attachment: fixed;
-  opacity: 1;
-}
-body::after {
-  content: '';
-  position: fixed;
-  inset: 0;
-  z-index: -1;
-  background-color: var(--dsw-alias-bg-base);
-  opacity: 0.4;
 }
 
 /* ── 玻璃卡片 ───────────────────────────────────────────────────────── */

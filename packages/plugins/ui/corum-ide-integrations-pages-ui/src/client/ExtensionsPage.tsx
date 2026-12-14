@@ -15,7 +15,7 @@
  *   → 全宽分隔线 → 磁贴群（节头「扩展包」+ 扩展包磁贴）+ 右侧详情面板。
  *
  * 磁贴：bento 尺寸沿用 mosaicStyles（264×264 精选 / 264×128 横片 /
- * 128×264 竖片 / 128×128 小片），紫色调（#5B21F533，设计稿 §2.3 扩展包=紫）；
+ * 128×264 竖片 / 128×128 小片），品牌靖蓝调（var(--corum-brand-accent) 20%，设计稿 §2.3 扩展包=紫）；
  * 内容 = 类型图标 + 名称 + 版本 chip + 作者「扩展包 · corum」。
  *
  * 详情面板：hero 150 + 标题/版本/作者/描述 + meta（类型/状态/内容计数）+
@@ -48,6 +48,7 @@ import {
   buildMosaic, MosaicTileBody, MosaicWall, mosaicTileClass, useMosaicColumns, tintForName,
   ConfirmDialog,
 } from '@corum/corum-ui-base/client'
+import { BrandMark } from '@corum/corum-ui-base/client'
 import type { MosaicItemHint, MosaicSize } from '@corum/corum-ui-base/client'
 import css from './ExtensionsPage.module.css'
 
@@ -135,7 +136,7 @@ interface DesktopBridge {
 
 /* ── 展示口径 ─────────────────────────────────────────────────────── */
 
-/** 磁贴 tint 档（扩展包统一紫色调，设计稿 §2.3 扩展包=紫 #5B21F533）。 */
+/** 磁贴 tint 档（扩展包统一品牌靖蓝调，设计稿 §2.3 扩展包=紫：var(--corum-brand-accent) 20%）。 */
 
 /** 状态筛选 chips（客户端过滤 list() 结果）。 */
 type StatusFilter = 'all' | 'active' | 'restart' | 'update'
@@ -567,7 +568,7 @@ function DetailEmpty({ importOutcome, onDismissOutcome }: { importOutcome: Impor
         </div>
       )}
       <div className={css.detailEmptyHero}>
-        <img className={css.detailEmptyLogo} src="corumapp://app/assets/icon.png" alt="" draggable={false} />
+        <BrandMark className={css.detailEmptyLogo} size={56} color="var(--dsw-alias-label-primary)" />
       </div>
       <p className={css.detailEmptyTitle}>选择一个扩展包</p>
     </div>

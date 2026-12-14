@@ -192,11 +192,10 @@ export function apply(ctx: ClientContext): void {
           sessionStatus: (ctx as unknown as { uiSession: { sessionStatus: SessionsPaneInjected['sessionStatus'] } }).uiSession.sessionStatus,
           currentSelection: ctx.corumNavigation.selection,
           open: (sessionId: SessionId) => { ctx.corumNavigation.openSession(sessionId) },
-          // 顶部「新会话」主按钮：回空态（sessions.clear 取消选中 → 对话区回落到
-          // 空态）+ ctx.layout.openNewTaskForm 让空态打开「新建任务」表单。与空态
-          // 「新建任务」卡同一流程（选工作区/Agent/模型/权限 → 开始），不直接建会话。
-          // openNewTaskForm 内部已含「空态未挂载时置 pending、挂载时认领」语义
-          // （替代原 CustomEvent + sessionStorage 桥）。
+          // 顶部「新建对话」主入口（候选38）：回空态（取消选中 → 对话区回落到空态）+
+          // ctx.layout.openNewTaskForm 让空态的居中输入框接管（聚焦）。不直接建会话、
+          // 也不再跳「新建任务」表单——会话在空态输入框里直接开始。信号内部已含
+          // 「空态未挂载时置 pending、挂载时认领」语义（替代原 CustomEvent 桥）。
           openNewTaskForm: () => {
             ctx.corumNavigation.clearSelection()
             ctx.layout.openNewTaskForm()
@@ -206,16 +205,15 @@ export function apply(ctx: ClientContext): void {
               const wsList = ctx.workspaces.list.getSnapshot()
               const cwd = workspaceId !== undefined
                 ? wsList.items.find(w => w.workspaceId === workspaceId)?.path
-                : (() => {
-                    const cur = ctx.corumNavigation.selection.getSnapshot().sessionId
-                    return cur !== undefined ? ctx.sessions.list.getSnapshot().byId[cur]?.cwd : undefined
-                  })()
-              if (cwd === undefined || cwd === '') {
-                console.error('[sidebar] 新会话失败：无法确定工作区路径', workspaceId)
+                : undefined
+              if (workspaceId !== undefined && (cwd === undefined || cwd === '')) {
+                console.error('[sidebar] 新会话失败：工作区不存在', workspaceId)
                 return
               }
               try {
-                const args: CreateTaskAgentArgs = { cwd }
+                // PR #153 最小移植：不传 cwd 时由 host 为本会话分配独立目录
+                // （<CORUM_HOME>/workspaces/<sessionId>），会话仍是无工作区会话。
+                const args: CreateTaskAgentArgs = cwd === undefined || cwd === '' ? {} : { cwd }
                 const { sessionId } = await callAgentRemote<CreateTaskAgentResult>(CORUM_AGENT_METHODS.createTaskAgent, args)
                 ctx.corumNavigation.openSession(sessionId as SessionId)
               } catch (err) {

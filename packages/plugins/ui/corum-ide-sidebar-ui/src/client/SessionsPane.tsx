@@ -1,14 +1,18 @@
 /**
- * SessionsPane — 侧栏任务模式内容（design.pen ① 项目导航：工作区分组会话列表）。
+ * SessionsPane — 侧栏任务模式内容（`主界面.pen` 候选38「Codex 式会话栏」· 2026-12-09）。
  *
- * 布局按设计稿（V2O1D）：新会话主按钮 → 区头「工作区」（搜索/视图选项/添加工作区
- * 三按钮）→ 工作区分组行（chevron + folder + 名称 + 行尾操作）→ 组内会话行
- * （状态点 + 标题 + 相对时间）；无归属会话落「未分组」桶（无 folder 图标）。
- * 交互按官方 dsh WorkspaceBrowser：区头搜索胶囊点击展开（展开时区头标签与操作
- * 组隐藏、Escape/清除收起）、视图选项菜单（分组方式 按工作区/单列表 + 排序方式
- * 手动/最近更新）、组行 hover 显现行操作（ellipses 菜单 重命名/删除 + plus 在该
- * 工作区新建会话）、当前会话所在组自动展开、blank 会话仅当前选中时可见、
- * archived 会话一律隐藏。
+ * 结构自上而下：新建对话主入口（⌘N）+ 一行说明 → 常驻搜索框 → 「会话」时间流
+ * （今天 / 昨天 / 更早平铺，主轴）→ 「工作区」第二区（chevron + folder + 名称 +
+ * 计数，组内会话行）→ 底部「已归档 n 条 · 查看」。空态不再有「新建任务」表单那条
+ * 导航 —— 会话直接在对话区的居中输入框里开始，工作区是可后改的归属（见
+ * `corum-ui-conversation` 的空态）。
+ *
+ * 时间流装**不归属任何用户注册工作区**的会话（含 host 分配的默认目录会话，见
+ * `isHostAllocatedSessionDir`）；工作区区只装用户注册的工作区。
+ *
+ * 交互沿用既有能力：会话行双击就地重命名、右键菜单（重命名 / 归档 / 分叉 / 保存 /
+ * 提炼经验）、组行 hover 显现操作（重命名 / 删除 / 在该工作区新建会话）、当前会话
+ * 所在组自动展开、blank 会话仅当前选中时可见、archived 会话一律隐藏（底部入口可查）。
  *
  * 数据全部来自运行时对象层（ctx.sessions / ctx.workspaces），不经 RPC。
  */
@@ -20,10 +24,11 @@ import { createPortal } from 'react-dom'
 import type { SessionId, WorkspaceId } from '@deepseek-ai/dsh-api-remotes/client'
 import { isChatSessionId, isForkChild, isTaskSession, isTaskSessionId } from './session-visibility.ts'
 import { Menu } from '@deepseek-ai/dsh-client-ui-primitives'
+import { isHostAllocatedSessionDir } from '@corum/corum-ui-base/client'
 import {
   Archive, ChevronRight, Download, Folder, GitFork, LoaderCircle,
   MessageSquarePlus, MoreHorizontal, Pencil, Plus, Search, SlidersHorizontal,
-  Sparkles, SquarePen, X,
+  Sparkles, X,
 } from 'lucide-react'
 // 物理相对路径而非 @corum/corum-ui-base 子路径：原因同 ProjectPane.tsx（tsdown
 // 跨包 css 子路径 import 错乱，相对路径才能正确抽取内联进 bundle）。
@@ -39,8 +44,8 @@ export interface SessionsPaneInjected {
   open: (sessionId: SessionId) => void
   /** 新会话：带 workspaceId 在该工作区复用/新建 blank 会话；省略时继承当前会话所属。 */
   startSession: (workspaceId?: WorkspaceId) => void
-  /** 顶部「新会话」主按钮：回空态 + 打开新建任务表单（选工作区/Agent/模型/权限 →
-   *  开始），与空态「新建任务」卡同一流程；不直接建会话。 */
+  /** 顶部「新建对话」主入口（候选38）：回空态（取消选中）并让空态的居中输入框
+   *  接管 —— 直接对话，不再跳「新建任务」表单。⌘N / Ctrl+N 绑同一个动作。 */
   openNewTaskForm: () => void
   search: (query: string, signal: AbortSignal) => Promise<SessionSearchResultItem[]>
   rename: (sessionId: SessionId, title: string) => Promise<void>
@@ -205,6 +210,29 @@ function byLastActiveAtDesc(a: SessionSummary, b: SessionSummary): number {
   return b.updatedAt - a.updatedAt
 }
 
+/** 时间流分桶（候选38：今天 / 昨天 / 更早）。 */
+type TimeBucket = 'today' | 'yesterday' | 'earlier'
+const TIME_BUCKETS: readonly { key: TimeBucket; label: string }[] = [
+  { key: 'today', label: '今天' },
+  { key: 'yesterday', label: '昨天' },
+  { key: 'earlier', label: '更早' },
+]
+
+/** 本地时区的当天零点（可带天数偏移）。用日期算术而不是 ±86400000 —— 夏令时切换日不是 24h。 */
+function startOfLocalDay(ts: number, dayOffset = 0): number {
+  const d = new Date(ts)
+  d.setHours(0, 0, 0, 0)
+  if (dayOffset !== 0) d.setDate(d.getDate() + dayOffset)
+  return d.getTime()
+}
+
+/** 新建对话的键位提示：macOS 显示 ⌘N，其它平台 Ctrl+N（三平台口径；键位真实绑定见 SessionsPane）。 */
+function newChatShortcutLabel(): string {
+  const uaData = (navigator as unknown as { userAgentData?: { platform?: string } }).userAgentData
+  const platform = uaData?.platform ?? navigator.platform
+  return /mac|iphone|ipad/i.test(platform) ? '⌘N' : 'Ctrl+N'
+}
+
 /**
  * 会话行项目徽标的**数据模型**（PR7）。
  *
@@ -288,17 +316,16 @@ export function useProjectBadge(
  */
 export const NO_PROJECT_BADGE: ProjectBadgeResolver = () => undefined
 
-/** 分组方式（官方视图选项：按工作区 / 单列表）。 */
-type GroupBy = 'workspace' | 'flat'
-/** 组内排序方式（官方视图选项：手动排序 = 工作区账号顺序 / 最近更新）。 */
+/** 工作区组内排序方式（视图选项：手动排序 = 工作区账号顺序 / 最近更新）。
+ *  「分组方式」已由候选38 固定为「会话时间流 + 工作区」，不再有按工作区 / 单列表切换。 */
 type OrderBy = 'manual' | 'updated'
 
-/** 工作区分组行点击或搜索展开等头部动作后的滚动/焦点无需处理，纯 UI 态。 */
+/** 搜索去抖（ms）。 */
 const SEARCH_DEBOUNCE_MS = 250
 
-/** 任务模式内容（design ①：新会话按钮 + 工作区分组会话列表）。 */
+/** 任务模式内容（候选38：新建对话主入口 + 会话时间流 + 工作区第二区 + 归档入口）。 */
 export function SessionsPane(props: SessionsPaneInjected) {
-  const { list, workspaces: workspacesStore, open, startSession, search, rename, sessionStatus, currentSelection } = props
+  const { list, workspaces: workspacesStore, open, startSession, openNewTaskForm, search, rename, sessionStatus, currentSelection } = props
   const snapshot = useSyncExternalStore(list.subscribe, list.getSnapshot)
   const wsList = useSyncExternalStore(workspacesStore.subscribe, workspacesStore.getSnapshot)
   const statusSnapshot = useSyncExternalStore(sessionStatus.subscribe, sessionStatus.getSnapshot)
@@ -315,31 +342,28 @@ export function SessionsPane(props: SessionsPaneInjected) {
     return out
   }, [statusSnapshot])
 
-  // 视图选项（官方 WorkspaceBrowser 语义；默认按工作区分组 + 最近更新——
-  // 官方默认值同为 `'updated'`，见 `stores.ts:86`；`'manual'` 是「手动排序」。
-  // issue #122：默认值从 `'manual'` 改为 `'updated'`，因为 manual 走 host 侧
-  // 手动顺序，其 bootstrap 按 **createdAt** 排且活跃不重排（详见 groups 注释）。
-  const [groupBy, setGroupBy] = useState<GroupBy>('workspace')
+  // 视图选项：候选38 起只剩「排序方式」（分组方式由设计固定为「会话时间流 + 工作区」）。
   const [orderBy, setOrderBy] = useState<OrderBy>('updated')
   const [viewMenuOpen, setViewMenuOpen] = useState(false)
 
-  // 组折叠态：key = workspaceId（'' = 未分组）。存「已折叠」集合，默认全展开；
-  // 用户手动操作过的组记入 explicit——自动展开（切会话撑开所属组）只对未
-  // 显式操作的组生效（官方语义：用户折叠的组不被自动重新展开）。
+  // 工作区整组折叠态：key = workspaceId。存「已折叠」集合，默认全展开；用户手动
+  // 操作过的组记入 explicit——自动展开（切会话撑开所属组）只对未显式操作的组生效
+  // （官方语义：用户折叠的组不被自动重新展开）。
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set())
   const explicitGroups = useRef<Set<string>>(new Set())
   /**
-   * 组内「展开其余 N 个会话」态（2026-09-15 用户指示：会话栏只展示最近 5 条，其余折叠，
-   * 与 dsh 官方一致）。
-   *
-   * **与上面 `collapsed` 是两个正交的轴，别混**：
+   * 「展开其余 N 个」态（2026-09-15 用户指示：会话栏只展示最近 5 条，其余折叠，与
+   * dsh 官方一致）。与上面 `collapsed` 是两个正交的轴，别混：
    *   · `collapsed` = **整组**收起（组头一折全没了）；
-   *   · `expandedGroups` = 组**展开着**，但组内**只显示 5 条**、其余藏在「展开其余 N 个会话」后面。
-   * 官方也是两层（`WorkspaceBrowser` 的组折叠 + `COLLAPSED_SESSION_LIMIT` 的 overflow 控件）。
+   *   · `expandedGroups` = 组**展开着**，但组内只显示 5 条、其余藏在溢出控件后面。
+   * key：工作区 = workspaceId；时间流 = 时间桶 key。
    */
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(new Set())
 
-  // 搜索：常驻搜索框（design.pen cgXwA），输入去抖 ≥2 字触发全文检索。
+  // 归档视图（候选38 底部「已归档 n 条 · 查看」）。
+  const [archiveOpen, setArchiveOpen] = useState(false)
+
+  // 搜索：常驻搜索框（候选38 searchBox），输入去抖 ≥2 字触发全文检索。
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<SessionSearchResultItem[] | null>(null)
   const searchTimer = useRef<number | null>(null)
@@ -370,11 +394,21 @@ export function SessionsPane(props: SessionsPaneInjected) {
     }
   }, [query, search])
 
+  // ⌘N / Ctrl+N = 新建对话（候选38 主入口上的键位提示就是它；不绑就成了假提示）。
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.altKey || e.shiftKey || !(e.metaKey || e.ctrlKey)) return
+      if (e.key.toLowerCase() !== 'n') return
+      e.preventDefault()
+      openNewTaskForm()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => { window.removeEventListener('keydown', onKeyDown) }
+  }, [openNewTaskForm])
+
   const current = currentSel.sessionId
-  // 侧栏可见行：任务会话（corum-task-* / 分叉子会话）+ corum-chat-* 咨询会话
-  // （后者单独分「咨询」节，见下方 chatRows）。
-  // ⚠️ 子 Agent 路由会话（origin='subagent'）**不进侧栏**：查看入口在编排卡 /
-  // 子卡 / 会话条（`session-visibility.ts` 的 `isTaskSession` 已排除它们）。
+  // 侧栏可见行：任务会话（corum-task-* / 分叉子会话）+ corum-chat-* 咨询会话。
+  // ⚠️ 子 Agent 路由会话（origin='subagent'）**不进侧栏**（session-visibility.ts 已排除）。
   const allRows = useMemo(() => snapshot.ids
     .map(id => snapshot.byId[id])
     .filter((row): row is SessionSummary => row !== undefined && (
@@ -389,7 +423,6 @@ export function SessionsPane(props: SessionsPaneInjected) {
   // 归档集合：判定必须与行可见性同口径（分叉子会话 id 是 `session-<uuid>` 或
   // `corum-fork-*`，前者不满足 `corum-task-` 前缀 ⇒ 只按 id 前缀收会让它
   // 「归档了还在列表里」）。咨询会话（corum-chat-*）同理（2026-11-23 纳入侧栏）。
-  // 子 Agent 路由会话不在行可见性内，故此处也不覆盖。
   const archived = useMemo(
     () => new Set(wsList.archivedSessionIds.filter((id) => {
       if (isTaskSessionId(id) || isChatSessionId(id)) return true
@@ -400,78 +433,77 @@ export function SessionsPane(props: SessionsPaneInjected) {
   )
   const filteredRows = useMemo(() => allRows.filter(row => !archived.has(row.id)), [allRows, archived])
 
-  // 咨询会话（corum-chat-* 前缀，2026-11-23）：单独分组，与任务分组并列。
-  // chat 行点击 = 正常打开会话（主视图，它是完整会话）；右键菜单照现有行惯例。
-  const chatRows = useMemo(() => {
-    const out = filteredRows
-      .filter(row => isChatSessionId(row.id))
-      .sort(byLastActiveAtDesc)
+  // 归档会话行（底部入口的计数与「查看」列表）：与列表同口径排除 blank。
+  const archivedRows = useMemo(() => {
+    const out: SessionSummary[] = []
+    for (const id of archived) {
+      const row = snapshot.byId[id]
+      if (row === undefined || row.blank === true) continue
+      out.push(row)
+    }
+    out.sort(byLastActiveAtDesc)
     return out
-  }, [filteredRows])
+  }, [archived, snapshot])
 
-  // 任务会话行（排除咨询会话；咨询会话由下方 chatRows 单独成节）。
+  // 任务会话行（咨询会话 corum-chat-* 不进工作区分组，见 flowRows）。
   const taskRows = useMemo(() => filteredRows.filter(row => !isChatSessionId(row.id)), [filteredRows])
-  // 单列表（groupBy='flat'）渲染 `rows.map(...)`，本身不排序 ⇒ 组内排序开关对它
-  // 完全无效（2026-10 issue #122 顺手对齐官方：官方 `deriveFlat` 也按 orderBy
-  // 分叉，见 `dsh/packages/client/ui-workspace/src/client/tree.ts`）。
-  // 手动排序的输入取 host 侧列表顺序（`session.list` 的 `ids`，host 侧已按
-  // updatedAt 排序 + lineage 展平，见 `list.ts:163`），updated 排序在此显式做。
-  // 2026-11-23：rows 只含任务行（排除咨询会话），咨询会话由 chatRows 单独渲染。
-  const rows = useMemo(() => orderBy === 'updated'
-    ? [...taskRows].sort(byLastActiveAtDesc)
-    : taskRows, [taskRows, orderBy])
 
   /**
-   * 分组推导（官方 deriveGroups 语义的工作区子集）：
-   * 工作区按注册表顺序，每组的会话 = workspace.sessionIds 过滤到可见任务会话；
-   * 未分组桶收尾。组内排序：manual = 工作区账号顺序（updatedAt 兜底排序在
-   * host 侧维护），updated = updatedAt 倒序。
-   *
-   * **`updatedAt` 就是「最后活跃时间」**（GitHub issue #122，用户原话「应该按照
-   * 最后一次活跃时间进行排序」）：官方 `SessionSummary.updatedAt` 由 host 侧
-   * `updatedAt(header, metadata) = Math.max(header.createdAt, metadata.lastPromptAt ?? 0)`
-   * 维护（`dsh/packages/api/session-controller/src/list.ts:349-350`）——新会话
-   * 落到 createdAt，之后**每次用户发消息**都由 `handleSessionActivity` 推进为
-   * 该条 durable message 的时间戳（`client/sessions/manager.ts:742-743, 866-870`）。
-   * 所以「按 updatedAt 倒序」正是「活跃的排第一个」；排序键不需要另找字段，
-   * 也没有引入任何新字段或持久化迁移。
-   *
-   * 但**默认值 `manual` 才是 issue #122 的病灶**：`manual` 走 host 侧
-   * `WorkspaceRegistry.sessionIds` 的手动顺序，其 bootstrap 用
-   * `compareHeaders = (l, r) => r.createdAt - l.createdAt`（`dsh/packages/workspace/
-   * workspace/src/index.ts:160-161`）——**按创建时间排**，之后仅 attach 时前插、
-   * 活跃不再重排（`types.ts:89-100` 明文「activity never reorders」）。用户看到的
-   * 「都按创建时间排序」即此路径。官方默认值是 `'updated'`
-   * （`dsh/packages/client/ui-workspace/src/client/stores.ts:86`），故本组件改为
-   * 与之对齐，默认即按最后活跃时间倒序。
+   * 用户注册的工作区（排除 host 分配的默认会话目录）。无工作区会话的目录在官方注册表
+   * 里也是一个条目（标题 = sessionId），不是用户注册的工作区：必须排除出「工作区」区、
+   * 把其中的会话归进时间流，否则每开一个无工作区会话就多出一个以 sessionId 命名的节点。
+   */
+  const userWorkspaces = useMemo(() => wsList.items.filter(ws => !isHostAllocatedSessionDir(ws.path)), [wsList.items])
+
+  /**
+   * 工作区分组（第二区）：工作区按注册表顺序，每组会话 = workspace.sessionIds ∩ 可见
+   * 任务行。组内排序：manual = 工作区账号顺序，updated = 最后活跃倒序（issue #122；
+   * `updatedAt` 就是「最后活跃时间」，官方语义 = max(createdAt, lastPromptAt)）。
    */
   const groups = useMemo(() => {
-    const byId = new Map(rows.map(row => [row.id as string, row]))
-    const accounted = new Set<string>()
-    const result: Array<{ key: string; workspace: WorkspaceView | null; sessions: SessionSummary[] }> = []
-    for (const ws of wsList.items) {
+    const byId = new Map(taskRows.map(row => [String(row.id), row]))
+    const result: Array<{ key: string; workspace: WorkspaceView; sessions: SessionSummary[] }> = []
+    for (const ws of userWorkspaces) {
       const sessions: SessionSummary[] = []
       for (const id of ws.sessionIds) {
-        const row = byId.get(id)
-        if (row === undefined) continue
-        accounted.add(id)
-        sessions.push(row)
+        const row = byId.get(String(id))
+        if (row !== undefined) sessions.push(row)
       }
       if (orderBy === 'updated') sessions.sort(byLastActiveAtDesc)
       result.push({ key: ws.workspaceId, workspace: ws, sessions })
     }
-    // 不再渲染「未分组」桶（2026-08-31 用户定调）：现在的交互里会话都挂在工作区
-    // 下（新建任务表单必选工作区），不存在无归属会话；历史遗留的未分组行不显示。
     return result
-  }, [rows, wsList.items, orderBy])
+  }, [taskRows, userWorkspaces, orderBy])
 
-  // 当前会话所在组自动展开（官方：仅当用户未对该组做过显式折叠操作时）。
-  // 2026-11-23：也覆盖咨询分组（key='__chat__'）——当前会话是咨询会话时自动展开。
+  // 会话时间流（主区）：不归属任何**用户注册工作区**的任务会话 + 咨询会话，按最后
+  // 活跃时间倒序。host 分配的默认目录会话按「无工作区」处理，落在这里。
+  const flowRows = useMemo(() => {
+    const grouped = new Set<string>()
+    for (const ws of userWorkspaces) for (const id of ws.sessionIds) grouped.add(String(id))
+    return filteredRows
+      .filter(row => isChatSessionId(row.id) || !grouped.has(String(row.id)))
+      .sort(byLastActiveAtDesc)
+  }, [filteredRows, userWorkspaces])
+
+  // 时间分桶（今天 / 昨天 / 更早），桶内保持最后活跃倒序。
+  const timeGroups = useMemo(() => {
+    const now = Date.now()
+    const today = startOfLocalDay(now)
+    const yesterday = startOfLocalDay(now, -1)
+    const buckets: Record<TimeBucket, SessionSummary[]> = { today: [], yesterday: [], earlier: [] }
+    for (const row of flowRows) {
+      const ts = typeof row.updatedAt === 'number' ? row.updatedAt : 0
+      buckets[ts >= today ? 'today' : ts >= yesterday ? 'yesterday' : 'earlier'].push(row)
+    }
+    return TIME_BUCKETS
+      .map(bucket => ({ ...bucket, rows: buckets[bucket.key] }))
+      .filter(bucket => bucket.rows.length > 0)
+  }, [flowRows])
+
+  // 当前会话所在工作区组自动展开（官方：仅当用户未对该组做过显式折叠操作时）。
   const currentGroupKey = current === undefined
     ? undefined
-    : current !== undefined && chatRows.some(row => row.id === current)
-      ? '__chat__'
-      : groups.find(g => g.sessions.some(row => row.id === current))?.key
+    : groups.find(g => g.sessions.some(row => row.id === current))?.key
   useEffect(() => {
     if (currentGroupKey === undefined) return
     if (explicitGroups.current.has(currentGroupKey)) return // 用户已显式操作过
@@ -486,6 +518,15 @@ export function SessionsPane(props: SessionsPaneInjected) {
   const toggleGroup = useCallback((key: string): void => {
     explicitGroups.current.add(key)
     setCollapsed(prev => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }, [])
+
+  const toggleExpand = useCallback((key: string): void => {
+    setExpandedGroups(prev => {
       const next = new Set(prev)
       if (next.has(key)) next.delete(key)
       else next.add(key)
@@ -516,36 +557,20 @@ export function SessionsPane(props: SessionsPaneInjected) {
 
   /**
    * 保存会话日志到…（2026-09-16 用户定调：入口从会话头部右上角搬进会话行右键菜单）。
-   *
-   * 保存能力**不属于本插件**：实现在 `corum-session-archive`（它经 cordis 服务
-   * `sessionArchive` 暴露 save）。本插件只做**菜单入口**，故走能力面
-   * `props.resolveSaveSession`（收窄接口，不 import 实现包）。
-   *
-   * 每次渲染解析一次（**不能**提到组件外或用 useMemo 缓存 —— 服务可能晚于本侧栏装配，
-   * 见该字段的注释）；解析不到 ⇒ undefined ⇒ 菜单项不渲染（不留死按钮）。
-   *
-   * 反馈沿用存档插件原有的结果 Modal（保存路径/错误）：它挂在根级 `shell.overlay` 槽
-   * （见该包 SaveDialogHost.tsx），与本菜单解耦 —— 菜单关闭后弹窗照常出现。
-   * 取消原生对话框时 controller 静默 resolve（不弹窗），故这里无需分支处理。
+   * 保存能力**不属于本插件**（实现在 corum-session-archive），故走能力面
+   * `props.resolveSaveSession`；每次渲染解析一次，解析不到 ⇒ 菜单项不渲染。
    */
   const saveSession = props.resolveSaveSession?.()
   const saveRow = saveSession === undefined
     ? undefined
     : (sessionId: SessionId): void => {
         void saveSession(sessionId).catch((err: unknown) => {
-          // controller 内部已把错误 publish 到 store（经弹窗呈现），此处只兜底打日志，
-          // 避免「保存失败但控制台全无痕迹」。
+          // controller 内部已把错误 publish 到 store（经弹窗呈现），此处只兜底打日志。
           console.error('[SessionsPane] save session failed:', err)
         })
       }
 
-  /**
-   * 经验沉淀（2026-11-19）：与 `saveRow` 同款「解析器」模式。
-   *
-   * 解析不到 ⇒ undefined ⇒ 菜单项禁用（不伪造行为）。实现方在内部走
-   * `corumAgent/distillStart` + 轮询 `distillStatus`，完成后通知由 host
-   * emit `corum/distill/completed` 事件驱动（本组件不轮询、不弹窗）。
-   */
+  /** 经验沉淀（2026-11-19）：与 saveRow 同款「解析器」模式；解析不到 ⇒ 菜单项禁用。 */
   const distillSession = props.resolveDistill?.()
   const distillRow = distillSession === undefined
     ? undefined
@@ -557,8 +582,6 @@ export function SessionsPane(props: SessionsPaneInjected) {
 
   // 搜索结果与列表行同口径（必须复用 isTaskSession / isChatSessionId）：
   // 否则分叉子会话「列表里看得见、搜不到」，正是同一缺陷的另一种表现。
-  // 2026-11-23：咨询会话（corum-chat-*）也纳入搜索结果；子 Agent 会话不纳入
-  // （与列表行同口径，它们不进侧栏）。
   const visibleResults = results?.filter((item) => {
     if (isChatSessionId(item.sessionId)) return true
     if (isTaskSessionId(item.sessionId)) {
@@ -571,23 +594,21 @@ export function SessionsPane(props: SessionsPaneInjected) {
   // 搜索态双重防护：query 已清空（<2 字）时即使 results 因迟到写回也不进搜索分支。
   const searching = query.trim().length >= 2 && visibleResults !== null
 
-  // 会话行项目徽标数据源（PR7，闭源对接点；开源组合下 resolveProjectBadge 缺席
-  // ⇒ projectBadgeOf 恒返回 undefined ⇒ 徽标整体不渲染）。
+  // 会话行项目徽标数据源（PR7，闭源对接点；开源组合下恒 undefined ⇒ 徽标不渲染）。
   const projectBadgeOf = useProjectBadge(props.resolveProjectBadge ?? NO_PROJECT_BADGE)
   const openProjectWorkface = props.openProjectWorkface
 
-  // 搜索结果行附加上下文：标题（列表 store 的 displayTitle）+ 所属工作区名。
+  // 搜索结果行附加上下文：所属**用户注册**工作区名（host 分配的默认目录不显示 sessionId）。
   const workspaceOfSession = useCallback((sessionId: SessionId): string | undefined => {
-    for (const ws of wsList.items) {
+    for (const ws of userWorkspaces) {
       if (ws.sessionIds.includes(sessionId)) return ws.title
     }
     return undefined
-  }, [wsList.items])
+  }, [userWorkspaces])
 
   // 添加工作区：Host 原生目录选择器 → 注册（已存在则幂等解析）。
   const [addingWorkspace, setAddingWorkspace] = useState(false)
   const [addWorkspaceError, setAddWorkspaceError] = useState<string | null>(null)
-  // fork（corum）：待确认的 git 初始化（非 git 工作区 + 「始终初始化」开关关闭时弹出）。
   const addWorkspace = useCallback(async (): Promise<void> => {
     setAddWorkspaceError(null)
     setAddingWorkspace(true)
@@ -595,9 +616,8 @@ export function SessionsPane(props: SessionsPaneInjected) {
       const path = await props.pickDirectory()
       if (path === null) return // 用户取消
       // fork（corum）：工作区的 git 保证（2026-09-11 用户定调）。行为固定为
-      // 「探测，没有就初始化」——不再询问、也没有开关（原 autoInitGit 设置已移除）。
-      // 子 Agent 并行隔离、声明式验证、集成合并都依赖 git。
-      // `ensureRepo` 幂等：已是仓库（含 worktree/子目录）直接返回。
+      // 「探测，没有就初始化」——不再询问、也没有开关。子 Agent 并行隔离、声明式
+      // 验证、集成合并都依赖 git。ensureRepo 幂等：已是仓库直接返回。
       await props.gitWorkspaceInit(path)
       await props.addWorkspace(path)
     } catch (error) {
@@ -606,86 +626,22 @@ export function SessionsPane(props: SessionsPaneInjected) {
       setAddingWorkspace(false)
     }
   }, [props])
-  // 区头标签：分组视图 = 工作区；单列 = 会话（官方 locale 语义）。
-  const headLabel = groupBy === 'workspace' ? '工作区' : '会话'
+
+  const shortcutLabel = newChatShortcutLabel()
 
   return (
     <>
-      {/* sec-sessions（design.pen DG1ku）：panel-head + 常驻搜索框 + 分组会话列表。
-          设计稿方式（E 区域定稿）：panel-head = 面板标题 + spacer + 操作按钮组
-          （视图选项 + 添加工作区 + 新建会话小按钮）；搜索框常驻在 panel-head 下方
-          （非旧的「区头搜索胶囊点击展开」）。用户 2026-10 定调按设计稿改。 */}
       <section className={css.secSessions}>
-        {/* panel-head（design tWMKe）：标题 + spacer + 操作组（视图/添加/新建）。 */}
-        <div className={css.secHead}>
-          <span className={css.secHeadTitle}>{headLabel}</span>
-          <span className={css.secSpacer} />
-          {/* 操作组（design IPAtH 等）：视图选项 + 添加工作区 + 新建会话。
-              新建会话 = 26×26 小按钮（square-pen 图标，design.pen IPAtH），
-              替代旧的 250×25 品牌色大主按钮。 */}
-          <div className={css.headActions}>
-            <Menu
-              open={viewMenuOpen}
-              onClose={() => { setViewMenuOpen(false) }}
-              align="end"
-              dense
-              portal
-              items={[
-                { type: 'label', id: 'group-by', text: '分组方式' },
-                { id: 'workspace', label: '按工作区' },
-                { id: 'flat', label: '单列表' },
-                { type: 'separator', id: 'order-by-separator' },
-                { type: 'label', id: 'order-by', text: '排序方式' },
-                { id: 'manual', label: '手动排序' },
-                { id: 'updated', label: '最近更新' },
-              ]}
-              selectedIds={[groupBy, orderBy]}
-              onSelect={(id) => {
-                setViewMenuOpen(false)
-                if (id === 'workspace' || id === 'flat') setGroupBy(id)
-                else if (id === 'manual' || id === 'updated') setOrderBy(id)
-              }}
-              anchor={(
-                <button
-                  type="button"
-                  className={css.headBtn}
-                  aria-label="视图选项"
-                  title="视图选项"
-                  onClick={() => { setViewMenuOpen(v => !v) }}
-                >
-                  <SlidersHorizontal size={14} strokeWidth={2} />
-                </button>
-              )}
-            />
-            <button
-              type="button"
-              className={css.headBtn}
-              aria-label="添加工作区"
-              title="添加工作区"
-              disabled={addingWorkspace}
-              onClick={() => { void addWorkspace() }}
-            >
-              {addingWorkspace
-                ? <LoaderCircle size={14} strokeWidth={2} className={css.loadingIcon} />
-                : <Plus size={14} strokeWidth={2} />}
-            </button>
-            <button
-              type="button"
-              className={css.headBtnNew}
-              aria-label="新建任务"
-              title="新建任务（选工作区/Agent/模型/权限）"
-              onClick={() => props.openNewTaskForm()}
-            >
-              <SquarePen size={14} strokeWidth={2} />
-            </button>
-          </div>
-        </div>
+        {/* 主入口（候选38 btn-new-chat）：品牌色底「新建对话 ⌘N」——回空态直接对话。 */}
+        <button type="button" className={css.newChat} onClick={openNewTaskForm}>
+          <MessageSquarePlus size={15} strokeWidth={2} aria-hidden="true" />
+          <span className={css.newChatLabel}>新建对话</span>
+          <kbd className={css.newChatKbd}>{shortcutLabel}</kbd>
+        </button>
 
-        {/* 常驻搜索框（design.pen cgXwA）：fill_container×34，glass-2 底 r9 +
-            glass-border 边框 + 14px search 图标 + 「搜索会话」placeholder +
-            清除按钮（有输入时）。替代旧的「区头搜索胶囊点击展开」。 */}
+        {/* 常驻搜索框（候选38 searchBox）：30 高、r8；输入去抖 ≥2 字触发全文检索。 */}
         <div className={css.searchBox}>
-          <Search size={14} strokeWidth={2} className={css.searchBoxIcon} />
+          <Search size={13} strokeWidth={2} className={css.searchBoxIcon} />
           <input
             ref={searchInput}
             className={css.searchBoxInput}
@@ -699,13 +655,8 @@ export function SessionsPane(props: SessionsPaneInjected) {
             }}
           />
           {query !== '' && (
-            <button
-              type="button"
-              className={css.searchBoxClear}
-              aria-label="清除搜索"
-              onClick={() => { setQuery('') }}
-            >
-              <X size={14} strokeWidth={2} />
+            <button type="button" className={css.searchBoxClear} aria-label="清除搜索" onClick={() => { setQuery('') }}>
+              <X size={13} strokeWidth={2} />
             </button>
           )}
         </div>
@@ -720,7 +671,7 @@ export function SessionsPane(props: SessionsPaneInjected) {
         <div className={css.sessionList}>
           {searching ? (
             visibleResults.length === 0
-              ? <div className={css.empty}>无匹配会话</div>
+              ? <div className={css.flowEmpty}>无匹配会话</div>
               : visibleResults.map(item => {
                 const row = snapshot.byId[item.sessionId]
                 return (
@@ -730,7 +681,7 @@ export function SessionsPane(props: SessionsPaneInjected) {
                     className={css.sr}
                     onClick={() => openSearchItem(item.sessionId)}
                   >
-                    <span className={`${css.dot} ${row !== undefined ? TONE_DOT[rowDotTone(row, pendings)] : css.dotIdle}`} />
+                    <span className={css.dot + ' ' + (row !== undefined ? TONE_DOT[rowDotTone(row, pendings)] : css.dotIdle)} />
                     <span className={css.srResultBody}>
                       <span className={css.srResultTitle}>
                         {row !== undefined ? rowTitle(row) : item.sessionId}
@@ -745,134 +696,186 @@ export function SessionsPane(props: SessionsPaneInjected) {
                   </button>
                 )
               })
-          ) : wsList.items.length === 0 && (groupBy === 'workspace' || rows.length === 0) && chatRows.length === 0 ? (
-            /* 无工作区时，分组视图不展示保留的无归属会话，应显示空态。
-               单列表仍可查看保留的会话记录。
-               有已注册工作区但无会话时走 groups 渲染空分组——让用户看到
-               已注册的工作区（否则 Windows 上「加号选工作区后侧栏不显示
-               工作区分组」报障，根因即此条件过早进空态）。 */
-            <div className={css.emptyState}>
-              <MessageSquarePlus size={20} strokeWidth={1.8} className={css.emptyIcon} />
-              <span className={css.emptyTitle}>暂无会话</span>
-              <span className={css.emptyHint}>点击「新建任务」开始对话</span>
-            </div>
-          ) : groupBy === 'workspace' ? (
-            <>
-            {/* 咨询分节（2026-11-23）：corum-chat- 前缀会话单独分组，与任务分组
-                并列。空则不显示该节。chat 行点击=正常打开会话（主视图，它是完整会话）；
-                右键菜单照现有行惯例（重命名/归档/保存到…）。 */}
-            {chatRows.length > 0 && (
-              <ChatGroup
-                sessions={chatRows}
-                collapsed={collapsed.has('__chat__')}
-                expanded={expandedGroups.has('__chat__')}
-                current={current}
-                renamingId={renamingId}
-                onToggle={() => toggleGroup('__chat__')}
-                onToggleExpand={() => {
-                  setExpandedGroups(prev => {
-                    const next = new Set(prev)
-                    if (next.has('__chat__')) next.delete('__chat__')
-                    else next.add('__chat__')
-                    return next
-                  })
-                }}
-                onOpen={open}
-                onStartRowRename={(id) => { setRenamingId(id) }}
-                onSubmitRename={submitRename}
-                onCancelRename={() => { setRenamingId(null) }}
-                onArchiveRow={(id) => { void props.archive(id).catch(() => {}) }}
-                onSaveRow={saveRow}
-                projectBadgeOf={projectBadgeOf}
-                onOpenProject={openProjectWorkface}
-                pendings={pendings}
-              />
-            )}
-            {groups.map(group => (
-              <WorkspaceGroup
-                key={group.key === '' ? 'ungrouped' : group.key}
-                group={group}
-                collapsed={collapsed.has(group.key)}
-                expanded={expandedGroups.has(group.key)}
-                current={current}
-                renamingId={renamingId}
-                onToggle={() => toggleGroup(group.key)}
-                onToggleExpand={() => {
-                  setExpandedGroups(prev => {
-                    const next = new Set(prev)
-                    if (next.has(group.key)) next.delete(group.key)
-                    else next.add(group.key)
-                    return next
-                  })
-                }}
-                onOpen={open}
-                onStartSession={() => { startSession(group.workspace?.workspaceId) }}
-                onRenameRequest={() => { if (group.workspace !== null) setRenaming(group.workspace) }}
-                onDeleteRequest={() => { if (group.workspace !== null) setDeleting(group.workspace) }}
-                onStartRowRename={(id) => { setRenamingId(id) }}
-                onSubmitRename={submitRename}
-                onCancelRename={() => { setRenamingId(null) }}
-                onForkRow={(id) => { void props.fork(id).catch(() => { /* 错误经列表 store 投影 */ }) }}
-                onArchiveRow={(id) => { void props.archive(id).catch(() => {}) }}
-                onSaveRow={saveRow}
-                onDistillRow={distillRow}
-                projectBadgeOf={projectBadgeOf}
-                onOpenProject={openProjectWorkface}
-                pendings={pendings}
-              />
-            ))}
-            </>
+          ) : archiveOpen ? (
+            /* 归档视图：只读行（可打开；基座未提供还原接口，故不提供「还原」）。 */
+            <section className={css.sec}>
+              <div className={css.secHead}>
+                <span className={css.secHeadTitle}>已归档</span>
+                <span className={css.secSpacer} />
+                <button
+                  type="button"
+                  className={css.secHeadBtn}
+                  aria-label="返回会话列表"
+                  title="返回会话列表"
+                  onClick={() => { setArchiveOpen(false) }}
+                >
+                  <X size={13} strokeWidth={2} />
+                </button>
+              </div>
+              {archivedRows.map(row => (
+                <SessionRow
+                  key={row.id}
+                  row={row}
+                  active={row.id === current}
+                  renaming={false}
+                  readOnly
+                  onOpen={() => open(row.id)}
+                  onStartRename={() => {}}
+                  onSubmitRename={() => {}}
+                  onCancelRename={() => {}}
+                  onArchive={() => {}}
+                  pendings={pendings}
+                />
+              ))}
+              <p className={css.archiveNote}>归档的会话仍可打开查看。</p>
+            </section>
           ) : (
             <>
-            {chatRows.length > 0 && (
-              <ChatGroup
-                sessions={chatRows}
-                collapsed={collapsed.has('__chat__')}
-                expanded={expandedGroups.has('__chat__')}
-                current={current}
-                renamingId={renamingId}
-                onToggle={() => toggleGroup('__chat__')}
-                onToggleExpand={() => {
-                  setExpandedGroups(prev => {
-                    const next = new Set(prev)
-                    if (next.has('__chat__')) next.delete('__chat__')
-                    else next.add('__chat__')
-                    return next
-                  })
-                }}
-                onOpen={open}
-                onStartRowRename={(id) => { setRenamingId(id) }}
-                onSubmitRename={submitRename}
-                onCancelRename={() => { setRenamingId(null) }}
-                onArchiveRow={(id) => { void props.archive(id).catch(() => {}) }}
-                onSaveRow={saveRow}
-                projectBadgeOf={projectBadgeOf}
-                onOpenProject={openProjectWorkface}
-                pendings={pendings}
-              />
-            )}
-            {rows.map(row => (
-              <SessionRow
-                key={row.id}
-                row={row}
-                active={row.id === current}
-                renaming={renamingId === row.id}
-                onOpen={() => open(row.id)}
-                onStartRename={() => { setRenamingId(row.id) }}
-                onSubmitRename={submitRename}
-                onCancelRename={() => { setRenamingId(null) }}
-                onFork={() => { void props.fork(row.id).catch(() => {}) }}
-                onArchive={() => { void props.archive(row.id).catch(() => {}) }}
-                onSave={saveRow === undefined ? undefined : () => { saveRow(row.id) }}
-                onDistill={distillRow === undefined ? undefined : () => { distillRow(row.id) }}
-                projectBadge={projectBadgeOf(row)}
-                onOpenProject={openProjectWorkface}
-                pendings={pendings}
-              />
-            ))}
+              {/* 主区：会话时间流（候选38：今天 / 昨天 / 更早平铺，无 folder 图标）。 */}
+              <section className={css.sec}>
+                <div className={css.secHead}>
+                  <span className={css.secHeadTitle}>会话</span>
+                  <span className={css.secSpacer} />
+                  <Menu
+                    open={viewMenuOpen}
+                    onClose={() => { setViewMenuOpen(false) }}
+                    align="end"
+                    dense
+                    portal
+                    items={[
+                      { type: 'label', id: 'order-by', text: '排序方式' },
+                      { id: 'manual', label: '手动排序' },
+                      { id: 'updated', label: '最近更新' },
+                    ]}
+                    selectedIds={[orderBy]}
+                    onSelect={(id) => {
+                      setViewMenuOpen(false)
+                      if (id === 'manual' || id === 'updated') setOrderBy(id)
+                    }}
+                    anchor={(
+                      <button
+                        type="button"
+                        className={css.secHeadBtn}
+                        aria-label="视图选项"
+                        title="视图选项"
+                        onClick={() => { setViewMenuOpen(v => !v) }}
+                      >
+                        <SlidersHorizontal size={13} strokeWidth={2} />
+                      </button>
+                    )}
+                  />
+                </div>
+                {timeGroups.length === 0
+                  ? <div className={css.flowEmpty}>暂无独立会话</div>
+                  : timeGroups.map((bucket) => {
+                    const expanded = expandedGroups.has(bucket.key)
+                    const { visible, hiddenCount } = expanded
+                      ? { visible: bucket.rows, hiddenCount: 0 }
+                      : collapseSessions(bucket.rows)
+                    return (
+                      <div key={bucket.key} className={css.flowGroup}>
+                        <div className={css.tg}>{bucket.label}</div>
+                        {visible.map(row => (
+                          <SessionRow
+                            key={row.id}
+                            row={row}
+                            active={row.id === current}
+                            renaming={renamingId === row.id}
+                            onOpen={() => open(row.id)}
+                            onStartRename={() => { setRenamingId(row.id) }}
+                            onSubmitRename={submitRename}
+                            onCancelRename={() => { setRenamingId(null) }}
+                            onFork={() => { void props.fork(row.id).catch(() => { /* 错误经列表 store 投影 */ }) }}
+                            onArchive={() => { void props.archive(row.id).catch(() => {}) }}
+                            onSave={saveRow === undefined ? undefined : () => { saveRow(row.id) }}
+                            onDistill={distillRow === undefined ? undefined : () => { distillRow(row.id) }}
+                            projectBadge={projectBadgeOf(row)}
+                            onOpenProject={openProjectWorkface}
+                            pendings={pendings}
+                          />
+                        ))}
+                        {(hiddenCount > 0 || expanded) && (
+                          <button
+                            type="button"
+                            className={css.flowMore}
+                            aria-expanded={expanded}
+                            onClick={() => { toggleExpand(bucket.key) }}
+                          >
+                            <ChevronRight size={13} strokeWidth={2} className={expanded ? css.flowMoreChevOpen : undefined} />
+                            {expanded ? '收起' : (bucket.key === 'earlier' ? '更早 ' : '还有 ') + hiddenCount + ' 条'}
+                          </button>
+                        )}
+                      </div>
+                    )
+                  })}
+              </section>
+              <div className={css.secDivider} />
+              {/* 第二区：工作区（候选38：只装用户注册的工作区）。 */}
+              <section className={css.sec}>
+                <div className={css.secHead}>
+                  <span className={css.secHeadTitle}>工作区</span>
+                  <span className={css.secSpacer} />
+                  <button
+                    type="button"
+                    className={css.secHeadBtn}
+                    aria-label="添加工作区"
+                    title="添加工作区"
+                    disabled={addingWorkspace}
+                    onClick={() => { void addWorkspace() }}
+                  >
+                    {addingWorkspace
+                      ? <LoaderCircle size={13} strokeWidth={2} className={css.loadingIcon} />
+                      : <Plus size={13} strokeWidth={2} />}
+                  </button>
+                </div>
+                {groups.length === 0
+                  ? <div className={css.flowEmpty}>尚未添加工作区</div>
+                  : groups.map(group => (
+                    <WorkspaceGroup
+                      key={group.key}
+                      group={group}
+                      collapsed={collapsed.has(group.key)}
+                      expanded={expandedGroups.has(group.key)}
+                      current={current}
+                      renamingId={renamingId}
+                      onToggle={() => { toggleGroup(group.key) }}
+                      onToggleExpand={() => { toggleExpand(group.key) }}
+                      onOpen={open}
+                      onStartSession={() => { startSession(group.workspace.workspaceId) }}
+                      onRenameRequest={() => { setRenaming(group.workspace) }}
+                      onDeleteRequest={() => { setDeleting(group.workspace) }}
+                      onStartRowRename={(id) => { setRenamingId(id) }}
+                      onSubmitRename={submitRename}
+                      onCancelRename={() => { setRenamingId(null) }}
+                      onForkRow={(id) => { void props.fork(id).catch(() => {}) }}
+                      onArchiveRow={(id) => { void props.archive(id).catch(() => {}) }}
+                      onSaveRow={saveRow === undefined ? undefined : (id) => { saveRow(id) }}
+                      onDistillRow={distillRow === undefined ? undefined : (id) => { distillRow(id) }}
+                      projectBadgeOf={projectBadgeOf}
+                      onOpenProject={openProjectWorkface}
+                      pendings={pendings}
+                    />
+                  ))}
+              </section>
             </>
           )}
         </div>
+
+        {/* 归档入口（候选38 footer）。没有归档会话时不渲染（不留死入口）。 */}
+        {!searching && archivedRows.length > 0 && (
+          <footer className={css.archiveFooter}>
+            <Archive size={14} strokeWidth={2} aria-hidden="true" />
+            <span className={css.archiveLabel}>{'已归档 ' + archivedRows.length + ' 条'}</span>
+            <button
+              type="button"
+              className={css.archiveAction}
+              aria-expanded={archiveOpen}
+              onClick={() => { setArchiveOpen(v => !v) }}
+            >
+              {archiveOpen ? '返回' : '查看'}
+            </button>
+          </footer>
+        )}
       </section>
 
       {/* 工作区重命名 / 删除确认弹层（复用向导弹层样式，portal 避开裁剪）。 */}
@@ -891,7 +894,7 @@ export function SessionsPane(props: SessionsPaneInjected) {
       {deleting !== null && (
         <WorkspaceDialog
           title="删除工作区"
-          description={`将把「${deleting.title}」从工作区列表中移除。文件夹与会话记录会保留，可通过「单列表」查看记录。若当前会话属于此工作区，将返回首页。`}
+          description={'将把「' + deleting.title + '」从工作区列表中移除。文件夹与会话记录会保留，可通过搜索查看。若当前会话属于此工作区，将返回首页。'}
           confirmLabel="删除"
           danger
           cancelLabel="取消"
@@ -907,9 +910,9 @@ export function SessionsPane(props: SessionsPaneInjected) {
   )
 }
 
-/** 一个工作区分组（design d-*：组行 + 组内会话行）。 */
+/** 工作区分组（候选38 第二区：ws 行 = chevron + folder + 名称 + 计数；组内会话行）。 */
 function WorkspaceGroup({ group, collapsed, expanded, current, renamingId, onToggle, onToggleExpand, onOpen, onStartSession, onRenameRequest, onDeleteRequest, onStartRowRename, onSubmitRename, onCancelRename, onForkRow, onArchiveRow, onSaveRow, onDistillRow, projectBadgeOf, onOpenProject, pendings }: {
-  group: { key: string; workspace: WorkspaceView | null; sessions: readonly SessionSummary[] }
+  group: { key: string; workspace: WorkspaceView; sessions: SessionSummary[] }
   collapsed: boolean
   /** 组内是否已「展开其余 N 个会话」（与整组 `collapsed` 正交，见调用方注释）。 */
   expanded: boolean
@@ -937,13 +940,12 @@ function WorkspaceGroup({ group, collapsed, expanded, current, renamingId, onTog
   pendings: ReadonlyMap<string, { kind: string }>
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
-  const label = group.workspace?.title ?? '未分组'
-  const isUngrouped = group.workspace === null
+  const label = group.workspace.title
   return (
     <div className={css.groupSection}>
-      {/* 组行（design d-*）：chevron + folder（未分组无 folder）+ 名称 + 行尾操作。 */}
+      {/* 组行（候选38 ws）：chevron + folder + 名称 + 计数；hover 时计数换成操作钮。 */}
       <div
-        className={`${css.groupRow}${menuOpen ? ` ${css.groupRowMenuOpen}` : ''}`}
+        className={css.groupRow + (menuOpen ? ' ' + css.groupRowMenuOpen : '')}
         role="button"
         tabIndex={0}
         aria-expanded={!collapsed}
@@ -954,50 +956,49 @@ function WorkspaceGroup({ group, collapsed, expanded, current, renamingId, onTog
         }}
       >
         <ChevronRight
-          size={16}
+          size={14}
           strokeWidth={2}
-          className={`${css.groupChev}${collapsed ? '' : ` ${css.groupChevOpen}`}`}
+          className={css.groupChev + (collapsed ? '' : ' ' + css.groupChevOpen)}
         />
-        {!isUngrouped && <Folder size={18} strokeWidth={2} className={css.groupFolder} />}
+        <Folder size={14} strokeWidth={2} className={css.groupFolder} />
         <span className={css.groupTitle} title={label}>{label}</span>
-        {/* 行尾操作（官方：hover / 菜单展开时显现）：工作区组 = ellipsis 菜单
-            （重命名 / 删除）+ plus（在该工作区新建会话）；未分组组只有 plus。 */}
+        <span className={css.groupCount}>{group.sessions.length}</span>
+        {/* 行尾操作（hover / 菜单展开时显现）：ellipsis 菜单（重命名 / 删除）+ plus
+            （在该工作区新建会话）。 */}
         <span className={css.groupActions}>
-          {!isUngrouped && (
-            <Menu
-              open={menuOpen}
-              onClose={() => { setMenuOpen(false) }}
-              align="end"
-              portal
-              closeOnPointerLeave
-              items={[
-                { id: 'rename', label: '重命名' },
-                { id: 'delete', label: '删除工作区', danger: true },
-              ]}
-              onSelect={(id) => {
-                setMenuOpen(false)
-                if (id === 'rename') onRenameRequest()
-                else if (id === 'delete') onDeleteRequest()
-              }}
-              anchor={(
-                <button
-                  type="button"
-                  className={css.groupBtn}
-                  aria-label={`工作区「${label}」的操作`}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    setMenuOpen(v => !v)
-                  }}
-                >
-                  <MoreHorizontal size={16} strokeWidth={2} />
-                </button>
-              )}
-            />
-          )}
+          <Menu
+            open={menuOpen}
+            onClose={() => { setMenuOpen(false) }}
+            align="end"
+            portal
+            closeOnPointerLeave
+            items={[
+              { id: 'rename', label: '重命名' },
+              { id: 'delete', label: '删除工作区', danger: true },
+            ]}
+            onSelect={(id) => {
+              setMenuOpen(false)
+              if (id === 'rename') onRenameRequest()
+              else if (id === 'delete') onDeleteRequest()
+            }}
+            anchor={(
+              <button
+                type="button"
+                className={css.groupBtn}
+                aria-label={'工作区「' + label + '」的操作'}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setMenuOpen(v => !v)
+                }}
+              >
+                <MoreHorizontal size={14} strokeWidth={2} />
+              </button>
+            )}
+          />
           <button
             type="button"
             className={css.groupBtn}
-            aria-label={`在「${label}」中新建会话`}
+            aria-label={'在「' + label + '」中新建会话'}
             onClick={(e) => {
               e.stopPropagation()
               onStartSession()
@@ -1007,9 +1008,8 @@ function WorkspaceGroup({ group, collapsed, expanded, current, renamingId, onTog
           </button>
         </span>
       </div>
-      {/* 组内会话行（design sr：缩进 32 对齐 folder 右侧）。
-          折叠到最近 5 条 + 「展开其余 N 个会话 / 收起」（2026-09-15 用户指示，口径照抄
-          dsh 官方 WorkspaceBrowser：普通行 5 条上限，blank 不占名额）。 */}
+      {/* 组内会话行：折叠到最近 5 条 + 「展开其余 N 个会话 / 收起」（口径照抄 dsh
+          官方 WorkspaceBrowser：普通行 5 条上限，blank 不占名额）。 */}
       {!collapsed && group.sessions.length > 0 && (() => {
         const { visible, hiddenCount } = expanded
           ? { visible: group.sessions, hiddenCount: 0 }
@@ -1035,8 +1035,6 @@ function WorkspaceGroup({ group, collapsed, expanded, current, renamingId, onTog
                 pendings={pendings}
               />
             ))}
-            {/* 溢出控件：折叠时显示「展开其余 N 个会话」，展开后显示「收起」。
-                文案带计数（官方词典 sessions.expand/sessions.collapse 同口径）。 */}
             {(hiddenCount > 0 || expanded) && (
               <button
                 type="button"
@@ -1044,7 +1042,7 @@ function WorkspaceGroup({ group, collapsed, expanded, current, renamingId, onTog
                 aria-expanded={expanded}
                 onClick={onToggleExpand}
               >
-                {expanded ? '收起' : `展开其余 ${hiddenCount} 个会话`}
+                {expanded ? '收起' : '展开其余 ' + hiddenCount + ' 个会话'}
               </button>
             )}
           </div>
@@ -1058,107 +1056,17 @@ function WorkspaceGroup({ group, collapsed, expanded, current, renamingId, onTog
 }
 
 /**
- * 咨询分节（2026-11-23）：`corum-chat-` 前缀会话单独分组，与任务工作区分组并列。
- *
- * 照现有分组渲染惯例（chevron + folder + 名称 + 组内会话行），但**没有工作区操作**
- * （无重命名/删除/新建）——咨询会话不属于任何工作区，是独立的完整会话。
- *
- * chat 行点击 = 正常打开会话（主视图，`open(sessionId)`）；右键菜单照现有行惯例
- * （重命名/归档/保存到…；不含「分叉」「提炼经验」——咨询会话不走这两流程）。
- * 空列表不渲染该节（由调用方 `chatRows.length > 0` 控制）。
- */
-function ChatGroup({ sessions, collapsed, expanded, current, renamingId, onToggle, onToggleExpand, onOpen, onStartRowRename, onSubmitRename, onCancelRename, onArchiveRow, onSaveRow, projectBadgeOf, onOpenProject, pendings }: {
-  sessions: readonly SessionSummary[]
-  collapsed: boolean
-  expanded: boolean
-  current: SessionId | undefined
-  renamingId: SessionId | null
-  onToggle: () => void
-  onToggleExpand: () => void
-  onOpen: (sessionId: SessionId) => void
-  onStartRowRename: (id: SessionId) => void
-  onSubmitRename: (sessionId: SessionId, title: string) => void
-  onCancelRename: () => void
-  onArchiveRow: (id: SessionId) => void
-  onSaveRow?: ((id: SessionId) => void) | undefined
-  projectBadgeOf: (session: SessionSummary) => ProjectBadgeInfo | undefined
-  onOpenProject?: ((projectId: string) => void) | undefined
-  pendings: ReadonlyMap<string, { kind: string }>
-}) {
-  const label = '咨询'
-  return (
-    <div className={css.groupSection}>
-      <div
-        className={css.groupRow}
-        role="button"
-        tabIndex={0}
-        aria-expanded={!collapsed}
-        aria-label={label}
-        onClick={onToggle}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onToggle() }
-        }}
-      >
-        <ChevronRight
-          size={16}
-          strokeWidth={2}
-          className={`${css.groupChev}${collapsed ? '' : ` ${css.groupChevOpen}`}`}
-        />
-        <Folder size={18} strokeWidth={2} className={css.groupFolder} />
-        <span className={css.groupTitle} title={label}>{label}</span>
-      </div>
-      {!collapsed && sessions.length > 0 && (() => {
-        const { visible, hiddenCount } = expanded
-          ? { visible: sessions, hiddenCount: 0 }
-          : collapseSessions(sessions)
-        return (
-          <div className={css.groupSessions}>
-            {visible.map(row => (
-              <SessionRow
-                key={row.id}
-                row={row}
-                active={row.id === current}
-                nested
-                renaming={renamingId === row.id}
-                onOpen={() => onOpen(row.id)}
-                onStartRename={() => { onStartRowRename(row.id) }}
-                onSubmitRename={onSubmitRename}
-                onCancelRename={onCancelRename}
-                onArchive={() => { onArchiveRow(row.id) }}
-                onSave={onSaveRow === undefined ? undefined : () => { onSaveRow(row.id) }}
-                projectBadge={projectBadgeOf(row)}
-                onOpenProject={onOpenProject}
-                pendings={pendings}
-              />
-            ))}
-            {(hiddenCount > 0 || expanded) && (
-              <button
-                type="button"
-                className={css.groupMore}
-                aria-expanded={expanded}
-                onClick={onToggleExpand}
-              >
-                {expanded ? '收起' : `展开其余 ${hiddenCount} 个会话`}
-              </button>
-            )}
-          </div>
-        )
-      })()}
-    </div>
-  )
-}
-
-/**
  * One session row (design session-row): live status dot + title + optional
  * project badge + relative time. Double-clicking the title turns it into an
  * in-place rename field (Enter submits, Escape cancels, blur submits) backed
  * by the injected rename RPC.
  */
-function SessionRow({ row, active, nested, renaming, onOpen, onStartRename, onSubmitRename, onCancelRename, onFork, onArchive, onSave, onDistill, projectBadge, onOpenProject, pendings }: {
+function SessionRow({ row, active, renaming, readOnly, onOpen, onStartRename, onSubmitRename, onCancelRename, onFork, onArchive, onSave, onDistill, projectBadge, onOpenProject, pendings }: {
   row: SessionSummary
   active: boolean
-  nested?: boolean
   renaming: boolean
+  /** 只读行（归档视图）：可打开，但不可重命名 / 拖拽 / 右键菜单。 */
+  readOnly?: boolean
   onOpen: () => void
   onStartRename: () => void
   onSubmitRename: (sessionId: SessionId, title: string) => void
@@ -1216,7 +1124,7 @@ function SessionRow({ row, active, nested, renaming, onOpen, onStartRename, onSu
 
   const rowEl = (
     <div
-      className={`${css.sr}${nested ? ` ${css.srNested}` : ''}${active ? ` ${css.srActive}` : ''}`}
+      className={css.sr + (active ? ' ' + css.srActive : '')}
       /**
        * 稳定会话行标识 + 当前项语义（2026-10-29 补，单一事实源见
        * `session-row-identity.ts`）：`data-session-id` = 会话 id 原文，
@@ -1225,10 +1133,10 @@ function SessionRow({ row, active, nested, renaming, onOpen, onStartRename, onSu
        */
       {...sessionRowIdentity(String(row.id), active)}
       onClick={onOpen}
-      onDoubleClick={(e) => { e.preventDefault(); onStartRename() }}
-      onContextMenu={(e) => { e.preventDefault(); setMenuOpen(true) }}
+      onDoubleClick={readOnly === true ? undefined : (e) => { e.preventDefault(); onStartRename() }}
+      onContextMenu={readOnly === true ? undefined : (e) => { e.preventDefault(); setMenuOpen(true) }}
       title={rowTitle(row)}
-      draggable={!renaming}
+      draggable={!renaming && readOnly !== true}
       onDragStart={(e) => {
         if (renaming) { e.preventDefault(); return }
         e.dataTransfer.setData('corum/session-id', String(row.id))
@@ -1285,7 +1193,7 @@ function SessionRow({ row, active, nested, renaming, onOpen, onStartRename, onSu
           )}
           <span
             ref={titleRef}
-            className={`${css.srTitle}${active ? '' : ` ${css.srTitleDim}`}${overflowing ? ` ${css.srTitleMarquee}` : ''}`}
+            className={css.srTitle + (overflowing ? ' ' + css.srTitleMarquee : '')}
           >
             {overflowing ? (
               /* 跑马灯：滚动轨双份文本无缝循环（平移 -50% = 一份+间隔宽）。 */
@@ -1314,7 +1222,7 @@ function SessionRow({ row, active, nested, renaming, onOpen, onStartRename, onSu
 
   return (
     <Menu
-      open={menuOpen}
+      open={menuOpen && readOnly !== true}
       onClose={() => { setMenuOpen(false) }}
       align="start"
       portal

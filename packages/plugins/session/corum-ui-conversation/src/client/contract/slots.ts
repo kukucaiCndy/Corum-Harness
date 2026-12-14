@@ -267,10 +267,14 @@ export interface ConversationInjected {
     // 只剩任务模式两枚。
     /** 进入某个任务泳道（切任务模式 + sessions.open）。 */
     openTask: (sessionId: string) => Promise<void>
-    /** 新建任务（切任务模式 + 起 task 泳道）。不传 cwd 时取当前/最近工作区，
-     *  无则先弹目录选择器；profileId 缺省用内置 task profile；permission 缺省
-     *  沿用全局默认档位。 */
+    /** 新建任务并打开（切任务模式 + 起 task 泳道），返回新会话 id。
+     *  cwd 省略 = 无工作区会话，由 host 分配独立目录（PR #153 最小移植）。
+     *  profileId 缺省用内置 task profile；permission 缺省沿用全局默认档位。 */
+    createTask: (options?: NewTaskOptions) => Promise<{ sessionId: string }>
+    /** 新建任务（createTask 的无返回值形态，兼容既有调用）。 */
     newTask: (options?: NewTaskOptions) => Promise<void>
+    /** 空态「直接对话」：把第一条消息投进刚建的会话（等输入机就绪 → 灌草稿 → 提交）。 */
+    sendFirstMessage: (sessionId: string, text: string) => Promise<void>
     /** 可选的 Agent profile 列表（corumAgent.listProfiles，含各 Agent 默认模型）。 */
     listAgents: () => Promise<readonly AgentOption[]>
     /** 已配置的默认 Agent 预设 id（`agent-presets.default` settings；host 侧热更新生效）。
@@ -317,14 +321,13 @@ export interface ConversationInjected {
    */
   translateDraft?: (text: string) => Promise<string>
   /**
-   * 「新建任务表单」打开信号面（侧栏顶部「新会话」按钮 → 空态联动）。
-   * 实现桥到 ctx.layout 的 grid actions（AppFrame 持有监听者集与 pending
-   * 标记）：已挂载时 onOpen 监听者被直推；未挂载（在会话视图）时
-   * consumePending 在挂载时认领标记。原 OPEN_NEW_TASK_FORM_EVENT +
-   * sessionStorage 桥已退役。
+   * 「新建对话」信号面（侧栏顶部主入口 / ⌘N → 空态联动）。实现桥到 ctx.layout 的
+   * 服务层（监听者集 + pending 标记）：已挂载时 onOpen 监听者被直推；未挂载（在会话
+   * 视图）时 consumePending 在挂载时认领标记。空态收到信号后**聚焦居中输入框**
+   * （候选38：不再有「新建任务」表单那条导航）。原 CustomEvent 桥已退役。
    */
   newTaskForm: {
-    /** 订阅「打开新建任务表单」信号（EmptyStateHero 挂载期）。返回退订函数。 */
+    /** 订阅「新建对话」信号（EmptyStateHero 挂载期）。返回退订函数。 */
     onOpen: (listener: () => void) => () => void
     /** 认领 pending 的打开标记（EmptyStateHero 挂载时调一次）。 */
     consumePending: () => boolean
@@ -419,8 +422,8 @@ export interface WorkspaceOption {
 }
 
 export interface NewTaskOptions {
-  /** 工作目录（必填，无默认）。 */
-  cwd: string
+  /** 工作目录；省略 = 无工作区会话，由 host 为本会话分配独立目录。 */
+  cwd?: string
   /** Agent profile id（缺省用内置 task profile）。 */
   profileId?: string
   /** 访问权限档位 id（缺省沿用全局默认）。 */

@@ -382,7 +382,7 @@ export function MemorySpace({ call, agentId, agentName, onBack }: {
         <div style={{
           position: 'relative', height: 470, borderRadius: 16, overflow: 'hidden',
           // 星空底色：比面板更深，亮点才「发光」（玻璃卡底色上加法混合会发灰）
-          background: 'radial-gradient(ellipse at 50% 45%, #14092a 0%, #0a0612 62%, #07040e 100%)',
+          background: 'radial-gradient(ellipse at 50% 45%, #1C1F29 0%, #0E0E1C 62%, #08080F 100%)',
           border: '1px solid var(--corum-glass-border, rgba(255,255,255,0.14))',
         }}>
           <canvas

@@ -67,7 +67,7 @@ import {
 const T = {
   glass1: 'var(--corum-glass-1, rgba(255,255,255,0.08))',
   /** 不透明底（窄态抽屉用；壳的 `--dsw-alias-bg-base` 深浅双值均不透明）。 */
-  bgBase: 'var(--dsw-alias-bg-base, #0D0817)',
+  bgBase: 'var(--dsw-alias-bg-base)',
   glass2: 'var(--corum-glass-2, rgba(255,255,255,0.12))',
   glass3: 'var(--corum-glass-3, rgba(255,255,255,0.18))',
   border: 'var(--corum-glass-border, rgba(255,255,255,0.14))',

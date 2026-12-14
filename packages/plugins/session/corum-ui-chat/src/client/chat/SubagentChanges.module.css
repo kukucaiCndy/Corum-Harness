@@ -9,8 +9,8 @@
   gap: calc(6px * var(--corum-density-scale, 1));
   min-width: 0;
   padding: calc(10px * var(--corum-density-scale, 1));
-  background: var(--corum-glass-2, rgba(42, 24, 64, 0.85));
-  border: 1px solid var(--corum-glass-border, rgba(185, 140, 255, 0.18));
+  background: var(--corum-glass-2);
+  border: 1px solid var(--corum-glass-border);
   border-radius: 10px;
 }
 
@@ -63,7 +63,7 @@
   align-items: center;
   padding: calc(2px * var(--corum-density-scale, 1)) calc(7px * var(--corum-density-scale, 1));
   border-radius: 6px;
-  border: 1px solid var(--corum-glass-border, rgba(185, 140, 255, 0.18));
+  border: 1px solid var(--corum-glass-border);
   background: transparent;
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
   font-weight: 500;
@@ -78,7 +78,7 @@
   gap: calc(3px * var(--corum-density-scale, 1));
   padding: calc(2px * var(--corum-density-scale, 1)) calc(7px * var(--corum-density-scale, 1));
   border-radius: 6px;
-  border: 1px solid var(--corum-glass-border, rgba(185, 140, 255, 0.18));
+  border: 1px solid var(--corum-glass-border);
   background: transparent;
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
   font-weight: 600;
@@ -211,9 +211,9 @@
   align-items: center;
   gap: calc(3px * var(--corum-density-scale, 1));
   padding: calc(1px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
-  border: 1px solid var(--corum-glass-border, rgba(185, 140, 255, 0.18));
+  border: 1px solid var(--corum-glass-border);
   border-radius: 6px;
-  background: var(--corum-glass-2, rgba(42, 24, 64, 0.85));
+  background: var(--corum-glass-2);
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
   line-height: 16px;
   color: var(--dsw-alias-label-secondary);
@@ -223,7 +223,7 @@
 
 .fileActionButton:hover:not(:disabled) {
   color: var(--dsw-alias-label-primary);
-  background: var(--corum-glass-3, rgba(55, 32, 80, 0.8));
+  background: var(--corum-glass-3);
 }
 
 .fileActionButton:disabled {
@@ -299,7 +299,7 @@
   align-items: center;
   padding: calc(2px * var(--corum-density-scale, 1)) calc(7px * var(--corum-density-scale, 1));
   border-radius: 6px;
-  border: 1px solid var(--corum-glass-border, rgba(185, 140, 255, 0.18));
+  border: 1px solid var(--corum-glass-border);
   background: transparent;
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
   font-weight: 500;
@@ -314,7 +314,7 @@
   gap: calc(3px * var(--corum-density-scale, 1));
   padding: calc(2px * var(--corum-density-scale, 1)) calc(7px * var(--corum-density-scale, 1));
   border-radius: 6px;
-  border: 1px solid var(--corum-glass-border, rgba(185, 140, 255, 0.18));
+  border: 1px solid var(--corum-glass-border);
   background: transparent;
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
   font-weight: 600;

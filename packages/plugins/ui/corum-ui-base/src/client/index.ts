@@ -24,6 +24,9 @@ export type { FloatingItem, FloatingLayerApi } from './FloatingLayer.tsx'
 export { ConfirmDialog } from './ConfirmDialog.tsx'
 export type { ConfirmDialogProps } from './ConfirmDialog.tsx'
 export { ThemePresenter, DARK_ATTRIBUTE } from './theme-presenter.ts'
+// 品牌标识 v3（矢量；界面里不再用位图标识）。
+export { BrandMark } from './BrandMark.tsx'
+export type { BrandMarkProps } from './BrandMark.tsx'
 export * from './grid.ts'
 // 集成中心磁贴墙：排布算法（mosaic.ts）+ 组件与共享样式（MosaicWall.tsx）。
 // 三个内容页（插件 / MCP / 技能）共用这一份——收敛前它们各持副本且已分叉。
@@ -33,7 +36,7 @@ export { MosaicWall, MosaicTileBody, useMosaicColumns, mosaicStyles, mosaicTileC
 export type { MosaicWallProps, MosaicTileBodyProps, MosaicTileProps, MosaicTint, MosaicStyleSheet } from './MosaicWall.tsx'
 // 平台相关路径工具（P2：渲染层路径拼接的唯一共享面；经 preload
 // window.corumDesktop.getPlatform() 取实际运行平台的分隔符，绝不硬编码 `/`）。
-export { pathSep, joinPath, basenameOf, shortenPath } from './platform-paths.ts'
+export { pathSep, joinPath, basenameOf, shortenPath, isHostAllocatedSessionDir } from './platform-paths.ts'
 // web 搜索 provider 的凭据引用规则（唯一家；两个 surface 共用，见文件头注释）。
 export { webSearchCredentialRef, DEFAULT_WEB_SEARCH_API_KEY_REF } from './web-search-credential.ts'
 export type { WebSearchCredentialSection } from './web-search-credential.ts'

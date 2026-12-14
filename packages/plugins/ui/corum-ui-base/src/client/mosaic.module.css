@@ -163,7 +163,7 @@
   inset: 0;
   pointer-events: none;
   background: radial-gradient(circle at 78% 22%,
-    color-mix(in srgb, var(--dsw-alias-brand-primary) 36%, transparent) 0%,
+    var(--corum-brand-glow, color-mix(in srgb, var(--dsw-alias-brand-primary) 36%, transparent)) 0%,
     transparent 62%);
 }
 

@@ -44,8 +44,11 @@ const PUBLISH_CONFIG = { access: 'public', registry: 'https://registry.npmjs.org
  * `packages/sdk/corum-plugin-sdk/bin/corum-plugin-init.mjs` 的 `HOST_RANGE`）。
  * 2026-12：`<0.7.0`（宿主已 0.8.3）让全仓 58 个包**全部装不上**，是 P0 缺陷；
  * 门禁 `C.1-HOST-UNSATISFIED`（`scripts/verify-plugin-spec.mjs`）现在是这件事的拦截器。
+ * 2026-12-14：v0.9.0 发版时上界没跟上（仍 `<0.9.0`），pr-gate 的 `Plugin spec gate`
+ * 报 54 条 `C.1-HOST-UNSATISFIED`、PR #265 三 job 全红 ⇒ 按上面那行改成 `<1.0.0`
+ * （0.x 时代不必每次上界都抬一次）。
  */
-const COMPAT_DECLARATION = { api: 1, host: '>=0.6.0 <0.9.0', kind: 'builtin' }
+const COMPAT_DECLARATION = { api: 1, host: '>=0.6.0 <1.0.0', kind: 'builtin' }
 
 /**
  * Packages that stay out of npm forever (§A.2 「不发布」). They keep

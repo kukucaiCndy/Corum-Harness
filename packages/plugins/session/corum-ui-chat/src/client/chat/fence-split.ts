@@ -3,7 +3,7 @@
  *
  * 背景：官方 {@link MarkdownText} 把整段 markdown 文本交给 {@link CodeBlock}
  * 渲染，而 CodeBlock 的 bannerWrap 用 `var(--dsw-alias-bg-base)` 填底（暗色主题
- * 下 = `#0D0817` 黑条）。没有 React seam 能插入官方 markdown pipeline（render.tsx
+ * 下 = `var(--dsw-alias-bg-base)` 黑条）。没有 React seam 能插入官方 markdown pipeline（render.tsx
  * 硬导入 CodeBlock，renderNode / renderCode 都是模块私有），所以本模块在
  * fork 层把文本按**顶层**代码围栏拆成段：代码段走 corum 自有的 CodeCard，
  * 非代码段仍走官方 MarkdownText。

@@ -89,7 +89,7 @@ function installFake(profileDir, name, { patch = INSERT_PATCH, kind = 'bundle', 
       type: 'module',
       exports: { '.': './lib/index.js', './package.json': './package.json' },
       dsh: { bundle: { patch: patchName } },
-      corum: { plugin: { api: 1, host: '>=0.6.0 <0.9.0', kind } },
+      corum: { plugin: { api: 1, host: '>=0.6.0 <1.0.0', kind } },
     }, null, 2)}\n`,
   )
   writeFileSync(join(dir, 'lib', 'index.js'), 'export const apply = () => {}\n')
@@ -149,7 +149,7 @@ test('幽灵安装③：正对照 —— 块式 insert / 流式 insert / 多 pat
       version: '1.0.0',
       type: 'module',
       dsh: { bundle: { patch: ['cordis.patch.yml', 'extra.patch.yml'] } },
-      corum: { plugin: { api: 1, host: '>=0.6.0 <0.9.0', kind: 'bundle' } },
+      corum: { plugin: { api: 1, host: '>=0.6.0 <1.0.0', kind: 'bundle' } },
     }, null, 2)}\n`,
   )
   const { manager } = makeManager()

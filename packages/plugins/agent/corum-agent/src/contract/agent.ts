@@ -90,9 +90,10 @@ export type CorumAgentMethod = (typeof CORUM_AGENT_METHODS)[keyof typeof CORUM_A
 
 // ── 每端点的 args（命名参数对象）/ result 类型 ─────────────────────────────
 
-/** createTaskAgent 入参：cwd 必填，其余可选（缺省走内置 task profile）。 */
+/** createTaskAgent 入参：cwd 可选（省略 = 无工作区会话，由 host 分配独立目录），
+ *  其余可选（缺省走内置 task profile）。 */
 export type CreateTaskAgentArgs = {
-  cwd: string
+  cwd?: string
   profileId?: string
   permission?: string
   model?: ProfileModel

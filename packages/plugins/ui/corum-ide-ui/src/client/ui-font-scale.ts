@@ -29,7 +29,7 @@
  *
  * ## 存放位置：沿用 `corum.*` localStorage 先例
  *
- * 与强调色同源判断（见 `appearance-accent.ts` 的说明）：纯 UI 偏好、
+ * 与（已移除的）强调色同源判断：纯 UI 偏好、
  * 无跨 bundle 语义 ⇒ 不新建设置 ns。消费方（Shell 写变量、外观页选值）
  * **同在 `corum-ide-ui` 一个 bundle 内**，模块级 store 安全（不违反红线 1）。
  *

@@ -55,18 +55,18 @@
 
    黑条根因（实测 :9333）：官方 CodeBlock.module.css:27
    `background-color: var(--dsw-alias-bg-base)` 让 bannerWrap 在暗色主题下
-   填 `#0D0817`。这里用玻璃面覆盖它。 */
+   填 `var(--dsw-alias-bg-base)`。这里用玻璃面覆盖它。 */
 [data-chat-flow] pre,
 [data-chat-flow] code[class*="language-"] {
-  background: var(--corum-glass-2, rgba(42, 24, 64, 0.62));
-  border: 1px solid var(--corum-glass-border, rgba(185, 140, 255, 0.18));
+  background: var(--corum-glass-2);
+  border: 1px solid var(--corum-glass-border);
   border-radius: 10px;
 }
 
 /* 官方代码块根容器 + bannerWrap：用玻璃面替换 var(--dsw-alias-bg-base) 黑底 */
 [data-chat-flow] .md-code-block {
-  background: var(--corum-glass-2, rgba(42, 24, 64, 0.62));
-  border: 1px solid var(--corum-glass-border, rgba(185, 140, 255, 0.18));
+  background: var(--corum-glass-2);
+  border: 1px solid var(--corum-glass-border);
   border-radius: 10px;
 }
 

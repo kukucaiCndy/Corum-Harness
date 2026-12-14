@@ -20,8 +20,10 @@
  */
 import { useSyncExternalStore } from 'react'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { GitPanelOpenState } from './panel-open.ts'
 import { GitBranch } from 'lucide-react'
+import { isHostAllocatedSessionDir } from '@corum/corum-ui-base/client'
 import styles from './GitPanel.module.css'
 
 /**
@@ -31,15 +33,22 @@ import styles from './GitPanel.module.css'
  * 闭包捕获——两个槽由不同 bundle 组装，闭包里那份与 renderer 挂载时的实例不是
  * 同一个（实测闭包拿到 undefined ⇒ `reading '#listeners'` 崩溃）。
  */
-export function createGitPanelButton() {
+export function createGitPanelButton(sessions?: ISessions) {
+  const subscribeList = (cb: () => void): (() => void) => (sessions === undefined ? () => {} : sessions.list.subscribe(cb))
+  const readCwd = (key: string | undefined): string | undefined =>
+    key === undefined || sessions === undefined ? undefined : sessions.list.getSnapshot().byId[key as SessionId]?.cwd
   return function GitPanelButton({ sessionId, openState }: { sessionId?: SessionId; openState: GitPanelOpenState }) {
     const key = sessionId === undefined ? undefined : String(sessionId)
     const open = useSyncExternalStore(
       openState.subscribe,
       () => (key === undefined ? false : openState.isOpen(key)),
     )
+    // 无工作区会话（host 分配的默认目录）没有「用户的仓库」可言 ⇒ 不显示 git 按钮
+    // （2026-12-14 用户定调：无工作区就无 git 一说）。目录名判据与侧栏/空态同源。
+    const cwd = useSyncExternalStore(subscribeList, () => readCwd(key))
 
     if (key === undefined) return null
+    if (typeof cwd === 'string' && cwd !== '' && isHostAllocatedSessionDir(cwd)) return null
 
     return (
       <button

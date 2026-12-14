@@ -46,6 +46,21 @@ export function basenameOf(path: string): string {
 }
 
 /**
+ * 是否为 host 分配的默认会话目录（PR #153 最小移植）。
+ *
+ * 无工作区会话由 host 在 `<CORUM_HOME>/workspaces/<sessionId>` 下分配目录，目录名
+ * = sessionId（`corum-task-<uuid>` / `corum-chat-<uuid>`）。它在官方工作区注册表里
+ * 也是一个条目（`attachTaskWorkspace` → `registry.create(cwd)`，标题 = 目录名），
+ * 但**不是用户注册的工作区** —— 侧栏与空态据此把它排除出「工作区」，按「无工作区
+ * 会话」呈现。判据用目录名形态：目录由 `withDefaultSessionDirectory` 以 sessionId
+ * 命名，这是该形态的唯一来源。
+ */
+const HOST_ALLOCATED_SESSION_DIR = /^corum-(?:task|chat)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+export function isHostAllocatedSessionDir(path: string): boolean {
+  return HOST_ALLOCATED_SESSION_DIR.test(basenameOf(path))
+}
+
+/**
  * cwd 相对化（官方 `relativizeToCwd` 同语义）：`path` 在 `cwd` 之下时返回相对段。
  * 分隔符按当前平台匹配（Windows 的 cwd 用 `\`，硬拼 `/` 永不匹配）。
  */

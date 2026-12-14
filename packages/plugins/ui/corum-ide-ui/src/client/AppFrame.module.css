@@ -120,7 +120,7 @@
 }
 
 .agentStatusPill:hover {
-  background: var(--corum-glass-2, rgba(42, 24, 64, 0.55));
+  background: var(--corum-glass-2);
 }
 
 /* 状态点（design.pen status-pill d，$state-success 6×6）。
@@ -169,8 +169,8 @@
   gap: calc(12px * var(--corum-density-scale, 1)); /* 设计稿 ④ gap 12 */
   width: 560px; /* 设计稿 ④ 真实浮层宽度 560（非撑宽的长方形：旧版 min-width 480 + 三列 chart） */
   padding: calc(16px * var(--corum-density-scale, 1)); /* ④ pad 16 */
-  background: var(--corum-glass-1, rgba(29, 17, 43, 0.92));
-  border: 1px solid var(--corum-glass-border-active, rgba(1, 205, 254, 0.4));
+  background: var(--corum-glass-1);
+  border: 1px solid var(--corum-glass-border-active);
   border-radius: 18px; /* GpfJh cornerRadius 18 */
   backdrop-filter: var(--corum-glass-blur, blur(20px) saturate(140%));
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.4);
@@ -248,7 +248,7 @@
 
 .statusDetailDivider {
   height: 1px; /* div h 1 */
-  background: var(--corum-glass-border, rgba(185, 140, 255, 0.18));
+  background: var(--corum-glass-border);
 }
 
 
@@ -887,10 +887,13 @@
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  background: var(--corum-workspace-surface, var(--corum-glass-1, var(--dsw-alias-bg-layer-1)));
-  border: 1px solid var(--corum-glass-border, var(--dsw-alias-border-l1));
-  border-radius: 18px;
-  backdrop-filter: var(--corum-workspace-blur, blur(20px) saturate(140%));
+  /* 候选38（2026-12-09 定稿候选）：侧栏不再是圆角玻璃卡，而是平铺一列 —— 底色与
+     右缘 1px 分隔线由 corum.sidebar 的 `.sidebar` 自绘（sidebar.module.css 的
+     `--sb-*` 盘），本层只做布局容器。 */
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  backdrop-filter: none;
 }
 
 /* 折叠态：隐藏侧栏会话内容，标题栏常驻（宽度由 GridView minWidth 兜底）。 */
@@ -973,16 +976,12 @@
   right: 0;
   height: 40px;
 }
-/* 鲸鱼小 logo（design a2DfYc：28 圆形 + glass-border 描边）。壳自带静态资源
-   经 corumapp:// 协议取，不随主题换图（图标自带底色，深浅两态都成立）。 */
+/* 活动栏标识：品牌标识 v3 裸标识 28px（不再用鲸鱼位图 + 玻璃圆）。 */
 .railLogo {
   flex: none;
+  display: block;
   width: 28px;
   height: 28px;
-  border-radius: 999px;
-  border: 1px solid var(--corum-glass-border, var(--dsw-alias-border-l1));
-  object-fit: cover;
-  box-sizing: border-box;
   user-select: none;
   -webkit-user-drag: none;
 }
@@ -1154,9 +1153,9 @@
   -webkit-user-drag: none;
 }
 /* 菜单本体：锚活动栏、从用户按钮上方弹出。底色用 glass-4（design.pen rRaa7
-   fill=$glass-4，深色 #1D112BD9 不透明度 85%——比此前的 glass-1 更实，会话
+   fill=$glass-4，深色 #191924D9 不透明度 85%——比此前的 glass-1 更实，会话
    列表内容不再透过来重叠）；边框用 glass-border-active（design stroke=
-   $glass-border-active，深色霓虹青 #01CDFE，比此前的中性紫边更醒目）。
+   $glass-border-active = 墨/米白的明度翻转，激活描边比中性边更醒目）。
    位置：left 锚按钮中心偏左（calc(100% - 44px)，活动栏 76 宽 ⇒ 菜单左缘在
    x=32，贴近按钮中心 38），bottom 贴近底部组（用户按钮上方）——design L1
    折叠态菜单底距活动栏底 72px（此前 120px 偏高 ⇒ 用户报「偏上」）。 */
@@ -1173,8 +1172,7 @@
   padding: calc(6px * var(--corum-density-scale, 1));
   border: 1px solid var(--corum-glass-border-active, var(--dsw-alias-brand-primary));
   border-radius: 12px;
-  background: var(--corum-glass-4, var(--corum-glass-1, var(--dsw-alias-bg-base)));
-  backdrop-filter: var(--corum-glass-blur, blur(20px) saturate(140%));
+  background: var(--corum-popup-bg, var(--corum-glass-4, var(--corum-glass-1, var(--dsw-alias-bg-base))));
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
   animation: railUserMenuEnter 0.14s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
@@ -1669,7 +1667,7 @@
 }
 .statusDetailAgentRole[data-role='research'] { color: var(--dsw-alias-state-business-primary); }
 .statusDetailAgentRole[data-role='worker'] { color: var(--dsw-alias-brand-primary); }
-.statusDetailAgentRole[data-role='fork'] { color: #B48CFF; }
+.statusDetailAgentRole[data-role='fork'] { color: color-mix(in srgb, var(--corum-brand-accent) 45%, var(--dsw-alias-label-secondary)); }
 
 /* 台账状态徽标按状态着色（进行中=warn / 待集成=brand / 已集成=success / 已丢弃=dim）。 */
 .statusDetailAgentBadge[data-status='active'] { color: var(--dsw-alias-state-warn-primary); }

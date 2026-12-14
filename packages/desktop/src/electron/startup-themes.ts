@@ -89,7 +89,7 @@ const BUILTIN: StartupThemeInfo = {
   name: '代码成团',
   version: '2.0.0',
   type: 'video',
-  background: '#0A0612',
+  background: '#0E0E1C',
   builtin: true,
   segments: ALL_STAGES.map(stage => ({ stage, file: `startup-segments/segments/${stage}.mp4` })),
 }

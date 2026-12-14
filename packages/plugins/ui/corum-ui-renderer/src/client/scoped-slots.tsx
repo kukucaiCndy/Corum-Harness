@@ -1321,10 +1321,10 @@ const ROOT_FALLBACK_STYLE = {
   alignItems: 'flex-start',
   margin: '24px',
   padding: '16px 20px',
-  border: '1px solid #d9534f',
+  border: '1px solid var(--dsw-alias-state-error-primary)',
   borderRadius: '10px',
-  background: '#fff5f5',
-  color: '#3a1a1a',
+  background: 'color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, var(--dsw-alias-bg-base))',
+  color: 'var(--dsw-alias-label-primary)',
   font: '13px/1.5 system-ui, -apple-system, sans-serif',
 } as const
 

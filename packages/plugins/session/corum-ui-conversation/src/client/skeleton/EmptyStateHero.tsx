@@ -1,99 +1,49 @@
 /**
- * EmptyStateHero —— 会话区空态（2026-08-30 重设计定稿，设计稿 DjFev 重排版式）。
+ * EmptyStateHero —— 会话区空态（`主界面.pen` 候选38「无工作区直接对话」· 2026-12-09）。
  *
- * 版式（更品牌 · 保留大 logo）：大 logo + 「新建任务」**大按钮**（ic 44×44 左 +
- * 标题/副标题右，宽 360、高 97）+ 「最近」列（任务泳道按时间倒序，icon + 标题 +
- * kind + 时间，宽 420）。每次启动显示空态，用户再打开想要的任务。
+ * **统一的居中输入框**：标题 + 一句说明 + 工作区归属 chip + 输入卡（Agent / 模型 /
+ * 权限都在工具栏里）+ 三枚建议 chip。**没有「新建任务」卡 → 表单那条导航**——用户
+ * 在这里直接描述任务并发送：发送时建会话（默认无工作区、由 host 分配独立目录；也可
+ * 在 chip 里选一个已有工作区或打开本地文件夹）→ 打开 → 把这条消息作为第一轮发出去。
  *
- * 数据流：动作经 ConversationInjected.emptyActions（apply.ts 注入，RPC/目录
- * 选择器/sessions.open 通路）。最近任务泳道经 recentTasks prop（AppFrame/
- * ConversationRoot 投影 sessions.list corum-task-*）。大 logo 深/浅主题各一张
- * （big_brand_dark/light，拷入 desktop assets，corumapp:// 协议可达）。
+ * 为什么自带输入面而不是复用官方 InputBar：官方输入条是 **session 作用域**的（输入机
+ * + shell 自有 Lexical），无会话时没有 draft 载体，只能是 inert 的一棵 DOM（见
+ * InputBar 的 `live` 判定）。
  *
- * 项目模式剥离（2026-09-26）：原「新建项目」卡与「最近项目」卡列表（数据源
- * emptyActions.listProjects → corumProject RPC）已随项目模式迁到闭源仓
- * Corum-Harness-Project 的 `@corum/corum-ide-project-ui`（那里提供项目模式的
- * 空态入口）。开源侧空态只留任务模式。
+ * 数据流：选项列表经 emptyActions（apply.ts 注入）；提交走
+ * `emptyActions.createTask` → `emptyActions.sendFirstMessage`。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Check, ChevronDown, Clock, Folder, FolderOpen, Lock, MessageSquarePlus, ShieldAlert, X } from 'lucide-react'
+import {
+  ArrowUp, Bot, Check, ChevronDown, Folder, FolderOpen, FolderPlus, GitBranch, Hash, Image as ImageIcon, Mic, Plus, SquareSlash, Wand2,
+} from 'lucide-react'
 import { basenameOf } from '@corum/corum-ui-base/client'
-import type { AgentOption, ConversationInjected, ModelProviderGroup, NewTaskOptions, PermissionOption, WorkspaceOption } from '../contract/slots.ts'
-import { AgentTwoLevelSelect } from './AgentTwoLevelSelect.tsx'
+import type {
+  AgentOption, ConversationInjected, ModelProviderGroup, NewTaskOptions, PermissionOption, WorkspaceOption,
+} from '../contract/slots.ts'
+import { AgentTwoLevelSelect, agentDisplayName } from './AgentTwoLevelSelect.tsx'
+import { permissionGlyph } from './permission-glyphs.tsx'
 import { ModelSelectWithEffort, type ModelRouteSelection } from './ModelSelectWithEffort.tsx'
+import { NewChatPage } from './NewChatPage.tsx'
+import { SuggestionChips } from './SuggestionChips.tsx'
 import css from './EmptyStateHero.module.css'
 
-/** 路径末段（用于「选择新目录」按钮上显示已选目录名）。同时认 `/` 与 `\`
- *  （P2 收口，原只认 `/`）；实现见 ui-base platform-paths。 */
+/** 路径末段（用于 chip 上显示已选目录名）；同时认 `/` 与 `\\`（见 ui-base platform-paths）。 */
 const basename = basenameOf
 
-/** 三个权限档位的图标（按 preset id 映射；未知档位回落到 Lock）。
- *  完全访问用 ShieldAlert（盾牌内叹号 = 放开限制的风险提示）——用户走查选的
- *  语义，比 ShieldOff（禁用盾）更贴合「不受限制」而非「无保护」。 */
-const PERMISSION_ICONS: Record<string, React.ReactNode> = {
-  'read-only': <Lock size={16} />,
-  'workspace-write': <Folder size={16} />,
-  'danger-full-access': <ShieldAlert size={16} />,
-}
-
-/** 一个横排大按钮（设计稿 card-*：360×97、ic 44×44 r12 左 + 标题 20/600 +
- *  副标题 15 secondary 右，横排 ic 左 tx 右）。两卡 ic 统一 $brand-primary
- *  实底 + on-brand 白 icon 同尺寸（2026-08-30 用户走查：图标大小/颜色要一致）。 */
-function NewCard({ icon, title, desc, onClick }: {
-  icon: React.ReactNode
-  title: string
-  desc: string
-  onClick: () => void
-}) {
-  return (
-    <button type="button" className={css.card} onClick={onClick}>
-      <span className={css.ic}>{icon}</span>
-      <span className={css.tx}>
-        <span className={css.t}>{title}</span>
-        <span className={css.d}>{desc}</span>
-      </span>
-    </button>
-  )
-}
-
-/** 相对时间（中文，与侧栏会话行同源语义）。 */
-function relTime(ts: number): string {
-  if (ts <= 0) return ''
-  const diff = Date.now() - ts
-  const m = Math.floor(diff / 60000)
-  if (m < 1) return '刚刚'
-  if (m < 60) return `${m} 分钟`
-  const h = Math.floor(m / 60)
-  if (h < 24) return `${h} 小时`
-  const d = Math.floor(h / 24)
-  if (d < 7) return `${d} 天`
-  const date = new Date(ts)
-  return `${date.getMonth() + 1}/${date.getDate()}`
-}
-
-/** 最近一条（任务泳道；项目模式剥离后只剩 task 一种）。 */
-interface RecentItem {
-  kind: 'task'
-  id: string
-  title: string
-  updatedAt: number
-}
-
 /**
- * 新建任务表单（设计稿 btAJh，2026-08-30）：空态内嵌、不跳页。
- *
- * 三字段：Agent 下拉（listAgents）+ 工作目录（pickDirectory，必填无默认）+
- * 访问权限三档（listPermissions，官方 preset 表投影）。提交走
- * emptyActions.newTask(options) → createTaskAgent(cwd, profileId, permission)。
- *
- * 受控输入注意（PROGRESS §4 同类坑）：选项列表在挂载后异步拉取，缺省值在
- * **列表到达的边沿**初始化一次，不依赖列表引用——否则 store 更新换引用会在
- * 用户选择中途重置选择。
+ * 会话区空态。props：emptyActions（apply 注入的 RPC 通路）+ newTaskForm（侧栏
+ * 「新建对话」/ ⌘N 信号 → 聚焦输入框）。
  */
-function NewTaskForm({ emptyActions, onClose }: {
+export function EmptyStateHero({ emptyActions, newTaskForm }: {
   emptyActions: ConversationInjected['emptyActions']
-  onClose: () => void
+  newTaskForm: ConversationInjected['newTaskForm']
 }) {
+  const [text, setText] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+
   const [agents, setAgents] = useState<readonly AgentOption[]>([])
   const [permissions, setPermissions] = useState<readonly PermissionOption[]>([])
   const [workspaces, setWorkspaces] = useState<readonly WorkspaceOption[]>([])
@@ -101,60 +51,42 @@ function NewTaskForm({ emptyActions, onClose }: {
   const [globalModel, setGlobalModel] = useState<ModelRouteSelection | null>(null)
   const [profileId, setProfileId] = useState('')
   const [permission, setPermission] = useState('')
+  /** 工作区归属：'' = 无工作区（默认，host 分配独立目录）。 */
   const [cwd, setCwd] = useState('')
-  const [submitting, setSubmitting] = useState(false)
   /** 用户显式选择（provider/model/reasoningEffort）；null = 尚未选择。 */
   const [modelSel, setModelSel] = useState<ModelRouteSelection | null>(null)
   /** 显式选择优先于手选 Agent 与全局默认预览。 */
   const modelTouched = useRef(false)
-  /** 工作区自绘下拉展开态 + 容器 ref（点击外部收起）。 */
   const [wsOpen, setWsOpen] = useState(false)
+  const [permOpen, setPermOpen] = useState(false)
   const wsSelectRef = useRef<HTMLDivElement>(null)
-  /** 「打开本地文件夹」：调 host 原生目录选择器选一个新目录作为本次任务 cwd。
-   *  选完只设 cwd（不在本表单注册工作区——注册由侧栏「添加工作区」承担）；
-   *  提交 newTask 时 host 按 cwd 建/复用工作区。取消则保持当前 cwd 不变。 */
-  const pickWorkspace = (): void => {
-    void emptyActions.pickDirectory().then((path) => {
-      if (path === null) return // 用户取消
-      setCwd(path)
-      setWsOpen(false)
-      // 刷新工作区列表：host 侧可能已把该目录注册（newTask 复用），让它出现在列表里。
-      emptyActions.listWorkspaces().then((list) => { setWorkspaces(list) }).catch(() => {})
-    })
-  }
+  const permSelectRef = useRef<HTMLDivElement>(null)
+  /** ＋ 弹窗（设计稿 popup-context）：空态没有会话，三项都置灰。 */
+  const [ctxOpen, setCtxOpen] = useState(false)
+  const ctxMenuRef = useRef<HTMLDivElement>(null)
 
-  // 点击下拉外部收起面板。
-  useEffect(() => {
-    if (!wsOpen) return
-    const onDown = (e: MouseEvent): void => {
-      if (wsSelectRef.current !== null && !wsSelectRef.current.contains(e.target as Node)) setWsOpen(false)
-    }
-    document.addEventListener('mousedown', onDown)
-    return () => { document.removeEventListener('mousedown', onDown) }
-  }, [wsOpen])
-
+  // 选项列表在挂载后异步拉取；缺省值在**列表到达的边沿**初始化一次（受控输入坑：
+  // 依赖列表引用会让 store 更新在用户选择中途重置选择）。
   useEffect(() => {
     let alive = true
     // 缺省 profileId 保留 Host 的默认 Agent 身份；只有真实手选才写 profileId。
     emptyActions.listAgents()
       .then((list) => {
         if (!alive) return
-        const filtered = list.filter(a => a.source !== 'official')
-        setAgents(filtered)
+        setAgents(list.filter(a => a.source !== 'official'))
       })
       .catch(() => { /* Agent 列表拉取失败：留空，提交时 host 用内置 task profile */ })
     emptyActions.listModelCatalog()
       .then((catalog) => { if (alive) { setModelGroups(catalog.groups); setGlobalModel(catalog.default ?? null) } })
       .catch(() => { /* 模型目录拉取失败：留空，由 Host 解析默认路由 */ })
     emptyActions.listWorkspaces()
-      .then((list) => { if (!alive) return; setWorkspaces(list); setCwd((cur) => cur === '' ? (list[0]?.path ?? '') : cur) })
-      .catch(() => { /* 工作区列表拉取失败：留空，用户可用「选择新目录」 */ })
+      .then((list) => { if (alive) setWorkspaces(list) })
+      .catch(() => { /* 工作区列表拉取失败：留空，仍可「打开本地文件夹」 */ })
     emptyActions.listPermissions()
       .then((select) => {
         if (!alive) return
         setPermissions(select.presets)
-        // 默认档位 = 官方 defaultPreset（组合默认 workspace-write），不是表里的
-        // 第一项——表顺序是声明序，首项恰是 read-only，直接取首项会默认到最严档。
+        // 默认档位 = 官方 defaultPreset（组合默认 workspace-write），不是表里的第一项。
         const fallback = select.presets.find((p) => p.id === select.defaultPreset)?.id
           ?? select.presets[0]?.id ?? ''
         setPermission((cur) => cur === '' ? fallback : cur)
@@ -162,6 +94,48 @@ function NewTaskForm({ emptyActions, onClose }: {
       .catch(() => { /* 权限档位拉取失败：留空，提交时沿用全局默认 */ })
     return () => { alive = false }
   }, [emptyActions])
+
+  // 面板每次展开都重拉一次工作区列表：冷启动时列表可能尚未到位（挂载时那一次拉到的是
+  // 空表），只在挂载拉一次会让下拉一直空着。
+  useEffect(() => {
+    if (!wsOpen) return
+    let alive = true
+    emptyActions.listWorkspaces()
+      .then((list) => { if (alive) setWorkspaces(list) })
+      .catch(() => { /* 拉取失败：保留上一次的结果 */ })
+    return () => { alive = false }
+  }, [wsOpen, emptyActions])
+
+  // 点击下拉外部收起面板。
+  useEffect(() => {
+    if (!wsOpen && !permOpen && !ctxOpen) return
+    const onDown = (e: MouseEvent): void => {
+      const target = e.target as Node
+      if (wsOpen && wsSelectRef.current !== null && !wsSelectRef.current.contains(target)) setWsOpen(false)
+      if (permOpen && permSelectRef.current !== null && !permSelectRef.current.contains(target)) setPermOpen(false)
+      if (ctxOpen && ctxMenuRef.current !== null && !ctxMenuRef.current.contains(target)) setCtxOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => { document.removeEventListener('mousedown', onDown) }
+  }, [wsOpen, permOpen, ctxOpen])
+
+  // 侧栏「新建对话」/ ⌘N：信号到达时聚焦输入框（已挂载直推；未挂载时挂载认领 pending）。
+  useEffect(() => {
+    const focus = (): void => { textareaRef.current?.focus() }
+    if (newTaskForm.consumePending()) focus()
+    return newTaskForm.onOpen(focus)
+  }, [newTaskForm])
+
+  /** 「打开本地文件夹」：调 host 原生目录选择器选一个目录作本次会话的工作区
+   *  （注册由 host 建会话时完成；取消则保持当前选择不变）。 */
+  const pickWorkspace = (): void => {
+    void emptyActions.pickDirectory().then((path) => {
+      if (path === null) return // 用户取消
+      setCwd(path)
+      setWsOpen(false)
+      emptyActions.listWorkspaces().then((list) => { setWorkspaces(list) }).catch(() => {})
+    })
+  }
 
   /** 当前选中 Agent 的默认模型（选定 Agent 后模型选择默认跟随它，含默认档）。 */
   const agentDefault = useMemo(
@@ -180,9 +154,11 @@ function NewTaskForm({ emptyActions, onClose }: {
         ...(agentDefault.reasoningEffort === undefined ? {} : { reasoningEffort: agentDefault.reasoningEffort }),
       })
 
-  const submit = (): void => {
-    if (cwd === '' || submitting) return
+  const submit = useCallback(async (): Promise<void> => {
+    const trimmed = text.trim()
+    if (trimmed === '' || submitting) return
     setSubmitting(true)
+    setError(null)
     // 自动预览不等于用户选模型；仅显式操作才传 model（保留既有全局副作用）。
     const model: NewTaskOptions['model'] = !modelTouched.current || modelSel === null
       ? undefined
@@ -192,297 +168,270 @@ function NewTaskForm({ emptyActions, onClose }: {
         ...(modelSel.reasoningEffort === undefined ? {} : { reasoningEffort: modelSel.reasoningEffort }),
       }
     const options: NewTaskOptions = {
-      cwd,
+      ...(cwd === '' ? {} : { cwd }),
       ...(profileId === '' ? {} : { profileId }),
       ...(permission === '' ? {} : { permission }),
       ...(model === undefined ? {} : { model }),
     }
-    emptyActions.newTask(options)
-      .then(() => {
-        // 泳道建好并 open 后，会话仍是 **blank（未发过消息）**——官方 hero 条件
-        // 包含「blank 且已 open」，所以空态（含本表单）**仍然挂载**。若不主动
-        // 关闭，表单就定格在「创建中…」（用户实测反馈）。
-        // 语义上此时任务已就绪：侧栏出现工作区父节点 + 新会话，用户在 composer
-        // 里发第一条消息才真正留存（官方 blank → turn/start 翻转）。
-        onClose()
-      })
-      .catch((e) => { console.error('[empty-hero] newTask failed', e); setSubmitting(false) })
-  }
+    try {
+      const { sessionId } = await emptyActions.createTask(options)
+      await emptyActions.sendFirstMessage(sessionId, trimmed)
+      setText('')
+    } catch (e) {
+      // 失败不静默：建会话失败留在这里重试；建成功但发送失败时会话已打开，
+      // 错误信息随会话视图呈现（输入框里可重发）。
+      console.error('[empty-hero] direct chat failed', e)
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setSubmitting(false)
+    }
+  }, [text, submitting, cwd, profileId, permission, modelSel, emptyActions])
 
   const selectedWs = workspaces.find((w) => w.path === cwd)
+  const currentPerm = permissions.find((p) => p.id === permission)
+  const selectedAgent = agents.find((a) => a.id === profileId)
+  const agentLabel = selectedAgent !== undefined ? agentDisplayName(selectedAgent) : '默认 Agent'
 
   return (
-    <form
-      className={css.form}
-      onSubmit={(e) => { e.preventDefault(); submit() }}
-    >
-      <div className={css.formHeader}>
-        <span className={css.formTitle}>新建任务</span>
-        <button type="button" className={css.iconBtn} onClick={onClose} aria-label="取消新建任务">
-          <X size={14} />
-        </button>
-      </div>
-
-      <div className={css.field}>
-        <span className={css.label}>工作区</span>
-        {/* 设计稿 1:1：工作区自绘下拉——trigger（folder icon + 名称/路径 + chevron）
-            + 展开面板（顶部「选择新目录」，下方带选中态的已有工作区列表）。 */}
+    <NewChatPage
+      dataAttrs={{ 'data-empty-hero': '' }}
+      agent={agentLabel}
+      workspaceSlot={
         <div className={css.wsSelect} ref={wsSelectRef}>
-          <button
-            type="button"
-            className={css.wsTrigger}
-            aria-haspopup="menu"
-            aria-expanded={wsOpen}
-            onClick={() => setWsOpen(o => !o)}
-          >
-            <Folder size={16} className={css.wsTriggerIcon} />
-            <span className={css.wsTriggerTx}>
-              <span className={css.wsTriggerName}>
-                {selectedWs?.title ?? (cwd !== '' ? basename(cwd) : '选择工作区')}
-              </span>
-              {(selectedWs ?? (cwd !== '' ? { path: cwd } : undefined)) !== undefined && (
-                <span className={css.wsTriggerPath}>{selectedWs?.path ?? cwd}</span>
-              )}
-            </span>
-            <ChevronDown size={18} className={css.wsTriggerChevron} />
-          </button>
-          {wsOpen && (
-            <div className={css.wsPanel} role="menu">
-              {/* 首项「打开本地文件夹」：调 host 原生目录选择器选新目录作本次 cwd。
-                  2026-10-07 曾按「避免两处入口」去掉，但新建任务时用户期望直接在此
-                  能选新目录（否则侧栏注册后还要回表单选，多一步），故恢复为首项。
-                  与侧栏「添加工作区」的分工：侧栏是注册+持久化，本项是本次任务临时选。 */}
-              <button
-                type="button"
-                className={css.wsOpt}
-                data-pick="new"
-                onClick={pickWorkspace}
-              >
-                <FolderOpen size={16} />
-                <span className={css.wsOptTx}>
-                  <span className={css.wsOptName}>打开本地文件夹</span>
-                  <span className={css.wsOptPath}>选择一个目录作为本次任务工作区</span>
-                </span>
-              </button>
-              {workspaces.map((w) => (
+            <button
+              type="button"
+              className={css.ctxChip}
+              aria-haspopup="menu"
+              aria-expanded={wsOpen}
+              aria-label="选择会话归属的工作区"
+              onClick={() => { setWsOpen(o => !o) }}
+            >
+              {cwd === '' ? <FolderPlus size={12} /> : <Folder size={12} />}
+              <span>{cwd === '' ? '无工作区' : (selectedWs?.title ?? basename(cwd))}</span>
+              <ChevronDown size={12} />
+            </button>
+            {wsOpen && (
+              <div className={css.wsPanel} role="menu">
                 <button
-                  key={w.id}
                   type="button"
                   className={css.wsOpt}
-                  data-active={w.path === cwd}
-                  onClick={() => { setCwd(w.path); setWsOpen(false) }}
+                  data-active={cwd === '' || undefined}
+                  onClick={() => { setCwd(''); setWsOpen(false) }}
                 >
-                  <Folder size={16} />
+                  <FolderPlus size={14} />
                   <span className={css.wsOptTx}>
-                    <span className={css.wsOptName}>{w.title}</span>
-                    <span className={css.wsOptPath}>{w.path}</span>
+                    <span className={css.wsOptName}>无工作区</span>
                   </span>
-                  {w.path === cwd && <Check size={16} className={css.wsOptCheck} />}
+                  {cwd === '' && <Check size={14} className={css.wsOptCheck} />}
                 </button>
-              ))}
-              {/* 当前选了「不在列表里」的新目录时，追加一项让它可见。 */}
-              {cwd !== '' && selectedWs === undefined && (
-                <button type="button" className={css.wsOpt} data-active onClick={() => setWsOpen(false)}>
-                  <Folder size={16} />
+                {workspaces.map((w) => (
+                  <button
+                    key={w.id}
+                    type="button"
+                    className={css.wsOpt}
+                    data-active={w.path === cwd || undefined}
+                    onClick={() => { setCwd(w.path); setWsOpen(false) }}
+                  >
+                    <Folder size={14} />
+                    <span className={css.wsOptTx}>
+                      <span className={css.wsOptName}>{w.title}</span>
+                      <span className={css.wsOptPath}>{w.path}</span>
+                    </span>
+                    {w.path === cwd && <Check size={14} className={css.wsOptCheck} />}
+                  </button>
+                ))}
+                <button type="button" className={css.wsOpt} onClick={pickWorkspace}>
+                  <FolderOpen size={14} />
                   <span className={css.wsOptTx}>
-                    <span className={css.wsOptName}>{basename(cwd)}</span>
-                    <span className={css.wsOptPath}>{cwd}</span>
+                    <span className={css.wsOptName}>打开本地文件夹</span>
+                    <span className={css.wsOptPath}>选一个目录作为本次会话的工作区</span>
                   </span>
-                  <Check size={16} className={css.wsOptCheck} />
                 </button>
+              </div>
+            )}
+        </div>
+      }
+      composer={
+        <div className={css.inputGroup}>
+        <div className={css.card}>
+          <textarea
+            ref={textareaRef}
+            className={css.textarea}
+            placeholder="描述一个开发任务，用 @ 添加上下文，/ 使用命令"
+            rows={3}
+            value={text}
+            onChange={(e) => { setText(e.target.value) }}
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter' || e.shiftKey) return
+              // IME 组合中的 Enter 是确认候选，不是发送。
+              if (e.nativeEvent.isComposing) return
+              e.preventDefault()
+              void submit()
+            }}
+          />
+          {/* 设计稿 sparkle（输入行右上角）：空态没有润色能力，置灰。 */}
+          <button
+            type="button"
+            className={css.sparkleIcon}
+            aria-label="优化提示词"
+            title="发送首条消息后可用"
+            disabled
+          >
+            <Wand2 size={19} />
+          </button>
+          <div className={css.toolbar}>
+            {/* 设计稿 tbtn-plus：单一 ➕ → popup-context 三项。空态还没建会话，三项
+                都不可用（发送首条消息后可用）；按钮与弹窗外观按设计稿。 */}
+            <div className={css.ctxMenu} ref={ctxMenuRef}>
+              <button
+                type="button"
+                className={css.toolIconBtn}
+                aria-label="添加上下文 / 命令 / 图片"
+                aria-haspopup="menu"
+                aria-expanded={ctxOpen}
+                onClick={() => { setCtxOpen(o => !o) }}
+              >
+                <Plus size={19} />
+              </button>
+              {ctxOpen && (
+                <div className={css.ctxPopup} role="menu" aria-label="添加上下文 / 命令 / 图片">
+                  <button type="button" role="menuitem" className={css.ctxItem} disabled title="发送首条消息后可用">
+                    <Hash size={14} className={css.ctxItemIcon} />
+                    <span>添加上下文</span>
+                  </button>
+                  <button type="button" role="menuitem" className={css.ctxItem} disabled title="发送首条消息后可用">
+                    <SquareSlash size={14} className={css.ctxItemIcon} />
+                    <span>使用 / 调用命令和技能</span>
+                  </button>
+                  <button type="button" role="menuitem" className={css.ctxItem} disabled title="发送首条消息后可用">
+                    <ImageIcon size={14} className={css.ctxItemIcon} />
+                    <span>上传图片</span>
+                  </button>
+                </div>
               )}
             </div>
-          )}
-        </div>
-      </div>
-
-      <div className={css.field}>
-        <span className={css.label} id="new-task-agent-label">Agent</span>
-        {/* 二级分组选择器（2026-09-07 用户定调：预置 25 角色后列表过长，收敛为
-            通用 / Corum 内置 / 用户 三组 + 组内展开）。显式模型始终保持最高优先。 */}
-            <AgentTwoLevelSelect
-              agents={agents}
-              value={profileId}
-              onChange={setProfileId}
-              defaultOption="默认 Agent（跟随设置）"
-              ariaLabel="选择执行 Agent"
-              css={{
-                root: css.agentSelRoot,
-                trigger: css.agentSelTrigger,
-                triggerName: css.agentSelTriggerName,
-                chevron: css.agentSelChevron,
-                panel: css.agentSelPanel,
-                searchRow: css.agentSelSearchRow,
-                searchIcon: css.agentSelSearchIcon,
-                searchInput: css.agentSelSearchInput,
-                searchClear: css.agentSelSearchClear,
-                groupHead: css.agentSelGroupHead,
-                groupLabel: css.agentSelGroupLabel,
-                groupCount: css.agentSelGroupCount,
-                list: css.agentSelList,
-                item: css.agentSelItem,
-                itemCheck: css.agentSelItemCheck,
-                itemHint: css.agentSelItemHint,
-                empty: css.agentSelEmpty,
-              }}
-            />
-      </div>
-
-      <div className={css.field}>
-        <span className={css.label} id="new-task-model-label">模型</span>
-        {/* 模型 + 推理等级两级选择器（2026-09-07 用户定调：所有模型都支持推理
-            等级，选择模型的交互与 composer 统一）。trigger 显示「模型名 · 档位
-            名」，面板 root 层下钻模型列表（按 provider 分组）与推理等级（仅当前
-            模型有 reasoning 时）；无 reasoning 的模型不显示档位入口。 */}
-        {modelGroups.length === 0
-          ? <span className={css.permEmpty}>加载中…</span>
-          : (
-            <ModelSelectWithEffort
-              groups={modelGroups}
-              value={effectiveModelSel}
-              onChange={(sel) => { modelTouched.current = true; setModelSel(sel) }}
-              ariaLabel="选择模型与推理等级"
-              css={{
-                root: css.modelSelRoot,
-                trigger: css.modelSelTrigger,
-                triggerName: css.modelSelTriggerName,
-                triggerEffort: css.modelSelTriggerEffort,
-                chevron: css.modelSelChevron,
-                panel: css.modelSelPanel,
-                cell: css.modelSelCell,
-                cellLabel: css.modelSelCellLabel,
-                cellValue: css.modelSelCellValue,
-                cellChevron: css.modelSelCellChevron,
-                backRow: css.modelSelBackRow,
-                groupTitle: css.modelSelGroupTitle,
-                list: css.modelSelList,
-                item: css.modelSelItem,
-                itemName: css.modelSelItemName,
-                itemCheck: css.modelSelItemCheck,
-              }}
-            />
-          )}
-        {!modelTouched.current && agentDefault !== undefined && (
-          <span className={css.fieldHint}>已按 Agent 默认模型自动选择</span>
-        )}
-      </div>
-
-      <div className={css.field}>
-        <span className={css.label}>访问权限</span>
-        <div className={css.permGroup}>
-          {permissions.length === 0 && <span className={css.permEmpty}>加载中…</span>}
-          {permissions.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              className={css.permOpt}
-              data-active={p.id === permission}
-              aria-pressed={p.id === permission}
-              onClick={() => setPermission(p.id)}
-            >
-              <span className={css.radio}>{p.id === permission && <span className={css.radioDot} />}</span>
-              <span className={css.permIcon}>{PERMISSION_ICONS[p.id] ?? <Lock size={16} />}</span>
-              <span className={css.permTx}>
-                <span className={css.permName}>{p.name}</span>
-                {p.description !== undefined && <span className={css.permDesc}>{p.description}</span>}
-              </span>
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className={css.formFooter}>
-        <button type="button" className={css.ghostBtn} onClick={onClose} disabled={submitting}>取消</button>
-        <button type="submit" className={css.primaryBtn} disabled={cwd === '' || submitting}>
-          {submitting ? '创建中…' : '开始'}
-        </button>
-      </div>
-    </form>
-  )
-}
-
-/**
- * 会话区空态。props：emptyActions（apply 注入的 RPC 通路）+ recentTasks
- * （最近任务泳道投影）+ dark（主题选大 logo 图）。
- */
-export function EmptyStateHero({ emptyActions, newTaskForm, recentTasks, dark }: {
-  emptyActions: ConversationInjected['emptyActions']
-  newTaskForm: ConversationInjected['newTaskForm']
-  recentTasks: readonly { id: string; title: string; updatedAt: number }[]
-  dark: boolean
-}) {
-  const [formOpen, setFormOpen] = useState(false)
-
-  // 侧栏顶部「新会话」按钮（corum-ide-sidebar-ui openNewTaskForm →
-  // ctx.layout.openNewTaskForm）：回空态后打开新建任务表单——与点「新建任务」
-  // 卡同一表单。两条通路：① 已在空态时的订阅直推（onOpen）；② 从会话视图
-  // 切回空态时本组件刚挂载、信号已落空 → 挂载时认领 pending 标记。
-  useEffect(() => {
-    if (newTaskForm.consumePending()) setFormOpen(true)
-    return newTaskForm.onOpen(() => { setFormOpen(true) })
-  }, [newTaskForm])
-
-  // 最近一列：只剩任务泳道，按 updatedAt 倒序取前 6。
-  const recents: RecentItem[] = recentTasks
-    .map((t) => ({ kind: 'task' as const, id: t.id, title: t.title, updatedAt: t.updatedAt }))
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .slice(0, 6)
-
-  const openRecent = (r: RecentItem): void => {
-    void emptyActions.openTask(r.id).catch((e) => console.error('[empty-hero] openRecent failed', e))
-  }
-
-  // 表单态：点「新建任务」后两卡原位展开表单（设计稿 btAJh，不跳页）。
-  if (formOpen) {
-    return (
-      <div className={css.emptyHero}>
-        <NewTaskForm emptyActions={emptyActions} onClose={() => setFormOpen(false)} />
-      </div>
-    )
-  }
-
-  return (
-    <div className={css.emptyHero}>
-      <div className={css.bigLogo}>
-        <img
-          src={dark ? 'corumapp://app/assets/big_brand_dark.png' : 'corumapp://app/assets/big_brand_light.png'}
-          alt="矩道 Corum"
-          draggable={false}
-        />
-      </div>
-
-      {/* 新建卡（设计稿：横排大按钮，ic 左 + 标题/副标题右）。
-          项目模式剥离后只剩「新建任务」一枚（项目模式入口在闭源 UI 插件里）。 */}
-      <div className={css.actions}>
-        <NewCard
-          icon={<MessageSquarePlus size={20} />}
-          title="新建任务"
-          desc="单任务泳道 · 快速开始"
-          onClick={() => setFormOpen(true)}
-        />
-      </div>
-
-      {/* 最近一列（任务泳道按时间倒序）：icon + 标题 + kind + 时间。 */}
-      {recents.length > 0 && (
-        <div className={css.recents}>
-          <div className={css.recentsHead}>
-            <Clock size={15} />
-            <span>最近</span>
-          </div>
-          <div className={css.recentsList}>
-            {recents.map((r) => (
-              <button key={`${r.kind}-${r.id}`} type="button" className={css.recentRow} onClick={() => openRecent(r)}>
-                <span className={css.recentIcon} data-kind={r.kind}>
-                  <Folder size={18} />
-                </span>
-                <span className={css.recentTitle}>{r.title}</span>
-                <span className={css.recentKind}>任务</span>
-                <span className={css.recentTime}>{relTime(r.updatedAt)}</span>
+            {/* 权限（对齐会话内 PermissionSelect 的胶囊：r24 · 28 高 · 无描边） */}
+            <div className={css.permSelect} ref={permSelectRef}>
+              <button
+                type="button"
+                className={css.permTrigger}
+                aria-haspopup="menu"
+                aria-expanded={permOpen}
+                aria-label="选择访问权限"
+                onClick={() => { setPermOpen(o => !o) }}
+              >
+                <span className={css.permTriggerIcon}>{permissionGlyph(permission)}</span>
+                <span className={css.permTriggerLabel}>{currentPerm?.name ?? '权限'}</span>
+                <ChevronDown size={12} className={css.permTriggerChevron} />
               </button>
-            ))}
+              {permOpen && (
+                <div className={css.toolPanel} role="menu">
+                  {permissions.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className={css.permOpt}
+                      data-active={p.id === permission || undefined}
+                      onClick={() => { setPermission(p.id); setPermOpen(false) }}
+                    >
+                      <span className={css.permIcon}>{permissionGlyph(p.id)}</span>
+                      <span className={css.permTx}>
+                        <span className={css.permName}>{p.name}</span>
+                        {p.description !== undefined && <span className={css.permDesc}>{p.description}</span>}
+                      </span>
+                      {p.id === permission && <Check size={14} className={css.wsOptCheck} />}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            {/* Agent（对齐会话内 agentLockChip：Bot 图标 + accent 色文字） */}
+            <span className={css.agentLockChip} data-select>
+              <Bot size={12} />
+              <AgentTwoLevelSelect
+                agents={agents}
+                value={profileId}
+                onChange={setProfileId}
+                defaultOption="默认 Agent（跟随设置）"
+                ariaLabel="选择执行 Agent"
+                css={{
+                  root: css.agentSelRoot,
+                  trigger: css.agentSelTrigger,
+                  triggerName: css.agentSelTriggerName,
+                  chevron: css.agentSelChevron,
+                  panel: css.agentSelPanel,
+                  searchRow: css.agentSelSearchRow,
+                  searchIcon: css.agentSelSearchIcon,
+                  searchInput: css.agentSelSearchInput,
+                  searchClear: css.agentSelSearchClear,
+                  groupHead: css.agentSelGroupHead,
+                  groupLabel: css.agentSelGroupLabel,
+                  groupCount: css.agentSelGroupCount,
+                  list: css.agentSelList,
+                  item: css.agentSelItem,
+                  itemCheck: css.agentSelItemCheck,
+                  itemHint: css.agentSelItemHint,
+                  empty: css.agentSelEmpty,
+                }}
+              />
+            </span>
+            {/* git（会话内是 Git 面板入口）：无工作区就无 git 一说（2026-12-14 用户定调）
+                ⇒ 只有选了工作区才出现；空态还没建会话，出现时置灰。 */}
+            {cwd !== '' && (
+              <button type="button" className={css.toolIconBtn} aria-label="版本控制" title="发送首条消息后可用" disabled>
+                <GitBranch size={14} />
+              </button>
+            )}
+            <span className={css.toolSpacer} />
+            {modelGroups.length === 0
+              ? <span className={css.permEmpty}>加载中…</span>
+              : (
+                <ModelSelectWithEffort
+                  groups={modelGroups}
+                  value={effectiveModelSel}
+                  onChange={(sel) => { modelTouched.current = true; setModelSel(sel) }}
+                  ariaLabel="选择模型与推理等级"
+                  css={{
+                    root: css.toolRoot,
+                    trigger: css.toolChipModel,
+                    triggerName: css.toolChipName,
+                    triggerEffort: css.toolChipEffort,
+                    chevron: css.toolChipChevron,
+                    panel: css.toolPanel,
+                    cell: css.modelSelCell,
+                    cellLabel: css.modelSelCellLabel,
+                    cellValue: css.modelSelCellValue,
+                    cellChevron: css.modelSelCellChevron,
+                    backRow: css.modelSelBackRow,
+                    groupTitle: css.modelSelGroupTitle,
+                    list: css.modelSelList,
+                    item: css.modelSelItem,
+                    itemName: css.modelSelItemName,
+                    itemCheck: css.modelSelItemCheck,
+                  }}
+                />
+              )}
+            {/* 语音（会话内同样是占位，未接 STT） */}
+            <button type="button" className={css.toolIconBtn} aria-label="语音输入">
+              <Mic size={18} />
+            </button>
+            <button
+              type="button"
+              className={css.send}
+              aria-label="发送"
+              disabled={text.trim() === '' || submitting}
+              onClick={() => { void submit() }}
+            >
+              <ArrowUp size={19} strokeWidth={2.2} />
+            </button>
           </div>
         </div>
-      )}
-    </div>
+        {error !== null && <p className={css.error} role="alert">{error}</p>}
+      </div>
+      }
+      suggestions={
+        <SuggestionChips onPick={(prompt) => { setText(prompt); textareaRef.current?.focus() }} />
+      }
+    />
   )
 }

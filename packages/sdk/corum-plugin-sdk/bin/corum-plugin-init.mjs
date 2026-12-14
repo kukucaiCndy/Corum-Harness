@@ -21,7 +21,7 @@
  * `--kind k1` = 只有宿主半（注册服务/工具，无 UI）。
  *
  * 两种模式：
- * - **standalone（缺省，第三方用）**：`peerDependencies` 写真实版本 `^0.6.1`、`devDependencies` 放同
+ * - **standalone（缺省，第三方用）**：`peerDependencies` 写真实版本 `^0.7.1`、`devDependencies` 放同
  *   range 镜像，`tsconfig.json` 自包含（不 extends 本仓的 `tsconfig.base.json`）—— 生成的是能独立
  *   `pnpm install && pnpm build` 的包；
  * - **repo（本仓内用，`--repo`）**：依赖用 `workspace:*`、tsconfig extends 仓库基座，
@@ -81,8 +81,11 @@ const service = `${camel}Service`
  *
  * **改宿主大版本（0.8.x → 0.9.x）时，这里必须同步放宽**，并且 `scripts/verify-plugin-spec.mjs`
  * 的 `C.1-HOST-UNSATISFIED` 会把仓里所有没跟上的包打红（构建期判据，不是运行期才发现）。
+ * 2026-12-14：宿主上 0.9.0 时这里没跟上（仍 `<0.9.0`），按骨架建出来的插件在 0.9.0 宿主上
+ * 全部静默跳过 ⇒ 放宽到 `<1.0.0`（与 `scripts/normalize-plugin-packages.mjs` 的
+ * `COMPAT_DECLARATION` 同值，两处必须一起改）。
  */
-const HOST_RANGE = '>=0.6.0 <0.9.0'
+const HOST_RANGE = '>=0.6.0 <1.0.0'
 
 const files = []
 
@@ -94,11 +97,18 @@ function write(rel, content) {
 }
 
 // ── package.json ──────────────────────────────────────────────────────────
-/** 宿主提供的 `@corum/*`：peer 声明 + dev 同 range 镜像（两份共用这一个源头）。 */
+/**
+ * 宿主提供的 `@corum/*`：peer 声明 + dev 同 range 镜像（两份共用这一个源头）。
+ *
+ * standalone 的 range 必须指向 **npm 上真实存在的版本**（第三方装得到），且要覆盖
+ * 「脚手架自己这个版本」——`HOST_RANGE` 的修正只在**本版本**的 SDK 里，range 指向更老的
+ * SDK 会把第三方带回那个「生成物在 0.9.0 宿主上静默跳过」的旧骨架。
+ * 2026-12-14：`^0.6.1` / `^0.6.0` 早已被 npm latest（0.7.x）越过 ⇒ 同步抬到本版。
+ */
 const corumPeer = {
-  '@corum/plugin-sdk': STANDALONE ? '^0.6.1' : 'workspace:*',
+  '@corum/plugin-sdk': STANDALONE ? '^0.7.1' : 'workspace:*',
   // 双半插件要注册区域/设置页 ⇒ 需要 UI 契约（k1 不需要）。
-  ...(kind === 'k2' ? { '@corum/plugin-ui-contract': STANDALONE ? '^0.6.0' : 'workspace:*' } : {}),
+  ...(kind === 'k2' ? { '@corum/plugin-ui-contract': STANDALONE ? '^0.7.0' : 'workspace:*' } : {}),
 }
 
 const manifest = {
@@ -139,7 +149,7 @@ const manifest = {
   },
   devDependencies: {
     ...corumPeer,
-    '@corum/plugin-build': STANDALONE ? '^0.6.0' : 'workspace:*',
+    '@corum/plugin-build': STANDALONE ? '^0.7.0' : 'workspace:*',
     '@deepseek-ai/cordis': '^4.0.1',
     ...(kind === 'k2' ? { '@deepseek-ai/dsh-client-ui-renderer': '^0.1.5-rc.3', '@deepseek-ai/dsh-client-ui-slots': '^0.1.5-rc.3', '@types/react': '~18.3.31', react: '^18.2.0' } : {}),
     tsdown: '^0.22.2',

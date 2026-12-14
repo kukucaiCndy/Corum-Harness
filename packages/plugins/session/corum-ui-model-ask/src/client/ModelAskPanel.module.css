@@ -11,7 +11,7 @@
   box-sizing: border-box;
 }
 
-/* ── ① 收起态 notify-bar：fill #FF6B6B14 + stroke #FF6B6B55 1px
+/* ── ① 收起态 notify-bar：fill color-mix(var(--dsw-alias-state-error-primary) 8%) + stroke 33% 1px
       + pad[9,12] + gap8 + r12 + 横排 ai=center ─────────────────────────── */
 .bar {
   display: flex;
@@ -20,8 +20,8 @@
   gap: 8px;
   padding: 9px 12px;
   border-radius: 12px;
-  border: 1px solid rgba(255, 107, 107, 0.33); /* #FF6B6B55 */
-  background: rgba(255, 107, 107, 0.08); /* #FF6B6B14 */
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 33%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent);
   box-sizing: border-box;
 }
 
@@ -194,10 +194,10 @@
   cursor: pointer;
 }
 
-/* chip 选中态：fill #01CDFE14 + stroke $glass-border-active + 字/图标 $brand-primary。 */
+/* chip 选中态：fill var(--corum-accent-tint) + stroke $glass-border-active + 字/图标 $brand-primary。 */
 .chipActive {
   border-color: var(--corum-glass-border-active, var(--dsw-alias-brand-primary));
-  background: rgba(1, 205, 254, 0.08); /* #01CDFE14 */
+  background: var(--corum-accent-tint);
   color: var(--dsw-alias-brand-text, var(--dsw-alias-brand-primary));
 }
 
@@ -377,7 +377,7 @@
 /* 选中态与 chip / pickerRowActive 同源色（$brand-primary）。 */
 .effortChipActive {
   border-color: var(--corum-glass-border-active, var(--dsw-alias-brand-primary));
-  background: rgba(1, 205, 254, 0.08); /* #01CDFE14 */
+  background: var(--corum-accent-tint);
   color: var(--dsw-alias-brand-text, var(--dsw-alias-brand-primary));
 }
 

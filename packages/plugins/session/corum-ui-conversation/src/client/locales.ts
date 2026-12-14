@@ -57,6 +57,12 @@ export const zh = {
   'composer.readOnly': '与左栏同一会话，输入请在左栏',
   'placeholder.steerQueue': 'Cmd/Ctrl+Enter 插话发送全部排队消息',
   'input.commands': '指令',
+  // 设计稿 popup-context（＋ 弹出的三项菜单，2026-12-14 统一合并）。
+  'input.context': '添加上下文 / 命令 / 图片',
+  'context.add': '添加上下文',
+  'context.commands': '使用 / 调用命令和技能',
+  'context.uploadImage': '上传图片',
+  'context.unavailable': '发送首条消息后可用',
   'input.stop': '停止生成',
   // fork（corum）2026-11-17（N3）：停止的两段语义（用户拍板）。
   // 放在 conversation 命名空间：询问条由本包的输入框渲染，不该跨包借 chat 的 key。
@@ -288,6 +294,11 @@ export const en = {
   'composer.readOnly': 'Same session as the left pane — type in the left pane',
   'placeholder.steerQueue': 'Cmd/Ctrl+Enter steers all queued messages',
   'input.commands': 'Commands',
+  'input.context': 'Add context, commands or images',
+  'context.add': 'Add context',
+  'context.commands': 'Use / invoke commands and skills',
+  'context.uploadImage': 'Upload image',
+  'context.unavailable': 'Available after the first message',
   'input.stop': 'Stop generating',
   'stopAsk.title': 'How should this stop?',
   'stopAsk.body': 'This session still has subagents running. "Stop after wrap-up" stops only the subagents and lets the main agent finish summarising what already completed; "Terminate now" also stops the main agent\'s current reply.',

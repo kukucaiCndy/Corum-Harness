@@ -90,7 +90,7 @@
   /* 设计稿: cornerRadius 24, glass-1 fill */
   border-radius: 24px;
   overflow: hidden;
-  /* glass-1: #FFFFFFE6 light / #1D112BD9 dark */
+  /* glass-1: #FFFFFFA8 light / #1919249E dark */
   background: var(--corum-glass-1);
   /* 设计稿: stroke glass-border 1px */
   border: 1px solid var(--corum-glass-border);

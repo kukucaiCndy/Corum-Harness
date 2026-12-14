@@ -235,6 +235,7 @@ function taskListFallbackTitle(cwd: string, sessionId: string): string {
 }
 import { scanSkills } from './skill-catalog.ts'
 import { corumHome } from './home.ts'
+import { withDefaultSessionDirectory } from './default-session-directories.ts'
 import { assertNotPackOwned, PackOwnedError } from '@corum/corum-extension-registry'
 import { stallAutoRecoverMsValue } from './runtime-state.ts'
 import type { SkillEntry } from './skill-entry.ts'
@@ -2252,7 +2253,9 @@ export class CorumAgentService extends TypertRemoteService {
    * 出一串空会话（官方：「A created session is blank by definition」+ 侧栏
    * 「blank 仅当前选中时可见」）。
    *
-   * @param cwd - 工作区目录（task 会话的工作现场，创建后不可改）。
+   * @param cwd - 工作区目录（task 会话的工作现场，创建后不可改）。**可省略**：省略即
+   *   「无工作区会话」，由 host 在 `<CORUM_HOME>/workspaces/<sessionId>` 下分配一个独立、
+   *   持久的目录（PR #153 最小移植）。
    * @param profileId - Agent profile id（可选，缺省解析 `agent-presets.default` settings）。
    *   未传时走 {@link resolveDefaultTaskProfileId}：读 settings 命名空间
    *   `agent-presets` 的 `default` 字段；配置存在且在册用之，否则回落 `TASK_PROFILE_ID`。
@@ -2261,13 +2264,27 @@ export class CorumAgentService extends TypertRemoteService {
    *   写入：先落 `permission/preset` 事件，再由 `setSandboxMode`/`setApprovalPolicy`
    *   写两个旋钮——与官方「新建会话固定权限」语义一致，只是用调用方指定的档位
    *   覆盖全局默认值。
-   * @returns 创建/恢复结果 + 该会话的 sessionId（corum-task-<rand>）。
+   * @returns 创建/恢复结果 + 该会话的 sessionId（corum-task-<rand> / corum-chat-<rand>）。
    */
-  async createAgentForTask(cwd: string, profileId?: string, permission?: string, model?: ProfileModel): Promise<CreateAgentResult & { sessionId: SessionId }> {
+  async createAgentForTask(cwd?: string, profileId?: string, permission?: string, model?: ProfileModel): Promise<CreateAgentResult & { sessionId: SessionId }> {
     // 等待启动注册完成，确保默认预设解析/mount 用的 preset 已注册。
     await this.presetRegistrationReady()
     // P1 自愈：task 创建路径同样先与磁盘内容对齐（默认预设解析也要读 registry）。
     await this.presetRegistration.refreshChanged()
+    // PR #153 最小移植（2026-12-13）：不传 cwd = 无工作区会话，由 host 分配独立目录。
+    // 目录名 = sessionId，而前缀取决于 profile.baseMode（chat / task）⇒ 先解析 profile
+    // 再分配目录；实体流程（门禁 / 模型 / git / 建 agent）都在 createTaskInDirectory。
+    if (cwd?.trim()) return this.createTaskInDirectory(realpathSync(cwd), undefined, false, profileId, permission, model)
+    const effectiveProfileId = profileId ?? this.resolveDefaultTaskProfileId()
+    // 官方 preset（无 corum profile 实体）恒 standard；profile 找不到的错误留给实体方法抛。
+    const loaded = effectiveProfileId === TASK_PROFILE_ID ? ensureTaskProfile() : loadProfile(effectiveProfileId)
+    const sessionId = SessionId(`${loaded?.baseMode === 'chat' ? 'corum-chat-' : 'corum-task-'}${randomUUID()}`)
+    return withDefaultSessionDirectory(corumHome(), String(sessionId), undefined, root =>
+      this.createTaskInDirectory(root, sessionId, true, profileId, permission, model))
+  }
+
+  /** createAgentForTask 的实体流程：cwd 已 realpath 归一；allocatedSessionId = 自动目录会话的既定 id。 */
+  private async createTaskInDirectory(cwd: string, allocatedSessionId: SessionId | undefined, automatic: boolean, profileId?: string, permission?: string, model?: ProfileModel): Promise<CreateAgentResult & { sessionId: SessionId }> {
     const effectiveProfileId = profileId ?? this.resolveDefaultTaskProfileId()
     // 判定表门禁（不变式 C：互斥）——**本方法是「task 模式」入口**，故按 task 口径校验。
     // 用户 2026-09-14 裁定：「如果是 task 模式打开一个 project 项目，则提示用户是项目
@@ -2278,7 +2295,8 @@ export class CorumAgentService extends TypertRemoteService {
     // 现走 workspace-identity 的**最小只读索引读取器**——只读索引轻字段
     // （id/name/cwd/type），不依赖任何项目侧数据，两仓共用同一份磁盘契约
     // （`$CORUM_HOME/projects/<id>/project.json`）。
-    const owner = findWorkspaceEntryByCwd(cwd)
+    // 自动目录（无工作区会话）不是用户工作区，不可能命中 project 条目 ⇒ 跳过门禁。
+    const owner = automatic ? undefined : findWorkspaceEntryByCwd(cwd)
     if (owner !== undefined) {
       const stored = workspaceEntryTypeOf(owner)
       if (stored === 'project') {
@@ -2352,7 +2370,9 @@ export class CorumAgentService extends TypertRemoteService {
     // 连点「新建任务」不该堆一串空会话。
     // profileId 过滤（2026-11）：chat 会话与 task 会话不复用对方的 blank 泳道
     // （不同 profile 的 blank 泳道互不复用），避免串台。
-    const reuse = findBlankTaskLaneOf(this.ctx, root, profile.id)
+    // 自动目录每会话独立（目录名 = sessionId），没有可复用的「同目录 blank 泳道」；
+    // 复用还会让第二次直接对话落进第一次的空会话 ⇒ 无工作区会话一律新建。
+    const reuse = automatic ? undefined : findBlankTaskLaneOf(this.ctx, root, profile.id)
     if (reuse !== undefined) {
       this.ctx.logger.info(`corum-agent(task): reuse blank lane — ${reuse} (cwd=${root})`)
       const resolved = await this.resolveTaskAgent(reuse)
@@ -2415,8 +2435,9 @@ export class CorumAgentService extends TypertRemoteService {
     // 一个工作区多个会话：每次新建独立 sessionId（corum-task-<rand>），不按 cwd 复用。
     // chat 基准模式（纯咨询，零工具）用 corum-chat-<rand> 前缀（照 corum-task- 先例），
     // 便于按 sessionId 前缀区分咨询会话与任务会话。
+    // 自动目录会话的 id 已由 createAgentForTask 定好（目录名 = sessionId，UUID 后缀）。
     const sessionPrefix = profile.baseMode === 'chat' ? 'corum-chat-' : 'corum-task-'
-    const sessionId = SessionId(`${sessionPrefix}${randomBytes(4).toString('hex')}`)
+    const sessionId = allocatedSessionId ?? SessionId(`${sessionPrefix}${randomBytes(4).toString('hex')}`)
 
     const selection: ModelSelectionRef = {
       current: {
@@ -2779,7 +2800,7 @@ export class CorumAgentService extends TypertRemoteService {
 
   /** 创建/恢复一个 task 会话并返回其 sessionId。 */
   @Remote('createTaskAgent')
-  async createTaskAgentRemote(cwd: string, profileId?: string, permission?: string, model?: ProfileModel): Promise<{ sessionId: string }> {
+  async createTaskAgentRemote(cwd?: string, profileId?: string, permission?: string, model?: ProfileModel): Promise<{ sessionId: string }> {
     const result = await this.createAgentForTask(cwd, profileId, permission, model)
     return { sessionId: String(result.sessionId) }
   }

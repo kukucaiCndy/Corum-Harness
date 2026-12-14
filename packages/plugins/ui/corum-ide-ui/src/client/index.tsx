@@ -60,7 +60,6 @@ import { LayoutController } from './service.ts'
 import { Blocks, FolderKanban, Lock, MessageSquare, Search } from 'lucide-react'
 import { ThemePresenter } from '@corum/corum-ui-base/client'
 import { GLASS_TOKENS } from './theme-layer.ts'
-import { accentTokens, subscribeAccent } from './appearance-accent.ts'
 import { applyUiFontScale, subscribeUiFontBase } from './ui-font-scale.ts'
 import { applyUiDensity, subscribeUiDensity } from './ui-density.ts'
 import { applyUiFontFamily, subscribeUiFontFamily } from './ui-font-family.ts'
@@ -566,15 +565,9 @@ export function apply(ctx: ClientContext): void {
     // 模块顶层（壳 apply 前）的注册暂存 fallback，drainPendingSlots 在此合并。
     ;(window as unknown as { __corumSlotRegistry?: SlotRegistryFace }).__corumSlotRegistry = slotRegistryImpl
     drainPendingSlots(slotRegistryImpl)
+    // 设计盘（全量映射官方 alias）。2026-12-13 起不再有「强调色」第二层覆盖 —— 设计稿
+    // 只有唯一彩色靖蓝，brand token 是墨/米白的明度翻转，不允许被用户改成彩色大底。
     const disposeTokens = ctx.theme.overrideTokens('corum-glass', GLASS_TOKENS)
-    // 强调色：**独立一层** token 覆盖（source='corum-accent'），
-    // 与 corum-glass 分层叠加 —— 官方 overrideTokens 按 source 存多层，互不覆盖。
-    // 用户改色时先撤旧层再注册新层（effect 清理函数负责撤最后一层）。
-    let disposeAccent = ctx.theme.overrideTokens('corum-accent', accentTokens())
-    const offAccent = subscribeAccent(() => {
-      disposeAccent()
-      disposeAccent = ctx.theme.overrideTokens('corum-accent', accentTokens())
-    })
     // 界面字号：把乘数写到根元素。全仓 615 处 font-size 已改为
     // calc(<N>px * var(--corum-ui-font-scale, 1))（见 ui-font-scale.ts）。
     // 先立即应用一次（覆盖刷新后的已持久化值），再订阅变更。
@@ -795,8 +788,6 @@ export function apply(ctx: ClientContext): void {
       disposeRegistration()
       disposePanelInfoStandard()
       void disposeTokens()
-      offAccent()
-      void disposeAccent()
       offFontBase()
       offDensity()
       offFontFamily()

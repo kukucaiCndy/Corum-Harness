@@ -3,7 +3,7 @@
  *
  * 为什么用源码断言而不是渲染快照：本插件的偏差**曾经真实发生过**——图标按语义猜
  * （AlertTriangle/Check/ChevronRight/X，设计稿要的是 unplug/zap/link/repeat/ban）、
- * 通知条用了 glass 底色（设计稿是红色告警调 #FF6B6B14）、picker 行被整行藏掉
+ * 通知条用了 glass 底色（设计稿是红色告警调，现走 $state-error 8%）、picker 行被整行藏掉
  * （设计稿里它是恒显示的固定子节点）、字重与圆角多处偏差。这些都不会让构建或 typecheck
  * 报错，只会在界面上「看着不太像」——正是需要钉住的那类静默失真。
  *
@@ -28,7 +28,7 @@ function rule(selector: string): string {
 /**
  * 剥掉注释（含 /* … *​/ 与行内 //）。
  *
- * 为什么需要：注释里正当地记着设计稿原文（`/* #01CDFE14 *​/`）与「曾用错哪个图标」
+ * 为什么需要：注释里正当地记着设计稿原文（现走 var(--corum-accent-tint)）与「曾用错哪个图标」
  * 的说明——那些文本里的 hex 与图标名不是代码，裸子串判会把说明性注释也算成违规。
  * 本仓已有这个学费（见 corum-tool-subagent 测试的 stripComments）。
  */
@@ -39,12 +39,13 @@ function stripComments(source: string): string {
 }
 
 describe('design.pen jO5So 保真度 —— ① 通知条 notify-bar', () => {
-  it('★ 底色/描边是红色告警调（#FF6B6B14 / #FF6B6B55），不是 glass 中性色', () => {
-    // 设计稿 notify-bar 是**错误态**通知条：fill #FF6B6B14 + stroke #FF6B6B55。
+  it('★ 底色/描边是红色告警调（$state-error 8% / 33%），不是 glass 中性色', () => {
+    // 设计稿 notify-bar 是**错误态**通知条：fill #FF6B6B14 + stroke #FF6B6B55
+    // （旧霓虹盘字面色，现统一走 $state-error-primary + color-mix，深浅两套自动取值）。
     // 用 glass-1/glass-border 会渲染成中性卡片，丢掉「出错了」的视觉语义。
     const bar = rule('bar')
-    expect(bar).toContain('rgba(255, 107, 107, 0.08)') // #FF6B6B14
-    expect(bar).toContain('rgba(255, 107, 107, 0.33)') // #FF6B6B55
+    expect(bar).toContain('color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent)')
+    expect(bar).toContain('color-mix(in srgb, var(--dsw-alias-state-error-primary) 33%, transparent)')
     expect(bar).not.toContain('--corum-glass-1')
   })
 
@@ -151,9 +152,9 @@ describe('design.pen jO5So 保真度 —— ② 展开面板 panel-expanded', ()
     expect(chip).toContain('--dsw-alias-label-secondary')
   })
 
-  it('★ chip 选中态 = #01CDFE14 底 + $glass-border-active 描边 + $brand-primary 字', () => {
+  it('★ chip 选中态 = accent-tint 底 + $glass-border-active 描边 + $brand-primary 字', () => {
     const active = rule('chipActive')
-    expect(active).toContain('rgba(1, 205, 254, 0.08)') // #01CDFE14
+    expect(active).toContain('var(--corum-accent-tint)')
     expect(active).toContain('--corum-glass-border-active')
     expect(active).toContain('--dsw-alias-brand-text')
   })
@@ -290,16 +291,22 @@ describe('design.pen jO5So 保真度 —— ③ 图标（lucide 名逐项取自�
 
 describe('design.pen jO5So 保真度 —— ④ 色值纪律', () => {
   it('★ CSS 里除设计稿给定的 alpha 合成色外，不得出现字面 hex', () => {
-    // 设计稿直接给的叠加色（#FF6B6B14/#FF6B6B55/#01CDFE14）在仓库里没有对应变量，
-    // 按 QuestionCard 的既成做法用 rgba + 注释注明来源。剥注释后判：注释里的设计稿
-    // 原文不算违规。
+    // 设计稿直接给的叠加色（#FF6B6B14/#FF6B6B55/#01CDFE14）原先按 QuestionCard 的既成
+    // 做法写成 rgba + 注释注明来源；2026-12 换配色后一律走
+    // `color-mix(in srgb, var(--token) N%, transparent)` / 现成 tint token，字面色归零。
+    // 剥注释后判：注释里的设计稿原文不算违规。
     const hex = stripComments(CSS).match(/#[0-9A-Fa-f]{3,8}\b/g) ?? []
     expect(hex, `CSS 出现未走变量的字面 hex：${hex.join(', ')}`).toEqual([])
   })
 
-  it('★ 三处设计稿 alpha 色都必须带来源注释', () => {
-    expect(CSS).toContain('/* #FF6B6B55 */')
-    expect(CSS).toContain('/* #FF6B6B14 */')
-    expect(CSS).toContain('/* #01CDFE14 */')
+  it('★ CSS 里不得出现裸 rgb/rgba 字面色（alpha 一律走 color-mix + token）', () => {
+    const bare = stripComments(CSS).match(/rgba?\(\s*\d/g) ?? []
+    expect(bare, `CSS 出现裸 rgb/rgba 色值：${bare.join(', ')}`).toEqual([])
+  })
+
+  it('★ 三处设计稿 alpha 色都已换成 token 表达式（不再是字面 rgba）', () => {
+    expect(CSS).toContain('color-mix(in srgb, var(--dsw-alias-state-error-primary) 33%, transparent)')
+    expect(CSS).toContain('color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent)')
+    expect(CSS).toContain('var(--corum-accent-tint)')
   })
 })

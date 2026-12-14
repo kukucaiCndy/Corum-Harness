@@ -1,0 +1,63 @@
+/**
+ * 新建对话页（两个空态共用）的自有样式。
+ *
+ * ⚠️ 核心约束（沿用原 NewSessionHero）：**不得**出现任何取自「会话宽度轴」的变量
+ * （`--dsh-chat-user-width` / `--dsh-chat-content-width` / `--dsh-composer-card-max-width`）。
+ * 那套轴的消费者只应是会话正文列 + composer 输入框；空态没有正文列，一旦引用，
+ * 用户拖拽会话宽度就会把空态一起拖窄。
+ */
+
+.page {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 100%;
+  box-sizing: border-box;
+  /* 左右只留 24px：composer 卡要能撑到 720（120px 内边距会把它挤到 613）。 */
+  padding: 24px;
+  /* ⚠️ 不能在页面根上写 text-align: center —— 会继承进真 composer 的编辑区，
+     把输入文字和占位符一起居中（2026-12-14 实测）。居中只由下面的 flex 做。 */
+  /* 工具栏面板向上展开、chip 面板向下展开 ⇒ 这里不能裁剪。 */
+  overflow: visible;
+}
+
+.title {
+  margin: 0;
+  text-align: center;
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--dsw-alias-label-primary);
+}
+
+.subRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 27px;
+}
+
+.wsText,
+.subText {
+  color: var(--dsw-alias-label-secondary);
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.composerSlot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+}
+/* 真 composer 的座位（flex: none）在这个居中槽里会收缩到内容宽，把输入卡挤到 613；
+   显式撑满，卡片自己按 --dsh-composer-card-max-width 居中。草稿 composer（无会话）
+   不带这个属性，保持 720 定宽居中。 */
+.composerSlot > [data-composer-seat] {
+  width: 100%;
+}

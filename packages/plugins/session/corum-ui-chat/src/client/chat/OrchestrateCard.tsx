@@ -16,7 +16,7 @@
 //   无 brX-line —— 视觉上明确区别于并行分支行。
 //
 // 状态色（设计稿两态实测）：
-//   running #FFB45C（warn）· done #3EE6B0（success）· failed #FF5C7A（error）
+//   running var(--dsw-alias-state-warn-primary)（warn）· done var(--dsw-alias-state-success-primary)（success）· failed var(--dsw-alias-state-error-primary)（error）
 //   收尾：已收尾=done 色 / 队列中=品牌蓝 / 失败=error 色。
 //
 // 数据源 = 本卡自己的 node data（orchestrate.ts 从 tool/call arguments + 结果正文

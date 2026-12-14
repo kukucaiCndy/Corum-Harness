@@ -8,7 +8,7 @@
   gap: calc(8px * var(--corum-density-scale, 1));
   padding: calc(10px * var(--corum-density-scale, 1)) calc(12px * var(--corum-density-scale, 1));
   background: var(--corum-glass-1, rgba(29, 17, 43, 0.85));
-  border: 1px solid var(--corum-glass-border, rgba(185, 140, 255, 0.18));
+  border: 1px solid var(--corum-glass-border);
   border-radius: 14px;
   box-sizing: border-box;
   min-width: 0;
@@ -31,8 +31,8 @@
   width: 24px;
   height: 24px;
   border-radius: 7px;
-  background: var(--corum-glass-2, rgba(42, 24, 64, 0.62));
-  border: 1px solid var(--corum-glass-border, rgba(185, 140, 255, 0.18));
+  background: var(--corum-glass-2);
+  border: 1px solid var(--corum-glass-border);
   color: var(--dsw-alias-label-secondary);
 }
 
@@ -58,13 +58,13 @@
 }
 
 .stateOk {
-  color: var(--corum-state-success, var(--dsw-alias-label-secondary));
-  background: color-mix(in srgb, var(--corum-state-success, #37d67a) 14%, transparent);
+  color: var(--dsw-alias-state-success-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, transparent);
 }
 
 .stateBlocked {
-  color: var(--corum-state-danger, var(--dsw-alias-label-secondary));
-  background: color-mix(in srgb, var(--corum-state-danger, #ff6b6b) 14%, transparent);
+  color: var(--dsw-alias-state-error-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 14%, transparent);
 }
 
 .stateMuted {
@@ -171,7 +171,7 @@
   font-size: calc(10px * var(--corum-ui-font-scale, 1));
   line-height: 15px;
   color: var(--dsw-alias-label-secondary);
-  background: color-mix(in srgb, var(--dsw-alias-brand-primary, #4ea1ff) 12%, transparent);
+  background: var(--corum-accent-tint);
 }
 
 .itemQuestion {
@@ -195,7 +195,7 @@
   flex-direction: column;
   gap: 1px;
   padding-left: 8px;
-  border-left: 2px solid color-mix(in srgb, var(--dsw-alias-brand-primary, #4ea1ff) 40%, transparent);
+  border-left: 2px solid color-mix(in srgb, var(--corum-brand-accent) 40%, transparent);
   min-width: 0;
 }
 

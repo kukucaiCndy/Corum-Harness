@@ -37,13 +37,13 @@
   flex-shrink: 0;
   border-radius: 18px;
   border: 1px solid var(--corum-glass-border, var(--dsw-alias-border-subtle, rgba(255,255,255,0.08)));
-  background: var(--corum-glass-1, var(--dsw-alias-bg-elevated-primary, #1c1c1e));
+  background: var(--corum-glass-1);
   box-shadow: 0 16px 48px rgba(0,0,0,0.45);
   overflow-y: auto;
 }
 
 .panelReady {
-  border-color: var(--dsw-alias-brand-primary, #6c8cff);
+  border-color: var(--dsw-alias-brand-primary);
   border-width: 1.5px;
 }
 
@@ -109,11 +109,11 @@
   white-space: nowrap;
 }
 
-.chipNew { background: var(--dsw-alias-brand-primary, #6c8cff); color: var(--corum-label-on-brand, #fff); }
+.chipNew { background: var(--dsw-alias-brand-primary); color: var(--corum-label-on-brand, #fff); }
 .chipDl { background: var(--corum-glass-2, rgba(255, 255, 255, 0.1)); color: var(--dsw-alias-label-primary, #fff); }
-.chipDone { background: var(--dsw-alias-state-success-primary, #34c759); color: #fff; }
+.chipDone { background: var(--dsw-alias-state-success-primary); color: var(--corum-label-on-brand); }
 .chipOk { background: var(--corum-glass-2, rgba(255, 255, 255, 0.1)); color: var(--dsw-alias-label-primary, #fff); }
-.chipFail { background: var(--dsw-alias-state-warn-primary, #ff9f0a); color: #fff; }
+.chipFail { background: var(--dsw-alias-state-warn-primary); color: var(--corum-label-on-brand); }
 
 /* 资产元信息行（平台 · 架构 / 体积）。 */
 .metaRow {
@@ -157,7 +157,7 @@
   padding: 0;
   font-size: 10.5px;
   font-weight: 600;
-  color: var(--dsw-alias-brand-primary, #6c8cff);
+  color: var(--dsw-alias-brand-primary);
   cursor: pointer;
   font-family: var(--dsw-alias-font-family-body, "Inter", sans-serif);
 }
@@ -213,11 +213,11 @@
 }
 
 .noteIcon {
-  color: var(--dsw-alias-brand-primary, #6c8cff);
+  color: var(--dsw-alias-brand-primary);
   flex: none;
 }
 
-.noteIconOk { color: var(--dsw-alias-state-success-primary, #34c759); }
+.noteIconOk { color: var(--dsw-alias-state-success-primary); }
 
 .noteText {
   flex: 1;
@@ -239,7 +239,7 @@
 .fill {
   height: 8px;
   border-radius: 4px;
-  background: var(--dsw-alias-brand-primary, #6c8cff);
+  background: var(--dsw-alias-brand-primary);
   transition: width 0.3s ease;
 }
 
@@ -314,7 +314,7 @@
 }
 
 .btnPrimary {
-  background: var(--dsw-alias-brand-primary, #6c8cff);
+  background: var(--dsw-alias-brand-primary);
   color: var(--corum-label-on-brand, #fff);
 }
 
