@@ -89,7 +89,7 @@
   height: 100%;
   box-sizing: border-box;
   min-width: 0;
-  border-bottom: 1px solid var(--corum-glass-border, rgba(185, 140, 255, 0.18));
+  border-bottom: 1px solid var(--corum-glass-border);
 }
 
 .sessionContent {
@@ -170,7 +170,7 @@
   justify-content: center;
   border: none;
   background: transparent;
-  color: var(--dsw-alias-label-primary, #1c2333);
+  color: var(--dsw-alias-label-primary);
   cursor: pointer;
   transition: background 0.08s ease;
 }
@@ -180,6 +180,6 @@
 }
 
 .winBtnClose:hover {
-  background: #e81123;
-  color: #fff;
+  background: var(--dsw-alias-state-error-primary);
+  color: var(--corum-label-on-brand);
 }

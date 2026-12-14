@@ -12,6 +12,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import { UiConversation } from './conversation/assembly.ts'
 import { makeCorumRpcCall } from '@corum/corum-rpc-client/client'
+import { isHostAllocatedSessionDir } from '@corum/corum-ui-base/client'
 // C3b：corum-agent 跨域 RPC 契约——方法名常量 + args/result 类型（type-only；
 // 服务端改 @Remote 方法名/参数时本文件编译期报错，而非运行时发现）。
 // 项目模式剥离（2026-09-26）：`CORUM_PROJECT_METHODS` 与 project 侧 args/result
@@ -61,7 +62,7 @@ import { EmbeddedConversation, useMainSessionId, scopedSlotComponents, embeddedS
 // 沉到视口外（2026-11-23 布局修复轮）。经 build 第三步 corum-inline-css 注入（红线 6）。
 import './embedded.css'
 import {
-  splitPaneChatLayout, askAiAboutSelection, getSplitPaneSessionId,
+  splitPaneChatLayout, askAiAboutSelection, getSplitPaneSessionId, setDraftForSession,
 } from './chat-assistant.ts'
 import { todoDockEntry } from './skeleton/TodoPanel.tsx'
 import { resolveActiveView } from './view-selection.ts'
@@ -433,15 +434,6 @@ export function apply(ctx: Context, config: Config = Config({})): void {
           if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
           return result.value as string | null
         }
-        /** 当前/最近工作区路径（task 泳道 cwd 寻址，与侧栏 startSession 同源）。 */
-        const currentCwd = (): string | undefined => {
-          const cur = corumNavigation.selection.getSnapshot().sessionId
-          if (cur !== undefined) {
-            const cwd = sessions.list.getSnapshot().byId[cur]?.cwd
-            if (cwd !== undefined && cwd !== '') return cwd
-          }
-          return ctx.workspaces.list.getSnapshot().items[0]?.path
-        }
         /**
          * 兑现「新建任务」表单选的模型/推理等级（BUG-25）。
          *
@@ -481,9 +473,17 @@ export function apply(ctx: Context, config: Config = Config({})): void {
             console.warn('[new-task] selectModel failed', error)
           }
         }
-        const startTaskLane = async (cwd: string, profileId?: string, permission?: string, model?: NewTaskOptions['model']): Promise<void> => {
+        /**
+         * 建一条 task 泳道会话并打开，返回新会话 id。
+         *
+         * PR #153 最小移植（2026-12-13）：**cwd 可省略** —— 省略即「无工作区会话」，
+         * 由 host 在 `<CORUM_HOME>/workspaces/<sessionId>` 下分配独立目录；不再弹目录
+         * 选择器兜底。返回 sessionId 是因为空态「直接对话」要拿它把第一条消息投进去。
+         */
+        const createTaskLane = async (options?: NewTaskOptions): Promise<string> => {
+          const { cwd, profileId, permission, model } = options ?? {}
           const args: CreateTaskAgentArgs = {
-            cwd,
+            ...(cwd === undefined || cwd === '' ? {} : { cwd }),
             ...(profileId === undefined || profileId === '' ? {} : { profileId }),
             ...(permission === undefined || permission === '' ? {} : { permission }),
             ...(model === undefined ? {} : { model }),
@@ -491,6 +491,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
           const { sessionId } = await call<CreateTaskAgentResult>('corumAgent', CORUM_AGENT_METHODS.createTaskAgent, args)
           corumNavigation.openSession(sessionId as SessionId)
           await applyFormModel(sessionId, model)
+          return sessionId
         }
         return {
           // 项目模式剥离（2026-09-26）：原 `listProjects` / `openProject` /
@@ -501,30 +502,25 @@ export function apply(ctx: Context, config: Config = Config({})): void {
             sidebarModeLayout(ctx).setSidebarMode('task')
             corumNavigation.openSession(sessionId as SessionId)
           },
+          createTask: async (options) => {
+            sidebarModeLayout(ctx).setSidebarMode('task')
+            return { sessionId: await createTaskLane(options) }
+          },
           newTask: async (options) => {
             sidebarModeLayout(ctx).setSidebarMode('task')
-            if (options !== undefined) {
-              await startTaskLane(options.cwd, options.profileId, options.permission, options.model)
-              return
-            }
-            // 无表单参数（兼容旧调用）：cwd 取当前/最近工作区，无则先选目录。
-            const cwd = currentCwd()
-            if (cwd === undefined || cwd === '') {
-              const path = await pickDir()
-              if (path === null || path === '') return
-              // fork（corum）：新建工作区的 git 保证（2026-09-11 用户定调）。行为固定为
-              // 「探测，没有就初始化」——不再读开关、也不再询问（原 autoInitGit 设置已移除）。
-              // 建任务流程里不插确认框；`ensureRepo` 幂等（已是仓库直接返回）。
-              try {
-                await connection.rpc.call('/api', 'corumGit/ensureRepo', { args: { path } })
-              } catch {
-                // git 初始化失败不阻断建任务（隔离等能力由 spawnOne 的非 git 降级兜底）。
-              }
-              await ctx.workspaces.create({ path })
-              await startTaskLane(path)
-              return
-            }
-            await startTaskLane(cwd)
+            await createTaskLane(options)
+          },
+          /**
+           * 空态「直接对话」：把第一条消息投进刚建的会话。
+           *
+           * 新建会话的输入机要等会话作用域物化才有 binding（见 chat-assistant 的
+           * setDraftForSession：轮询等待 / 3s 超时），故不能假设立即可写；灌完草稿后
+           * 调 `submit()` 走与 composer 回车完全相同的提交通路（→ session.prompt）。
+           */
+          sendFirstMessage: async (sessionId, text) => {
+            const ready = await setDraftForSession(inputHub, sessionId, text)
+            if (!ready) throw new Error('会话输入区尚未就绪，请在新建的会话里重新发送')
+            inputHub.shell(sessionId as SessionId).actions.submit()
           },
           listAgents: async () => {
             const result = await call<ListProfilesResult>('corumAgent', CORUM_AGENT_METHODS.listProfiles, {})
@@ -685,8 +681,12 @@ export function apply(ctx: Context, config: Config = Config({})): void {
           pickDirectory: pickDir,
           listWorkspaces: async () => {
             // 官方 ctx.workspaces.list 快照（与侧栏工作区分组同源）。
+            // 排除 host 分配的默认会话目录（PR #153 最小移植：它们在注册表里也是条目，
+            // 标题 = sessionId，但不是用户注册的工作区）——与侧栏同一口径。
             const items = ctx.workspaces.list.getSnapshot().items
-            return items.map((w) => ({ id: String(w.workspaceId), title: w.title, path: w.path }))
+            return items
+              .filter((w) => !isHostAllocatedSessionDir(w.path))
+              .map((w) => ({ id: String(w.workspaceId), title: w.title, path: w.path }))
           },
         }
       })(),

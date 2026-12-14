@@ -57,7 +57,7 @@
   padding: calc(10px * var(--corum-density-scale, 1)) calc(16px * var(--corum-density-scale, 1));
   font-size: var(--dsh-content-font-size, 14px);
   line-height: calc(22px + var(--dsh-content-font-delta, 0px));
-  color: var(--corum-label-on-brand, #0A0612);
+  color: var(--corum-label-on-brand);
   /* The projected user text is inline runs; the bubble owns wrapping so a
      decorated single-line message stays one line. */
   white-space: pre-wrap;
@@ -266,7 +266,7 @@
   gap: calc(8px * var(--corum-density-scale, 1));
   align-items: start;
   padding: calc(14px * var(--corum-density-scale, 1));
-  background: var(--corum-glass-1, rgba(29, 17, 43, 0.85));
+  background: var(--corum-glass-1);
   border: 1px solid var(--dsw-alias-state-error-primary);
   border-radius: 18px;
   backdrop-filter: var(--corum-glass-blur, blur(20px) saturate(140%));

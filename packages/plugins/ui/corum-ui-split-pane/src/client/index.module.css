@@ -19,7 +19,7 @@
   flex: none;
   gap: calc(8px * var(--corum-density-scale, 1));
   padding: calc(4px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
-  border-bottom: 1px solid var(--corum-glass-border, rgba(185, 140, 255, 0.18));
+  border-bottom: 1px solid var(--corum-glass-border);
 }
 
 .closeBtn {

@@ -294,7 +294,7 @@ function createWindow(): void {
     // 这里设的是**初始值**；页面加载后由 pinWindowTitle() 钉住（基座 <title> 会覆盖它）。
     title: corumWindowTitle(),
     show: !SMOKE,
-    backgroundColor: '#050403',
+    backgroundColor: '#0E0E1C',
     // 窗口 Chrome 平台选路收进 electron/platform/（P1：window-chrome 能力）。
     // macOS：hiddenInset（隐藏原生标题栏但保留左上角红绿灯，灯位内联到内容区），
     // 红绿灯与标题栏图标中线对齐（实测定标 y=13、x=12）；Windows/Linux 系统标题栏，
@@ -868,7 +868,8 @@ async function main(): Promise<void> {
     process.stderr.write(`[corum-desktop] dsh-auth cookie purge failed: ${String(error)}\n`)
   }
   // macOS dock 图标（dev 态默认 electron.icns，这里显式换成 corum logo；打包态由
-  // electron-builder 的 mac.icon 写进 Info.plist）。assets/icon.png = 新鲸鱼图标。
+  // electron-builder 的 mac.icon 写进 Info.plist）。assets/icon.png = 标识 v3 暗面图标
+  // （`scripts/gen-app-icons.mjs` 按 `doc/UXDesign/design.lib.pen` 的 App 图标规格生成）。
   //
   // ⚠️ 必须能被**重复调用**：`app.dock.setIcon()` 设的是 `NSApp.applicationIconImage`，
   // 而任何**切激活策略**的动作（`dock.hide()` / `dock.show()`）都会让 Dock 重新取图标，

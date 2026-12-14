@@ -29,10 +29,8 @@ import { SettingGroup } from '../SettingGroup.tsx'
 import { SettingRow } from '../SettingRow.tsx'
 import { SelectField } from '../SelectField.tsx'
 import { Badge } from '../Badge.tsx'
-import { ColorChips } from '../ColorChips.tsx'
 import { CorumSettingsContext } from '../shared.tsx'
 import { StartupAnimationSetting } from '../StartupAnimationSetting.tsx'
-import { ACCENT_OPTIONS, DEFAULT_ACCENT_ID, getAccentId, setAccentId, subscribeAccent } from '../../appearance-accent.ts'
 import { UI_FONT_BASE_DEFAULT_PX, UI_FONT_BASE_OPTIONS, getUiFontBase, setUiFontBase, subscribeUiFontBase } from '../../ui-font-scale.ts'
 import { UI_DENSITY_DEFAULT_ID, UI_DENSITY_OPTIONS, getUiDensityId, setUiDensity, subscribeUiDensity } from '../../ui-density.ts'
 import { UI_FONT_FAMILY_DEFAULT_ID, UI_FONT_FAMILY_OPTIONS, getUiFontFamilyId, setUiFontFamily, subscribeUiFontFamily } from '../../ui-font-family.ts'
@@ -96,8 +94,6 @@ export function AppearanceSection(_props?: {
 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  /** 当前强调色（同 bundle 内的轻量 store；改后 Shell 会重注册 token 覆盖层）。 */
-  const accent = useSyncExternalStore(subscribeAccent, getAccentId)
   /** 当前界面基准字号（px）；改后 Shell 会把乘数写到根元素。 */
   const uiFontBase = useSyncExternalStore(subscribeUiFontBase, getUiFontBase)
   /** 当前界面密度档；改后 Shell 会把密度乘数写到根元素。 */
@@ -156,17 +152,6 @@ export function AppearanceSection(_props?: {
             options={THEME_OPTIONS}
             disabled={disabled}
             onChange={id => { void apply(PREFERENCE_FIELD, id) }}
-          />
-        </SettingRow>
-        <SettingRow
-          label="强调色"
-          desc="高亮、链接与品牌元素使用的颜色（品牌 token 层）。选后立即生效，随明暗主题自动取对应取值。"
-          badge={accent !== DEFAULT_ACCENT_ID ? <Badge label="已修改" /> : undefined}
-        >
-          <ColorChips
-            chips={ACCENT_OPTIONS.map(o => ({ id: o.id, color: o.light }))}
-            selectedId={accent}
-            onChange={id => setAccentId(id)}
           />
         </SettingRow>
       </SettingGroup>

@@ -145,7 +145,7 @@
 /* fork（corum）③：hover 预览比淡点实一档 + glass-2 光晕。 */
 .markPreview::before {
   background: var(--dsw-alias-label-secondary);
-  box-shadow: 0 0 0 3px var(--corum-glass-2, rgba(42, 24, 64, 0.55));
+  box-shadow: 0 0 0 3px var(--corum-glass-2);
 }
 
 .markBusy::before {
@@ -156,13 +156,13 @@
    横线加宽到 20px）。 */
 .markActive::before {
   background: var(--dsw-alias-brand-primary);
-  box-shadow: 0 0 0 3px var(--corum-glass-2, rgba(42, 24, 64, 0.55));
+  box-shadow: 0 0 0 3px var(--corum-glass-2);
 }
 
 /* Keyboard focus outranks both resting states: brand color + hairline ring. */
 .mark:focus-visible::before {
   background: var(--dsw-alias-brand-primary);
-  box-shadow: 0 0 0 3px var(--corum-glass-border-active, rgba(1, 205, 254, 0.4));
+  box-shadow: 0 0 0 3px var(--corum-glass-border-active);
 }
 
 .mark:focus-visible {
@@ -193,10 +193,10 @@
   max-height: var(--turn-preview-height);
   overflow: hidden;
   padding: calc(10px * var(--corum-density-scale, 1)) calc(12px * var(--corum-density-scale, 1));
-  border: 1px solid var(--corum-glass-border, rgba(185, 140, 255, 0.18));
+  border: 1px solid var(--corum-glass-border);
   border-radius: 10px;
   color: var(--dsw-alias-label-primary);
-  background: var(--corum-glass-1, rgba(29, 17, 43, 0.92));
+  background: var(--corum-glass-1);
   /* ⚠️ 只写标准属性：构建管线（tsdown 的 css 压缩）在两条并存时只保留后一条
      `-webkit-backdrop-filter`，而 Chromium 150 已不支持该别名（CDP 实测
      `CSS.supports('-webkit-backdrop-filter','blur(4px)') === false`）→ 玻璃模糊

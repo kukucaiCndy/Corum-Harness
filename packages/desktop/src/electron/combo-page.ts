@@ -30,33 +30,33 @@ export function renderComboPageHtml(): string {
 <style>
   :root {
     color-scheme: light dark;
-    --brand: #5b8cff;
-    --bg: #f5f6fa;
-    --card: rgba(255, 255, 255, 0.72);
+    --brand: #3A3EA8;
+    --bg: #F2EFE5;
+    --card: rgba(255, 255, 255, 0.66);
     --card-hover: rgba(255, 255, 255, 0.92);
-    --text: #1c2333;
-    --text-soft: #6b7280;
-    --border: rgba(28, 35, 51, 0.10);
-    --shadow: 0 8px 28px rgba(28, 35, 51, 0.08);
+    --text: #0E0E1C;
+    --text-soft: #565149;
+    --border: rgba(14, 14, 28, 0.10);
+    --shadow: 0 8px 28px rgba(14, 14, 28, 0.08);
+    --error: #B3261E;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #10131a;
-      --card: rgba(28, 33, 45, 0.72);
-      --card-hover: rgba(34, 40, 54, 0.92);
-      --text: #e8ecf4;
-      --text-soft: #8b93a7;
-      --border: rgba(232, 236, 244, 0.10);
+      --bg: #0E0E1C;
+      --card: rgba(33, 33, 49, 0.62);
+      --card-hover: rgba(42, 42, 58, 0.92);
+      --text: #F2EFE5;
+      --text-soft: #A7A299;
+      --border: rgba(242, 239, 229, 0.18);
       --shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+      --error: #FF7B6E;
     }
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
-    background:
-      radial-gradient(1200px 600px at 15% -10%, rgba(91, 140, 255, 0.18), transparent 60%),
-      radial-gradient(900px 500px at 90% 10%, rgba(124, 92, 255, 0.12), transparent 55%),
-      var(--bg);
+    /* 纯色底（设计盘：墨 / 米白），不再叠光斑。 */
+    background: var(--bg);
     color: var(--text);
     min-height: 100vh;
     display: flex;
@@ -103,7 +103,7 @@ export function renderComboPageHtml(): string {
     color: var(--text-soft);
     min-height: 20px;
   }
-  .status.error { color: #e5484d; }
+  .status.error { color: var(--error); }
 </style>
 </head>
 <body>

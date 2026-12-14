@@ -6,7 +6,7 @@
  *   展开：额外在下方排一行任务名（12px / 600 / label-primary）。
  *
  * 三种状态色沿用设计 token（corum 主题里 --corum-glass-* 与 --dsw-alias-* 都已存在）：
- *   已完成 = state-success(绿) / 进行中 = state-warn(黄) / 待办 = #D9D3EE(白紫)
+ *   已完成 = state-success(绿) / 进行中 = state-warn(黄) / 待办 = label-tertiary 60%
  */
 
 .root {
@@ -160,8 +160,8 @@
 }
 
 .dot[data-tone='pending'] {
-  /* 设计稿写死的 #D9D3EE，非 token（60% 不透明度）。 */
-  background: #D9D3EE;
+  /* 待办圆点：三级文字色（换盘后不再用设计稿写死的淡紫 #D9D3EE），60% 不透明度。 */
+  background: var(--dsw-alias-label-tertiary);
   opacity: 0.6;
 }
 
@@ -296,7 +296,7 @@
 }
 
 .itemGlyph[data-tone='pending'] {
-  background: #D9D3EE;
+  background: var(--dsw-alias-label-tertiary);
   opacity: 0.6;
 }
 

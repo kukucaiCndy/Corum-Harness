@@ -157,7 +157,7 @@
 .subagentChip {
   flex: none;
   padding: calc(1px * var(--corum-density-scale, 1)) calc(6px * var(--corum-density-scale, 1));
-  border: 1px solid var(--corum-glass-border, rgba(185, 140, 255, 0.18));
+  border: 1px solid var(--corum-glass-border);
   border-radius: 6px;
   font-size: calc(10px * var(--corum-ui-font-scale, 1));
   line-height: 14px;

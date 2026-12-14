@@ -89,7 +89,7 @@ export function apply(ctx: ClientContext): void {
   // ⚠️ 不要写成 `inject: () => ({ openState: ctx.gitPanelOpen })`：对刚
   // `ctx.provide()` 的服务在同一 apply 里立刻读，读到的是 undefined
   // （真机实测 ⇒ 渲染崩溃 `Cannot read properties of undefined (reading '#listeners')`）。
-  const GitPanelButton = createGitPanelButton()
+  const GitPanelButton = createGitPanelButton(sessions)
   ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
     name: 'conversation.input.left',
     id: 'git-panel',

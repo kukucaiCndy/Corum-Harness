@@ -228,7 +228,7 @@
 }
 
 .branchDropdown {
-  background: var(--corum-glass-2);
+  background: var(--corum-popup-bg, var(--corum-glass-2));
   border: 1px solid var(--corum-glass-border-active);
   border-radius: 9px;
   overflow: hidden;
@@ -488,7 +488,7 @@
   color: var(--dsw-alias-label-secondary);
 }
 .injectChip {
-  background: var(--corum-accent-tint, rgba(99, 102, 241, 0.12));
+  background: var(--corum-accent-tint);
   border-radius: 5px;
   padding: 2px 6px;
   font-family: 'JetBrains Mono', monospace;

@@ -9,12 +9,12 @@ export function renderStartupPageHtml({ theme, animationEnabled, preview, platfo
 <html lang="zh-CN"><head><meta charset="utf-8"><title>Corum · 正在启动</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}html,body{width:100%;height:100%;overflow:hidden}
-body{background:${theme.background ?? '#0A0612'}}
+body{background:${theme.background ?? '#0E0E1C'}}
 main{position:absolute;inset:0;display:grid;place-items:center}iframe,video{position:absolute;inset:0;width:100%;height:100%;border:0;pointer-events:none;object-fit:contain}
-#waiting{padding:28px;text-align:center;line-height:1.8;color:#B98CFF;font:14px Inter,-apple-system,'PingFang SC',sans-serif}#status{white-space:pre-wrap;overflow-wrap:anywhere}
-#diagnostics{max-width:620px;margin:18px auto 0;padding:14px 16px;border-radius:12px;text-align:left;background:rgba(255,120,120,.08);border:1px solid rgba(255,120,120,.35);color:#FFD9D9;font:13px/1.7 Inter,-apple-system,'PingFang SC',sans-serif}
-#diagnostics h2{font-size:13px;font-weight:600;color:#FFB4B4;margin-bottom:8px}#diagnostics ul{list-style:none;display:grid;gap:6px}
-#diagnostics li{overflow-wrap:anywhere}#diagnostics code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#FFF}
+#waiting{padding:28px;text-align:center;line-height:1.8;color:#A7A299;font:14px Inter,-apple-system,'PingFang SC',sans-serif}#status{white-space:pre-wrap;overflow-wrap:anywhere}
+#diagnostics{max-width:620px;margin:18px auto 0;padding:14px 16px;border-radius:12px;text-align:left;background:rgba(255,123,110,.08);border:1px solid rgba(255,123,110,.35);color:#F2EFE5;font:13px/1.7 Inter,-apple-system,'PingFang SC',sans-serif}
+#diagnostics h2{font-size:13px;font-weight:600;color:#FF7B6E;margin-bottom:8px}#diagnostics ul{list-style:none;display:grid;gap:6px}
+#diagnostics li{overflow-wrap:anywhere}#diagnostics code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#F2EFE5}
 #diagnostics .reason{opacity:.75;margin-left:6px}#diagnostics .hint{opacity:.75;margin-top:8px;font-size:12px}
 [hidden]{display:none!important}@media(prefers-reduced-motion:reduce){*{animation:none!important}}
 </style></head><body>

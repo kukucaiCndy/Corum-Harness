@@ -23,7 +23,7 @@ export interface TodoPanelProps {
  * 设计稿的圆点语义：一个圆点 = 一个任务项（用户确认）。三种状态对应设计 token：
  * - `completed`  → `state-success`（绿）9px 实心
  * - `in_progress`→ `state-warn`（黄）8px 实心 + 双层 halo 涟漪
- * - `pending`    → `#D9D3EE` 60% 9px 实心
+ * - `pending`    → `label-tertiary` 60% 9px 实心
  *
  * 设计稿把「已完成 → 进行中」之间的连接线画成绿色 55% 虚线（已走过的路径），
  * 「进行中 → 之后」画成 glass-border 70% 虚线（未走过的路径）。这个分界由

@@ -43,7 +43,7 @@ export interface QuestionCardProps {
   pending: PendingQuestion
 }
 
-/** 单个选项行（radio 或 checkbox，提取表：选中 #01CDFE14 + active 描边）。 */
+/** 单个选项行（radio 或 checkbox，提取表：选中 var(--corum-accent-tint) + active 描边）。 */
 function OptionRow({ kind, label, description, checked, onToggle }: {
   kind: 'single' | 'multi'
   label: string

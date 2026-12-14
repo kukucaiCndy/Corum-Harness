@@ -35,10 +35,11 @@ import { patchShellState, readShellState } from './shell-state.ts'
 /**
  * 托盘图标的逻辑尺寸（pt）。
  *
- * macOS 菜单栏高度 22pt，图标惯例 18pt（与系统图标视觉重量相当）。@2x 表示用
- * 36px 位图另附，避免 Retina 下拉丝（见 `trayImage`）。
+ * 取设计稿图标阶梯的「16 px = 托盘 / favicon」（`design.lib.pen` → `card · 图标阶梯`）：
+ * 同一几何只缩不简化，S ≤ 20 不画 caret。@2x 另附 32px 位图，避免 Retina 下拉丝
+ * （见 `trayImage`）。
  */
-const ICON_PT = 18
+const ICON_PT = 16
 
 /** 托盘要的额外输入：shell 静态资源目录（菜单动作见 `ShellMenuHost`）。 */
 export interface CorumTrayHost extends ShellMenuHost {
@@ -61,27 +62,35 @@ export interface CorumTray {
 /**
  * 构造托盘图标：**Template Image**（只取 alpha 通道）。
  *
- * 为什么必须走 template：品牌图标是「深色外框 + 浅色内部」的单色图形（同一份
- * 位图里既有接近黑也有接近白的像素）。直接当彩色图标用会**必然在一侧失效**——
- * 深色菜单栏下黑框看不见、浅色菜单栏下白内部看不见。template 让 macOS 只用
- * alpha 当形状，浅色模式画黑、深色模式画白，两种模式都自动正确。
+ * 资产是 `tray-icon.png`（16px）+ `tray-icon@2x.png`（32px）：**透明底单色标识**
+ * （`scripts/gen-app-icons.mjs` 按设计稿 v3 生成，S ≤ 20 不画 caret）。刻意**不用**
+ * 应用图标 `icon.png` —— 那是带石墨底的圆角方形，当 template 用会在菜单栏变成一块实心方块。
  *
- * @param assetsDir - shell 静态资源目录（内含 `icon.png`）。
- * @returns 18pt 图标（含 @2x 表示）；资源缺失时返回空图标（托盘退化为「只有数字」）。
+ * 为什么必须走 template：菜单栏有浅色 / 深色两种底，单色图形直接当彩色图标用会
+ * **必然在一侧失效**（浅色菜单栏下黑标看不见）。template 让 macOS 只用 alpha 当
+ * 形状，浅色模式画黑、深色模式画白，两种模式都自动正确。
+ *
+ * @param assetsDir - shell 静态资源目录（内含 `tray-icon.png` / `tray-icon@2x.png`）。
+ * @returns 16pt 图标（含 @2x 表示）；资源缺失时返回空图标（托盘退化为「只有数字」）。
  */
 function trayImage(assetsDir: string): Electron.NativeImage {
-  const source = nativeImage.createFromPath(join(assetsDir, 'icon.png'))
-  if (source.isEmpty()) return source
+  const source = nativeImage.createFromPath(join(assetsDir, 'tray-icon.png'))
+  if (source.isEmpty()) {
+    process.stderr.write('[corum-desktop] tray icon asset missing (assets/tray-icon.png)\n')
+    return source
+  }
   const image = source.resize({ width: ICON_PT, height: ICON_PT, quality: 'best' })
-  // @2x 表示：Retina 上按 36px 采样，不加会糊。
+  // @2x 表示：Retina 上按 32px 采样，不加会糊。
   // 用 `dataURL`（PNG）而不是 `buffer`：buffer 分支的语义是「原始像素」，
   // 传 PNG 字节在部分 Electron 版本上会被当成裸 RGBA 解出一张乱图；
   // dataURL 自带格式声明，无歧义。
+  const retina = nativeImage.createFromPath(join(assetsDir, 'tray-icon@2x.png'))
+  const retinaSource = retina.isEmpty() ? source : retina
   image.addRepresentation({
     scaleFactor: 2,
     width: ICON_PT * 2,
     height: ICON_PT * 2,
-    dataURL: source.resize({ width: ICON_PT * 2, height: ICON_PT * 2, quality: 'best' }).toDataURL(),
+    dataURL: retinaSource.resize({ width: ICON_PT * 2, height: ICON_PT * 2, quality: 'best' }).toDataURL(),
   })
   image.setTemplateImage(true)
   return image

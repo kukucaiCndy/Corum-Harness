@@ -100,13 +100,15 @@
   font-size: var(--dsh-content-font-size, 14px);
   line-height: calc(22px + var(--dsh-content-font-delta, 0px));
   white-space: nowrap;
+  /* 扫光带：accent 本色 + 中点一道「向主文字色提亮」的亮带（换盘后不再用官方
+     deepseek 静态色；亮带用 color-mix 表达，保证渐变仍有起伏）。 */
   background: linear-gradient(
     90deg,
-    var(--dsw-static-deepseek-500) 0%,
-    var(--dsw-static-deepseek-500) 40%,
-    var(--dsw-static-deepseek-200) 50%,
-    var(--dsw-static-deepseek-500) 60%,
-    var(--dsw-static-deepseek-500) 100%
+    var(--corum-brand-accent) 0%,
+    var(--corum-brand-accent) 40%,
+    color-mix(in srgb, var(--corum-brand-accent) 35%, var(--dsw-alias-label-primary)) 50%,
+    var(--corum-brand-accent) 60%,
+    var(--corum-brand-accent) 100%
   );
   background-position: 100% 0;
   background-size: 250% 100%;

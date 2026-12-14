@@ -610,7 +610,7 @@
   text-underline-offset: 2px;
 }
 .inlineLink:hover {
-  color: var(--dsw-alias-label-primary, #1c2333);
+  color: var(--dsw-alias-label-primary);
 }
 .brandCell {
   display: inline-flex;

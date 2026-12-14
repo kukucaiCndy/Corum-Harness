@@ -36,7 +36,7 @@
   width: 30px;
   height: 30px;
   border-radius: 9px;
-  background: rgba(1, 205, 254, 0.1); /* #01CDFE1A */
+  background: var(--corum-accent-tint); /* 原设计稿叠加色 */
   color: var(--dsw-alias-state-business-primary);
 }
 .headTx {
@@ -82,7 +82,7 @@
   width: 100%;
 }
 
-/* 选项行：横排 ai=center gap 12 pad[10,14] r12；选中 #01CDFE14 + active 描边 */
+/* 选项行：横排 ai=center gap 12 pad[10,14] r12；选中 var(--corum-accent-tint) + active 描边 */
 .option {
   display: flex;
   flex-direction: row;
@@ -98,7 +98,7 @@
   transition: border-color 120ms ease, background 120ms ease;
 }
 .option[data-active] {
-  background: rgba(1, 205, 254, 0.08); /* #01CDFE14 */
+  background: var(--corum-accent-tint); /* 原设计稿叠加色 */
   border-color: var(--corum-glass-border-active, var(--dsw-alias-brand-primary));
 }
 .radio {
@@ -129,7 +129,7 @@
   height: 16px;
   border-radius: 5px;
   border: 1.5px solid var(--dsw-alias-label-tertiary);
-  color: var(--corum-label-on-brand, var(--corum-label-on-brand, #fff));
+  color: var(--corum-label-on-brand);
 }
 .checkbox[data-on] {
   background: var(--dsw-alias-state-business-primary);
@@ -273,7 +273,7 @@
   border: none;
   border-radius: 9px;
   background: var(--dsw-alias-state-business-primary);
-  color: var(--corum-label-on-brand, var(--corum-label-on-brand, #fff));
+  color: var(--corum-label-on-brand);
   font-size: calc(13px * var(--corum-ui-font-scale, 1));
   font-weight: 600;
   cursor: pointer;

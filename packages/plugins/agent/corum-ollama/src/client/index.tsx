@@ -179,7 +179,7 @@ function DeleteConfirm({ model, onConfirm, onCancel, busy }: {
       background: 'rgba(0,0,0,0.4)', zIndex: 10000,
     }} onClick={onCancel}>
       <div style={{
-        background: 'var(--corum-glass-1, #1D112B)', border: '1px solid var(--corum-glass-border)',
+        background: 'var(--corum-glass-1)', border: '1px solid var(--corum-glass-border)',
         borderRadius: 16, padding: 20, maxWidth: 400, width: '90%',
       }} onClick={e => e.stopPropagation()}>
         <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--dsw-alias-label-primary)', marginBottom: 8 }}>删除模型</div>

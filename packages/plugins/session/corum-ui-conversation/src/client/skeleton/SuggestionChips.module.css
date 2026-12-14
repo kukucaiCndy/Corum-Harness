@@ -1,0 +1,30 @@
+/* 建议 chip（候选38 suggestions）：blank 会话里跟在居中 composer 之后。
+   不得引用会话宽度轴（理由同 NewSessionHero.module.css 头注）。 */
+.suggestions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+}
+.suggestion {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--corum-glass-border, var(--dsw-alias-border-l1));
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.suggestion:hover {
+  background: var(--corum-glass-2, var(--dsw-alias-bg-layer-2));
+  color: var(--dsw-alias-label-primary);
+}
+.suggestion:focus-visible {
+  outline: 2px solid var(--corum-glass-border-active, var(--dsw-alias-brand-primary));
+  outline-offset: 2px;
+}

@@ -87,8 +87,7 @@
   padding: calc(4px * var(--corum-density-scale, 1));
   border: 1px solid var(--corum-glass-border);
   border-radius: 10px;
-  background: var(--corum-glass-1);
-  backdrop-filter: blur(16px) saturate(140%);
+  background: var(--corum-popup-bg, var(--corum-glass-1));
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
 }
 

@@ -115,16 +115,17 @@
 }
 
 .colorSystem {
-  --meter-tint: var(--dsw-static-neutral-bluish-400);
+  --meter-tint: var(--dsw-alias-label-secondary);
 }
 
 .colorTools {
-  /* The design platform ships no purple static token; violet-400 literal. */
-  --meter-tint: rgb(167, 139, 250);
+  /* 工具调用：品牌靖蓝 accent（唯一彩色）。 */
+  --meter-tint: var(--corum-brand-accent);
 }
 
 .colorMessages {
-  --meter-tint: var(--dsw-static-blue-450);
+  /* 消息：同色相降饱和一档，与「工具」在图例里仍分得开（三档阶梯：accent / 淡 accent / 次级文字）。 */
+  --meter-tint: color-mix(in srgb, var(--corum-brand-accent) 45%, var(--dsw-alias-label-secondary));
 }
 
 .rows {

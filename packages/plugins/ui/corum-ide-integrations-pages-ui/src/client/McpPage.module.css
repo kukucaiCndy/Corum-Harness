@@ -219,7 +219,7 @@
   inset: 0;
   pointer-events: none;
   background: radial-gradient(circle at 72% 30%,
-    color-mix(in srgb, var(--dsw-alias-brand-primary) 30%, transparent) 0%,
+    var(--corum-brand-glow, color-mix(in srgb, var(--dsw-alias-brand-primary) 30%, transparent)) 0%,
     transparent 60%);
 }
 
@@ -279,16 +279,14 @@
   inset: 0;
   pointer-events: none;
   background: radial-gradient(circle at 50% 42%,
-    color-mix(in srgb, var(--dsw-alias-brand-primary) 34%, transparent) 0%,
+    var(--corum-brand-glow, color-mix(in srgb, var(--dsw-alias-brand-primary) 34%, transparent)) 0%,
     transparent 62%);
 }
 .detailEmptyLogo {
   position: relative;
-  width: 72px;
-  height: 72px;
-  border-radius: 999px;
-  border: 1px solid var(--corum-glass-border);
-  object-fit: cover;
+  display: block;
+  width: 56px;
+  height: 56px;
   box-sizing: border-box;
   user-select: none;
   -webkit-user-drag: none;

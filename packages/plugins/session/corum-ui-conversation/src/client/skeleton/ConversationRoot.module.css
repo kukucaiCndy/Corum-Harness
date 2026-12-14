@@ -184,7 +184,7 @@
   padding: 2px;
   border: 1px solid var(--corum-glass-2, rgba(255, 255, 255, 0.12));
   border-radius: 10px;
-  background: var(--corum-glass-3, rgba(20, 20, 28, 0.85));
+  background: var(--corum-glass-3);
   backdrop-filter: blur(16px);
   color: var(--corum-text-primary, inherit);
   font-size: 12px;
@@ -281,7 +281,7 @@
 
    2026-08-30 换为 corum 设计系统 token：原官方用 --dsw-alias-scrollbar-hover-l1
    （滚动条 hover 灰，与 corum 品牌色脱节）。改 --corum-glass-border-active
-   （品牌主色，深 #01CDFE / 浅 #5B21F5）——与 GridView sash/dropHint/dockPreview
+   （品牌主色，深 `#A9ACFF` / 浅 `#3A3EA8`）——与 GridView sash/dropHint/dockPreview
    的品牌色拖拽指示一致（同 token 体系）。 */
 .widthHandle::after {
   content: '';
@@ -359,7 +359,7 @@
   border-radius: 10px;
   /* 无输入框可聚焦 ⇒ 用玻璃描边的虚化底，读作「占位说明」而不是一张可点的卡。 */
   background: var(--corum-glass-1, rgba(255, 255, 255, 0.04));
-  border: 1px solid var(--corum-glass-border, rgba(185, 140, 255, 0.18));
+  border: 1px solid var(--corum-glass-border);
   font-family: var(--corum-ui-font-family, 'Inter', -apple-system, sans-serif);
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
   color: var(--dsw-alias-label-tertiary);
@@ -547,7 +547,7 @@
    NOT absolute+transform: a transform would make this box the containing
    block for position:fixed descendants (pickers/modals), shrinking them. */
 .composerHero {
-  position: relative; /* .heroGlow positioning context */
+  position: relative;
   align-self: center;
   /* ⚠️ 2026-09-16（用户报障①）：空态（hero 相位）**不吃用户拖出来的会话宽度**。
      链子是 `--dsh-composer-card-max-width` ← `--dsh-chat-content-width`
@@ -566,7 +566,10 @@
      ⇒ 故此处**重新定义被消费的那个 token 本身**，用纯自适应项（丢掉用户档），
        于是空态宽度只随**列宽**走、不再随拖拽档走；输入框仍由本块 width 规则约束。
      （设计稿 `nes6F` 的 `center-stage` 满宽、`Chat Input` 固定 720 —— 方向一致。） */
-  --dsh-composer-card-max-width: calc(clamp(680px, calc(var(--dsh-conversation-column-width, 0px) * 0.64), 920px) + 32px);
+  /* 候选38/39（2026-12-09）：两个空态（无会话 / blank 会话）共用同一套居中输入界面，
+     输入卡统一 720 宽 —— 与 EmptyStateHero 的输入卡同宽，切换时不再跳宽。窄列时仍按
+     列宽自适应（不小于 680 的原下限）。 */
+  --dsh-composer-card-max-width: min(720px, calc(clamp(680px, calc(var(--dsh-conversation-column-width, 0px) * 0.64), 920px) + 32px));
   /* figma 75:8208 drew 12 between all three rows; the workspace row now sits
      8 above the card (its margin-top restores 12 under the hero chrome). */
   gap: calc(8px * var(--corum-density-scale, 1));
@@ -578,44 +581,8 @@
   z-index: 1;
 }
 
-/* 裁掉 heroGlow 光斑——absolute 的 glow（449 高）超出容器会被算进 scrollBody
-   的 scrollHeight，把空态撑出滚动条（2026-08-30 用户走查：空态元素应都在
-   视口内，右侧不该出现滚动条）。glow 是装饰，裁掉不影响视觉主体。
-
-   ❗ 2026-09-18（用户报障）：这条裁剪**必须只作用于真有 glow 的那个 hero**，
-   不能无条件挂在 `.composerHero` 上。`.composerHero` 同时服务**两种** hero：
-     · `!hasSession`（EmptyStateHero）——**只有它**渲染 `HeroGlow`，裁剪是它的诉求；
-     · `summaryBlank === true`（NewSessionHero）——**没有 glow**（HeroGlow 的渲染条件
-       是 `!hasSession`），却白挨一刀：composer 工具栏里的 Agent 二级选择面板是
-       `position:absolute; bottom: calc(100% + 8px)` **向上展开**的，面板
-       `max-height:320px` 远高于它所在的 chip（27px）——
-       实测面板 320 高、栈高仅 213（top 471 / bottom 684），面板顶（272）被这条
-       `overflow:hidden` 齐平裁掉，只剩「C++ 工程师…/嵌入式工程师…」两条尾巴可见
-       （用户截图即此形态：菜单高度看着"只有输入框那么高"）。
-   用 `:has()` 把裁剪收敛到**真的含 glow 的那棵树**（glow 是 composerStack 的直接
-   子元素）：空态（有 glow）行为与 2026-08-30 完全一致；blank 会话（无 glow）不再
-   裁任何东西 ⇒ 向上展开的面板（Agent 选择器、模型选择器）能完整画出容器。
-   同款 `:has()` 收敛在本文件 `.scrollBody:has([data-conversation-composer-overlay])`
-   已有先例。 */
-.composerHero:has(> .heroGlow) {
-  overflow: hidden;
-}
-
-/* Blue backdrop ellipse (figma 313:14109), centered on the input card: the
-   card's resting center sits ~92px above the stack bottom (32 foot pad +
-   half of the ~120px two-row card); width tracks the card (glow asset 1051
-   vs design card 776) so blur scales in userSpace with it. z-index -1 keeps
-   it behind the in-flow hero content inside this stacking context. */
-.heroGlow {
-  position: absolute;
-  left: 50%;
-  bottom: 92px;
-  z-index: -1;
-  width: calc(100% * 1051 / 776);
-  aspect-ratio: 1051 / 468;
-  transform: translate(-50%, 50%);
-  pointer-events: none;
-}
+/* 2026-12-13：hero 光斑（HeroGlow）随空态统一与纯色底一起移除——`.composerHero`
+   不再需要为它裁剪，工具栏向上展开的面板（Agent / 模型选择器）天然不会被裁。 */
 
 .heroWorkspaceRow {
   display: flex;
@@ -717,7 +684,7 @@
   padding: calc(6px * var(--corum-density-scale, 1));
   border-radius: 12px;
   border: 1px solid var(--corum-glass-border, var(--dsw-alias-border-l1));
-  background: var(--corum-glass-3, var(--dsw-alias-bg-layer-3));
+  background: var(--corum-popup-bg, var(--corum-glass-3, var(--dsw-alias-bg-layer-3)));
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
 }
 .agentSelGroupHead {

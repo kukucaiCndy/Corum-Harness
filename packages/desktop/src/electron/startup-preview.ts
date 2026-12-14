@@ -11,7 +11,7 @@ ipcMain.on('corum:startup-preview-close', event => {
 
 export function openStartupPreview(parent: BrowserWindow, theme: ResolvedStartupTheme): void {
   preview?.close()
-  const win = new BrowserWindow({ parent, width: 1000, height: 700, title: `启动主题预览 · ${theme.info.name}`, backgroundColor: theme.info.background ?? '#050403', webPreferences: {
+  const win = new BrowserWindow({ parent, width: 1000, height: 700, title: `启动主题预览 · ${theme.info.name}`, backgroundColor: theme.info.background ?? '#0E0E1C', webPreferences: {
     preload: join(dirname(fileURLToPath(import.meta.url)), 'startup-preview-preload.cjs'),
     contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false,
     session: createStartupThemeSession(theme, { theme: theme.info, animationEnabled: true, preview: true, platform: process.platform }),

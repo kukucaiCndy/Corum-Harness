@@ -16,8 +16,9 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, CSSProperties, KeyboardEvent, MouseEvent, ReactNode } from 'react'
 import clsx from 'clsx'
+import { Hash, Image as ImageIcon, SquareSlash } from 'lucide-react'
 import {
-  IconCloseOutlineMedium, IconPaperclipOutlineMedium, IconPlusOutlineMedium, IconWarningOutlineMedium, Toast, Tooltip,
+  IconCloseOutlineMedium, IconPlusOutlineMedium, IconWarningOutlineMedium, Toast, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 // Type-only: the `plan` projection key merge (the TodoDock posture — the
 // composer reads a host-computed value; the domain owns the key).
@@ -85,7 +86,25 @@ export const InputBar = memo(function InputBar({
     return () => { clearTimeout(timer) }
   }, [notice, dismissNotice])
   void useLexicon // hook seat stays bound by the inject compartment; text-ref decoration rides the shell's editor transforms
+  // 指令菜单是否打开（canSteerQueue 仍要用；＋ 弹窗本身自管展开态）。
   const commandMenuOpen = useMenuLauncher(source => source === 'command')
+  const [ctxOpen, setCtxOpen] = useState(false)
+  const ctxMenuRef = useRef<HTMLDivElement | null>(null)
+  // ＋ 弹窗（设计稿 popup-context）：点外部 / Esc 收起。
+  useEffect(() => {
+    if (!ctxOpen) return undefined
+    const onDown = (e: globalThis.MouseEvent): void => {
+      const target = e.target as Node
+      if (ctxMenuRef.current !== null && !ctxMenuRef.current.contains(target)) setCtxOpen(false)
+    }
+    const onKey = (e: globalThis.KeyboardEvent): void => { if (e.key === 'Escape') setCtxOpen(false) }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [ctxOpen])
   const promptError = useSession(s => s.promptError) ?? null
   const running = useSession(s => s.running) ?? false
   const subagent = useSession(s => s.subagent) ?? null
@@ -390,6 +409,22 @@ export const InputBar = memo(function InputBar({
     if (keyboard !== undefined) toggleCommandMenu?.(keyboard.caretSpan())
   }
 
+  /** popup-context 第 1 项：在光标处插入 `@`，由官方触发管线弹出上下文候选。 */
+  const onAddContext = (): void => {
+    setCtxOpen(false)
+    keyboard?.paste('@')
+  }
+  /** popup-context 第 2 项：复用既有指令菜单（/ 命令与技能）。 */
+  const onOpenCommands = (): void => {
+    setCtxOpen(false)
+    onToggleCommandMenu()
+  }
+  /** popup-context 第 3 项：复用既有文件选择器（0.1.3 通用文件上传）。 */
+  const onUploadImage = (): void => {
+    setCtxOpen(false)
+    fileInputRef.current?.click()
+  }
+
   // The no-session Workspace trigger: the resident editable div acts as the
   // picker trigger for keyboard users (no editor is bound in this state).
   const onWorkspaceKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
@@ -667,34 +702,62 @@ export const InputBar = memo(function InputBar({
         {/* 设计稿 htxWi toolbar：+ / 🛡 / @Agent / spacer / 模型 / 🎤 / 发送，gap 6 */}
         <div className={css.row}>
           <div className={css.tools}>
-            {/* 设计稿 tbtn-plus：26×26 r8 + 图标 19×19 */}
-            <Tooltip label={t('input.commands')} side="top" delayMs={500}>
-              <button
-                type="button"
-                className={css.tbtn}
-                aria-label={t('input.commands')}
-                aria-haspopup="listbox"
-                aria-expanded={commandMenuOpen}
-                disabled={locked || toggleCommandMenu === undefined}
-                onMouseDown={keepFocus}
-                onClick={onToggleCommandMenu}
-              >
-                <IconPlusOutlineMedium size={19} />
-              </button>
-            </Tooltip>
-            {/* 附件（file-upload 文件选择器，0.1.3 通用文件上传）：26×26 r8 */}
-            <Tooltip label={t('file.attach')} side="top" delayMs={500}>
-              <button
-                type="button"
-                className={css.tbtn}
-                aria-label={t('file.attach')}
-                disabled={subagent !== null || locked || machineBusy || addFiles === undefined}
-                onMouseDown={keepFocus}
-                onClick={() => { fileInputRef.current?.click() }}
-              >
-                <IconPaperclipOutlineMedium size={19} />
-              </button>
-            </Tooltip>
+            {/* 设计稿 tbtn-plus（2026-12-14 统一合并）：单一 ➕ → popup-context 三项
+                （添加上下文 / 使用·调用命令和技能 / 上传图片）。原先的「＋ 指令」与
+                「回形针 附件」两个按钮并入这一个。 */}
+            <div className={css.ctxMenu} ref={ctxMenuRef}>
+              <Tooltip label={t('input.context')} side="top" delayMs={500}>
+                <button
+                  type="button"
+                  className={css.tbtn}
+                  aria-label={t('input.context')}
+                  aria-haspopup="menu"
+                  aria-expanded={ctxOpen}
+                  disabled={locked}
+                  onMouseDown={keepFocus}
+                  onClick={() => { setCtxOpen(o => !o) }}
+                >
+                  <IconPlusOutlineMedium size={19} />
+                </button>
+              </Tooltip>
+              {ctxOpen && (
+                <div className={css.ctxPopup} role="menu" aria-label={t('input.context')}>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={css.ctxItem}
+                    disabled={keyboard === undefined}
+                    onMouseDown={keepFocus}
+                    onClick={onAddContext}
+                  >
+                    <Hash size={14} className={css.ctxItemIcon} />
+                    <span>{t('context.add')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={css.ctxItem}
+                    disabled={keyboard === undefined || toggleCommandMenu === undefined}
+                    onMouseDown={keepFocus}
+                    onClick={onOpenCommands}
+                  >
+                    <SquareSlash size={14} className={css.ctxItemIcon} />
+                    <span>{t('context.commands')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={css.ctxItem}
+                    disabled={subagent !== null || locked || machineBusy || addFiles === undefined}
+                    onMouseDown={keepFocus}
+                    onClick={onUploadImage}
+                  >
+                    <ImageIcon size={14} className={css.ctxItemIcon} />
+                    <span>{t('context.uploadImage')}</span>
+                  </button>
+                </div>
+              )}
+            </div>
             <input
               ref={fileInputRef}
               type="file"

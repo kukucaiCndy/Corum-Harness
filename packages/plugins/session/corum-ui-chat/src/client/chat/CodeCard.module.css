@@ -6,8 +6,8 @@
   flex-direction: column;
   gap: calc(8px * var(--corum-density-scale, 1));
   padding: calc(12px * var(--corum-density-scale, 1));
-  background: var(--corum-glass-1, rgba(29, 17, 43, 0.85));
-  border: 1px solid var(--corum-glass-border, rgba(185, 140, 255, 0.18));
+  background: var(--corum-glass-1);
+  border: 1px solid var(--corum-glass-border);
   border-radius: 14px;
 }
 
@@ -28,8 +28,8 @@
   width: 24px;
   height: 24px;
   border-radius: 7px;
-  background: var(--corum-glass-2, rgba(42, 24, 64, 0.62));
-  border: 1px solid var(--corum-glass-border, rgba(185, 140, 255, 0.18));
+  background: var(--corum-glass-2);
+  border: 1px solid var(--corum-glass-border);
 }
 
 .iconBoxIcon {
@@ -61,8 +61,8 @@
   height: auto;
   padding: calc(3px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
   border-radius: 8px;
-  background: var(--corum-glass-2, rgba(42, 24, 64, 0.62));
-  border: 1px solid var(--corum-glass-border, rgba(185, 140, 255, 0.18));
+  background: var(--corum-glass-2);
+  border: 1px solid var(--corum-glass-border);
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
   line-height: 16px;
   font-weight: 600;
@@ -78,7 +78,7 @@
 /* 行数 chip 文字 —— 取色与**字族**都照用户选中的 `mFsfQ`（= 折叠 deck `wUNO8` 六张卡
    的统一口径：`$brand-text` + JetBrains Mono 12）。
    用户 2026-09-16 提醒「注意 dark 和 light 是不一样的」：`$brand-text` 在 corum 主题里
-   就是**分深浅**的（浅 `#5B21F5` 电紫 / 深 `#4DE3FF` 霓虹青），所以必须用主题变量而
+   就是**分深浅**的（浅 `#3A3EA8` 靖蓝深档 / 深 `#A9ACFF` 靖蓝浅档），所以必须用主题变量而
    不能写死颜色，否则换主题就串色。用户随后确认「字族也要跟设计稿」⇒ 换成等宽。
    注：字号/字重仍按上一条要求与编辑读写卡的 chip 对齐（11 / 600）。 */
 .chipLines {
@@ -100,15 +100,15 @@
   gap: calc(6px * var(--corum-density-scale, 1));
   padding: calc(4px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
   border-radius: 8px;
-  background: var(--corum-glass-2, rgba(42, 24, 64, 0.62));
-  border: 1px solid var(--corum-glass-border, rgba(185, 140, 255, 0.18));
+  background: var(--corum-glass-2);
+  border: 1px solid var(--corum-glass-border);
   cursor: pointer;
   transition: background 0.15s ease, border-color 0.15s ease;
 }
 
 .btn:hover {
-  background: var(--corum-glass-3, rgba(55, 32, 80, 0.8));
-  border-color: var(--corum-glass-border-active, #01CDFE);
+  background: var(--corum-glass-3);
+  border-color: var(--corum-glass-border-active);
 }
 
 .btnIconMuted {
@@ -141,7 +141,7 @@
   display: flex;
   flex-direction: column;
   border-radius: 10px;
-  background: var(--corum-glass-2, rgba(42, 24, 64, 0.62));
+  background: var(--corum-glass-2);
   /* 顶部留出复制按钮的高度（按钮 25px + 6px 间距），否则它会压住第 1 行。 */
   padding: calc(34px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
 }
@@ -196,7 +196,7 @@
 
 .collapsedBody {
   border-radius: 8px;
-  background: var(--corum-glass-2, rgba(42, 24, 64, 0.62));
+  background: var(--corum-glass-2);
   padding: calc(6px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
 }
 

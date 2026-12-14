@@ -28,7 +28,7 @@
  * Esc 收起，焦点回 trigger。
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Check, ChevronDown, ChevronRight, Search, X } from 'lucide-react'
+import { Bot, Check, ChevronDown, ChevronRight, Search, X } from 'lucide-react'
 import type { AgentOption } from '../contract/slots.ts'
 
 /** 两个顶级分组的展示定义（顺序即面板顺序）。 */
@@ -48,6 +48,8 @@ export interface AgentSelectCss {
   root: string
   trigger: string
   triggerName?: string
+  /** 头像槽（设计稿 tbtn-agent 的 av）：给了才渲染，未给保持原行为。 */
+  triggerAvatar?: string
   chevron: string
   panel: string
   /** 搜索框（2026-09-07 增加）：面板顶部的过滤输入行。 */
@@ -165,6 +167,9 @@ export function AgentTwoLevelSelect({ agents, value, onChange, css, ariaLabel, d
         disabled={disabled === true}
         onClick={() => setOpen((o) => !o)}
       >
+        {css.triggerAvatar !== undefined && (
+          <span className={css.triggerAvatar} aria-hidden="true"><Bot size={11} /></span>
+        )}
         <span className={css.triggerName}>{selected !== undefined ? agentDisplayName(selected) : (defaultOption ?? '选择 Agent')}</span>
         <ChevronDown size={14} className={css.chevron} />
       </button>

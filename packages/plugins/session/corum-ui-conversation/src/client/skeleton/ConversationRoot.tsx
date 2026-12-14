@@ -9,11 +9,12 @@ import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ConversationSlotProps, InputZone, TaskAgentInfo } from '../contract/slots.ts'
 import { conversationPhase } from '../contract/snapshot.ts'
-import { HeroGlow, WorkspaceChip, workspaceLabel } from './EmptyHero.tsx'
+import { WorkspaceChip, workspaceLabel } from './EmptyHero.tsx'
 import { EmptyStateHero } from './EmptyStateHero.tsx'
-import { NewSessionHero } from './NewSessionHero.tsx'
+import { NewChatPage } from './NewChatPage.tsx'
+import { SuggestionChips } from './SuggestionChips.tsx'
 import { AgentTwoLevelSelect } from './AgentTwoLevelSelect.tsx'
-import { DARK_ATTRIBUTE } from '@corum/corum-ui-base/client'
+import { isHostAllocatedSessionDir } from '@corum/corum-ui-base/client'
 import css from './ConversationRoot.module.css'
 
 /** Full props composed from the slot contract. */
@@ -140,9 +141,6 @@ export function ConversationRoot({
   renderSlot, renderSlotChain, selectWorkspace, emptyActions, newTaskForm, polishDraft, translateDraft, t,
   readOnly = false, hintText,
 }: ConversationRootProps) {
-  // 当前主题（深/浅）：空态大 logo 选图（big_brand_dark/light）。DARK_ATTRIBUTE
-  // 是 corum-ui-base theme-presenter 写到 body 的标记。
-  const dark = typeof document !== 'undefined' && document.body.hasAttribute(DARK_ATTRIBUTE)
   const session = useSession(s => s)
   const pendingInteraction = useSessionStatus(snapshot =>
     sessionId === undefined ? undefined : snapshot.get(sessionId)?.pendingInteraction)
@@ -154,25 +152,6 @@ export function ConversationRoot({
   const inputState = useInput(s => s)
   const cwd = useSessions(s => sessionId === undefined ? undefined : s.byId[sessionId]?.cwd)
   const summaryBlank = useSessions(s => sessionId === undefined ? undefined : s.byId[sessionId]?.blank)
-  // 最近任务泳道（2026-08-30 空态圆桌：最近项目+任务混排列表）：sessions.list
-  // 的 corum-task-*（非 subagent），按 updatedAt 倒序取前 6。
-  const recentTasks = useSessions((s) => {
-    const out: { id: string; title: string; updatedAt: number }[] = []
-    for (const [id, sess] of Object.entries(s.byId)) {
-      if (!id.startsWith('corum-task-')) continue
-      if (sess.origin === 'subagent') continue
-      // blank（未发过消息）的泳道显示「新会话」——官方 displayTitle 此刻回落到
-      // 工作区目录名（displayTitleOf 的 workspaceTitleOf(cwd) 兜底），不是空串，
-      // 所以必须按 blank 判断，不能靠 displayTitle 是否为空。
-      out.push({
-        id,
-        title: sess.blank === true ? '新会话' : (sess.displayTitle || '未命名会话'),
-        updatedAt: typeof sess.updatedAt === 'number' ? sess.updatedAt : 0,
-      })
-    }
-    out.sort((a, b) => b.updatedAt - a.updatedAt)
-    return Object.freeze(out.slice(0, 6))
-  })
   // fork（corum）：useWorkspaces 由官方 ui-workspace 提供，kkc IDE 已禁（undefined）。
   // 降级为空 stub（hero 工作区导航在 kkc 由侧栏自研，不经此），避免「not a function」。
   type WorkspaceSnapshotLike = { items: readonly { workspaceId: WorkspaceId; title: string; sessionIds: readonly SessionId[] }[]; phase: string }
@@ -318,6 +297,8 @@ export function ConversationRoot({
    *   工作区/Agent chip，用户可直接发第一条消息（发完 blank 翻转、会话留存）。
    */
   const hasSession = sessionId !== undefined
+  /** 无工作区会话（host 分配的独立目录，目录名 = sessionId）：副标语按「无工作区」呈现。 */
+  const hostAllocatedCwd = cwd !== undefined && cwd !== '' && isHostAllocatedSessionDir(cwd)
   /** 是否 task 泳道会话（corum-task-*）——这类会话 Agent 创建时绑定，session 内锁定。 */
   const isTaskLane = sessionId !== undefined && String(sessionId).startsWith('corum-task-')
   /** 是否子 Agent 会话——由父 Agent 发起和管控，用户不可干涉：
@@ -575,7 +556,6 @@ export function ConversationRoot({
 
   const composerBar = (
     <div className={clsx(css.composerStack, (!hasSession || isNewSessionHero) && css.composerHero)}>
-      {!hasSession && <HeroGlow className={css.heroGlow} />}
       {/* ⚠️ 空态（EmptyStateHero / NewSessionHero）**已移出本容器**（2026-09-16 重构）：
           它们在 `.scrollBody` 下与会话视图平级渲染。这里曾是二者的宿主，而本容器是
           「给输入框用的宽度上下文」（.composerHero 的 width 由会话宽度轴算出）——
@@ -677,21 +657,31 @@ export function ConversationRoot({
 
     两个空态互斥（同一次渲染至多一个非 null），故直接按相位择一。
   */
-  const emptyState = !hasSession
+  /* ── 两个空态 = 同一个页面（NewChatPage），只有工作区状态不同（2026-12-14 定调）──
+     无会话：工作区段是可交互选择器（EmptyStateHero 传入），输入区是草稿 composer；
+     blank 会话：工作区段是纯文本（会话已绑定），输入区是真 composer（composerSeat）。 */
+  const newChatWorkspaceTitle = chipTitle
+    ?? (cwd !== undefined && cwd !== '' && !hostAllocatedCwd ? workspaceLabel(cwd) : undefined)
+  const newChatWorkspace = hostAllocatedCwd
+    ? '无工作区'
+    : (newChatWorkspaceTitle !== undefined && newChatWorkspaceTitle !== '' ? `已在 ${newChatWorkspaceTitle} 工作区` : null)
+  const newChatPage = !hasSession
     ? (
-      /* 空态（2026-08-30 设计稿 DjFev）：大 logo + 操作卡（新建项目 / 新建任务） */
-      <EmptyStateHero emptyActions={emptyActions} newTaskForm={newTaskForm} recentTasks={recentTasks} dark={dark} />
+      /* 空态（候选38）：居中输入框，直接对话；没有「新建任务」卡 → 表单那条导航。 */
+      <EmptyStateHero emptyActions={emptyActions} newTaskForm={newTaskForm} />
     )
     : summaryBlank === true
       ? (
-        /* 新会话界面（设计稿 L4）：标语 + 快捷指令卡；点卡把指令填进 composer */
-        <NewSessionHero
-          workspaceTitle={chipTitle ?? (cwd !== undefined && cwd !== '' ? workspaceLabel(cwd) : undefined)}
-          agentInfo={agentInfo}
-          onPick={(prompt) => { inputActions?.setDraft(prompt) }}
+        <NewChatPage
+          dataAttrs={{ 'data-new-session-hero': '' }}
+          workspace={newChatWorkspace}
+          agent={agentInfo?.name}
+          composer={composerSeat}
+          suggestions={<SuggestionChips onPick={(prompt) => { inputActions?.setDraft(prompt) }} />}
         />
       )
       : null
+  const isNewChatPage = newChatPage !== null
 
   return (
     <div ref={rootResizeRef} className={css.root} data-phase={phase}>
@@ -707,10 +697,12 @@ export function ConversationRoot({
           标题栏带子的会话段承担（TitleBar.module.css 的 `.session` 底边），
           内容下移 40px 由壳的 `TITLEBAR_CLEARANCE` 给。 */}
       <div className={css.scrollBody} data-conversation-scroll="">
-        {/* 空态与会话视图**平级**：同一时刻只会有一个非 null（相位互斥）。 */}
-        {emptyState}
+        {/* 空态与会话视图**平级**：同一时刻只会有一个非 null（相位互斥）。
+            两个空态共用 NewChatPage（composer / 建议 chip 都在页面里），故空态相位
+            不再单独渲染 composerSeat。 */}
+        {newChatPage}
         {sessionId === undefined ? null : renderSlot('conversation.session', {})}
-        {composerSeat}
+        {isNewChatPage ? null : composerSeat}
       </div>
       {/* Width handles only while a transcript is on screen; the hero has no
           content column to size. */}

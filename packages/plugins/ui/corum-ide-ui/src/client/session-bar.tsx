@@ -364,7 +364,7 @@ function SpeedChart({ samples, width = 300, height = 138 }: {
       >
         <line
           x1="0" y1={height / 2} x2={width} y2={height / 2}
-          stroke="var(--corum-glass-border, rgba(185,140,255,.3))"
+          stroke="var(--corum-glass-border)"
           strokeWidth="1" strokeDasharray="4 4"
         />
       </svg>
@@ -1336,7 +1336,7 @@ function AgentStatusDetail({ title, projections: p, anchor, roster, openSession,
                 background: `conic-gradient(var(--dsw-alias-brand-primary) 0deg ${pctOf(messages) * 3.6}deg, `
                   + `var(--dsw-alias-state-warn-primary) ${pctOf(messages) * 3.6}deg ${(pctOf(messages) + pctOf(system)) * 3.6}deg, `
                   + `var(--corum-brand-accent, #A9ACFF) ${(pctOf(messages) + pctOf(system)) * 3.6}deg ${(pctOf(messages) + pctOf(system) + pctOf(tools)) * 3.6}deg, `
-                  + `var(--corum-glass-2, rgba(42,24,64,.85)) ${(pctOf(messages) + pctOf(system) + pctOf(tools)) * 3.6}deg 360deg)`,
+                  + `var(--corum-glass-2) ${(pctOf(messages) + pctOf(system) + pctOf(tools)) * 3.6}deg 360deg)`,
               }}>
                 <span className={css.statusDetailDonutCenter}>
                   <span className={css.statusDetailDonutPct}>{ctxPct}%</span>
@@ -1348,7 +1348,7 @@ function AgentStatusDetail({ title, projections: p, anchor, roster, openSession,
                   ['var(--dsw-alias-brand-primary)', '对话消息', messages],
                   ['var(--dsw-alias-state-warn-primary)', '系统提示词', system],
                   ['var(--corum-brand-accent, #A9ACFF)', '工具', tools],
-                  ['var(--corum-glass-2, rgba(42,24,64,.85))', '未用', ctxFree],
+                  ['var(--corum-glass-2)', '未用', ctxFree],
                 ] as const).map(([color, label, n]) => (
                   <span key={label} className={css.statusDetailLegendRow}>
                     <span className={css.statusDetailLegendDot} style={{ background: color }} />
