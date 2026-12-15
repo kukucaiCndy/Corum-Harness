@@ -1026,75 +1026,81 @@ function makeRecordingLlmFace(outputs: string[]): {
   }
 }
 
-describe('分批提炼（按轮次）+ 整合', () => {
-  it('★ 超过一批的会话被拆成多批逐批提炼，最后整合一次', async () => {
-    // 40 轮 ÷ 15 轮/批 ⇒ 3 批（15 + 15 + 10）。
-    const { llm, calls } = makeRecordingLlmFace(['[{"fact":"批次经验","importance":50,"retention":"short"}]'])
-    const { ctx } = makeCtxWithLlm(llm, { 'sess-1': { events: turnsFixture(40) } })
+describe('逐轮递进提炼（每轮带上一轮事实，可推翻）', () => {
+  it('★ N 轮会话 ⇒ N 次提炼调用，第 2 次起带 carry', async () => {
+    const { llm, calls } = makeRecordingLlmFace(['[{"fact":"经验","importance":50,"retention":"short"}]'])
+    const { ctx } = makeCtxWithLlm(llm, { 'sess-1': { events: turnsFixture(4) } })
     const { jobId } = startManualDistill(ctx, { sessionId: 'sess-1' })
     const job = await waitForJob(ctx, jobId)
     expect(job!.status).toBe('done')
-    // 3 次分批提炼 + 1 次整合 = 4 次 LLM 调用。
+    // 4 轮 = 4 次调用；逐轮模式**不再有整合调用**。
     expect(calls.length).toBe(4)
-    // 前 3 次是提炼 prompt，第 4 次是整合 prompt。
-    expect(calls.slice(0, 3).every(c => c.system.includes('experience distillation assistant'))).toBe(true)
-    expect(calls[3]!.system).toContain('merging experience facts')
-    // 每批输入远小于整树（整树 40 轮约 40×20 字符；单批 15 轮）。
-    expect(Math.max(...calls.slice(0, 3).map(c => c.inputLength))).toBeLessThan(40 * 20)
+    // 第 1 次无 carry（system 不含逐轮段），第 2~4 次含。
+    expect(calls[0]!.system).not.toContain('this is one turn of a long conversation')
+    for (const c of calls.slice(1)) expect(c.system).toContain('this is one turn of a long conversation')
   })
 
-  it('★ 不足一批的会话只提炼一次、不整合（单批不做无谓的整合调用）', async () => {
-    const { llm, calls } = makeRecordingLlmFace(['[{"fact":"单批经验","importance":50,"retention":"short"}]'])
-    const { ctx } = makeCtxWithLlm(llm, { 'sess-1': { events: turnsFixture(5) } })
+  it('★ carry 出现在 user 消息里（不是 system）', async () => {
+    const { llm, calls } = makeRecordingLlmFace(['[{"fact":"上一轮经验","importance":50,"retention":"short"}]'])
+    const { ctx } = makeCtxWithLlm(llm, { 'sess-1': { events: turnsFixture(2) } })
     const { jobId } = startManualDistill(ctx, { sessionId: 'sess-1' })
-    const job = await waitForJob(ctx, jobId)
-    expect(job!.status).toBe('done')
-    expect(calls.length).toBe(1)
-    expect(calls[0]!.system).toContain('experience distillation assistant')
+    await waitForJob(ctx, jobId)
+    // 第 2 次调用的输入必须含上一轮的事实文本。
+    expect(calls[1]!.inputLength).toBeGreaterThan(calls[0]!.inputLength)
   })
 
-  it('★ 整合失败时保留未整合候选（不丢经验）', async () => {
-    // 前两次提炼各出一条；第三次（整合）返回不可解析的文本 ⇒ 必须退回未整合候选。
-    const { llm, calls } = makeRecordingLlmFace([
-      '[{"fact":"经验A","importance":50,"retention":"short"}]',
-      '[{"fact":"经验B","importance":60,"retention":"long"}]',
-      '模型这次没按契约输出 JSON',
+  it('★ 后一轮推翻前一轮 ⇒ 前一轮事实被删（carry 整体替换，不合并）', async () => {
+    // 第 1 轮产出「A 成立」；第 2 轮模型推翻它、只留「A 不成立」。
+    const { llm } = makeRecordingLlmFace([
+      '[{"fact":"A 成立","importance":50,"retention":"short"}]',
+      '[{"fact":"A 不成立","importance":60,"retention":"long"}]',
     ])
-    const { ctx } = makeCtxWithLlm(llm, { 'sess-1': { events: turnsFixture(20) } })
+    const { ctx } = makeCtxWithLlm(llm, { 'sess-1': { events: turnsFixture(2) } })
     const { jobId } = startManualDistill(ctx, { sessionId: 'sess-1' })
     const job = await waitForJob(ctx, jobId)
     expect(job!.status).toBe('done')
-    // 2 批 + 1 次整合尝试。
-    expect(calls.length).toBe(3)
-    // 整合失败 ⇒ 两条经验都还在（未整合候选）。
-    expect(job!.factCount).toBe(2)
-    expect(job!.candidates!.map(c => c.fact).sort()).toEqual(['经验A', '经验B'])
+    // 最终只有第 2 轮的结果 —— 「A 成立」被推翻后**不在**候选里（合并会把它留下）。
+    expect(job!.factCount).toBe(1)
+    expect(job!.candidates![0]!.fact).toBe('A 不成立')
   })
 
-  it('★ 单批提炼失败不中断后续批次（已成功的批次仍产出候选）', async () => {
-    // 第 1 批正常；第 2 批抛错；第 3 批正常 ⇒ 整合后至少保住第 1、3 批的经验。
+  it('★ 单轮失败不清空 carry（后续轮次仍需推翻依据）', async () => {
     let call = 0
-    const failingLlm = {
-      stream: async function* (request: unknown): AsyncIterable<unknown> {
+    const flakyLlm = {
+      stream: async function* (_request: unknown): AsyncIterable<unknown> {
         call += 1
-        const req = request as { system?: string; messages?: { content?: { text?: string }[] }[] }
-        const isMerge = (req.system ?? '').includes('merging experience facts')
-        if (!isMerge && call === 2) throw new Error('第 2 批 LLM 抖动')
+        if (call === 2) throw new Error('第 2 轮 LLM 抖动')
         yield {
           type: 'block-end', index: 0,
-          block: { type: 'text', text: isMerge ? '[]' : '[{"fact":"经验' + call + '","importance":50,"retention":"short"}]' },
+          block: { type: 'text', text: '[{"fact":"经验' + call + '","importance":50,"retention":"short"}]' },
         }
       },
     }
-    const { ctx } = makeCtxWithLlm(failingLlm, { 'sess-1': { events: turnsFixture(40) } })
+    const { ctx } = makeCtxWithLlm(flakyLlm, { 'sess-1': { events: turnsFixture(3) } })
     const { jobId } = startManualDistill(ctx, { sessionId: 'sess-1' })
     const job = await waitForJob(ctx, jobId)
     expect(job!.status).toBe('done')
-    // 第 2 批失败被跳过，第 1、3 批的经验仍在（整合返回 [] 触发「保留未整合候选」）。
-    expect(job!.factCount).toBe(2)
+    // 第 2 轮失败 ⇒ 保留第 1 轮的「经验1」；第 3 轮产出「经验3」替换它。
+    expect(job!.factCount).toBe(1)
+    expect(job!.candidates![0]!.fact).toBe('经验3')
   })
 
-  it('★ 没有 turn/start 的旧格式/夹具消息不被丢弃（兜底批次）', async () => {
+  it('★ 返回空但已有 carry ⇒ 疑解析失败，保留上一轮（不把经验清零）', async () => {
+    // 第 1 轮产出 1 条；第 2 轮模型输出不可解析的文本（parseFactsEnvelope 返回 []）。
+    const { llm } = makeRecordingLlmFace([
+      '[{"fact":"已沉淀经验","importance":70,"retention":"long"}]',
+      '模型这次没按契约输出 JSON',
+    ])
+    const { ctx } = makeCtxWithLlm(llm, { 'sess-1': { events: turnsFixture(2) } })
+    const { jobId } = startManualDistill(ctx, { sessionId: 'sess-1' })
+    const job = await waitForJob(ctx, jobId)
+    expect(job!.status).toBe('done')
+    // 空返回被当成解析失败 ⇒ 上一轮的经验**必须还在**。
+    expect(job!.factCount).toBe(1)
+    expect(job!.candidates![0]!.fact).toBe('已沉淀经验')
+  })
+
+  it('★ 没有 turn/start 的旧格式/夹具消息不被丢弃（兜底轮次）', async () => {
     const { llm, calls } = makeRecordingLlmFace(['[{"fact":"兜底经验","importance":50,"retention":"short"}]'])
     const { ctx } = makeCtxWithLlm(llm, {
       'sess-1': { events: [msgEvent('user/message', '无轮次提问', 1), msgEvent('assistant/message', '无轮次回答', 2)] },
@@ -1103,12 +1109,10 @@ describe('分批提炼（按轮次）+ 整合', () => {
     const job = await waitForJob(ctx, jobId)
     expect(job!.status).toBe('done')
     expect(job!.factCount).toBe(1)
-    // 兜底批次确实把内容喂进去了（不是空输入）。
     expect(calls[0]!.inputLength).toBeGreaterThan(0)
   })
 
   it('★ 助手消息的嵌套形态（data.message.content）被正确读到', async () => {
-    // 真实会话的 assistant/message 是 data.message.content；旧实现读 data.content ⇒ 全空。
     const nested: SessionEvent = {
       seq: 2, type: 'assistant/message', time: 1700000000000,
       data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '嵌套形态的回答' }] } },
@@ -1120,51 +1124,5 @@ describe('分批提炼（按轮次）+ 整合', () => {
     const { jobId } = startManualDistill(ctx, { sessionId: 'sess-1' })
     await waitForJob(ctx, jobId)
     expect(calls[0]!.inputLength).toBeGreaterThan(0)
-  })
-})
-
-describe('双约束分批（轮数 ∩ 字符预算）', () => {
-  it('★ 单轮超字符预算时该轮独占一批（不被并进下一批）', async () => {
-    // 造 3 轮：第 2 轮 7 万字符（超 60000 预算），第 1/3 轮各 100 字符。
-    const big = 'x'.repeat(70_000)
-    const events: SessionEvent[] = [
-      turnEvent('turn/start', 1, 1), msgEvent('user/message', '短轮1', 2), turnEvent('turn/end', 1, 3),
-      turnEvent('turn/start', 2, 4), msgEvent('user/message', big, 5), turnEvent('turn/end', 2, 6),
-      turnEvent('turn/start', 3, 7), msgEvent('user/message', '短轮3', 8), turnEvent('turn/end', 3, 9),
-    ]
-    const { llm, calls } = makeRecordingLlmFace(['[{"fact":"经验","importance":50,"retention":"short"}]'])
-    const { ctx } = makeCtxWithLlm(llm, { 'sess-1': { events } })
-    const { jobId } = startManualDistill(ctx, { sessionId: 'sess-1' })
-    const job = await waitForJob(ctx, jobId)
-    expect(job!.status).toBe('done')
-    // 3 批：{轮1} / {轮2 独占} / {轮3}；再 +1 次整合 = 4 次调用。
-    expect(calls.length).toBe(4)
-    // 超预算的那批输入确实很大（≥ 7 万），且没有任何一批把大小轮混在一起超预算。
-    const batchSizes = calls.slice(0, 3).map(c => c.inputLength).sort((a, b) => a - b)
-    expect(batchSizes[2]).toBeGreaterThan(70_000)
-    // 另两批各自只含一个短轮（远小于预算）。
-    expect(batchSizes[0]).toBeLessThan(1000)
-    expect(batchSizes[1]).toBeLessThan(1000)
-  })
-
-  it('★ 轮数未满但字符累计超预算 ⇒ 提前切批', async () => {
-    // 4 轮，每轮 2 万字符：按轮数 15 轮本该 1 批，但字符预算 6 万 ⇒ 3 批（2+2 万…）。
-    const mid = 'y'.repeat(20_000)
-    const events: SessionEvent[] = []
-    let seq = 1
-    for (let t = 1; t <= 4; t += 1) {
-      events.push(turnEvent('turn/start', t, seq++))
-      events.push(msgEvent('user/message', mid, seq++))
-      events.push(turnEvent('turn/end', t, seq++))
-    }
-    const { llm, calls } = makeRecordingLlmFace(['[{"fact":"经验","importance":50,"retention":"short"}]'])
-    const { ctx } = makeCtxWithLlm(llm, { 'sess-1': { events } })
-    const { jobId } = startManualDistill(ctx, { sessionId: 'sess-1' })
-    const job = await waitForJob(ctx, jobId)
-    expect(job!.status).toBe('done')
-    // 4 轮 × 2 万 = 8 万字符 > 6 万预算 ⇒ 至少 2 批（+1 整合）。
-    expect(calls.length).toBeGreaterThanOrEqual(3)
-    // 没有任何一批超过预算太多（单轮 2 万 < 预算，批内最多 2 轮 = 4 万）。
-    for (const c of calls.slice(0, -1)) expect(c.inputLength).toBeLessThanOrEqual(60_000 + 1000)
   })
 })
