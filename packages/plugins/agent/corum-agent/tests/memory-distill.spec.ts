@@ -1122,3 +1122,49 @@ describe('分批提炼（按轮次）+ 整合', () => {
     expect(calls[0]!.inputLength).toBeGreaterThan(0)
   })
 })
+
+describe('双约束分批（轮数 ∩ 字符预算）', () => {
+  it('★ 单轮超字符预算时该轮独占一批（不被并进下一批）', async () => {
+    // 造 3 轮：第 2 轮 7 万字符（超 60000 预算），第 1/3 轮各 100 字符。
+    const big = 'x'.repeat(70_000)
+    const events: SessionEvent[] = [
+      turnEvent('turn/start', 1, 1), msgEvent('user/message', '短轮1', 2), turnEvent('turn/end', 1, 3),
+      turnEvent('turn/start', 2, 4), msgEvent('user/message', big, 5), turnEvent('turn/end', 2, 6),
+      turnEvent('turn/start', 3, 7), msgEvent('user/message', '短轮3', 8), turnEvent('turn/end', 3, 9),
+    ]
+    const { llm, calls } = makeRecordingLlmFace(['[{"fact":"经验","importance":50,"retention":"short"}]'])
+    const { ctx } = makeCtxWithLlm(llm, { 'sess-1': { events } })
+    const { jobId } = startManualDistill(ctx, { sessionId: 'sess-1' })
+    const job = await waitForJob(ctx, jobId)
+    expect(job!.status).toBe('done')
+    // 3 批：{轮1} / {轮2 独占} / {轮3}；再 +1 次整合 = 4 次调用。
+    expect(calls.length).toBe(4)
+    // 超预算的那批输入确实很大（≥ 7 万），且没有任何一批把大小轮混在一起超预算。
+    const batchSizes = calls.slice(0, 3).map(c => c.inputLength).sort((a, b) => a - b)
+    expect(batchSizes[2]).toBeGreaterThan(70_000)
+    // 另两批各自只含一个短轮（远小于预算）。
+    expect(batchSizes[0]).toBeLessThan(1000)
+    expect(batchSizes[1]).toBeLessThan(1000)
+  })
+
+  it('★ 轮数未满但字符累计超预算 ⇒ 提前切批', async () => {
+    // 4 轮，每轮 2 万字符：按轮数 15 轮本该 1 批，但字符预算 6 万 ⇒ 3 批（2+2 万…）。
+    const mid = 'y'.repeat(20_000)
+    const events: SessionEvent[] = []
+    let seq = 1
+    for (let t = 1; t <= 4; t += 1) {
+      events.push(turnEvent('turn/start', t, seq++))
+      events.push(msgEvent('user/message', mid, seq++))
+      events.push(turnEvent('turn/end', t, seq++))
+    }
+    const { llm, calls } = makeRecordingLlmFace(['[{"fact":"经验","importance":50,"retention":"short"}]'])
+    const { ctx } = makeCtxWithLlm(llm, { 'sess-1': { events } })
+    const { jobId } = startManualDistill(ctx, { sessionId: 'sess-1' })
+    const job = await waitForJob(ctx, jobId)
+    expect(job!.status).toBe('done')
+    // 4 轮 × 2 万 = 8 万字符 > 6 万预算 ⇒ 至少 2 批（+1 整合）。
+    expect(calls.length).toBeGreaterThanOrEqual(3)
+    // 没有任何一批超过预算太多（单轮 2 万 < 预算，批内最多 2 轮 = 4 万）。
+    for (const c of calls.slice(0, -1)) expect(c.inputLength).toBeLessThanOrEqual(60_000 + 1000)
+  })
+})

@@ -42,13 +42,29 @@ import { buildOutcome, shouldRunAutoWriter, splitByImportance } from './memory-a
  * 分批提炼的批大小（轮次数）。
  *
  * 用户 2026-12-15 定调：「100 轮压缩了 5 次，可以按 15~20 轮提取一次，最终提取完毕后进行整合」。
- * 取 15：实测 `corum-task-28f61f1e`（238 轮、107 万字符）按 15 轮/批 ⇒ 每批约 3.6 万字符
- * （≈ 9000 tokens），离上下文窗口还很远；`corum-task-32caa03b`（11 轮）则一次就够。
+ * 取 15：实测 882 个会话里 **879 个**按 15 轮/批后单批 < 12 万字符（安全）。
  *
  * 为什么不更大：单批太大就退回了「整树一次性喂」的撑爆问题（实测 31.4 万 tokens ⇒ 0 候选）。
  * 为什么不更小：每批一次 LLM 调用，太小则调用次数与成本线性上升。
+ *
+ * ⚠️ **轮数不是唯一约束**：实测有 3 个会话单轮就有 14~32 万字符（`corum-task-2925d04c`
+ * 单轮最大 324376），只按轮数分批仍会撑爆 ⇒ 必须同时受 {@link DISTILL_BATCH_CHAR_BUDGET}
+ * 约束（见 {@link groupTurnsIntoBatches}）。
  */
 const DISTILL_TURNS_PER_BATCH = 15
+
+/**
+ * 单批输入的字符预算（**与轮数并列的第二道约束**）。
+ *
+ * 2026-12-15 实测：只按「15 轮」分批时，`corum-task-32caa03b`（11 轮）单批就有
+ * **66139 字符 / prompt 34143 tokens**，模型 reasoning 吃掉 2853 tokens 后输出被截断
+ * ⇒ 整批作废。882 个会话里 3 个按轮数分批后仍 >12 万字符。
+ *
+ * 取 60000 字符（≈ 15000 tokens）：与实测「7347 tokens 输入 → 41 条候选完整解析」
+ * 的成功档同量级，且给 reasoning 留足空间。**单轮就超预算时该轮独占一批**（不能再切，
+ * 切开会丢上下文）——这种异常会话由 max-tokens 守卫兜住（抛错 ⇒ 单批作废，其余批次照常）。
+ */
+const DISTILL_BATCH_CHAR_BUDGET = 60_000
 
 /**
  * 整合阶段的输入上限（字符）。
@@ -57,6 +73,19 @@ const DISTILL_TURNS_PER_BATCH = 15
  * 超限时保留**靠后**的批次（近期经验更有价值），并在日志里记一条。
  */
 const DISTILL_MERGE_INPUT_LIMIT = 120_000
+
+/**
+ * 单批提炼的输出上限（tokens）。
+ *
+ * 2026-12-15 实测（本地 `local-llm`，context 524288）：原值 `2048` **不够** ——
+ * 一个 15 轮批次（≈ 7347 tokens 输入）产出 14+ 条候选时，模型的 reasoning 先吃掉
+ * 1264 tokens，剩下的 JSON 被截断成**不完整 JSON**（`finish_reason: length`）⇒
+ * 源码的 max-tokens 守卫抛错 ⇒ **整批作废**。同输入实测 `4096`（41 条）与 `8192`
+ * （31 条）都能完整解析。
+ *
+ * 取 4096：实测够用且留余量；上下文侧无压力（实测 prompt 13214 + 4096 ≪ 524288）。
+ */
+const DISTILL_MAX_OUTPUT_TOKENS = 4096
 
 /** 自动沉淀的入参：压缩完成后从 compaction 事件提取。 */
 export interface AutoDistillInput {
@@ -525,7 +554,7 @@ async function distillViaLlm(
     system,
     messages: [createUserMessage({ content: [{ type: 'text', text: content }], source: { kind: 'system-prompt' } })],
     temperature: 0.2,
-    maxTokens: 2048,
+    maxTokens: DISTILL_MAX_OUTPUT_TOKENS,
   })) {
     assembler.push(chunk as never)
   }
@@ -914,9 +943,20 @@ function groupTurnsIntoBatches(events: readonly SessionEvent[]): { turn: number;
     .sort((a, b) => a.turn - b.turn)
   if (orphan.length > 0) turns.push({ turn: Number.MAX_SAFE_INTEGER, text: orphan.join('\n') })
   const batches: { turn: number; text: string }[][] = []
-  for (let i = 0; i < turns.length; i += DISTILL_TURNS_PER_BATCH) {
-    batches.push(turns.slice(i, i + DISTILL_TURNS_PER_BATCH))
+  // **双约束**分批：轮数上限 ∩ 字符预算（实测只按轮数会让 3/882 个会话单批仍 >12 万字符）。
+  // 单轮就超预算时该轮独占一批（不能再切——切开会丢上下文；由 max-tokens 守卫兜住）。
+  let batch: { turn: number; text: string }[] = []
+  let size = 0
+  for (const entry of turns) {
+    if (batch.length > 0 && (batch.length >= DISTILL_TURNS_PER_BATCH || size + entry.text.length > DISTILL_BATCH_CHAR_BUDGET)) {
+      batches.push(batch)
+      batch = []
+      size = 0
+    }
+    batch.push(entry)
+    size += entry.text.length
   }
+  if (batch.length > 0) batches.push(batch)
   return batches
 }
 
