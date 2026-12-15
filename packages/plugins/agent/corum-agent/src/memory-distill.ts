@@ -38,6 +38,26 @@ import { buildOutcome, shouldRunAutoWriter, splitByImportance } from './memory-a
 
 // ── 类型 ──────────────────────────────────────────────────────────────────────
 
+/**
+ * 分批提炼的批大小（轮次数）。
+ *
+ * 用户 2026-12-15 定调：「100 轮压缩了 5 次，可以按 15~20 轮提取一次，最终提取完毕后进行整合」。
+ * 取 15：实测 `corum-task-28f61f1e`（238 轮、107 万字符）按 15 轮/批 ⇒ 每批约 3.6 万字符
+ * （≈ 9000 tokens），离上下文窗口还很远；`corum-task-32caa03b`（11 轮）则一次就够。
+ *
+ * 为什么不更大：单批太大就退回了「整树一次性喂」的撑爆问题（实测 31.4 万 tokens ⇒ 0 候选）。
+ * 为什么不更小：每批一次 LLM 调用，太小则调用次数与成本线性上升。
+ */
+const DISTILL_TURNS_PER_BATCH = 15
+
+/**
+ * 整合阶段的输入上限（字符）。
+ *
+ * 各批产出的候选汇总后要再过一次 LLM 做去重与合并；这个上限保证整合调用本身不会撑爆。
+ * 超限时保留**靠后**的批次（近期经验更有价值），并在日志里记一条。
+ */
+const DISTILL_MERGE_INPUT_LIMIT = 120_000
+
 /** 自动沉淀的入参：压缩完成后从 compaction 事件提取。 */
 export interface AutoDistillInput {
   /** 发生压缩的会话 id。 */
@@ -522,6 +542,87 @@ async function distillViaLlm(
 }
 
 /**
+ * 整合多批提炼出的候选：去重、合并同义项、剔除只对单次会话有意义的琐碎条目。
+ *
+ * ## 为什么需要整合（用户 2026-12-15 定调）
+ *
+ * 分批提炼（「按 15~20 轮提取一次」）解决了整树一次性喂爆上下文的问题，但**同一件事会在
+ * 多个批次里各被提炼一次**（例如「本项目用 pnpm」在每批都可能出现）⇒ 直接汇总会得到
+ * 大量重复。故最后一步必须再过一次 LLM 做去重与合并。
+ *
+ * ## 硬约束
+ *
+ * - **不许丢经验**：整合只做「去重 / 合并 / 剔除琐碎」，调用方在整合失败时退回未整合候选。
+ * - **输入有上限**（{@link DISTILL_MERGE_INPUT_LIMIT}）：整合调用本身也不能撑爆；超限时
+ *   保留**靠后**的批次（近期经验更有价值）。
+ * - 输出走同一个 {@link parseFactsEnvelope}（宽容解析，模型不听话也不丢整条）。
+ *
+ * @param ctx - 宿主 context（取 llm 服务与模型路由）。
+ * @param facts - 各批汇总的候选（可能含重复）。
+ * @returns 去重合并后的事实列表。
+ */
+async function mergeBatchedFacts(
+  ctx: Context,
+  facts: readonly DistilledFact[],
+): Promise<readonly DistilledFact[]> {
+  const llm = ctx.get('llm' as never) as unknown as LlmFace | undefined
+  if (llm === undefined) throw new Error('llm 服务不可用（无法调用线上模型）')
+  const model = loadPolishConfig() ?? globalDefaultModelOf(ctx)
+  // 超限时保留靠后的条目（列表按批次顺序追加 ⇒ 尾部 = 近期）。
+  let input = facts
+  const encoded = facts.map(f => JSON.stringify(f)).join('\n')
+  if (encoded.length > DISTILL_MERGE_INPUT_LIMIT) {
+    const kept: DistilledFact[] = []
+    let size = 0
+    for (let i = facts.length - 1; i >= 0; i -= 1) {
+      const line = JSON.stringify(facts[i])
+      if (size + line.length > DISTILL_MERGE_INPUT_LIMIT) break
+      kept.unshift(facts[i]!)
+      size += line.length
+    }
+    input = kept
+    ctx.logger?.warn?.(`memory-distill: 整合输入超限，保留靠后的 ${kept.length}/${facts.length} 条`)
+  }
+  const system = [
+    'You are merging experience facts distilled from several consecutive segments of one long conversation.',
+    'The input is a JSON array of facts; the same lesson may appear more than once because segments overlap.',
+    'Your job: deduplicate, merge near-duplicates into one better statement, and drop items that are only meaningful inside one session.',
+    'Keep every distinct reusable lesson, preference, constraint, and important decision. Never invent facts that are not in the input.',
+    'Output a JSON array of objects with exactly these keys: "fact" (string), "importance" (integer 0-100), "retention" (one of "permanent","long","short","temporary").',
+    'When merging duplicates keep the highest importance and the longest retention.',
+    'No markdown code fence, no extra text.',
+  ].join(' ')
+  const assembler = new BlockAssembler()
+  const effort = model.reasoningEffort
+  for await (const chunk of llm.stream({
+    provider: model.provider,
+    model: model.model,
+    ...(effort === undefined ? {} : { reasoningEffort: ReasoningEffortId(effort) }),
+    system,
+    messages: [createUserMessage({
+      content: [{ type: 'text', text: input.map(f => JSON.stringify(f)).join('\n') }],
+      source: { kind: 'system-prompt' },
+    })],
+    temperature: 0.2,
+    maxTokens: 4096,
+  })) {
+    assembler.push(chunk as never)
+  }
+  const finish = assembler.finish
+  if (finish.kind === 'max-tokens') {
+    throw new Error('LLM 整合输出被 max-tokens 截断，结果可能不完整')
+  }
+  const raw = assembler.blocks()
+    .filter(block => block.type === 'text')
+    .map(block => block.text)
+    .join('')
+  const merged = parseFactsEnvelope(raw)
+  // 整合返回空 = 模型没按要求输出；宁可保留未整合候选也不丢经验。
+  if (merged.length === 0) throw new Error('整合返回空（模型未按契约输出），保留未整合候选')
+  return merged
+}
+
+/**
  * 解析 LLM 返回的事实 JSON 数组。
  *
  * 模型可能把 JSON 包在代码块或前后加解释文字，先抓第一个平衡的 `[...]`。
@@ -749,11 +850,74 @@ function eventsToTextForTurn(events: readonly SessionEvent[], turn: number): str
       const text = extractMessageText(event.data)
       if (text !== '') lines.push(`用户: ${text}`)
     } else if (event.type === 'assistant/message') {
-      const text = extractMessageText(event.data.message)
+      const text = extractMessageText(event.data)
       if (text !== '') lines.push(`助手: ${text}`)
     }
   }
   return lines.join('\n')
+}
+
+/**
+ * 把事件按**轮次**分组成批次（供分批提炼）。
+ *
+ * ## 为什么必须分批（2026-12-15 用户定调 + 实测）
+ *
+ * 整棵会话树一次性喂给 LLM 会**撑爆上下文**：实测 `corum-task-28f61f1e` 的
+ * `eventsToText` 输出 **1,255,759 字符 ≈ 31.4 万 tokens**，而 `distillViaLlm` 的输出
+ * 上限只有 `maxTokens: 2048` ⇒ 模型对超大输入判「无可值得记的」，10 次手动沉淀
+ * **全部 0 候选**（而这些会话实际有 1702 条助手文本、30 万字符可见内容）。
+ *
+ * 按轮次分批后同样一个会话：238 轮 ÷ 15 轮/批 ≈ 16 批，每批约 3.6 万字符（≈ 9000 tokens），
+ * 远低于上下文窗口。
+ *
+ * ## 口径
+ *
+ * - 只收 `turn/start` 出现过的轮次（有内容的轮次才进批，空轮次不占批次）。
+ * - 批次大小由 {@link DISTILL_TURNS_PER_BATCH} 定；**最后一批可以更小**（不足一批也发）。
+ * - 轮次号升序，保证批次顺序 = 会话时间顺序（整合时依赖这个顺序）。
+ * - **没有 `turn/start` 的消息不能丢**（2026-12-15 实测）：单测夹具与旧格式会话只有
+ *   `user/assistant message`、没有任何 turn 事件 ⇒ 若严格按 turn 分组会**静默丢掉全部内容**。
+ *   故未归属任何轮次的消息收进一个兜底批次（turn 号 `Number.MAX_SAFE_INTEGER`，排在最后）。
+ *
+ * @param events - 单个会话的事件列表。
+ * @returns 批次数组，每批是「轮次号 → 该轮文本」的有序列表。
+ */
+function groupTurnsIntoBatches(events: readonly SessionEvent[]): { turn: number; text: string }[][] {
+  // 轮次号 → 该轮的行（保序）。用 Map 而非数组下标：轮次号不保证连续。
+  const byTurn = new Map<number, string[]>()
+  /** 未归属任何轮次的消息（无 turn/start 的旧格式/夹具）收进兜底批次。 */
+  const orphan: string[] = []
+  let current: number | null = null
+  for (const event of events) {
+    if (event.type === 'turn/start') {
+      current = event.data.turn
+      if (!byTurn.has(current)) byTurn.set(current, [])
+      continue
+    }
+    if (event.type === 'turn/end') {
+      current = null
+      continue
+    }
+    const lines = current === null ? orphan : byTurn.get(current)
+    if (lines === undefined) continue
+    if (event.type === 'user/message') {
+      const text = extractMessageText(event.data)
+      if (text !== '') lines.push(`用户: ${text}`)
+    } else if (event.type === 'assistant/message') {
+      const text = extractMessageText(event.data)
+      if (text !== '') lines.push(`助手: ${text}`)
+    }
+  }
+  const turns = [...byTurn.entries()]
+    .map(([turn, lines]) => ({ turn, text: lines.join('\n') }))
+    .filter(entry => entry.text.trim() !== '')
+    .sort((a, b) => a.turn - b.turn)
+  if (orphan.length > 0) turns.push({ turn: Number.MAX_SAFE_INTEGER, text: orphan.join('\n') })
+  const batches: { turn: number; text: string }[][] = []
+  for (let i = 0; i < turns.length; i += DISTILL_TURNS_PER_BATCH) {
+    batches.push(turns.slice(i, i + DISTILL_TURNS_PER_BATCH))
+  }
+  return batches
 }
 
 /**
@@ -894,9 +1058,10 @@ async function runManualDistill(ctx: Context, job: DistillJob & PersistExtras, i
     }
     // 1. 枚举会话树。
     job.phase = '枚举会话树'
-    // 2. 拉取所有 session 回放，合并内容。
+    // 2. 拉取所有 session 回放，按**轮次分批**（不整树合并——那会撑爆上下文，见
+    //    {@link groupTurnsIntoBatches} 的实测数据）。
     job.phase = `回放会话树`
-    const contents: string[] = []
+    const batches: { turn: number; text: string }[][] = []
     for (const sid of await enumerateSessionTree(persistence, sessionId)) {
       if (job.status === 'cancelled') {
         scheduleCleanup(job.jobId)
@@ -904,13 +1069,12 @@ async function runManualDistill(ctx: Context, job: DistillJob & PersistExtras, i
       }
       try {
         const events = await readPersistedEvents(persistence, sid)
-        const text = eventsToText(events)
-        if (text.trim() !== '') contents.push(text)
+        for (const batch of groupTurnsIntoBatches(events)) batches.push(batch)
       } catch {
         // 单个会话读失败不中断（照 readPersistedEvents 容错）。
       }
     }
-    if (contents.length === 0) {
+    if (batches.length === 0) {
       job.status = 'done'
       job.factCount = 0
       job.phase = '无可提炼内容'
@@ -922,15 +1086,42 @@ async function runManualDistill(ctx: Context, job: DistillJob & PersistExtras, i
     // 3. 合并已自动沉淀内容（同来源旧记忆先清除，避免重复）。
     job.phase = '清除旧沉淀'
     await memory.deleteBySource(job.source)
-    // 4. LLM 提炼。
-    job.phase = 'AI 提炼中'
-    const merged = contents.join('\n\n---\n\n')
-    const facts = await distillViaLlmSafe(ctx, merged)
+    // 4. **逐批** LLM 提炼（每批 15 轮；单批失败不中断后续——已成功的批次仍可用）。
+    const perBatch: DistilledFact[][] = []
+    for (const [index, batch] of batches.entries()) {
+      if (job.status === 'cancelled') {
+        scheduleCleanup(job.jobId)
+        return
+      }
+      job.phase = `AI 提炼中（${index + 1}/${batches.length} 批，每批 ${batch.length} 轮）`
+      const text = batch.map(entry => entry.text).join('\n\n---\n\n')
+      try {
+        perBatch.push([...await distillViaLlmSafe(ctx, text)])
+      } catch (e) {
+        // 单批失败不中断：整批丢弃但继续下一批（否则一次抖动就前功尽弃）。
+        perBatch.push([])
+        ctx.logger?.warn?.(`memory-distill: 第 ${index + 1}/${batches.length} 批提炼失败：${e instanceof Error ? e.message : String(e)}`)
+      }
+    }
     if (job.status === 'cancelled') {
       scheduleCleanup(job.jobId)
       return
     }
-    // 5. 生成候选（不直接写记忆——用户经 distillCommit 确认）。
+    // 5. **整合**：多批候选汇总后去重合并（只一批时跳过整合，直接用）。
+    //    ⚠️ 中途**不** persistJob：本函数只在 finally 落盘一次（进度靠内存 job.phase +
+    //    `getDistillJob` 的内存热缓存读）。中途落盘会在 `scheduleCleanup` 已删目录的场景
+    //    抛 ENOENT 炸掉整个 job（2026-12-15 实测：单测夹具正是这种形态）。
+    let facts: readonly DistilledFact[] = perBatch.flat()
+    if (perBatch.length > 1 && facts.length > 0) {
+      job.phase = `整合 ${facts.length} 条候选`
+      try {
+        facts = await mergeBatchedFacts(ctx, facts)
+      } catch (e) {
+        // 整合失败不丢已提炼的结果：退回未整合的候选（可能有重复，但经验还在）。
+        ctx.logger?.warn?.(`memory-distill: 整合失败，保留未整合候选：${e instanceof Error ? e.message : String(e)}`)
+      }
+    }
+    // 6. 生成候选（不直接写记忆——用户经 distillCommit 确认）。
     const candidates = factsToCandidates(job.jobId, facts)
     job.status = 'done'
     job.factCount = candidates.length
@@ -1242,6 +1433,13 @@ export function proposeMemoryCandidates(
  * 把会话事件列表转成可读文本（供 LLM 提炼）。
  *
  * 只取 user/message 和 assistant/message 的文本内容（工具调用/系统事件不提取）。
+ *
+ * ⚠️ **助手消息的文本在 `data.message.content`，不在 `data.content`**（2026-12-15 修）：
+ * 原实现取 `extractMessageText(event.data)`，而 `event.data` 上只有
+ * `{turn, step, message, usage, stream}` ⇒ **每一条助手消息都读成空串** ⇒ 喂给 LLM 的
+ * 只剩用户消息（且其中大量是 system-reminder / AGENTS.md 注入）⇒ 提炼恒判「无可沉淀内容」。
+ * 实测（corum-task-28f61f1e，3142 条助手消息）：旧写法读到 0 条、`data.message` 写法读到
+ * 1702 条。与 {@link eventsToTextForTurn} 的正确写法对齐。
  */
 function eventsToText(events: readonly SessionEvent[]): string {
   const lines: string[] = []
@@ -1262,7 +1460,14 @@ function eventsToText(events: readonly SessionEvent[]): string {
  */
 function extractMessageText(data: unknown): string {
   if (data === null || typeof data !== 'object') return ''
-  const content = (data as { content?: unknown }).content
+  const holder = data as { content?: unknown; message?: unknown }
+  // 两种形态都收（2026-12-15）：
+  //   嵌套 `data.message.content` —— 真实会话的 assistant/message（实测 3142 条全是这种）；
+  //   扁平 `data.content`         —— 测试夹具与旧格式。
+  // 只认扁平会让真实会话的助手消息**全部读成空串**（这正是「无可沉淀内容」的直接原因之一）。
+  const content = holder.content ?? (holder.message !== null && typeof holder.message === 'object'
+    ? (holder.message as { content?: unknown }).content
+    : undefined)
   if (typeof content === 'string') return content
   if (Array.isArray(content)) {
     return content
