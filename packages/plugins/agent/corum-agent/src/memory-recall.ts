@@ -116,11 +116,13 @@ function makeGetToolConfig(memory: MemoryRecallFace): () => MemoryToolConfig {
 /** recall 模式的完整协议文本（英文）。 */
 const PROTOCOL_RECALL = [
   'MEMORY',
-  'Persistent memory is available for this agent.',
-  'Use the memory tool only when past experience may be relevant; it is not required for every task.',
-  'Memories belong to your own agent scope and are not injected automatically — you decide when to look them up.',
-  'You may propose a memory with the tool\'s write action when you learn something durable (a constraint, a stable convention, a hard-won lesson).',
-  'A proposal is NOT saved: it becomes a pending candidate the user reviews. Never state that you saved something — say you proposed it.',
+  'A proposal is NOT saved — it becomes a pending candidate the user reviews. Say you proposed it, never that you saved it.',
+  '',
+  'PROPOSE with the write action — required, not optional, as soon as any of these happens:',
+  '- you found a root cause, or proved a hypothesis wrong',
+  '- the user corrected you, or confirmed a non-obvious choice',
+  '- you confirmed a project constraint, convention, or hard-won lesson',
+  'Propose in that same turn. Recall with search/get when past experience may help.',
 ].join('\n')
 
 /** session-start 模式的协议文本（英文；不提工具，只说记忆存在）。 */

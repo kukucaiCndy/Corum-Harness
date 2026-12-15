@@ -143,6 +143,35 @@ function makeProfile(overrides: Partial<AgentProfile> = {}): AgentProfile {
 
 // ── 测试 ────────────────────────────────────────────────────────────────
 
+describe('recall 协议预算防回归（2026-12-15）', () => {
+  it('★ 默认 budget=500 下协议全文都注入，不被 trimToBudget 截掉任何一行', () => {
+    // 旧文案 538 字符 > 500 ⇒ 最后一行「A proposal is NOT saved…」长期被截掉，
+    // 模型从来看不到「提案≠已保存」这条约束。改写后必须整体在预算内。
+    const fake = makeAgentCtx()
+    const memory = makeMemoryFace({ enabled: true, injectionMode: 'recall', injectionBudget: 500 })
+    applyMemory(fake.ctx, memory, makeProfile())
+    const text = fake.sections[0]!.text()
+    expect(text).toContain('MEMORY')
+    expect(text).toContain('A proposal is NOT saved')
+    expect(text).toContain('PROPOSE with the write action')
+    expect(text).toContain('you found a root cause')
+    expect(text).toContain('the user corrected you')
+    expect(text).toContain('project constraint, convention, or hard-won lesson')
+    expect(text).toContain('Propose in that same turn')
+    // 全文长度必须 ≤ 预算（否则上面某条必然被截）。
+    expect(text.length).toBeLessThanOrEqual(500)
+  })
+
+  it('★ 协议把 write 从「可选」改成「必须」：不含旧的 You may 措辞', () => {
+    const fake = makeAgentCtx()
+    const memory = makeMemoryFace({ enabled: true, injectionMode: 'recall', injectionBudget: 500 })
+    applyMemory(fake.ctx, memory, makeProfile())
+    const text = fake.sections[0]!.text()
+    expect(text).not.toContain('You may propose')
+    expect(text).toContain('required, not optional')
+  })
+})
+
 describe('applyMemory seam', () => {
   describe('保守跳过条件', () => {
     it('profile=undefined（官方 preset 无 corum profile）不注册任何东西', () => {
@@ -207,8 +236,8 @@ describe('applyMemory seam', () => {
       expect(fake.sections).toHaveLength(1)
       expect(fake.sections[0]!.name).toBe(MEMORY_SECTION)
       const text = fake.sections[0]!.text()
-      expect(text).toContain('Persistent memory is available for this agent.')
-      expect(text).toContain('Use the memory tool only when past experience may be relevant')
+      expect(text).toContain('A proposal is NOT saved')
+      expect(text).toContain('PROPOSE with the write action — required, not optional')
     })
 
     it('session-start 模式注入「记忆存在但工具未授权」协议', () => {
@@ -246,7 +275,7 @@ describe('applyMemory seam', () => {
       expect(fake.sections[0]!.text()).toContain('not enabled in this mode')
       // 切到 recall
       memory.setConfig({ injectionMode: 'recall' })
-      expect(fake.sections[0]!.text()).toContain('Persistent memory is available')
+      expect(fake.sections[0]!.text()).toContain('A proposal is NOT saved')
     })
 
     it('段名唯一（MEMORY_SECTION）', () => {
@@ -270,9 +299,9 @@ describe('applyMemory seam', () => {
       const text = fake.sections[0]!.text()
       // 完整四行都在
       expect(text).toContain('MEMORY')
-      expect(text).toContain('Persistent memory is available')
-      expect(text).toContain('Use the memory tool')
-      expect(text).toContain('Memories belong to your own agent scope')
+      expect(text).toContain('A proposal is NOT saved')
+      expect(text).toContain('PROPOSE with the write action')
+      expect(text).toContain('you found a root cause, or proved a hypothesis wrong')
     })
 
     it('budget < 100 省略整段（返回空串）', () => {
@@ -481,7 +510,7 @@ describe('applyMemory seam', () => {
       expect(fake.registeredTools).toHaveLength(1) // recall 注册工具
       expect(fake.guards).toHaveLength(1)
       // 新段是 recall 协议
-      expect(fake.sections[0]!.text()).toContain('Persistent memory is available')
+      expect(fake.sections[0]!.text()).toContain('A proposal is NOT saved')
     })
 
     it('不同 agentCtx 不互相影响（WeakMap 按 Context 隔离）', () => {
@@ -615,10 +644,10 @@ describe('真实 SystemPrompt 装配（applyMemory → assemble → renderPrompt
       const rendered = renderPrompt(assembly)
       // 段内容真的进了渲染后的 prompt
       expect(rendered).toContain('MEMORY')
-      expect(rendered).toContain('Persistent memory is available for this agent.')
-      expect(rendered).toContain('Use the memory tool only when past experience may be relevant')
+      expect(rendered).toContain('A proposal is NOT saved')
+      expect(rendered).toContain('PROPOSE with the write action — required, not optional')
       // memory 段是按需措辞（不强制每次使用）
-      expect(rendered).toContain('it is not required for every task')
+      expect(rendered).toContain('required, not optional')
       // memory 工具 schema 在 assemble 结果里（recall + enabled 注册了工具）
       const toolNames = assembly.tools.map(t => t.name)
       expect(toolNames).toContain('memory')
@@ -718,7 +747,7 @@ describe('真实 SystemPrompt 装配（applyMemory → assemble → renderPrompt
       expect(memSection).toBeDefined()
       // 段被 assemble 收录了（不只是 mock 记录里有一条）
       const memText = memSection!.text
-      expect(memText).toContain('Persistent memory is available')
+      expect(memText).toContain('PROPOSE with the write action')
     } finally {
       dispose!()
     }
@@ -761,13 +790,13 @@ describe('真实 SystemPrompt 装配（applyMemory → assemble → renderPrompt
       let assembly = await ctx.systemPrompt.assemble()
       let rendered = renderPrompt(assembly)
       expect(rendered).toContain('not enabled in this mode')
-      expect(rendered).not.toContain('Persistent memory is available')
+      expect(rendered).not.toContain('PROPOSE with the write action')
 
       // 切到 recall（动态 provider 下次 assemble 现读）
       currentConfig = { ...currentConfig, injectionMode: 'recall' }
       assembly = await ctx.systemPrompt.assemble()
       rendered = renderPrompt(assembly)
-      expect(rendered).toContain('Persistent memory is available')
+      expect(rendered).toContain('PROPOSE with the write action')
       expect(rendered).not.toContain('not enabled in this mode')
     } finally {
       dispose!()

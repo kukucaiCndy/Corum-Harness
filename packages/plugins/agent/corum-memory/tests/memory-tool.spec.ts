@@ -80,9 +80,14 @@ describe('createMemoryRecallTool', () => {
     expect(tool.name).toBe('memory')
   })
 
-  it('description 是英文且包含 "not required for every task"', () => {
+  it('description 是英文；召回可选、提案必须（2026-12-15）', () => {
     const tool = createMemoryRecallTool(makeMemoryStub(), 'pm', makeConfig())
-    expect(tool.description).toMatch(/not required for every task/)
+    // 召回仍可选（不能逼模型每轮都 search）—— 旧措辞是 'not required for every task'，
+    // 2026-12-15 改成 'Recall (search/get) is optional'，以便与 write 的必须性区分。
+    expect(tool.description).toMatch(/Recall \(search\/get\) is optional/)
+    // 提案（write）从可选改成必须 —— 本次改动的核心（C 写入方零触发的根因：
+    // 实测 911 个会话里 memory 工具被调 172 次，action 只有 search，write 零次）。
+    expect(tool.description).toMatch(/REQUIRED, not optional/)
     // 全英文——不应有中文
     expect(tool.description).not.toMatch(/[\u4e00-\u9fff]/)
   })

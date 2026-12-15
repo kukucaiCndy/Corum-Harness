@@ -138,7 +138,12 @@ for (const mode of ['prepare-slow', 'prepare-slow-fail']) test(`${mode} 超过�
     if (mode.endsWith('fail')) {
       assert.match(String(outcome.error), /flush failed/)
       assert.equal(await readFile(foreignPath, 'utf8'), foreign)
-      assert.equal((await f.bridge.sessionOp({ type: 'probe-service' })).ok, true)
+      // ⚠️ 显式放宽 timeout：本用例上面把 setTimeout(30_000) 压成了 40ms（用来把
+      //    'ordinary op budget' 变小），默认走 SESSION_OP_TIMEOUT_MS 的 sessionOp 会
+      //    被一起压到 40ms —— CI 慢机上一次往返就可能超 ⇒ ok:false（2026-12-15 macOS
+      //    CI 实测：prepare-slow-fail 挂在第 141 行）。这条 probe 验的是「gate 释放后
+      //    服务仍可用」，与 40ms 预算无关，故显式给一个宽预算。
+      assert.equal((await f.bridge.sessionOp({ type: 'probe-service' }, 5_000)).ok, true)
       // 失败必须释放真实 gate，第二次 prepare 能进入，而非“正在迁移”。
       await assert.rejects(f.bridge.migrateDefaultSessionDirectory(join(f.home, 'new')), /flush failed/)
     } else {
