@@ -282,13 +282,22 @@ async function persistJob(job: DistillJob & PersistExtras): Promise<void> {
       author: job.author,
       ...(job.agentId === undefined ? {} : { agentId: job.agentId }),
     }
-    await writeFile(distillJobPath(job.jobId), JSON.stringify(record, null, 2), 'utf8')
+    const text = JSON.stringify(record, null, 2)
+    await writeFile(distillJobPath(job.jobId), text, 'utf8')
     // BUG-6：记录写后真实 mtime，作为「内存与磁盘对齐」的时点（见 distillJobStamps）。
     // 用 stat 而非 Date.now()：同一毫秒内写盘时 Date.now() 可能不比文件 mtime 小，
     // 会让后续 checkDiskNewer 误判「磁盘没比内存新」。
+    //
+    // ⚠️ writeFile 与 stat 是两次独立调用，中间可能被**外部改写**插入（BUG-6 用例正是
+    //    这种：写外部记录 + utimes 未来时间）。旧实现 stat 会把**对方的** mtime 记成
+    //    「内存与磁盘对齐时点」⇒ resolveJob 见 `fromDisk.mtimeMs > stamp` 恒假 ⇒ 永久
+    //    返回陈旧的内存快照（CI 偶发红：expected '已产出 1 条候选' to be '一致性命中'）。
+    //    故：**先 stat 再回读比对内容**，只有盘上仍是**我们刚写的那份**才记 stamp ——
+    //    被改写就跳过（留着旧 stamp，下次 resolveJob 会因磁盘 mtime 更新而重新读盘）。
     try {
       const st = await stat(distillJobPath(job.jobId))
-      distillJobStamps.set(job.jobId, st.mtimeMs)
+      const back = await readFile(distillJobPath(job.jobId), 'utf8')
+      if (back === text) distillJobStamps.set(job.jobId, st.mtimeMs)
     } catch {
       distillJobStamps.set(job.jobId, Date.now())
     }
