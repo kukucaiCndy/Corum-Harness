@@ -14,7 +14,13 @@
   <img alt="Node" src="https://img.shields.io/badge/node-%5E22.19.0%20%7C%7C%20%3E%3D24.0.0-blue">
   <img alt="pnpm" src="https://img.shields.io/badge/pnpm-11.7.0-orange">
   <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-strict-3178c6">
-  <img alt="Status" src="https://img.shields.io/badge/status-early%20development-yellow">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.9.0-blue">
+  <img alt="Platforms" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey">
+</p>
+
+<p align="center">
+  <b>下载</b>：<a href="https://github.com/kukucaiCndy/Corum-Harness/releases/latest">最新 Release</a>
+  （macOS arm64 · Windows x64 · Linux x64）
 </p>
 
 <p align="center">
@@ -28,7 +34,7 @@
 ## 这是什么
 
 Corum Harness 把 DeepSeek Harness 从一个 **Agent 运行时**，扩展成一个**可直接使用的 Agent 产品**：
-dsh 运行时内核 + Electron 桌面承载层 + 38 个自研插件 + 一套默认配置。
+dsh 运行时内核 + Electron 桌面承载层 + 54 个自研插件 + 一套默认配置。
 
 > **定位类比**：DeepSeek Harness 是「Linux 内核」（Cordis 插件框架 + agent loop + capability seam），
 > 本项目是「发行版」（产品化的 Agent 能力 + 插件 + 默认配置）。**不改内核，只做用户空间。**
@@ -49,19 +55,30 @@ dsh 运行时内核 + Electron 桌面承载层 + 38 个自研插件 + 一套默�
   - 三阶段调研：入门自己看（有界）→ 深入交给 research 子 Agent → 收尾只做点读验收；
   - 子 Agent 的报告是**主张**不是证据，验收必须亲自看 diff。
 - **Agent 预设（persona）**：岗位、人格、职责、域边界、模型路由（主 / 子 / 调查三档独立配置）。
-- **记忆底座**：事实级存储、存续期与衰减，设置中心可配。
+- **不用先建工作区**：新建对话页不要求先选工作区，直接发消息即可——会话目录由应用分配
+  （`<CORUM_HOME>/workspaces/<sessionId>`，独立且持久）；需要时再在输入框上方选一个工作区。
+- **内置浏览器 + 浏览器自动化**：编辑器区可打开内置浏览器面板；设置里「浏览器自动化」可把普通网页
+  附加为自动化目标（视口按端点分档、目标可手动增删）；Agent 侧有对应工具面
+  （拉起 / 查询状态 / 导航 / 关闭 / 列页）。
+- **记忆底座**：事实级存储、存续期与衰减，设置中心可配；记忆写入方 A/B/C 与「取片台」交互层
+  （窄屏按容器宽度切单列、覆盖式抽屉）。
 - **MCP 集成**：MCP 服务管理与授权，工具自动装配进 Agent。
 - **技能库**：可绑定的可复用技能（含项目自带开发规范技能）。
 - **本地模型**：支持 Ollama 等本地 provider，云端 / 本地随配置切换。
 - **文生图**：本地文生图能力（`corum-artgen`）。
-- **编程工作台**（编程场景的落地形态）：Monaco 编辑器 + 文件树 + 终端 + 对话区，可拖拽重组。
+- **编程工作台**（编程场景的落地形态）：Monaco 编辑器 + 文件树 + 终端 + 对话区，可拖拽重组；
+  输入框工具栏带 Git 面板（切分支与手动提交在下一轮发消息时经 `agent/pre-step` 一次性注入）。
+- **界面**：墨 `#0E0E1C` / 米白 `#F2EFE5` 两档主题，强调色收敛为靖蓝；应用图标与托盘标识为 v3 品牌标识。
 
 ### 工程化
 
-- **插件化发行**：38 个插件包按 `ui` / `session` / `agent` 分组，能力与界面同包。
-- **最小内核侵入**：官方包尽量从 npm registry 原样引用；必要的定制集中在 **16 个 fork 包**
+- **插件化发行**：54 个插件包按 `ui` / `session` / `agent` 分组，能力与界面同包。
+- **最小内核侵入**：官方包尽量从 npm registry 原样引用；必要的定制集中在 **50 个 fork 包**
   （修补底座在上层暴露的能力缺口），差异全部登记在 [`docs/fork-delta.md`](docs/fork-delta.md)
   并由 `scripts/verify-fork-drift.sh` 守卫字节级一致性——其余定制仍通过「写插件 + overlay 覆盖行」完成。
+- **插件 SDK 已上 npm**：第三方写插件所需的公开层 7 个包（`@corum/plugin-sdk` /
+  `plugin-ui-contract` / `plugin-build` / `plugin-spec-verifier` / `corum-ui-base` /
+  `corum-rpc-client` / `corum-platform`）都已发布，脚手架 `npx corum-plugin-init` 可直接用。
 - **可验证性优先**：CDP 实机验证技能 + 声明式断言跑器，界面改动必须跑真机三层验证
   （渲染 / 行为 / 零控制台错误）。
 
@@ -74,10 +91,21 @@ dsh 运行时内核 + Electron 桌面承载层 + 38 个自研插件 + 一套默�
 ```sh
 pnpm install
 pnpm shell:dev        # 开发态启动桌面应用
-pnpm pack             # 打包 macOS 应用（.app / .dmg）
 ```
 
-> **平台说明**：当前打包链路面向 **macOS（Apple Silicon）**；跨平台（Windows / Linux）尚在规划中。
+**打包**（三平台各自在本机打，交叉打包只当诊断、不可发版）：
+
+```sh
+node packages/desktop/scripts/pack.mjs darwin   # macOS（.app / .dmg）
+node packages/desktop/scripts/pack.mjs linux    # Linux（AppImage / deb）
+node packages/desktop/scripts/pack.mjs win32    # Windows（NSIS .exe）
+pnpm assert:boot                                  # 产物启动断言（发布阻断级门禁）
+```
+
+> **平台支持**：macOS（arm64）、Windows（x64）、Linux（x64）三平台均已正式发布
+> （见 [Releases](https://github.com/kukucaiCndy/Corum-Harness/releases)）。
+> **每个平台的资产必须从它自己的机器 / runner 出**——原生依赖必须本机 install，交叉打包已被实测证伪。
+> 应用无苹果开发者签名（ad-hoc），macOS 首次打开若报「已损坏」，执行 `xattr -cr /Applications/Corum.app`。
 
 ### 构建与检查
 
@@ -134,10 +162,12 @@ packages/
 │   ├── src/host/              #   host 侧：桥接、IPC、打包闭包
 │   ├── src/client/            #   renderer 侧：壳、编辑器、布局
 │   └── assets/                #   品牌与图标资源
-└── plugins/                  # 38 个插件包，按能力分组
-    ├── ui/        (12)        #   界面区域：面板、插件中心、主题基座
-    ├── session/   (11)        #   会话与交互：对话、审批、提问、模型选择
-    └── agent/     (15)        #   Agent 能力：编排、子 Agent、记忆、MCP、工具
+├── plugins/                  # 54 个插件包，按能力分组
+│   ├── ui/        (15)        #   界面区域：面板、设置页、IDE 壳、主题基座
+│   ├── session/   (15)        #   会话与交互：对话、审批、提问、模型选择
+│   └── agent/     (24)        #   Agent 能力：编排、子 Agent、记忆、MCP、工具
+├── sdk/                      # 第三方插件 SDK（plugin-sdk / ui-contract / spec-verifier）
+└── tooling/                  # 插件构建契约（plugin-build）
 
 profile/corum/                # 发行版 profile 清单
 cordis.patch.yml              # 发行版 overlay（覆盖官方默认行 + 插入插件行）
@@ -261,10 +291,10 @@ pnpm verify:plugin-guide
 | | DeepSeek Harness | Corum Harness |
 |---|---|---|
 | 角色 | Agent 运行时内核 | Agent 产品发行版 |
-| 提供 | Cordis 框架、agent loop、工具系统、capability seam | Agent 能力产品化、38 个插件、默认配置 |
-| 依赖方式 | — | 大部分从 npm registry 引用官方包（`@deepseek-ai/dsh-*`）；另维护 **16 个 fork 包**修补能力缺口 |
+| 提供 | Cordis 框架、agent loop、工具系统、capability seam | Agent 能力产品化、54 个插件、默认配置 |
+| 依赖方式 | — | 大部分从 npm registry 引用官方包（`@deepseek-ai/dsh-*`）；另维护 **50 个 fork 包**修补能力缺口 |
 
-本项目维护 16 个 **fork 包**（用于修补底座在上层暴露的能力缺口），差异全部登记在
+本项目维护 50 个 **fork 包**（用于修补底座在上层暴露的能力缺口），差异全部登记在
 [`docs/fork-delta.md`](docs/fork-delta.md)，并有 `scripts/verify-fork-drift.sh` 守卫字节级一致性。
 
 ---
@@ -278,17 +308,19 @@ pnpm verify:plugin-guide
 - **闭源（独立维护）**：**项目模式（Project Mode）**——项目制工作区、多 Agent 团队协作、
   需求 / 任务 / BUG 管理与项目级知识治理。**开源发行版只呈现任务模式**，不提供项目模式入口。
 
-> **剥离已完成（2026-09-27）**：项目模式的实现**已迁出本仓库**，现位于独立闭源仓
-> [Corum-Harness-Project](https://github.com/kukucaiCndy/Corum-Harness-Project)；
-> **本仓库为纯任务模式的开源形态**（侧栏不再出现「项目」tab，无相关依赖与挂载行）。
-> 若要构建含项目模式的闭源形态，需把闭源仓的插件（`@corum/corum-project` 等）经 cordis patch
-> 挂载到本仓之上，具体步骤见该仓的 README。历史规划文档已不入库。
+> **两仓拆分（2026-12-04）**：项目模式与后端已迁至独立闭源仓
+> [Corum-Harness-Project](https://github.com/kukucaiCndy/Corum-Harness-Project)，
+> 本仓库为纯任务模式的开源形态（侧栏不出现「项目」tab，无相关依赖与挂载行）。
+> 闭源侧还包含 4 个云插件包（账户 / 集成中心插件页 / 插件中心），由私有仓构建成 tarball、
+> 经「打包两条线」的 B 线注入（见上文），**源码不在本仓库**。
 
 ## 项目状态
 
-**早期开发阶段**，接口与配置仍在快速演进，尚未发布稳定版本（当前 `0.1.0`）。
+当前版本 **`0.9.0`**（2026-12-14），底座 DeepSeek Harness `0.2.1-rc.3`；
+macOS / Windows / Linux 三平台均已正式发布，接口与配置仍在演进。
 
-> **0.2.1-rc3 升级**：阶段0（备份与真实基线） ✅ 完成（远程经 PR #155）——fork-drift 真实 N=3，完整备份已建立，远程回滚点经 PR 合并完成。升级文档见 [`docs/UPGRADE-0.2.1-rc3.md`](docs/UPGRADE-0.2.1-rc3.md)。
+应用版本与底座版本是**两条独立的线**（界面只显示应用版本，底座版本只进「复制诊断信息」）；
+每次发版的「应用版 ↔ 基座版」映射见 [`docs/VERSIONING.md`](docs/VERSIONING.md)。
 
 欢迎通过 Issue 反馈问题与建议。
 
