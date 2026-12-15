@@ -282,13 +282,22 @@ async function persistJob(job: DistillJob & PersistExtras): Promise<void> {
       author: job.author,
       ...(job.agentId === undefined ? {} : { agentId: job.agentId }),
     }
-    await writeFile(distillJobPath(job.jobId), JSON.stringify(record, null, 2), 'utf8')
+    const text = JSON.stringify(record, null, 2)
+    await writeFile(distillJobPath(job.jobId), text, 'utf8')
     // BUG-6：记录写后真实 mtime，作为「内存与磁盘对齐」的时点（见 distillJobStamps）。
     // 用 stat 而非 Date.now()：同一毫秒内写盘时 Date.now() 可能不比文件 mtime 小，
     // 会让后续 checkDiskNewer 误判「磁盘没比内存新」。
+    //
+    // ⚠️ writeFile 与 stat 是两次独立调用，中间可能被**外部改写**插入（BUG-6 用例正是
+    //    这种：写外部记录 + utimes 未来时间）。旧实现 stat 会把**对方的** mtime 记成
+    //    「内存与磁盘对齐时点」⇒ resolveJob 见 `fromDisk.mtimeMs > stamp` 恒假 ⇒ 永久
+    //    返回陈旧的内存快照（CI 偶发红：expected '已产出 1 条候选' to be '一致性命中'）。
+    //    故：**先 stat 再回读比对内容**，只有盘上仍是**我们刚写的那份**才记 stamp ——
+    //    被改写就跳过（留着旧 stamp，下次 resolveJob 会因磁盘 mtime 更新而重新读盘）。
     try {
       const st = await stat(distillJobPath(job.jobId))
-      distillJobStamps.set(job.jobId, st.mtimeMs)
+      const back = await readFile(distillJobPath(job.jobId), 'utf8')
+      if (back === text) distillJobStamps.set(job.jobId, st.mtimeMs)
     } catch {
       distillJobStamps.set(job.jobId, Date.now())
     }
@@ -515,21 +524,35 @@ export const DEFAULT_IMPORTANCE = 5
 export const DEFAULT_RETENTION: MemoryRetention = 'short'
 
 /**
- * 调用 LLM 提炼经验。
+ * 调用 LLM 提炼经验（**逐轮递进**）。
  *
  * 照 `polish-service.ts` 的 `generateOnline` 范式（ctx.llm.stream + BlockAssembler），
  * 但补上 `assembler.finish` 检查：如果 finish 原因是 `max-tokens`，说明输出被截断，
  * 抛错让调用方知道提炼不完整。
  *
+ * ## 逐轮递进（用户 2026-12-15 定调）
+ *
+ * 「应该是每一轮进行一次深度提炼，获取事实后，带着事实+下一轮继续提炼，因为下一轮可能
+ * **推翻**上一轮的事实，只有这样一轮一轮提炼过来，才能沉淀出真正的经验。」
+ *
+ * `carry` 传入上一轮为止的**已沉淀事实**（纯文本列表，无历史原文）：
+ * - 模型据此判断本轮内容**推翻 / 修正 / 强化**了哪些已有事实；
+ * - 输出是**完整的新事实集**（不是增量）—— 推翻了就删掉、修正了就改写、还成立就保留；
+ * - 所以调用方每轮都用返回值**整体替换** carry，不做合并（合并会丢掉「推翻」语义）。
+ *
+ * 不传 `carry` = 无状态提取（压缩摘要提炼等一次性场景沿用该形态）。
+ *
  * @param ctx - 承载 `llm` 服务的上下文。
  * @param model - 模型路由（provider / model / reasoningEffort）。
- * @param content - 待提炼的会话内容文本。
+ * @param content - 待提炼的**本轮**会话内容文本。
+ * @param carry - 上一轮为止已沉淀的事实（模型据此推翻/修正）；无则首次提炼。
  * @returns 提炼出的事实列表（含模型给的重要度与留存档）。
  */
 async function distillViaLlm(
   ctx: Context,
   model: ProfileModel,
   content: string,
+  carry?: readonly DistilledFact[],
 ): Promise<readonly DistilledFact[]> {
   const llm = ctx.get('llm' as never) as unknown as LlmFace | undefined
   if (llm === undefined) throw new Error('llm 服务不可用（无法调用线上模型）')
@@ -544,15 +567,35 @@ async function distillViaLlm(
     'No markdown code fence, no extra text.',
     'Example output: [{"fact":"User prefers tabs over spaces","importance":60,"retention":"long"},{"fact":"The project uses pnpm","importance":45,"retention":"short"}]',
     'If there is nothing worth remembering, output an empty array: []',
+    // —— 以下两段只在逐轮递进（carry 非空）时追加 ——
+    ...(carry === undefined || carry.length === 0 ? [] : [
+      '',
+      'IMPORTANT — this is one turn of a long conversation, and you are also given the facts distilled from ALL PREVIOUS turns.',
+      'Your output must be the COMPLETE updated fact set after this turn, not an increment:',
+      '  - If this turn CONTRADICTS or INVALIDATES an existing fact (a later turn disproved it, a hypothesis was wrong, a decision was reversed), DROP it. Do not keep it "just in case".',
+      '  - If this turn CORRECTS or REFINES an existing fact, rewrite it so the corrected version replaces the old one.',
+      '  - If an existing fact is still valid, keep it even if this turn does not mention it.',
+      '  - Add any new fact this turn establishes.',
+      'A fact that survived several turns is more trustworthy than one from a single turn; prefer the version that the later evidence supports.',
+    ]),
   ].join(' ')
   const assembler = new BlockAssembler()
   const effort = model.reasoningEffort
+  // carry 走 user message（与本轮内容并列），不是塞进 system：system 只说规则，
+  // 数据一律在 user 侧，且 carry 用**压缩形式**（只带 fact 文本 + importance）——
+  // 逐轮累积可能到几十条，不带 retention 等冗余字段以省预算。
+  const carryBlock = carry === undefined || carry.length === 0
+    ? ''
+    : `\n\n=== FACTS DISTILLED FROM PREVIOUS TURNS (${carry.length}) ===\n`
+      + carry.map((f, i) => `${i + 1}. ${f.fact}`).join('\n')
+      + '\n=== END OF PREVIOUS FACTS ===\n'
+      + '\nUpdate that set using the turn below. Output the COMPLETE updated set.'
   for await (const chunk of llm.stream({
     provider: model.provider,
     model: model.model,
     ...(effort === undefined ? {} : { reasoningEffort: ReasoningEffortId(effort) }),
     system,
-    messages: [createUserMessage({ content: [{ type: 'text', text: content }], source: { kind: 'system-prompt' } })],
+    messages: [createUserMessage({ content: [{ type: 'text', text: `${content}${carryBlock}` }], source: { kind: 'system-prompt' } })],
     temperature: 0.2,
     maxTokens: DISTILL_MAX_OUTPUT_TOKENS,
   })) {
@@ -911,10 +954,19 @@ function eventsToTextForTurn(events: readonly SessionEvent[], turn: number): str
  * @param events - 单个会话的事件列表。
  * @returns 批次数组，每批是「轮次号 → 该轮文本」的有序列表。
  */
-function groupTurnsIntoBatches(events: readonly SessionEvent[]): { turn: number; text: string }[][] {
+/**
+ * 把事件按**轮次**分组，返回扁平的「轮次号 → 该轮文本」列表（时间升序）。
+ *
+ * 逐轮递进提炼的输入源：{@link runManualDistill} 逐个喂给 LLM（每轮带上一轮的 carry）。
+ * 无 `turn/start` 的消息（旧格式/夹具）收进一个兜底轮次排在最后 —— **不静默丢内容**。
+ *
+ * @param events - 单个会话的事件列表。
+ * @returns 轮次列表（按轮次号升序；空轮次已过滤）。
+ */
+function groupTurns(events: readonly SessionEvent[]): { turn: number; text: string }[] {
   // 轮次号 → 该轮的行（保序）。用 Map 而非数组下标：轮次号不保证连续。
   const byTurn = new Map<number, string[]>()
-  /** 未归属任何轮次的消息（无 turn/start 的旧格式/夹具）收进兜底批次。 */
+  /** 未归属任何轮次的消息（无 turn/start 的旧格式/夹具）收进兜底轮次。 */
   const orphan: string[] = []
   let current: number | null = null
   for (const event of events) {
@@ -942,6 +994,15 @@ function groupTurnsIntoBatches(events: readonly SessionEvent[]): { turn: number;
     .filter(entry => entry.text.trim() !== '')
     .sort((a, b) => a.turn - b.turn)
   if (orphan.length > 0) turns.push({ turn: Number.MAX_SAFE_INTEGER, text: orphan.join('\n') })
+  return turns
+}
+
+/**
+ * 把事件按**轮次**分组成批次（供分批提炼）。
+ */
+function groupTurnsIntoBatches(events: readonly SessionEvent[]): { turn: number; text: string }[][] {
+  const turns = groupTurns(events)
+
   const batches: { turn: number; text: string }[][] = []
   // **双约束**分批：轮数上限 ∩ 字符预算（实测只按轮数会让 3/882 个会话单批仍 >12 万字符）。
   // 单轮就超预算时该轮独占一批（不能再切——切开会丢上下文；由 max-tokens 守卫兜住）。
@@ -1101,7 +1162,7 @@ async function runManualDistill(ctx: Context, job: DistillJob & PersistExtras, i
     // 2. 拉取所有 session 回放，按**轮次分批**（不整树合并——那会撑爆上下文，见
     //    {@link groupTurnsIntoBatches} 的实测数据）。
     job.phase = `回放会话树`
-    const batches: { turn: number; text: string }[][] = []
+    const turns: { turn: number; text: string }[] = []
     for (const sid of await enumerateSessionTree(persistence, sessionId)) {
       if (job.status === 'cancelled') {
         scheduleCleanup(job.jobId)
@@ -1109,12 +1170,12 @@ async function runManualDistill(ctx: Context, job: DistillJob & PersistExtras, i
       }
       try {
         const events = await readPersistedEvents(persistence, sid)
-        for (const batch of groupTurnsIntoBatches(events)) batches.push(batch)
+        for (const entry of groupTurns(events)) turns.push(entry)
       } catch {
         // 单个会话读失败不中断（照 readPersistedEvents 容错）。
       }
     }
-    if (batches.length === 0) {
+    if (turns.length === 0) {
       job.status = 'done'
       job.factCount = 0
       job.phase = '无可提炼内容'
@@ -1126,41 +1187,44 @@ async function runManualDistill(ctx: Context, job: DistillJob & PersistExtras, i
     // 3. 合并已自动沉淀内容（同来源旧记忆先清除，避免重复）。
     job.phase = '清除旧沉淀'
     await memory.deleteBySource(job.source)
-    // 4. **逐批** LLM 提炼（每批 15 轮；单批失败不中断后续——已成功的批次仍可用）。
-    const perBatch: DistilledFact[][] = []
-    for (const [index, batch] of batches.entries()) {
+    // 4. **逐轮递进**提炼（用户 2026-12-15 定调：「每一轮进行一次深度提炼，获取事实后，
+    //    带着事实+下一轮继续提炼，因为下一轮可能**推翻**上一轮的事实」）。
+    //
+    //    第 N 轮把「上一轮为止的已沉淀事实」当 carry 一起喂进去，模型输出**完整的
+    //    新事实集**（推翻的删掉 / 修正的改写 / 仍成立的保留 / 新增的加上），本轮返回值
+    //    **整体替换** carry —— 不做合并，合并会丢掉「推翻」语义。
+    //
+    //    ⚠️ 单轮失败：carry **保持上一轮的值**（不能清空——后续轮次仍需它做推翻依据）。
+    //    返回空但已有 carry ⇒ 疑解析失败，同样保留上一轮。
+    let carry: readonly DistilledFact[] = []
+    for (const [index, turn] of turns.entries()) {
       if (job.status === 'cancelled') {
         scheduleCleanup(job.jobId)
         return
       }
-      job.phase = `AI 提炼中（${index + 1}/${batches.length} 批，每批 ${batch.length} 轮）`
-      const text = batch.map(entry => entry.text).join('\n\n---\n\n')
+      job.phase = `逐轮提炼中（${index + 1}/${turns.length} 轮，已沉淀 ${carry.length} 条）`
       try {
-        perBatch.push([...await distillViaLlmSafe(ctx, text)])
+        const next = await distillViaLlmSafe(ctx, turn.text, undefined, carry)
+        if (next.length === 0 && carry.length > 0) {
+          ctx.logger?.warn?.(`memory-distill: 第 ${index + 1}/${turns.length} 轮返回空但已有 ${carry.length} 条 carry，疑解析失败 ⇒ 保留上一轮事实`)
+        } else {
+          carry = next
+        }
       } catch (e) {
-        // 单批失败不中断：整批丢弃但继续下一批（否则一次抖动就前功尽弃）。
-        perBatch.push([])
-        ctx.logger?.warn?.(`memory-distill: 第 ${index + 1}/${batches.length} 批提炼失败：${e instanceof Error ? e.message : String(e)}`)
+        ctx.logger?.warn?.(`memory-distill: 第 ${index + 1}/${turns.length} 轮提炼失败（保留已有 ${carry.length} 条）：${e instanceof Error ? e.message : String(e)}`)
       }
     }
     if (job.status === 'cancelled') {
       scheduleCleanup(job.jobId)
       return
     }
-    // 5. **整合**：多批候选汇总后去重合并（只一批时跳过整合，直接用）。
+    // 5. 逐轮递进的结果本身就是「按时间推进已收敛」的事实集 —— **不再做整合**
+    //    （整合的职责是跨批去重；逐轮模式下推翻/合并已在每轮内完成，再整合反而会
+    //    丢掉「后来被推翻」的时间语义）。
     //    ⚠️ 中途**不** persistJob：本函数只在 finally 落盘一次（进度靠内存 job.phase +
     //    `getDistillJob` 的内存热缓存读）。中途落盘会在 `scheduleCleanup` 已删目录的场景
     //    抛 ENOENT 炸掉整个 job（2026-12-15 实测：单测夹具正是这种形态）。
-    let facts: readonly DistilledFact[] = perBatch.flat()
-    if (perBatch.length > 1 && facts.length > 0) {
-      job.phase = `整合 ${facts.length} 条候选`
-      try {
-        facts = await mergeBatchedFacts(ctx, facts)
-      } catch (e) {
-        // 整合失败不丢已提炼的结果：退回未整合的候选（可能有重复，但经验还在）。
-        ctx.logger?.warn?.(`memory-distill: 整合失败，保留未整合候选：${e instanceof Error ? e.message : String(e)}`)
-      }
-    }
+    const facts: readonly DistilledFact[] = carry
     // 6. 生成候选（不直接写记忆——用户经 distillCommit 确认）。
     const candidates = factsToCandidates(job.jobId, facts)
     job.status = 'done'
@@ -1188,9 +1252,10 @@ async function distillViaLlmSafe(
   ctx: Context,
   content: string,
   modelOverride?: ProfileModel,
+  carry?: readonly DistilledFact[],
 ): Promise<readonly DistilledFact[]> {
   const model: ProfileModel = modelOverride ?? loadPolishConfig() ?? globalDefaultModelOf(ctx)
-  return distillViaLlm(ctx, model, content)
+  return distillViaLlm(ctx, model, content, carry)
 }
 
 /**
