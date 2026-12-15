@@ -196,3 +196,60 @@ test('绝对上限可由 CORUM_HOST_READY_HARD_CAP_MS 覆盖；非法值不猜�
     assert.match(src, /Number\.isFinite\(value\) && value > 0/, `非法 env 值必须被拒（${bad}）`)
   }
 })
+
+test('迁移结束帧后 ready 的宿主不被重复武装的硬上限定时器误杀', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'corum-startup-migration-frame-'))
+  const entry = join(home, 'migration-frame.cjs')
+  // 正常冷启动的真实帧序：boot 期 migrateDefaultSessionDirectoriesAtBoot 会发
+  // active=false，随后才发 ready。旧实现第二次 arm 覆盖了 readyCapTimer 句柄，
+  // 第一次的 600s 定时器泄漏，到点把已 ready 的宿主 child.kill() 掉。
+  writeFileSync(entry, `
+    process.stdout.write(JSON.stringify({ type: 'default-directory-migration', active: false }) + '\\n')
+    process.stdout.write(JSON.stringify({ type: 'ready', authenticatedUrl: 'http://127.0.0.1:1/?token=x' }) + '\\n')
+    setInterval(() => {}, 1000)
+  `)
+  const cap = 2_000
+  const t0 = Date.now()
+  const bridge = new HostBridgeClient(process.execPath, entry, undefined, undefined, 60_000, undefined, cap)
+  let exited = 0
+  bridge.onExit(() => { exited += 1 })
+  try {
+    await bridge.ready()
+    // 等到硬上限原本到点的时刻（cap 从 spawn 起算），确认健康宿主仍存活。
+    await new Promise(done => setTimeout(done, Math.max(0, t0 + cap + 250 - Date.now())))
+    assert.equal(exited, 0, '已就绪宿主不得被 ready 预算定时器杀掉')
+    assert.match(bridge.readyPayload?.authenticatedUrl ?? '', /^http:\/\/127\.0\.0\.1:1\//)
+    assert.equal(bridge.child.exitCode, null)
+    assert.equal(bridge.child.signalCode, null)
+  } finally {
+    bridge.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('迁移 active=true → false 后 ready 预算从结束帧重新起算', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'corum-startup-migration-active-'))
+  const entry = join(home, 'migration-active.cjs')
+  writeFileSync(entry, `
+    const send = (active) => process.stdout.write(JSON.stringify({ type: 'default-directory-migration', active }) + '\\n')
+    setTimeout(() => send(true), 50)
+    setTimeout(() => send(false), 250)
+    setTimeout(() => process.stdout.write(JSON.stringify({ type: 'ready', authenticatedUrl: 'http://127.0.0.1:1/?token=x' }) + '\\n'), 300)
+    setInterval(() => {}, 1000)
+  `)
+  const cap = 2_000
+  const t0 = Date.now()
+  const bridge = new HostBridgeClient(process.execPath, entry, undefined, undefined, 60_000, undefined, cap)
+  let exited = 0
+  bridge.onExit(() => { exited += 1 })
+  try {
+    await bridge.ready()
+    await new Promise(done => setTimeout(done, Math.max(0, t0 + cap + 250 - Date.now())))
+    assert.equal(exited, 0, '迁移结束后重新武装的宿主不得被旧上限定时器杀掉')
+    assert.equal(bridge.child.exitCode, null)
+    assert.equal(bridge.child.signalCode, null)
+  } finally {
+    bridge.dispose()
+    rmSync(home, { recursive: true, force: true })
+  }
+})

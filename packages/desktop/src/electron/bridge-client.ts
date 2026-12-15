@@ -244,11 +244,12 @@ export class HostBridgeClient {
     })
     this.child = child
     let failed = false
-    const failStartup = (error: Error) => {
-      if (child !== this.child || this.readyState !== undefined || failed) return
+    const failStartup = (error: Error): boolean => {
+      if (child !== this.child || this.readyState !== undefined || failed) return false
       failed = true
       this.clearReadyTimers()
       this.readyReject?.(error)
+      return true
     }
     /**
      * 武装/重置**空闲**超时：宿主每有一次输出就重置它（见
@@ -262,9 +263,9 @@ export class HostBridgeClient {
       if (failed || this.disposed || child !== this.child || this.readyState !== undefined) return
       clearTimeout(this.readyTimer)
       this.readyTimer = setTimeout(() => {
-        failStartup(new Error(
+        if (!failStartup(new Error(
           `后台启动超时：宿主连续 ${this.readyTimeoutMs}ms 没有任何输出（疑似卡死），请查看启动日志。`,
-        ))
+        ))) return
         child.kill()
       }, this.readyTimeoutMs)
     }
@@ -273,11 +274,15 @@ export class HostBridgeClient {
     // 绝对上限：不看活跃度，到点必判（防「一直输出但永远不 ready」无限挂住启动）。
     // 两个 ready 预算都收进 startReadyTimer，让迁移的新代在收到迁移结束帧后才启动。
     this.startReadyTimer = () => {
+      // 重入（例如 default-directory-migration 的 active=false 帧再次调用）前必须先
+      // 清掉上一轮的定时器：否则旧的 readyCapTimer 句柄被覆盖后仍会到点触发，在宿主
+      // 已经 ready（failStartup no-op）后照样执行 child.kill()，把健康宿主杀在 600s。
+      this.clearReadyTimers()
       armIdle()
       this.readyCapTimer = setTimeout(() => {
-        failStartup(new Error(
+        if (!failStartup(new Error(
           `后台启动超时：宿主启动超过上限 ${this.readyHardCapMs}ms 仍未就绪，请查看启动日志。`,
-        ))
+        ))) return
         child.kill()
       }, this.readyHardCapMs)
     }
