@@ -93,6 +93,18 @@ export class CorumTerminalService extends TypertRemoteService {
   /** 活跃会话表（id → session）。 */
   private sessions = new Map<string, TerminalSession>()
 
+  /**
+   * 是否还有未退出的终端会话（默认会话目录迁移的门禁判据）。
+   *
+   * 迁移要搬走会话目录，有终端正在跑时必须**拒绝**——否则会把正在用的 cwd 搬走。
+   * 2026-12-15 从 PR #153 移植 `default-session-directory-gate.ts` 时补齐：本方法在
+   * PR #153 分支上存在、main 上缺失，导致 gate 的 `terminal?.hasActiveSessions()`
+   * 抛 `is not a function`（端到端实机才暴露，脚本层测试测不到——它不装配真实 host 树）。
+   */
+  hasActiveSessions(): boolean {
+    return [...this.sessions.values()].some(session => !session.exited)
+  }
+
   constructor(ctx: Context) {
     super(ctx, 'corumTerminal')
   }
