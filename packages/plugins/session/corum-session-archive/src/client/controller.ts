@@ -167,6 +167,24 @@ export class SessionArchiveController {
   }
 
   /**
+   * Bind the Session-list refresh (`ctx.sessions.refresh()`), called after a
+   * delete actually removed artifacts: the client list snapshot is the
+   * archived rows' visibility source (`readArchivedRows` intersects the
+   * archive set with it), and a host-side artifact removal emits no session
+   * event for a cold session — without the refresh the deleted row would
+   * stay listed until the next reconnect.
+   */
+  private refreshSessions: (() => Promise<void>) | undefined
+
+  /**
+   * Bind the Session-list refresh.
+   * @param refresh - resolves after a baseline `session.list` pull completes.
+   */
+  bindRefreshSessions(refresh: () => Promise<void>): void {
+    this.refreshSessions = refresh
+  }
+
+  /**
    * Save one Session's log ZIP through the native save dialog; concurrent
    * gestures for the same Session share one operation. A cancelled dialog
    * resolves silently (no dialog state is published).
@@ -403,6 +421,13 @@ export class SessionArchiveController {
         outcome: { kind: 'delete', done, failed },
       }
     })
+    // A successful delete removed the artifact host-side without emitting a
+    // session event, so the client's Session-list snapshot still carries the
+    // row — re-pull it so the archived list (readArchivedRows intersects the
+    // archive set with that snapshot) drops the deleted entries.
+    if (done.length > 0 && this.refreshSessions !== undefined) {
+      try { await this.refreshSessions() } catch { /* the rows refresh on the next reconnect */ }
+    }
   }
 
   /** Reach quiescence; native dialogs already handed to the OS settle on their own. */

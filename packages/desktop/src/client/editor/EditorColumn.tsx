@@ -40,6 +40,7 @@ import type {} from '@corum/corum-ide-ui/client'
 import { ConfirmDialog } from '@corum/corum-ui-base/client'
 import { MonacoEditor, languageFromPath, type EditorSelection } from './MonacoEditor.tsx'
 import { getCorumMonacoInstance } from './monaco-bridge.ts'
+import { hasUnsavedEditorTabs } from './unsaved-changes.ts'
 import { ExplorerPane, FileTypeIcon, type ExplorerPaneInjected } from './ExplorerPane.tsx'
 import { DiffViewer } from './DiffViewer.tsx'
 import { ImagePreview, MarkdownPreview, SvgPreview, VideoPreview } from './PreviewView.tsx'
@@ -119,6 +120,7 @@ type SaveFeedback =
  *  轮询已退役）。由 index.ts 创建并经 inject 面传入；EditorColumn 挂载时把
  *  openFile 写入（写入即触发服务 pending 认领）。 */
 export interface EditorApiRef {
+  hasUnsavedChanges: (() => boolean) | null
   toggleExplorer?: ((forceOpen?: boolean) => void) | null | undefined
   openFile: ((path: string, opts?: { preview?: boolean; pin?: boolean }) => Promise<void>) | null
   /** 打开「改动前后」diff tab（Review 卡）：左侧为内存重建的原文，右侧读盘当前文件。 */
@@ -767,6 +769,12 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   // tabsRef 避免闭包捕获陈旧 tabs
   const tabsRef = useRef(tabs)
   tabsRef.current = tabs
+  // 「未保存改动」查询面（设置中心默认会话目录迁移前检查）：闭包包住 tabsRef，
+  // 读到的永远是当前 tabs（含非活动 tab 与已保存/未保存对比）。
+  useEffect(() => {
+    editorApi.hasUnsavedChanges = () => hasUnsavedEditorTabs(tabsRef.current)
+    return () => { editorApi.hasUnsavedChanges = null }
+  }, [editorApi])
   useEffect(() => {
     void startWatch()
     // 变更处理（$on 推送帧）：树局部刷新 + 已打开 tab 的外部变更检测

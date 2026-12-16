@@ -88,6 +88,10 @@ export function apply(ctx: ClientContext): void {
   // 「会话管理」section 页每帧调它把行发布进控制器状态（见
   // controller.setManageRows）——控制器自己不持有这两份快照。
   controller.bindArchivedRows(() => readArchivedRows(ctx.workspaces.list, ctx.sessions.list))
+  // 删除成功后重拉一次会话列表基线：host 删除冷会话（归档会话通常不在内存里）
+  // 不发 session 事件，客户端列表快照仍含那一行 ⇒ 会话管理页（archive 集 ∩ 列表）
+  // 会把它留在列表里。refresh() 是官方客户端 ISessions 的基线重拉入口。
+  controller.bindRefreshSessions(async () => { await ctx.sessions.refresh() })
 
   // 「保存到…」入口已搬到**会话行右键菜单**（2026-09-16 用户定调，见
   // corum-ide-sidebar-ui 的 SessionsPane 与下方 saveDialogInjected）。原
