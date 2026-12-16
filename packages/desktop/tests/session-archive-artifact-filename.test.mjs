@@ -153,6 +153,29 @@ test('任何 cwd 形态都落在 sessionsRoot 之下（安全校验的实质不�
   assert.equal(await archive.removeArtifact('any-id', undefined), false)
 })
 
+test('deleteSession 只依赖 0.2.1 handle 式 persistence（stat + flush；没有 load/list）', async t => {
+  const { sessionsRoot, storagesRoot } = await fixture(t)
+  const sessionId = 'corum-task-3c7f9b21'
+  const cwd = '/Users/kukucai/work/corum-test'
+  const dir = await writeArtifact(sessionsRoot, projectKeyOf(cwd), sessionId, 'session.v3.jsonl.zstd',
+    { type: 'session', version: 3, id: sessionId, createdAt: 1, isSeeded: false, delegationDepth: 0, cwd },
+    { compress: true })
+  const ctx = new Context()
+  const calls = []
+  ctx.provide('agents', { get: () => undefined })
+  ctx.provide('sessions', { get: () => undefined, flush: async () => {} })
+  // 0.2.1-rc.3 的 SessionPersistence 面：stat / flush（没有 0.1.x 时代的 load / list 形参）
+  ctx.provide('sessionPersistence', {
+    flush: async () => { calls.push('flush') },
+    stat: async id => { calls.push(`stat:${String(id)}`); return { header: { cwd } } },
+  })
+  const archive = new CorumSessionArchive(ctx, { sessionsRoot, storagesRoot })
+  assert.deepEqual(await archive.deleteSession(sessionId), { deleted: true, wasLive: false })
+  // 顺序：先 stat 解析 cwd（快路径），再 flush 屏障，再 stat 确认落盘状态。
+  assert.deepEqual(calls, [`stat:${sessionId}`, 'flush', `stat:${sessionId}`])
+  await assert.rejects(readFile(join(dir, 'session.v3.jsonl.zstd')))
+})
+
 /** 与 host 侧 projectKey 同形的目录名（只用于在本测试里定位夹具落点）。 */
 function projectKeyOf(cwd) {
   let readable = ''

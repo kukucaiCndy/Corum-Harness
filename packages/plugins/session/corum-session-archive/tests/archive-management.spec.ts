@@ -49,4 +49,20 @@ describe('归档管理删除边界', () => {
     expect([...artifacts]).toEqual(['archived-b'])
     expect(controller.store.getSnapshot().manageEntry.outcome?.done).toEqual(['archived-a'])
   })
+
+  it('删除成功后重拉会话列表基线（冷会话删除不发事件，客户端快照需刷新）', async () => {
+    let refreshes = 0
+    const controller = setup(async () => ({ deleted: true }))
+    controller.bindRefreshSessions(async () => { refreshes++ })
+    await controller.deleteArchived(['archived-a'])
+    expect(refreshes).toBe(1)
+  })
+
+  it('删除失败或全部取消时不重拉会话列表', async () => {
+    let refreshes = 0
+    const controller = setup(async () => ({ deleted: false, cancelled: true }))
+    controller.bindRefreshSessions(async () => { refreshes++ })
+    await controller.deleteArchived(['archived-a'])
+    expect(refreshes).toBe(0)
+  })
 })

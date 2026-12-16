@@ -318,6 +318,12 @@ function createWindow(): void {
   }
   chromeWindow.on('maximize', () => { publishMaximize(true) })
   chromeWindow.on('unmaximize', () => { publishMaximize(false) })
+  // 启动默认最大化（2026-12-16 用户定调「启动默认以全屏的形式」）：
+  // 三平台一致用 maximize() 而不是 fullscreen —— 窗口铺满工作区但保留系统
+  // 菜单栏/任务栏与窗口控制按钮，用户可随时还原为小窗（fullscreen 会在 macOS
+  // 切进独立 Space、Windows 盖掉任务栏，且退出路径不同）。SMOKE 模式窗口本就
+  // 不显示（show: !SMOKE），不参与最大化。
+  if (!SMOKE) mainWindow.maximize()
   // 自检：上报实际生效的窗口最小尺寸（验证 minWidth/minHeight 是否被 Electron 采纳）。
   if (DEV) {
     const [mw, mh] = mainWindow.getMinimumSize()

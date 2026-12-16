@@ -366,9 +366,10 @@ export class CorumSessionArchive extends Service {
    * Why the barrier before rm: fiber disposal starts the persistence
    * backend's retirement asynchronously — the write-behind queue of the
    * disposed session can still be draining when the agent registry has
-   * already forgotten the agent. `persistence.load(id)` serializes behind
-   * exactly that pending work (`waitForRetirement` + the per-id op chain),
-   * so awaiting it guarantees no append can follow the rm into the deleted
+   * already forgotten the agent. The 0.2.1 handle-based persistence API
+   * exposes `flush()` (drain + flush every still-open write handle) and
+   * `stat(id)` (observe the stored header) rather than a per-id `load(id)`;
+   * awaiting those guarantees no append can follow the rm into the deleted
    * directory (which would fail ENOENT: the backend's append path assumes
    * the artifact's directory still exists and does not recreate it).
    *
@@ -451,11 +452,15 @@ export class CorumSessionArchive extends Service {
    * Block the delete until the persistence layer has fully settled this
    * session: every write queued before disposal is durably appended (or
    * logged as failed) and the backend's per-session state is retired.
-   * `persistence.load(id)` queues behind exactly that work — the public
-   * service exposes no retirement barrier of its own — and returns the
-   * recovered durable view. After it resolves, no append for this id can
-   * still be in flight, so the subsequent rm cannot be followed by a
-   * write into the deleted directory.
+   *
+   * The 0.2.1 handle-based persistence API has no per-id `load(id)`: a live
+   * session's write handle is owned by the agent loop and its `close()`
+   * drains the routed buffer (awaited by fiber disposal), while `flush()` is
+   * the service-wide durability barrier over every still-open write handle.
+   * `stat(id)` then observes the stored header — a corrupt or unreadable
+   * record rejects here, aborting the delete before any file removal.
+   * After it resolves, no append for this id can still be in flight, so the
+   * subsequent rm cannot be followed by a write into the deleted directory.
    * @throws when the backend reports the session's log as corrupt or its
    *   trailing writes failed — the delete is aborted (retryable) rather
    *   than destroying an artifact the backend still considers live.
@@ -465,7 +470,8 @@ export class CorumSessionArchive extends Service {
     if (persistence === undefined) return
     const id = SessionId(sessionId)
     try {
-      await persistence.load(id)
+      await persistence.flush()
+      await persistence.stat(id)
     } catch (error) {
       throw new Error(
         `persistence layer did not settle session "${sessionId}" for deletion `
@@ -476,10 +482,10 @@ export class CorumSessionArchive extends Service {
 
   /**
    * Find the artifact's stored cwd: prefer the live header, then the
-   * persistence listing's header (the authoritative cold record). Falls
+   * persistence snapshot's header (the authoritative cold record). Falls
    * back to scanning the sessions root for the one directory named by this
-   * id when persistence has no listing for it (e.g. a corrupt row the
-   * backend refuses to list).
+   * id when persistence has no snapshot for it (e.g. a corrupt row the
+   * backend refuses to stat).
    *
    * The fallback is filename-agnostic BY DESIGN: it lists the session
    * directory and reads the header of every canonical log it finds, so it
@@ -494,10 +500,9 @@ export class CorumSessionArchive extends Service {
     if (liveCwd !== undefined && liveCwd !== '') return liveCwd
     const persistence = this.ctx.get('sessionPersistence') as SessionPersistenceFace | undefined
     if (persistence !== undefined) {
-      const header = (await persistence.list()).find(meta => String(meta.id) === sessionId)
-      if (header !== undefined && typeof header.cwd === 'string' && header.cwd !== '') {
-        return header.cwd
-      }
+      const snapshot = await persistence.stat(SessionId(sessionId))
+      const cwd = snapshot?.header.cwd
+      if (typeof cwd === 'string' && cwd !== '') return cwd
     }
     // Fallback: ids are unique across projects by construction, so the one
     // directory named by this id holds its log. Enumerate each candidate
@@ -652,10 +657,12 @@ interface WorkspaceRegistryFace {
 
 /** The slice of `ctx.sessionPersistence` used to locate a cold session's cwd
  * and to await the backend's settlement of a deleted session's trailing
- * writes (see `awaitPersistenceRetirement`). */
+ * writes (see `awaitPersistenceRetirement`). Structural against the 0.2.1
+ * handle-based API: `stat(id)` snapshots the stored header (`{ header, … }`
+ * or `undefined`), `flush()` is the service-wide durability barrier. */
 interface SessionPersistenceFace {
-  list(signal?: AbortSignal): Promise<Array<{ id: SessionId; cwd?: string }>>
-  load(id: SessionId): Promise<unknown>
+  stat(id: SessionId, options?: { signal?: AbortSignal }): Promise<{ header: { cwd?: string } } | undefined>
+  flush(): Promise<void>
 }
 
 /** The durable JSON shape of `storages/session_projcache.json`. */
