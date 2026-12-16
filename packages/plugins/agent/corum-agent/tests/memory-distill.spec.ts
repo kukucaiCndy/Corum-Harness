@@ -269,18 +269,30 @@ async function waitForJob(ctx: Context, jobId: string, timeoutMs = 5000): Promis
  * 断言磁盘内容的测试必须先等文件出现，否则断言与落盘存在固有竞态
  * （2026-11-19 修复轮：给 getDistillJob 加磁盘 mtime 校验后该竞态被放大，暴露出来）。
  *
+ * ⚠️ 只等 `existsSync` 不够：`writeFile` 在 Windows 上先建文件再写内容，CI 慢机
+ * 可能在文件还是 0 字节时就被看见 ⇒ 读方 `JSON.parse('')` 抛
+ * `Unexpected end of JSON input`（2026-12-16 PR #273 Windows CI 实测）。故这里
+ * 等到文件「存在且已是完整 JSON」才返回。
+ *
  * @param jobId - 任务 id。
  * @param timeoutMs - 超时（默认 5s）。
- * @returns 磁盘文件路径（已确认存在）。
+ * @returns 磁盘文件路径（已确认存在且可解析）。
  */
 async function waitForJobFile(jobId: string, timeoutMs = 5000): Promise<string> {
   const filePath = join(home, 'distill-jobs', `${jobId}.json`)
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    if (existsSync(filePath)) return filePath
+    if (existsSync(filePath)) {
+      try {
+        JSON.parse(readFileSync(filePath, 'utf8'))
+        return filePath
+      } catch {
+        // 文件还在写（Windows：先建零字节文件再写）——继续等
+      }
+    }
     await new Promise(r => setTimeout(r, 10))
   }
-  throw new Error(`waitForJobFile 超时（job 未落盘）: ${jobId}`)
+  throw new Error(`waitForJobFile 超时（job 未落盘或写了一半）: ${jobId}`)
 }
 
 // ── 测试 ──────────────────────────────────────────────────────────────────
