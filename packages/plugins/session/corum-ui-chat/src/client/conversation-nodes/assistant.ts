@@ -4,7 +4,9 @@ import type {
   ConversationNodeContext, ConversationNodeDefinition,
 } from '@corum/corum-ui-conversation/client'
 import type { StreamChunk } from '@deepseek-ai/dsh-llm'
-import { expandAssistantStream } from '@deepseek-ai/dsh-llm/assistant-stream'
+import {
+  runFirstTokenTime, runFirstVisibleTime, type AssistantStreamRecord, type AssistantStreamRun,
+} from '@deepseek-ai/dsh-llm/assistant-stream'
 import type {} from '@deepseek-ai/dsh-llm-retry/types'
 import { isAppendSurfaceEvent } from '@deepseek-ai/dsh-session/surface'
 import type { AssistantChatData } from '../contract/chat-nodes.ts'
@@ -162,13 +164,67 @@ function updateChunk(
   }
 }
 
+/**
+ * Fold one packed delta run (text/reasoning/tool-call) into state without
+ * materializing its members. Concatenation is associative, so appending the
+ * joined fragment once leaves `blocks`/`visibleBlocks`/`hidden` identical to
+ * the member-by-member fold; only the two timestamps need the run's own
+ * member-level readers (`runFirstTokenTime` / `runFirstVisibleTime`).
+ * @param state - state before the run.
+ * @param run - one packed delta run record.
+ * @param seq - owning event's seq.
+ * @returns state after the whole run.
+ */
+function updateRun(
+  state: AssistantState,
+  run: AssistantStreamRun,
+  seq: number,
+): AssistantState {
+  const blocks = [...state.blocks]
+  const previous = blocks[run.index]
+  const previousVisible = blockIsVisible(previous)
+  if (run.type === 'text-chunks' || run.type === 'reasoning-chunks') {
+    const kind = run.type === 'text-chunks' ? 'text' : 'reasoning'
+    const base = previous?.kind === kind ? previous.text : ''
+    blocks[run.index] = { kind, text: base + run.texts.join('') }
+  } else {
+    const base = previous?.kind === 'tool-call'
+      ? previous
+      : { kind: 'tool-call' as const, callId: '', name: '', argsRaw: '' }
+    blocks[run.index] = {
+      kind: 'tool-call',
+      callId: base.callId || String(run.id),
+      name: run.name ?? base.name,
+      argsRaw: base.argsRaw + run.args.join(''),
+    }
+  }
+  const visibleBlocks = state.visibleBlocks
+    - Number(previousVisible)
+    + Number(blockIsVisible(blocks[run.index]))
+  const tokenTime = runFirstTokenTime(run)
+  return {
+    ...state,
+    blocks,
+    visibleBlocks,
+    hidden: visibleBlocks > 0 ? false : state.hidden,
+    ...visibleBlocks > 0 && state.firstVisibleSeq === undefined
+      ? { firstVisibleSeq: seq, firstVisibleTime: runFirstVisibleTime(run) ?? run.time0 }
+      : {},
+    ...tokenTime !== undefined && state.firstTokenTime === undefined
+      ? { firstTokenTime: tokenTime }
+      : {},
+  }
+}
+
 function updateEmbedded(
   state: AssistantState,
   event: Extract<ConversationMatch['event'], { type: 'assistant/message' | 'assistant/attempt' }>,
 ): AssistantState {
   let next = state
-  for (const member of expandAssistantStream(event.data.stream)) {
-    next = updateChunk(next, member.chunk, event.seq, member.time)
+  for (const record of event.data.stream as readonly AssistantStreamRecord[]) {
+    next = record.type === 'chunk'
+      ? updateChunk(next, record.chunk, event.seq, record.time)
+      : updateRun(next, record, event.seq)
   }
   return next
 }
