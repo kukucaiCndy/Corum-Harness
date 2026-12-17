@@ -292,6 +292,16 @@ export function EditorColumn(props: EditorColumnProps): React.ReactElement {
               >
                 <Globe size={15} strokeWidth={1.8} />
               </button>
+              <button
+                type="button"
+                className={css.editorAction}
+                aria-label="关闭编辑区"
+                title="关闭此区域（可用标题栏「显示/隐藏 编辑器+资源管理器」重新打开）"
+                data-editor-action="close-editor-region"
+                onClick={() => { props.closeRegion() }}
+              >
+                <X size={15} strokeWidth={1.8} />
+              </button>
             </div>
           </div>
           <div className={css.emptyCode} data-editor-workspace-status={workspace.status}>
@@ -314,7 +324,7 @@ interface BrowserModeProps {
   onBrowserClose: () => void
 }
 
-function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi, explorer, readFile, readBinary, writeFile, mkdirp, deletePath, renamePath, absolutePath, revealPath, addToConversation, addSelectionToConversation, releaseExternalPreview, startWatch, onFileChanged, browserOpen, browserUrl, onBrowserOpen, onBrowserClose }: EditorColumnProps & BrowserModeProps & { projectRoot: string }): React.ReactElement {
+function ProjectEditorColumn({ projectRoot, projectStates, closeRegion, showEditor, editorApi, explorer, readFile, readBinary, writeFile, mkdirp, deletePath, renamePath, absolutePath, revealPath, addToConversation, addSelectionToConversation, releaseExternalPreview, startWatch, onFileChanged, browserOpen, browserUrl, onBrowserOpen, onBrowserClose }: EditorColumnProps & BrowserModeProps & { projectRoot: string }): React.ReactElement {
   const dark = useDarkTheme()
   const cached = useMemo(() => projectStates.get(projectKey(projectRoot)), [projectStates, projectRoot])
   const persisted = useMemo(() => cached ?? loadPersisted(projectRoot), [cached, projectRoot])
@@ -1247,6 +1257,16 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
               <PanelRightOpen size={16} strokeWidth={2} />
             </button>
           )}
+          <button
+            type="button"
+            className={css.editorAction}
+            aria-label="关闭编辑区"
+            title="关闭此区域（可用标题栏「显示/隐藏 编辑器+资源管理器」重新打开）"
+            data-editor-action="close-editor-region"
+            onClick={closeRegion}
+          >
+            <X size={15} strokeWidth={1.8} />
+          </button>
           </div>
         </div>
         {/* tab 右键菜单（自绘玻璃菜单，fixed 定位） */}
