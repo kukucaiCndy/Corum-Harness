@@ -45,3 +45,49 @@ export interface DistillPendingJob {
 
 /** 仅供 SessionId 类型 re-export 使用（避免未使用 import 警告）。 */
 export type { SessionId }
+
+/* ── 提炼会话（过程展示 + 停止）─────────────────────────────────────────── */
+
+/**
+ * 提炼会话 id 前缀（与 host `corum-agent/memory-distill.ts` 的
+ * `DISTILL_SESSION_PREFIX` 逐字一致；client 不 import host 实现包，照红线 3
+ * 本地声明常量，两边改动需同步）。
+ *
+ * 手动提炼在 host 新建 live Session 展示过程：id = `corum-distill-<jobId 后缀>`，
+ * 其中 jobId 形如 `distill-<ts>-<rand>` ⇒ jobId 可由会话 id 反推
+ * （`distill-${sessionId.slice(prefix.length)}`）。
+ */
+export const DISTILL_SESSION_PREFIX = 'corum-distill-'
+
+/** 由提炼会话 id 反推 jobId；非提炼会话返回 undefined。 */
+export function distillJobIdOf(sessionId: string): string | undefined {
+  return sessionId.startsWith(DISTILL_SESSION_PREFIX)
+    ? `distill-${sessionId.slice(DISTILL_SESSION_PREFIX.length)}`
+    : undefined
+}
+
+/** distillStatus 返回的 job 的最小面（过程展示只需这些字段）。 */
+export interface DistillProcessJob {
+  readonly jobId: string
+  readonly status: 'running' | 'done' | 'error' | 'cancelled'
+  readonly phase: string
+  readonly error?: string
+  /** 源会话 id（去取片台取舍时回传给 openDistillArchive）。 */
+  readonly sessionId: string
+  readonly factCount: number
+  readonly candidates?: readonly { readonly id: string; readonly state: 'pending' | 'committed' | 'discarded' }[]
+  /** 本次提炼使用的模型（展示串 `provider · model`）。 */
+  readonly model?: string
+  /** 当前轮（1-based）。 */
+  readonly round?: number
+  /** 总轮数。 */
+  readonly totalRounds?: number
+  /** 已沉淀事实条数。 */
+  readonly factsSoFar?: number
+  /** 已沉淀事实的文本预览。 */
+  readonly facts?: readonly string[]
+  /** 取消已受理、本轮 LLM 尚未收尾。 */
+  readonly stopping?: boolean
+  /** 提炼会话 id（`corum-distill-…`）。 */
+  readonly distillSessionId?: string
+}

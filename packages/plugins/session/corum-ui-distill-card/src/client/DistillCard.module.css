@@ -130,3 +130,110 @@
   outline: 2px solid var(--dsw-alias-brand-primary, var(--corum-state-running));
   outline-offset: 2px;
 }
+
+/* ── 头部右侧控件（缩小 / 关闭）：18×18 透明底，hover 才显底 ── */
+.iconBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.iconBtn:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--corum-glass-2, transparent);
+}
+
+.iconBtn:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary, var(--corum-state-running));
+  outline-offset: 2px;
+}
+
+/* ── 缩小态：单行紧凑条（与 AutoWrittenBar 同形态；沿用 .shell 的宽度算式） ── */
+.compactBar {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--corum-glass-border, var(--dsw-alias-border-l1));
+  background: var(--corum-glass-1, var(--dsw-alias-bg-layer-1));
+  box-sizing: border-box;
+}
+
+.avatarSmall {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--dsw-alias-state-success-primary);
+  color: var(--corum-label-on-brand, #fff);
+}
+
+.compactText {
+  display: flex;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.compactTitle {
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+}
+
+.compactSub {
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.linkBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border: 0;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--corum-brand-accent, var(--dsw-alias-brand-primary));
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.linkBtn:hover:not(:disabled) {
+  background: var(--corum-brand-bg, transparent);
+}
+
+.linkBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.linkBtn:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary, var(--corum-state-running));
+  outline-offset: 2px;
+}

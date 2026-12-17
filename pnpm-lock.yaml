@@ -2000,6 +2000,9 @@ importers:
       '@types/react':
         specifier: ^18.0.0
         version: 18.3.31
+      '@types/react-dom':
+        specifier: ^18.0.0
+        version: 18.3.7(@types/react@18.3.31)
       tsdown:
         specifier: ^0.22.2
         version: 0.22.14(@tsdown/css@0.22.14)(tsx@4.23.15)(typescript@6.0.3)

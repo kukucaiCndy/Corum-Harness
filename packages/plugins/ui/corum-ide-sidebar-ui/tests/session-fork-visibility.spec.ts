@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isChatSessionId, isTaskSession } from '../src/client/session-visibility.ts'
+import { isChatSessionId, isDistillSessionId, isTaskSession } from '../src/client/session-visibility.ts'
 
 /**
  * 可见性口径（2026-10-29 同批修复的第二层；main 源 `f7e59f5c`）：分叉子会话的 id 是
@@ -53,5 +53,12 @@ describe('分叉子会话在任务列表的可见性', () => {
 
   it('既无泳道前缀也无 parentId 的会话不可见（无归属的官方 session-*）', () => {
     expect(isTaskSession(row({ id: 'session-plain' }))).toBe(false)
+  })
+
+  it('经验提炼会话（corum-distill-*）按前缀可见，且不误判为任务/咨询会话', () => {
+    expect(isDistillSessionId('corum-distill-1797430712296-br3ouf' as never)).toBe(true)
+    expect(isDistillSessionId('corum-task-a1b2c3d4' as never)).toBe(false)
+    expect(isDistillSessionId('corum-chat-abc12345' as never)).toBe(false)
+    expect(isTaskSession(row({ id: 'corum-distill-1797430712296-br3ouf' }))).toBe(false)
   })
 })
