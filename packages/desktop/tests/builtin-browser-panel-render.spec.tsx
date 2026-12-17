@@ -114,7 +114,7 @@ function injected(bus: ReturnType<typeof createBuiltinBrowserPanelBus>) {
     releaseExternalPreview: async () => {},
     startWatch: async () => ({ ok: true }),
     onFileChanged: () => () => {},
-    onBuiltinBrowserPanelRequest: (handler: () => void) => bus.subscribe(handler),
+    onBuiltinBrowserPanelRequest: (handler: (request: { url?: string }) => void) => bus.subscribe(handler),
   } as never
 }
 
@@ -208,6 +208,44 @@ describe('请求打开浏览器面板 → 编辑器区显示 BrowserPanel', () =
     expect(container.querySelector('[data-editor-browser="open"]')).not.toBeNull()
     expect(acks).toEqual([{ requestId: 'r-pending', ok: true }])
     expect(bridge.openBuiltinBrowser).toHaveBeenCalledTimes(1)
+    dispose()
+  })
+
+  it('带 url 的请求：面板挂载时直接把该地址交给 openBuiltinBrowser（不先开默认首页）', async () => {
+    const { bridge } = shellBridge()
+    const bus = createBuiltinBrowserPanelBus({})
+    const dispose = bus.listen()
+    await mount(bus)
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(OPEN_BUILTIN_BROWSER_PANEL_EVENT, {
+        detail: { requestId: 'r-url', url: 'https://example.com/a' },
+      }))
+    })
+    await act(async () => { await new Promise<void>(r => { setTimeout(r, 0) }) })
+
+    expect(container.querySelector('[data-builtin-browser-panel="open"]')).not.toBeNull()
+    expect(bridge.openBuiltinBrowser).toHaveBeenCalledTimes(1)
+    expect(bridge.openBuiltinBrowser).toHaveBeenCalledWith('https://example.com/a')
+    // 地址栏同步为该地址。
+    expect(container.querySelector<HTMLInputElement>('[data-browser-address]')!.value).toBe('https://example.com/a')
+    dispose()
+  })
+
+  it('面板已开时再来带 url 的请求：导航到新地址（不重建面板，保留历史）', async () => {
+    const { bridge, dispose } = await openPanel(createBuiltinBrowserPanelBus({}))
+    expect(bridge.openBuiltinBrowser).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(OPEN_BUILTIN_BROWSER_PANEL_EVENT, {
+        detail: { requestId: 'r-url-2', url: 'https://example.com/second' },
+      }))
+    })
+    await act(async () => { await new Promise<void>(r => { setTimeout(r, 0) }) })
+
+    // 不重挂面板：create 仍只发生一次；改为导航到新地址。
+    expect(bridge.openBuiltinBrowser).toHaveBeenCalledTimes(1)
+    expect(bridge.navigateBuiltinBrowser).toHaveBeenCalledWith('https://example.com/second')
     dispose()
   })
 })

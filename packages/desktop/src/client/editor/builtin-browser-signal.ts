@@ -20,6 +20,10 @@
  *   ③ 回执 `corum:open-builtin-browser:ack`（`{ requestId, ok, reason? }`）——失败如实
  *      回报（浮窗 / 槽位缺席 / 编辑器区未挂载），请求方据此给用户一行提示，**不静默**。
  *
+ * detail 另带可选的 `url`（2026-12-17 起）：会话流里的 HTTP(S) 链接点击走同一条通道，
+ * 带着目标地址来；编辑器区把 url 递给 `BrowserPanel`，面板挂载时直接导航到它
+ * （而不是先开默认首页再让用户手动输一遍）。不带 url = 打开默认首页（旧行为）。
+ *
  * ## 三个必须说清的事实（否则会假绿）
  *
  * 1. **编辑器区默认是隐藏的**（`DEFAULT_HIDDEN` 含 `corum.editor`，另有持久化的
@@ -49,7 +53,18 @@ export const OPEN_BUILTIN_BROWSER_PANEL_ACK_EVENT = 'corum:open-builtin-browser:
 export interface BuiltinBrowserPanelRequest {
   /** 请求方生成的关联号；回执原样带回，请求方据此丢弃过期回执。 */
   readonly requestId: string
+  /**
+   * 可选目标地址（http(s)）—— 会话流里的链接点击走这条通道时带着 URL 来，
+   * 面板直接导航到该地址；缺省 = 打开默认首页（设置面板那颗按钮）。
+   * 只收 http/www 形状的字符串；非法/缺省一律按「无 url」处理（不在这里做安全
+   * 白名单——真正的导航白名单在主进程 `browser-view-policy.ts`，这里提前剔掉
+   * 明显非 http(s) 的值只是避免把垃圾传给 IPC）。
+   */
+  readonly url?: string
 }
+
+/** 编辑器区收到的一次请求（订阅回调的入参）。 */
+export type BuiltinBrowserPanelRequestHandler = (request: { url?: string }) => void
 
 /** 回执事件的 detail（`reason` 是给用户看的一句话）。 */
 export interface BuiltinBrowserPanelAck {
@@ -79,12 +94,22 @@ export interface BuiltinBrowserPanelBus {
    *
    * 订阅即认领：订阅时若已有 pending 请求，立刻交付并回执 ok。
    *
-   * @param handler - 收到请求的动作（`setBrowserOpen(true)`）
+   * @param handler - 收到请求的动作（`setBrowserOpen(true)` + 取 `request.url`）
    * @returns 退订函数
    */
-  subscribe(handler: () => void): () => void
+  subscribe(handler: BuiltinBrowserPanelRequestHandler): () => void
   /** 装上 window 监听（插件 apply 时调一次）。返回 dispose。 */
   listen(): () => void
+}
+
+/** 归一请求里的可选 url：只留 `http(s)://` 或裸域名风格（交给主进程归一）的非空字符串。 */
+function normalizeRequestUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const value = raw.trim()
+  if (value === '') return undefined
+  // 明显不是 http(s) 的 scheme 直接丢（file:/javascript:/data: …）——真正的导航白名单在主进程。
+  if (/^[a-z][a-z0-9+.-]*:/i.test(value) && !/^https?:/i.test(value)) return undefined
+  return value
 }
 
 /**
@@ -97,8 +122,8 @@ export interface BuiltinBrowserPanelBus {
  * @returns 总线（`subscribe` / `listen`）
  */
 export function createBuiltinBrowserPanelBus(options: BuiltinBrowserPanelBusOptions = {}): BuiltinBrowserPanelBus {
-  const handlers = new Set<() => void>()
-  let pending: { requestId: string; timer: ReturnType<typeof setTimeout> } | null = null
+  const handlers = new Set<BuiltinBrowserPanelRequestHandler>()
+  let pending: { requestId: string; url?: string; timer: ReturnType<typeof setTimeout> } | null = null
 
   const ack = (ack: BuiltinBrowserPanelAck): void => {
     if (typeof window === 'undefined') return
@@ -109,8 +134,8 @@ export function createBuiltinBrowserPanelBus(options: BuiltinBrowserPanelBusOpti
     clearTimeout(pending.timer)
     pending = null
   }
-  const deliver = (requestId: string): void => {
-    for (const handler of [...handlers]) handler()
+  const deliver = (requestId: string, url?: string): void => {
+    for (const handler of [...handlers]) handler(url === undefined ? {} : { url })
     ack({ requestId, ok: true })
   }
 
@@ -120,9 +145,10 @@ export function createBuiltinBrowserPanelBus(options: BuiltinBrowserPanelBusOpti
       ack({ requestId: request.requestId, ok: false, reason: refused })
       return
     }
+    const url = normalizeRequestUrl(request.url)
     options.lightUp?.()
     if (handlers.size > 0) {
-      deliver(request.requestId)
+      deliver(request.requestId, url)
       return
     }
     // 编辑器区还没挂载（区域此前是隐藏的）：存 pending，等 EditorColumn 订阅认领。
@@ -135,7 +161,7 @@ export function createBuiltinBrowserPanelBus(options: BuiltinBrowserPanelBusOpti
         reason: '编辑器区没有应答（未挂载，或已被拖成浮窗）',
       })
     }, BUILTIN_BROWSER_PANEL_MOUNT_TIMEOUT_MS)
-    pending = { requestId: request.requestId, timer }
+    pending = { requestId: request.requestId, ...(url === undefined ? {} : { url }), timer }
   }
 
   return {
@@ -143,9 +169,9 @@ export function createBuiltinBrowserPanelBus(options: BuiltinBrowserPanelBusOpti
       handlers.add(handler)
       // 挂载认领：订阅时已有 pending 请求 ⇒ 立刻交付（否则请求方等到超时）。
       if (pending !== null) {
-        const { requestId } = pending
+        const { requestId, url } = pending
         clearPending()
-        deliver(requestId)
+        deliver(requestId, url)
       }
       return () => { handlers.delete(handler) }
     },
@@ -154,7 +180,7 @@ export function createBuiltinBrowserPanelBus(options: BuiltinBrowserPanelBusOpti
       const listener = (event: Event): void => {
         const detail = (event as CustomEvent<BuiltinBrowserPanelRequest>).detail
         if (detail === null || detail === undefined || typeof detail.requestId !== 'string') return
-        onRequest({ requestId: detail.requestId })
+        onRequest(detail.url === undefined ? { requestId: detail.requestId } : { requestId: detail.requestId, url: detail.url })
       }
       window.addEventListener(OPEN_BUILTIN_BROWSER_PANEL_EVENT, listener)
       return () => {

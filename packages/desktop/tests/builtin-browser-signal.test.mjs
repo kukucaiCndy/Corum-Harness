@@ -147,3 +147,76 @@ test('退订后不再交付（编辑器区卸载 ⇒ 不再有人接请求）', 
   assert.deepEqual(acks, [], '没人接 ⇒ 走 pending/超时，不许立刻回执 ok')
   dispose()
 })
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 可选 url（2026-12-17）：会话流链接点击走同一条通道，带着目标地址来
+// ─────────────────────────────────────────────────────────────────────────────
+
+test('带 url 的请求：已挂载时把 url 交给编辑器区（面板据此直接导航）', () => {
+  const received = []
+  const { win, bus, acks, dispose } = harnessWithWindow({ lightUp: () => {} })
+  bus.subscribe((request) => { received.push(request) })
+
+  win.dispatchEvent(new win.CustomEvent(OPEN_BUILTIN_BROWSER_PANEL_EVENT, {
+    detail: { requestId: 'r-url', url: 'https://example.com/a' },
+  }))
+
+  assert.deepEqual(received, [{ url: 'https://example.com/a' }])
+  assert.deepEqual(acks, [{ requestId: 'r-url', ok: true }])
+  dispose()
+})
+
+test('不带 url 的旧请求：编辑器区收到空对象（= 默认首页，旧行为不变）', () => {
+  const received = []
+  const { win, bus, acks, dispose } = harnessWithWindow({ lightUp: () => {} })
+  bus.subscribe((request) => { received.push(request) })
+
+  win.dispatchEvent(new win.CustomEvent(OPEN_BUILTIN_BROWSER_PANEL_EVENT, { detail: { requestId: 'r-nourl' } }))
+
+  assert.deepEqual(received, [{}])
+  assert.deepEqual(acks, [{ requestId: 'r-nourl', ok: true }])
+  dispose()
+})
+
+test('未挂载时 pending 也保留 url，挂载认领时一并交付', () => {
+  const received = []
+  const { win, bus, acks, dispose } = harnessWithWindow({ lightUp: () => {} })
+
+  win.dispatchEvent(new win.CustomEvent(OPEN_BUILTIN_BROWSER_PANEL_EVENT, {
+    detail: { requestId: 'r-pending-url', url: 'https://example.com/pending' },
+  }))
+  assert.deepEqual(acks, [])
+
+  bus.subscribe((request) => { received.push(request) })
+  assert.deepEqual(received, [{ url: 'https://example.com/pending' }])
+  assert.deepEqual(acks, [{ requestId: 'r-pending-url', ok: true }])
+  dispose()
+})
+
+test('非 http(s) 的 url 被丢弃：编辑器区收到空对象，不把 file:/javascript: 递给面板', () => {
+  const received = []
+  const { win, bus, acks, dispose } = harnessWithWindow({ lightUp: () => {} })
+  bus.subscribe((request) => { received.push(request) })
+
+  for (const [index, bad] of ['file:///etc/passwd', 'javascript:alert(1)', 'data:text/html,x'].entries()) {
+    win.dispatchEvent(new win.CustomEvent(OPEN_BUILTIN_BROWSER_PANEL_EVENT, {
+      detail: { requestId: `r-bad-${index}`, url: bad },
+    }))
+  }
+
+  assert.deepEqual(received, [{}, {}, {}])
+  assert.equal(acks.length, 3)
+  assert.ok(acks.every(a => a.ok === true))
+  dispose()
+})
+
+/** 与 harness 同形，另把假 window 一并返回（带 url 的用例要直接派发自定义 detail）。 */
+function harnessWithWindow(busOptions = {}) {
+  const win = fakeWindow()
+  globalThis.window = win
+  const acks = []
+  win.addEventListener(OPEN_BUILTIN_BROWSER_PANEL_ACK_EVENT, (e) => { acks.push(e.detail) })
+  const bus = createBuiltinBrowserPanelBus(busOptions)
+  const dispose = bus.listen()
+  return { win, bus, acks, dispose }
+}

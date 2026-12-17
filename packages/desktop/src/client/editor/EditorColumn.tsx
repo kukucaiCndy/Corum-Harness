@@ -176,9 +176,10 @@ export interface EditorColumnInjected {
    *
    * 订阅即认领 pending（请求先到、区域后点亮时 EditorColumn 还没挂载）；收到即
    * `setBrowserOpen(true)`，面板挂载后自己 `openBuiltinBrowser` + 上报 bounds。
+   * 请求可带 `url`（会话流链接点击）：面板挂载时直接导航到该地址。
    * 返回 dispose。缺省未提供时 EditorColumn 只是一个普通编辑器卡（单元测试夹具可用最小注入面）。
    */
-  onBuiltinBrowserPanelRequest?: (handler: () => void) => () => void
+  onBuiltinBrowserPanelRequest?: (handler: (request: { url?: string }) => void) => () => void
 }
 
 /** Full composed props of the root-scope editor slot. */
@@ -246,6 +247,8 @@ export function EditorColumn(props: EditorColumnProps): React.ReactElement {
    * 找不到入口按钮）。浏览器面板与项目文件无关，本就该在空态下也可用。
    */
   const [browserOpen, setBrowserOpen] = useState(false)
+  /** 浏览器面板的目标地址（会话流链接点击带来；null = 默认首页）。 */
+  const [browserUrl, setBrowserUrl] = useState<string | null>(null)
 
   /**
    * 「请求在编辑器区显示内置浏览器面板」信号（设置 ›「扩展」›「浏览器自动化」的面板按钮
@@ -259,7 +262,8 @@ export function EditorColumn(props: EditorColumnProps): React.ReactElement {
    */
   useEffect(() => {
     if (!props.onBuiltinBrowserPanelRequest) return
-    return props.onBuiltinBrowserPanelRequest(() => {
+    return props.onBuiltinBrowserPanelRequest((request) => {
+      setBrowserUrl(request.url ?? null)
       setBrowserOpen(true)
     })
   }, [props.onBuiltinBrowserPanelRequest])
@@ -267,7 +271,7 @@ export function EditorColumn(props: EditorColumnProps): React.ReactElement {
   if (browserOpen) {
     return (
       <div className={css.column} data-code-editor-column="" data-editor-browser="open">
-        <BrowserPanel onClose={() => { setBrowserOpen(false) }} />
+        <BrowserPanel onClose={() => { setBrowserOpen(false); setBrowserUrl(null) }} {...(browserUrl === null ? {} : { initialUrl: browserUrl })} />
       </div>
     )
   }
@@ -299,17 +303,18 @@ export function EditorColumn(props: EditorColumnProps): React.ReactElement {
       </div>
     )
   }
-  return <ProjectEditorColumn key={projectKey(workspace.root)} {...props} projectRoot={workspace.root} browserOpen={browserOpen} onBrowserOpen={() => { setBrowserOpen(true) }} onBrowserClose={() => { setBrowserOpen(false) }} />
+  return <ProjectEditorColumn key={projectKey(workspace.root)} {...props} projectRoot={workspace.root} browserOpen={browserOpen} browserUrl={browserUrl} onBrowserOpen={() => { setBrowserOpen(true) }} onBrowserClose={() => { setBrowserOpen(false); setBrowserUrl(null) }} />
 }
 
 /** 内置浏览器模式的开关面（由外层 EditorColumn 持有，见那里的注释）。 */
 interface BrowserModeProps {
   browserOpen: boolean
+  browserUrl: string | null
   onBrowserOpen: () => void
   onBrowserClose: () => void
 }
 
-function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi, explorer, readFile, readBinary, writeFile, mkdirp, deletePath, renamePath, absolutePath, revealPath, addToConversation, addSelectionToConversation, releaseExternalPreview, startWatch, onFileChanged, browserOpen, onBrowserOpen, onBrowserClose }: EditorColumnProps & BrowserModeProps & { projectRoot: string }): React.ReactElement {
+function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi, explorer, readFile, readBinary, writeFile, mkdirp, deletePath, renamePath, absolutePath, revealPath, addToConversation, addSelectionToConversation, releaseExternalPreview, startWatch, onFileChanged, browserOpen, browserUrl, onBrowserOpen, onBrowserClose }: EditorColumnProps & BrowserModeProps & { projectRoot: string }): React.ReactElement {
   const dark = useDarkTheme()
   const cached = useMemo(() => projectStates.get(projectKey(projectRoot)), [projectStates, projectRoot])
   const persisted = useMemo(() => cached ?? loadPersisted(projectRoot), [cached, projectRoot])
@@ -1117,7 +1122,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
 
   return (
     <div className={css.column} data-code-editor-column="" data-editor-project={projectRoot}>
-      {browserOpen && <BrowserPanel onClose={onBrowserClose} />}
+      {browserOpen && <BrowserPanel onClose={onBrowserClose} {...(browserUrl === null ? {} : { initialUrl: browserUrl })} />}
       {!browserOpen && (
       <div className={css.editorMain}>
         {/* Editor Tabs（溢出横向滚动；tab 可拖拽排序；预览 tab 斜体） */}
