@@ -47,6 +47,8 @@ const {
   autoDistillOnCompaction,
   assertSessionId,
   isDistillCompletedPayloadValid,
+  distillSessionIdOf,
+  distillJobIdOfSession,
 } = await import('../src/memory-distill.ts')
 import type { DistillJob, DistillCandidate } from '../src/memory-distill.ts'
 import { mkdtempSync, rmSync, existsSync, readFileSync, mkdirSync, writeFileSync, utimesSync } from 'node:fs'
@@ -921,6 +923,119 @@ describe('cancelDistillJob', () => {
       expect(job!.status).toBe('cancelled')
     }
   })
+
+  it('★ 取消保留已提炼的 carry 事实为 pending 候选（停止后进取片台取舍，不再丢弃）', async () => {
+    // 第 1 轮产出「第1轮经验」；第 2 轮挂起，等 cancel 的 abort 信号（实时停止）。
+    let call = 0
+    const slowLlm = {
+      stream: (request: unknown) => {
+        const signal = (request as { signal?: AbortSignal }).signal
+        call += 1
+        const n = call
+        return (async function* (): AsyncIterable<unknown> {
+          if (n === 1) {
+            yield {
+              type: 'block-end', index: 0,
+              block: { type: 'text', text: '[{"fact":"第1轮经验","importance":60,"retention":"long"}]' },
+            }
+            return
+          }
+          // 第 2 轮：挂起等信号；signal 缺席则不 abort（测试会超时失败 ⇒ fail loud）。
+          await new Promise<void>((_, reject) => {
+            if (signal?.aborted === true) { reject(new Error('aborted')); return }
+            signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+          })
+        })()
+      },
+    }
+    const { ctx } = makeCtxWithLlm(slowLlm, { 'sess-1': { events: turnsFixture(3) } })
+    const { jobId } = startManualDistill(ctx, { sessionId: 'sess-1' })
+    // 等第 2 轮开始（job.round === 2）。
+    const deadline = Date.now() + 2000
+    while (Date.now() < deadline) {
+      const j = await getDistillJob(jobId)
+      if (j?.round === 2) break
+      await new Promise(r => setTimeout(r, 5))
+    }
+    expect(cancelDistillJob(jobId)).toBe(true)
+    // 取消立即把 status 置 cancelled（stopping=true ⇒ 本轮 LLM 还在收尾）。
+    const early = await getDistillJob(jobId)
+    expect(early!.status).toBe('cancelled')
+    // 等收尾：stopping 翻 false。
+    let job = await getDistillJob(jobId)
+    const settleDeadline = Date.now() + 2000
+    while (Date.now() < settleDeadline && job?.stopping === true) {
+      await new Promise(r => setTimeout(r, 5))
+      job = await getDistillJob(jobId)
+    }
+    expect(job!.stopping).toBe(false)
+    expect(job!.status).toBe('cancelled')
+    // 第 1 轮已提炼的经验**保留**为 pending 候选（可供取片台取舍）。
+    expect(job!.factCount).toBe(1)
+    expect(job!.candidates).toHaveLength(1)
+    expect(job!.candidates![0]!.fact).toBe('第1轮经验')
+    expect(job!.candidates![0]!.state).toBe('pending')
+  })
+})
+
+describe('提炼会话（distillStart 新建的 live Session）', () => {
+  it('★ 会话 id 由 jobId 可逆（corum-distill-<后缀> ↔ distill-<后缀>）', () => {
+    const jobId = 'distill-1700000000000-abc123'
+    const sid = distillSessionIdOf(jobId)
+    expect(sid).toBe('corum-distill-1700000000000-abc123')
+    expect(distillJobIdOfSession(sid)).toBe(jobId)
+    expect(distillJobIdOfSession('corum-task-other')).toBeUndefined()
+  })
+
+  it('★ distillStart 新建提炼会话：meta.cwd、append turn/start、设标题、返回 distillSessionId', async () => {
+    const created: Array<{ id: string; meta?: { cwd?: string } }> = []
+    const appended: Array<{ type: string; data: unknown }> = []
+    const renamed: Array<{ title: string }> = []
+    const llm = {
+      stream: async function* (): AsyncIterable<unknown> {
+        yield { type: 'block-end', index: 0, block: { type: 'text', text: '[]' } }
+      },
+    }
+    const { memory } = makeMemoryFace()
+    const { persistence } = makePersistenceFace({
+      'corum-task-src': { events: [msgEvent('user/message', 'hi', 1)] },
+    })
+    const session = { append: (type: string, data: unknown) => { appended.push({ type, data }) } }
+    const ctx = {
+      agentDefaultModel: { currentSelection: () => ({ provider: 'test', model: 'test-model' }) },
+      get(name: string): unknown {
+        if (name === 'llm') return llm
+        if (name === 'memory') return memory
+        if (name === 'sessionPersistence') return persistence
+        if (name === 'sessions') {
+          return {
+            get: (sid: string) => ({ id: sid }),
+            create: (id: SessionId, options?: { meta?: { cwd?: string } }) => {
+              created.push({ id: String(id), ...(options?.meta === undefined ? {} : { meta: options.meta }) })
+              return session
+            },
+          }
+        }
+        if (name === 'sessionTitle') {
+          return { rename: (_session: unknown, title: string) => { renamed.push({ title }) } }
+        }
+        return undefined
+      },
+      emit() {},
+    } as unknown as Context
+    const started = startManualDistill(ctx, { sessionId: 'corum-task-src' })
+    expect(started.distillSessionId).toBe(distillSessionIdOf(started.jobId))
+    expect(created).toHaveLength(1)
+    expect(created[0]!.id).toBe(started.distillSessionId)
+    // cwd 取自源会话索引；无索引时回落 corumHome()（绝对路径）。
+    expect(typeof created[0]!.meta?.cwd).toBe('string')
+    expect(created[0]!.meta!.cwd!.length).toBeGreaterThan(0)
+    // 非 blank：首条事件 turn/start（官方 sessionListMetadata 投影只在这翻 blank=false）。
+    expect(appended[0]!.type).toBe('turn/start')
+    expect(renamed[0]!.title).toBe('经验提炼')
+    // 等 job 完成，套件不残留定时器。
+    await waitForJob(ctx, started.jobId)
+  })
 })
 
 // ── 防御校验（2026-11-19 修复轮）──────────────────────────────────────────
@@ -1136,5 +1251,62 @@ describe('逐轮递进提炼（每轮带上一轮事实，可推翻）', () => {
     const { jobId } = startManualDistill(ctx, { sessionId: 'sess-1' })
     await waitForJob(ctx, jobId)
     expect(calls[0]!.inputLength).toBeGreaterThan(0)
+  })
+})
+
+// ── 提炼输出语言跟随 UI 语言设置（2026-12-16 用户报障：取片台里的经验全是英文） ──
+
+describe('提炼输出语言跟随界面语言（settings.locale.preference）', () => {
+  /** 造一个带 settings 面的 ctx，并记录每次 LLM 请求的 system 提示词。 */
+  function makeLangCtx(localeSection: unknown): { ctx: Context; systems: string[] } {
+    const systems: string[] = []
+    const llm = {
+      stream: (request: unknown) => {
+        systems.push(String((request as { system?: string }).system ?? ''))
+        return (async function* (): AsyncIterable<unknown> {
+          yield {
+            type: 'block-end', index: 0,
+            block: { type: 'text', text: '[{"fact":"中文经验","importance":60,"retention":"long"}]' },
+          }
+        })()
+      },
+    }
+    const { memory } = makeMemoryFace()
+    const { persistence } = makePersistenceFace({ 'sess-1': { events: turnsFixture(1) } })
+    const ctx = {
+      agentDefaultModel: { currentSelection: () => ({ provider: 'test', model: 'test-model' }) },
+      get(name: string): unknown {
+        if (name === 'llm') return llm
+        if (name === 'memory') return memory
+        if (name === 'sessionPersistence') return persistence
+        if (name === 'settings') return { get: (ns: string) => (ns === 'locale' ? localeSection : undefined) }
+        return undefined
+      },
+      emit() {},
+    } as unknown as Context
+    return { ctx, systems }
+  }
+
+  it('★ 界面语言为中文（locale.preference=zh）⇒ 系统提示词要求用中文写 fact', async () => {
+    const { ctx, systems } = makeLangCtx({ preference: 'zh' })
+    const { jobId } = startManualDistill(ctx, { sessionId: 'sess-1' })
+    await waitForJob(ctx, jobId)
+    expect(systems.length).toBeGreaterThan(0)
+    expect(systems[0]).toContain('Simplified Chinese')
+    expect(systems[0]).toContain('Output language: write every "fact" value in')
+  })
+
+  it('★ 界面语言为英文（locale.preference=en）⇒ 要求英文 fact', async () => {
+    const { ctx, systems } = makeLangCtx({ preference: 'en' })
+    const { jobId } = startManualDistill(ctx, { sessionId: 'sess-1' })
+    await waitForJob(ctx, jobId)
+    expect(systems[0]).toContain('write every "fact" value in English')
+  })
+
+  it('★ 未配置语言偏好 ⇒ 回退「跟随会话原文语言」（不默认英文）', async () => {
+    const { ctx, systems } = makeLangCtx(undefined)
+    const { jobId } = startManualDistill(ctx, { sessionId: 'sess-1' })
+    await waitForJob(ctx, jobId)
+    expect(systems[0]).toContain('same language as the conversation transcript')
   })
 })

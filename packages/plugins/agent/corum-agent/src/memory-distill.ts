@@ -35,6 +35,7 @@ import { findSession } from './session-index.ts'
 import { corumHome } from './home.ts'
 import type { ProfileModel } from './profile.ts'
 import { buildOutcome, shouldRunAutoWriter, splitByImportance } from './memory-auto-writer.ts'
+import { LOCALE_SETTINGS_NAMESPACE, languageNameOf, localeIdFromSection } from './output-language.ts'
 
 // ── 类型 ──────────────────────────────────────────────────────────────────────
 
@@ -87,6 +88,9 @@ const DISTILL_MERGE_INPUT_LIMIT = 120_000
  */
 const DISTILL_MAX_OUTPUT_TOKENS = 4096
 
+/** 提炼过程里随 job 附带的事实文本预览上限（避免 status 载荷过大）。 */
+const DISTILL_FACTS_PREVIEW_LIMIT = 60
+
 /** 自动沉淀的入参：压缩完成后从 compaction 事件提取。 */
 export interface AutoDistillInput {
   /** 发生压缩的会话 id。 */
@@ -138,6 +142,41 @@ export interface DistillJob {
   /** 来源：`'auto'` 自动沉淀 / `'manual'` 手动触发。 */
   /** 来源：`'auto'` 自动沉淀 / `'manual'` 手动触发 / `'agent-proposal'` Agent 主动提案（C）。 */
   origin?: 'auto' | 'manual' | 'agent-proposal'
+  /** 本次提炼使用的模型（展示串 `provider · model`；手动提炼解析后填充）。 */
+  model?: string
+  /** 提炼过程轮次进度：当前正在处理的轮（1-based）。 */
+  round?: number
+  /** 提炼过程轮次总数。 */
+  totalRounds?: number
+  /** 已沉淀事实条数（逐轮累加）。 */
+  factsSoFar?: number
+  /** 已沉淀事实的文本预览（逐轮覆盖；供提炼会话展示过程）。 */
+  facts?: string[]
+  /** 取消请求已受理但本轮 LLM 尚未收尾（true = 仍在停止中，false/缺省 = 已收尾）。 */
+  stopping?: boolean
+  /** 本次提炼的「提炼会话」id（新建会话，过程展示 + 停止入口）。 */
+  distillSessionId?: string
+}
+
+/**
+ * 提炼会话 id 前缀。
+ *
+ * 手动提炼会在 host 侧新建一个 live Session 来展示提炼过程（模型/轮次/已沉淀
+ * 事实 + 停止按钮），会话 id = `corum-distill-<jobId 后缀>`（jobId 形如
+ * `distill-<ts>-<rand>`），故 jobId 可由会话 id 反推：`distill-${suffix}`。
+ * 客户端（corum-ui-distill-card）只读这个前缀做路由，不 import host 代码。
+ */
+export const DISTILL_SESSION_PREFIX = 'corum-distill-'
+
+/** 由 jobId 得提炼会话 id（`distill-<x>` → `corum-distill-<x>`）。 */
+export function distillSessionIdOf(jobId: string): string {
+  const suffix = jobId.startsWith('distill-') ? jobId.slice('distill-'.length) : jobId
+  return `${DISTILL_SESSION_PREFIX}${suffix}`
+}
+
+/** 提炼会话 id → jobId（不是提炼会话返回 undefined）。 */
+export function distillJobIdOfSession(sessionId: string): string | undefined {
+  return sessionId.startsWith(DISTILL_SESSION_PREFIX) ? `distill-${sessionId.slice(DISTILL_SESSION_PREFIX.length)}` : undefined
 }
 
 /** putFact 入参的最小面（与 MemoryService.putFact 同形，窄化避免耦合实现包）。 */
@@ -198,6 +237,24 @@ const distillJobs = new Map<string, DistillJob & PersistExtras>()
  *   内存里的 cancelled 状态保留。
  */
 const distillJobStamps = new Map<string, number>()
+
+/**
+ * 手动提炼的取消控制器（jobId → AbortController）。
+ *
+ * `cancelDistillJob` 立即 abort 在飞的 LLM 流（`llm.stream` 的 `signal` 选项），
+ * 否则「随时能够停止」要等当前轮模型跑完才生效。收尾后从表里删除。
+ */
+const distillAbortControllers = new Map<string, AbortController>()
+
+/** 提炼会话的能力面（只用到 append；避免耦合官方 Session 实现包）。 */
+interface DistillSessionFace {
+  append?: (type: string, data: unknown) => unknown
+}
+
+/** sessions 服务的最小面（只用到 create）。 */
+interface SessionsCreateFace {
+  create?: (id: SessionId, options?: { meta?: { cwd?: string } }) => DistillSessionFace
+}
 
 /** 生成 jobId。 */
 function newJobId(): string {
@@ -278,6 +335,12 @@ async function persistJob(job: DistillJob & PersistExtras): Promise<void> {
       sessionId: job.sessionId,
       ...(job.candidates === undefined ? {} : { candidates: job.candidates }),
       ...(job.origin === undefined ? {} : { origin: job.origin }),
+      ...(job.model === undefined ? {} : { model: job.model }),
+      ...(job.round === undefined ? {} : { round: job.round }),
+      ...(job.totalRounds === undefined ? {} : { totalRounds: job.totalRounds }),
+      ...(job.factsSoFar === undefined ? {} : { factsSoFar: job.factsSoFar }),
+      ...(job.facts === undefined ? {} : { facts: job.facts }),
+      ...(job.distillSessionId === undefined ? {} : { distillSessionId: job.distillSessionId }),
       source: job.source,
       author: job.author,
       ...(job.agentId === undefined ? {} : { agentId: job.agentId }),
@@ -323,6 +386,12 @@ async function loadJobFromDisk(jobId: string): Promise<(DistillJob & PersistExtr
       sessionId: parsed.sessionId,
       ...(parsed.candidates === undefined ? {} : { candidates: parsed.candidates }),
       ...(parsed.origin === undefined ? {} : { origin: parsed.origin }),
+      ...(parsed.model === undefined ? {} : { model: parsed.model }),
+      ...(parsed.round === undefined ? {} : { round: parsed.round }),
+      ...(parsed.totalRounds === undefined ? {} : { totalRounds: parsed.totalRounds }),
+      ...(parsed.factsSoFar === undefined ? {} : { factsSoFar: parsed.factsSoFar }),
+      ...(parsed.facts === undefined ? {} : { facts: parsed.facts }),
+      ...(parsed.distillSessionId === undefined ? {} : { distillSessionId: parsed.distillSessionId }),
       source: parsed.source,
       author: parsed.author,
       ...(parsed.agentId === undefined ? {} : { agentId: parsed.agentId }),
@@ -524,6 +593,23 @@ export const DEFAULT_IMPORTANCE = 5
 export const DEFAULT_RETENTION: MemoryRetention = 'short'
 
 /**
+ * 取用户配置的界面语言名（官方 locale 设置 `locale.preference`，与界面语言同源）。
+ *
+ * 提炼结果（fact 文本）跟随用户所选语言：设置中文就产出中文经验，不再一律英文
+ * （用户 2026-12-16 报障：取片台里经验全是英文，而 UI 语言是中文）。
+ * 读不到设置 / 未设偏好 → undefined（由调用方回退「跟随会话原文语言」规则）。
+ */
+export function configuredOutputLanguageName(ctx: Context): string | undefined {
+  try {
+    const settings = ctx.get('settings' as never) as unknown as { get?: (ns: string) => unknown } | undefined
+    const localeId = localeIdFromSection(settings?.get?.(LOCALE_SETTINGS_NAMESPACE))
+    return localeId === undefined ? undefined : languageNameOf(localeId)
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * 调用 LLM 提炼经验（**逐轮递进**）。
  *
  * 照 `polish-service.ts` 的 `generateOnline` 范式（ctx.llm.stream + BlockAssembler），
@@ -553,9 +639,14 @@ async function distillViaLlm(
   model: ProfileModel,
   content: string,
   carry?: readonly DistilledFact[],
+  signal?: AbortSignal,
 ): Promise<readonly DistilledFact[]> {
   const llm = ctx.get('llm' as never) as unknown as LlmFace | undefined
   if (llm === undefined) throw new Error('llm 服务不可用（无法调用线上模型）')
+  const outputLanguageName = configuredOutputLanguageName(ctx)
+  const factLanguageRule = outputLanguageName === undefined
+    ? 'Output language: write every "fact" value in the same language as the conversation transcript — do not translate it into English unless the transcript is English.'
+    : `Output language: write every "fact" value in ${outputLanguageName} (the user's selected UI language), even if the transcript is in another language.`
   const system = [
     'You are an experience distillation assistant. You are given a conversation transcript (or a compaction summary).',
     'Extract reusable facts, lessons learned, preferences, and important decisions from it.',
@@ -565,6 +656,8 @@ async function distillViaLlm(
     '"importance" (integer 0-100: 100 = a core constraint or hard-won lesson that must never be forgotten; 50 = an ordinary reusable fact; below 30 = trivia that is barely worth keeping),',
     '"retention" (one of "permanent", "long", "short", "temporary": permanent = a discipline or permanent fact; long = stable conventions and preferences; short = a phase conclusion; temporary = immediate context).',
     'No markdown code fence, no extra text.',
+    factLanguageRule,
+    'Localize only the natural-language "fact" text; keep code identifiers, commands, file paths and the JSON keys verbatim.',
     'Example output: [{"fact":"User prefers tabs over spaces","importance":60,"retention":"long"},{"fact":"The project uses pnpm","importance":45,"retention":"short"}]',
     'If there is nothing worth remembering, output an empty array: []',
     // —— 以下两段只在逐轮递进（carry 非空）时追加 ——
@@ -598,6 +691,7 @@ async function distillViaLlm(
     messages: [createUserMessage({ content: [{ type: 'text', text: `${content}${carryBlock}` }], source: { kind: 'system-prompt' } })],
     temperature: 0.2,
     maxTokens: DISTILL_MAX_OUTPUT_TOKENS,
+    ...(signal === undefined ? {} : { signal }),
   })) {
     assembler.push(chunk as never)
   }
@@ -1110,13 +1204,14 @@ export function autoDistillOnCompaction(ctx: Context, input: AutoDistillInput): 
  * @param input - 手动沉淀入参（sessionId）。
  * @returns jobId。
  */
-export function startManualDistill(ctx: Context, input: ManualDistillInput): { jobId: string } {
+export function startManualDistill(ctx: Context, input: ManualDistillInput): { jobId: string; distillSessionId?: string } {
   // 防御校验（2026-11-19 BUG-5 同批）：RPC 层若把 sessionId 传成 undefined
   // （典型成因：wire 双层包装 `{input:{sessionId}}` → 服务端解出 undefined），
   // 旧实现在这里静默建 job、跑到 emit 才由 lossless 校验炸掉整个 job。
   // 现在入口即 fail-loud：抛可读错误，不建 job、不落盘、不 emit。
   assertSessionId(input?.sessionId, 'distillStart')
   const jobId = newJobId()
+  const distillSessionId = createDistillSessionForJob(ctx, jobId, input.sessionId)
   const job: DistillJob & PersistExtras = {
     jobId,
     status: 'running',
@@ -1126,13 +1221,66 @@ export function startManualDistill(ctx: Context, input: ManualDistillInput): { j
     origin: 'manual',
     source: `manual-distill:${input.sessionId}`,
     author: 'user',
+    ...(distillSessionId === undefined ? {} : { distillSessionId }),
   }
   distillJobs.set(jobId, job)
   // 新 job 尚无磁盘文件 ⇒ 用当前时刻作 stamp（此后 persistJob 写盘的 mtime
   // 一定更大，不会被误判为「磁盘没更新」）。见 distillJobStamps。
   distillJobStamps.set(jobId, Date.now())
+  distillAbortControllers.set(jobId, new AbortController())
   void runManualDistill(ctx, job, input)
-  return { jobId }
+  return { jobId, ...(distillSessionId === undefined ? {} : { distillSessionId }) }
+}
+
+/**
+ * 为一次手动提炼新建「提炼会话」（live Session，占侧栏一条会话 + 中间区域展示过程）。
+ *
+ * - 会话 id = `corum-distill-<jobId 后缀>`（侧栏可见性靠该前缀 + 非 blank）。
+ * - 首条事件 append `turn/start`：官方 sessionListMetadata 投影只在 turn/start 上把
+ *   blank 翻 false（否则侧栏会把它当空会话滤掉、对话区也只显示新建页）。
+ * - 标题走 sessionTitle 服务（可选；缺席/失败不阻断，回落会话 id）。
+ * - 任何失败返回 undefined（提炼本身不受影响，UI 回落旧取片台打开方式）。
+ */
+function createDistillSessionForJob(ctx: Context, jobId: string, sourceSessionId: string): string | undefined {
+  const sessions = ctx.get('sessions' as never) as unknown as SessionsCreateFace | undefined
+  if (sessions === undefined || typeof sessions.create !== 'function') return undefined
+  const id = distillSessionIdOf(jobId)
+  try {
+    const cwd = findSession(sourceSessionId)?.cwd ?? corumHome()
+    const session = sessions.create(SessionId(id), { meta: { cwd } })
+    session.append?.('turn/start', { turn: 1 })
+    try {
+      const titles = ctx.get('sessionTitle' as never) as unknown as {
+        rename?: (session: unknown, title: string) => unknown
+      } | undefined
+      titles?.rename?.(session, '经验提炼')
+    } catch {
+      /* 标题失败不阻断（回落会话 id 展示） */
+    }
+    return id
+  } catch (e) {
+    ctx.logger?.warn?.(`memory-distill: 创建提炼会话失败（不阻断提炼）：${e instanceof Error ? e.message : String(e)}`)
+    return undefined
+  }
+}
+
+/**
+ * 取消收尾：把**已提炼的 carry 事实**转成候选留在 job 里（供取片台取舍）。
+ *
+ * 取消不再丢进度：停止后已提炼的经验仍进候选（状态 pending），落盘由外层
+ * finally 的 persistJob 统一完成。
+ */
+function finalizeCancelledJob(job: DistillJob & PersistExtras, carry: readonly DistilledFact[]): void {
+  const candidates = carry.length > 0 ? factsToCandidates(job.jobId, carry) : []
+  job.stopping = false
+  job.factCount = candidates.length
+  job.factsSoFar = candidates.length
+  if (candidates.length > 0) {
+    job.candidates = candidates
+    job.phase = `已停止 · 已提炼 ${candidates.length} 条候选`
+  } else {
+    job.phase = '已停止（尚未提炼出经验）'
+  }
 }
 
 /** 手动沉淀的异步执行体。 */
@@ -1157,6 +1305,9 @@ async function runManualDistill(ctx: Context, job: DistillJob & PersistExtras, i
       await persistJob(job)
       return
     }
+    // 0. 解析本次使用的模型：展示在提炼会话里，并固定给每一轮（多轮解析结果一致）。
+    const model = loadPolishConfig() ?? globalDefaultModelOf(ctx)
+    job.model = `${model.provider} · ${model.model}`
     // 1. 枚举会话树。
     job.phase = '枚举会话树'
     // 2. 拉取所有 session 回放，按**轮次分批**（不整树合并——那会撑爆上下文，见
@@ -1165,7 +1316,7 @@ async function runManualDistill(ctx: Context, job: DistillJob & PersistExtras, i
     const turns: { turn: number; text: string }[] = []
     for (const sid of await enumerateSessionTree(persistence, sessionId)) {
       if (job.status === 'cancelled') {
-        scheduleCleanup(job.jobId)
+        finalizeCancelledJob(job, [])
         return
       }
       try {
@@ -1178,12 +1329,15 @@ async function runManualDistill(ctx: Context, job: DistillJob & PersistExtras, i
     if (turns.length === 0) {
       job.status = 'done'
       job.factCount = 0
+      job.factsSoFar = 0
+      job.totalRounds = 0
       job.phase = '无可提炼内容'
       emitDistillCompleted(ctx, { jobId: job.jobId, sessionId, factCount: 0 })
       scheduleCleanup(job.jobId)
       await persistJob(job)
       return
     }
+    job.totalRounds = turns.length
     // 3. 合并已自动沉淀内容（同来源旧记忆先清除，避免重复）。
     job.phase = '清除旧沉淀'
     await memory.deleteBySource(job.source)
@@ -1197,14 +1351,18 @@ async function runManualDistill(ctx: Context, job: DistillJob & PersistExtras, i
     //    ⚠️ 单轮失败：carry **保持上一轮的值**（不能清空——后续轮次仍需它做推翻依据）。
     //    返回空但已有 carry ⇒ 疑解析失败，同样保留上一轮。
     let carry: readonly DistilledFact[] = []
+    const signal = distillAbortControllers.get(job.jobId)?.signal
     for (const [index, turn] of turns.entries()) {
       if (job.status === 'cancelled') {
-        scheduleCleanup(job.jobId)
+        finalizeCancelledJob(job, carry)
         return
       }
+      job.round = index + 1
+      job.totalRounds = turns.length
+      job.factsSoFar = carry.length
       job.phase = `逐轮提炼中（${index + 1}/${turns.length} 轮，已沉淀 ${carry.length} 条）`
       try {
-        const next = await distillViaLlmSafe(ctx, turn.text, undefined, carry)
+        const next = await distillViaLlmSafe(ctx, turn.text, model, carry, signal)
         if (next.length === 0 && carry.length > 0) {
           ctx.logger?.warn?.(`memory-distill: 第 ${index + 1}/${turns.length} 轮返回空但已有 ${carry.length} 条 carry，疑解析失败 ⇒ 保留上一轮事实`)
         } else {
@@ -1213,9 +1371,11 @@ async function runManualDistill(ctx: Context, job: DistillJob & PersistExtras, i
       } catch (e) {
         ctx.logger?.warn?.(`memory-distill: 第 ${index + 1}/${turns.length} 轮提炼失败（保留已有 ${carry.length} 条）：${e instanceof Error ? e.message : String(e)}`)
       }
+      job.factsSoFar = carry.length
+      job.facts = carry.slice(0, DISTILL_FACTS_PREVIEW_LIMIT).map(f => f.fact)
     }
     if (job.status === 'cancelled') {
-      scheduleCleanup(job.jobId)
+      finalizeCancelledJob(job, carry)
       return
     }
     // 5. 逐轮递进的结果本身就是「按时间推进已收敛」的事实集 —— **不再做整合**
@@ -1229,6 +1389,8 @@ async function runManualDistill(ctx: Context, job: DistillJob & PersistExtras, i
     const candidates = factsToCandidates(job.jobId, facts)
     job.status = 'done'
     job.factCount = candidates.length
+    job.factsSoFar = candidates.length
+    job.facts = candidates.slice(0, DISTILL_FACTS_PREVIEW_LIMIT).map(c => c.fact)
     job.phase = candidates.length > 0 ? `已产出 ${candidates.length} 条候选` : '无可沉淀内容'
     if (candidates.length > 0) job.candidates = candidates
     emitDistillCompleted(ctx, { jobId: job.jobId, sessionId, factCount: candidates.length })
@@ -1237,6 +1399,7 @@ async function runManualDistill(ctx: Context, job: DistillJob & PersistExtras, i
     job.error = e instanceof Error ? e.message : String(e)
     job.phase = '失败'
   } finally {
+    distillAbortControllers.delete(job.jobId)
     scheduleCleanup(job.jobId)
     await persistJob(job)
   }
@@ -1247,15 +1410,18 @@ async function runManualDistill(ctx: Context, job: DistillJob & PersistExtras, i
  *
  * @param modelOverride - 记忆专用模型（用户在记忆设置里显式配的）；给了就**优先**，
  *   不再回落 —— 用户配了专用模型就是要它，别让 polish 配置盖掉。
+ * @param carry - 逐轮递进已沉淀事实（整组喂给模型，让它输出完整更新集）。
+ * @param signal - 取消信号（`cancelDistillJob` abort 在飞 LLM 流）。
  */
 async function distillViaLlmSafe(
   ctx: Context,
   content: string,
   modelOverride?: ProfileModel,
   carry?: readonly DistilledFact[],
+  signal?: AbortSignal,
 ): Promise<readonly DistilledFact[]> {
   const model: ProfileModel = modelOverride ?? loadPolishConfig() ?? globalDefaultModelOf(ctx)
-  return distillViaLlm(ctx, model, content, carry)
+  return distillViaLlm(ctx, model, content, carry, signal)
 }
 
 /**
@@ -1291,7 +1457,12 @@ export function cancelDistillJob(jobId: string): boolean {
   if (job === undefined) return false
   if (job.status !== 'running') return false
   job.status = 'cancelled'
-  job.phase = '已取消'
+  // stopping=true：取消已受理、本轮 LLM 还没收尾（提炼会话视图据此显示「正在停止…」，
+  // 等 runManualDistill 走到收尾点把已提炼的 carry 事实落成候选后翻回 false）。
+  job.stopping = true
+  job.phase = '正在停止…'
+  // abort 在飞的 LLM 流（随时能停，不等当前轮模型跑完）。
+  distillAbortControllers.get(jobId)?.abort()
   return true
 }
 

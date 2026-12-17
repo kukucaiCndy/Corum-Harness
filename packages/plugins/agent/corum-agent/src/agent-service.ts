@@ -3822,12 +3822,15 @@ export class CorumAgentService extends TypertRemoteService {
   /**
    * 启动手动沉淀：对整棵会话树回放做提炼，产出候选经验（不直接写记忆）。
    *
-   * 立即返回 `{ jobId }`，前端用 `distillStatus({ jobId })` 轮询进度/结果。
+   * 立即返回 `{ jobId, distillSessionId? }`，前端用 `distillStatus({ jobId })` 轮询进度/结果。
    * 完成后 host emit `corum/distill/completed` 事件（通知栏承载）。
    * 候选经 `distillCommit` 确认后才写入记忆。
+   *
+   * `distillSessionId` = 本次提炼的「提炼会话」（`corum-distill-…`，host 新建 live
+   * Session）：前端打开它展示提炼过程（模型 / 轮次 / 已沉淀事实）并提供停止按钮。
    */
   @Remote('distillStart')
-  distillStart(input: { sessionId: string }): { jobId: string } {
+  distillStart(input: { sessionId: string }): { jobId: string; distillSessionId?: string } {
     // 入口防御校验（2026-11-19）：RPC 形参若是 invalid wire（sessionId 为
     // undefined/空串/被双层包装成对象），立即抛可读错误——不建 job、不落盘、
     // 不异步跑。旧实现把它拖到 emit 阶段才由 lossless 校验炸掉，错误现场

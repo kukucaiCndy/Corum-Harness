@@ -7,7 +7,7 @@ import type { BoundActions, ObservableSnapshot } from '@deepseek-ai/dsh-client-s
 import { SessionId } from '@deepseek-ai/dsh-session/types'
 import { resolveWorkspacePath } from '@deepseek-ai/dsh-util-workspace-path'
 import { parseFileReference } from './file-reference.ts'
-import { openExternalUrl, type OpenExternalBridge } from './open-external.ts'
+import { openExternalUrl, requestBuiltinBrowserPanelUrl, type OpenExternalBridge } from './open-external.ts'
 // Type-only service and declaration merges used by the apply world.
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@corum/corum-ui-conversation/client'
@@ -171,13 +171,21 @@ function notifyUser(title: string, message?: string | undefined): void {
 }
 
 /**
- * 助手正文外链的注入面：把页面级依赖（壳桥 / window.open / 通知）在这里收口，
- * 判定与失败路径住在可测的 `open-external.ts`。
- * @param url - Markdown href（不可信输入）。
+ * 助手正文/会话流外链的注入面：把页面级依赖（壳桥 / 内置浏览器面板请求 / window.open /
+ * 通知）在这里收口，判定与失败路径住在可测的 `open-external.ts`。
+ *
+ * 桌面壳（bridge 有 `openBuiltinBrowser`）里优先请求编辑器区的**内置浏览器面板**
+ * （`corum:open-builtin-browser`，见 `open-external.ts`）；面板没接才回落系统浏览器。
+ * @param url - Markdown href / 会话流工具卡锚点（不可信输入）。
  */
 function openExternalLink(url: string): void {
+  const bridge = (window as unknown as { corumDesktop?: OpenExternalBridge }).corumDesktop
   openExternalUrl(url, {
-    bridge: (window as unknown as { corumDesktop?: OpenExternalBridge }).corumDesktop,
+    bridge,
+    // 只有桌面壳才存在内置浏览器能力；纯浏览器 / 老壳不注入，直接走原回落链。
+    ...(bridge?.openBuiltinBrowser === undefined
+      ? {}
+      : { openInBuiltinBrowser: (href: string) => requestBuiltinBrowserPanelUrl(href) }),
     openWindow: (href) => { window.open(href, '_blank', 'noopener,noreferrer') },
     report: notifyUser,
     warn: (message, detail) => { console.warn(message, detail) },

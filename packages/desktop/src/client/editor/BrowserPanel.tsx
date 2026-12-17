@@ -183,11 +183,14 @@ export function BrowserPanel({ onClose, initialUrl }: BrowserPanelProps): React.
   }, [available, bridge, onClose, applySnapshot])
 
   // 挂载：拉起壳里的视图 + 装几何监听；卸载：关掉视图（不留孤儿 target）。
+  // 挂载时用「挂载那一刻」的 initialUrl；之后的 initialUrl 变化由下面的导航 effect 处理
+  // （不重挂面板 —— 重挂会关掉 view 再重建，丢掉历史栈）。
+  const mountUrlRef = useRef(initialUrl)
   useEffect(() => {
     if (!available) return
     let disposed = false
     void (async () => {
-      const result = await bridge?.openBuiltinBrowser?.(initialUrl)
+      const result = await bridge?.openBuiltinBrowser?.(mountUrlRef.current)
       if (disposed || result === undefined) return
       applyState(result)
       report()
@@ -208,7 +211,24 @@ export function BrowserPanel({ onClose, initialUrl }: BrowserPanelProps): React.
       window.removeEventListener('scroll', onGeometry, true)
       void bridge?.closeBuiltinBrowser?.()
     }
-  }, [available, bridge, initialUrl, applyState, report])
+  }, [available, bridge, applyState, report])
+
+  /**
+   * 面板已开时来了新的目标地址（会话流里再点一个链接 / 编辑器区把新 url 递进来）：
+   * 直接 `navigateBuiltinBrowser` 导航过去，不重挂面板（保留前进/后退历史）。
+   */
+  const lastRequestedUrlRef = useRef(initialUrl)
+  useEffect(() => {
+    if (!available) return
+    if (initialUrl === lastRequestedUrlRef.current) return
+    lastRequestedUrlRef.current = initialUrl
+    if (initialUrl === undefined || initialUrl === '') return
+    const result = bridge?.navigateBuiltinBrowser?.(initialUrl)
+    if (result === undefined) return
+    void result.then(applyState).catch((e: unknown) => {
+      setError(e instanceof Error ? e.message : String(e))
+    })
+  }, [available, bridge, initialUrl, applyState])
 
   const run = useCallback((action: (() => Promise<BrowserResult> | undefined) | undefined): void => {
     const result = action?.()

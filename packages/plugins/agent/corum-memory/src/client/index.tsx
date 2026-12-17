@@ -59,14 +59,14 @@ import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 // type-only：把壳的 SlotMap 行（corum.distill 槽声明）拉进本编译单元。
 import type {} from '@corum/corum-ide-ui/client'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { MemorySettingsPage } from './MemorySettingsPage.tsx'
 import type { MemoryCall, MemorySettingsFace } from './MemorySettingsPage.tsx'
 import { MemoryAgentList } from './MemoryAgentList.tsx'
 import type { AgentSummary } from './MemoryAgentList.tsx'
 import { MemorySpace } from './MemorySpace.tsx'
 import { LightTable } from './LightTable.tsx'
-import { distillArchiveLayout, type DistillArchiveCapableLayout, type DistillArchivePayload } from './distill-face.ts'
+import { distillArchiveLayout, shouldCloseArchiveOnSelection, type DistillArchiveCapableLayout, type DistillArchivePayload } from './distill-face.ts'
 
 /**
  * host settings namespace（与 memory-config.ts 的常量同值；client 不 import host 值）。
@@ -130,7 +130,7 @@ function AgentSectionHost({ call }: { call: MemoryCall }) {
   )
 }
 
-export const inject = ['slots', 'connection', 'remote', 'configForms', 'layout']
+export const inject = ['slots', 'connection', 'remote', 'configForms', 'layout', 'corumNavigation', 'sessions']
 
 export function apply(ctx: ClientContext): void {
   let slots: ClientContext['slots'] | undefined
@@ -178,9 +178,55 @@ export function apply(ctx: ClientContext): void {
   //    apply 时订阅 onOpenDistillArchive + 认领 consumePending + getPayload 恢复；
   //    关闭调 closeDistillArchive。
   const distillLayout = distillArchiveLayout(ctx)
+  // 工作区切换 → 收起取片台：取片台属于「打开时所在工作区」的上下文，切到别的
+  // 工作区后不该继续挂在右栏（用户 2026-12-16 报障：切工作区也不消失）。
+  // 工作区身份 = 当前选中会话的 cwd（同一工作区的会话共享该目录）。
+  const nav = ctx.get('corumNavigation' as never) as unknown as {
+    selection?: {
+      getSnapshot(): { sessionId?: string }
+      subscribe(listener: () => void): () => void
+    }
+  } | undefined
+  const sessionsFace = ctx.get('sessions' as never) as unknown as {
+    list?: { getSnapshot(): { byId?: Record<string, { cwd?: string; displayTitle?: string } | undefined> } }
+  } | undefined
+  const selectedCwd = (): string | undefined => {
+    try {
+      const sid = nav?.selection?.getSnapshot().sessionId
+      if (sid === undefined) return undefined
+      return sessionsFace?.list?.getSnapshot().byId?.[String(sid)]?.cwd
+    } catch {
+      return undefined
+    }
+  }
+  /** 源会话展示标题（取片台 session-topbar 展示「会话标题 + 取舍模式」）。 */
+  const sessionTitleOf = (sid: string | undefined): string | undefined => {
+    if (sid === undefined) return undefined
+    try {
+      const title = sessionsFace?.list?.getSnapshot().byId?.[sid]?.displayTitle
+      return typeof title === 'string' && title.trim() !== '' ? title : undefined
+    } catch {
+      return undefined
+    }
+  }
+  const subscribeSelection = (listener: () => void): (() => void) => {
+    try {
+      return nav?.selection?.subscribe(listener) ?? (() => {})
+    } catch {
+      return () => {}
+    }
+  }
   slots.inject('corum.distill', () => slots.register(
     { name: 'corum.distill' },
-    () => <DistillArchiveOccupant call={call} layout={distillLayout} />,
+    () => (
+      <DistillArchiveOccupant
+        call={call}
+        layout={distillLayout}
+        selectedCwd={selectedCwd}
+        sessionTitleOf={sessionTitleOf}
+        subscribeSelection={subscribeSelection}
+      />
+    ),
   ))
 }
 
@@ -190,6 +236,12 @@ export function apply(ctx: ClientContext): void {
 interface DistillArchiveOccupantProps {
   call: MemoryCall
   layout: DistillArchiveCapableLayout
+  /** 当前选中会话的 cwd（工作区身份；无会话 / 未知 → undefined）。 */
+  selectedCwd: () => string | undefined
+  /** 源会话展示标题（session-topbar 用；未知 → undefined）。 */
+  sessionTitleOf: (sessionId: string | undefined) => string | undefined
+  /** 订阅会话选择变化（返回退订函数）。 */
+  subscribeSelection: (listener: () => void) => () => void
 }
 
 /**
@@ -201,7 +253,7 @@ interface DistillArchiveOccupantProps {
  * 空着是预期——occupant 未被打开）。
  */
 function DistillArchiveOccupant(props: DistillArchiveOccupantProps): ReactNode {
-  const { call, layout } = props
+  const { call, layout, selectedCwd, sessionTitleOf, subscribeSelection } = props
   // 当前打开的 payload（经事件 / 认领 / 恢复三条路径汇合）。
   const [payload, setPayload] = useState<DistillArchivePayload | null>(
     () => layout.consumePendingDistillArchive() ?? layout.getDistillArchivePayload(),
@@ -221,15 +273,39 @@ function DistillArchiveOccupant(props: DistillArchiveOccupantProps): ReactNode {
     setPayload(null)
   }, [layout])
 
+  // 工作区切换 → 自动收起取片台（payload 有效期绑定打开时的工作区）。
+  const openedCwdRef = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (payload === null) {
+      openedCwdRef.current = undefined
+      return undefined
+    }
+    openedCwdRef.current = selectedCwd()
+    return subscribeSelection(() => {
+      const nextCwd = selectedCwd()
+      // 同工作区换会话保留；切到别的工作区（或读不到工作区身份）收起。
+      if (shouldCloseArchiveOnSelection(openedCwdRef.current, nextCwd)) {
+        handleClose()
+      }
+    })
+  }, [payload, handleClose, selectedCwd, subscribeSelection])
+
   // 无 payload：不渲染（槽空着是预期——occupant 未被打开）。
   if (payload === null) return null
 
+  const title = sessionTitleOf(payload.sessionId)
+
   return (
+    // key：payload 切到另一个 job 时必须重挂载 LightTable —— 其内部 jobId 是
+    // useState(initialJobId)，只在首挂载/refreshJob 时读；不重挂载会出现
+    // 「档案面板已开着时，从另一个提炼会话点『打开取片台取舍』仍显示上一个 job」。
     <LightTable
+      key={payload.jobId ?? payload.sessionId ?? 'latest'}
       call={call}
       close={handleClose}
       {...(payload.jobId !== undefined && { jobId: payload.jobId })}
       {...(payload.sessionId !== undefined && { sessionId: payload.sessionId })}
+      {...(title !== undefined && { sessionTitle: title })}
     />
   )
 }

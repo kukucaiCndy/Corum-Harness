@@ -39,8 +39,10 @@ import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client
 import type {} from '@corum/corum-ui-conversation/client'
 import type {} from '@corum/corum-api-remotes/client'
 import type { DistillArchiveCapableLayout, DistillPendingJob } from './contract.ts'
+import { DISTILL_SESSION_PREFIX } from './contract.ts'
 import { DistillCard } from './DistillCard.tsx'
 import { AutoWrittenBar } from './AutoWrittenBar.tsx'
+import { DistillComposerBar, DistillProcessView } from './DistillProcessView.tsx'
 import { en, NS, zh } from './locales.ts'
 
 export type { DistillArchiveCapableLayout, DistillPendingJob } from './contract.ts'
@@ -95,6 +97,56 @@ interface DistillListPendingResult {
   jobs: readonly DistillPendingJob[]
 }
 
+/* ── dock 卡片 UI 偏好（缩小 / 关闭）── */
+
+const COLLAPSED_KEY = 'corum.distillCard.collapsed'
+const DISMISSED_KEY = 'corum.distillCard.dismissed'
+const DISMISSED_MAX = 50
+
+/** 读取「卡片已缩小为单行」偏好（缺省展开）。 */
+function readCollapsedPreference(): boolean {
+  if (typeof localStorage === 'undefined') return false
+  try {
+    return localStorage.getItem(COLLAPSED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+/** 写入「卡片已缩小」偏好。 */
+function writeCollapsedPreference(collapsed: boolean): void {
+  if (typeof localStorage === 'undefined') return
+  try {
+    localStorage.setItem(COLLAPSED_KEY, collapsed ? '1' : '0')
+  } catch {
+    /* 写失败：仅影响下次打开的记忆性偏好，不阻断交互 */
+  }
+}
+
+/** 读取已关闭的 jobId 列表（避免关闭后再次出现 / 每次重挂载又弹回）。 */
+function readDismissedJobs(): string[] {
+  if (typeof localStorage === 'undefined') return []
+  try {
+    const raw = localStorage.getItem(DISMISSED_KEY)
+    if (raw === null) return []
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((x): x is string => typeof x === 'string')
+  } catch {
+    return []
+  }
+}
+
+/** 写入已关闭的 jobId 列表（只保留最近 DISMISSED_MAX 条，避免无限增长）。 */
+function writeDismissedJobs(ids: readonly string[]): void {
+  if (typeof localStorage === 'undefined') return
+  try {
+    localStorage.setItem(DISMISSED_KEY, JSON.stringify(ids.slice(-DISMISSED_MAX)))
+  } catch {
+    /* 同上：偏好写失败不阻断交互 */
+  }
+}
+
 /** dock 卡片：按 sessionId 查 pending 候选，渲染卡片。 */
 function DistillDock({
   sessionId,
@@ -108,6 +160,10 @@ function DistillDock({
   remote: ClientContext['remote']
 }) {
   const [job, setJob] = useState<DistillPendingJob | null>(null)
+  /** 已缩小为单行（持久化偏好，跨会话记住）。 */
+  const [collapsed, setCollapsed] = useState<boolean>(() => readCollapsedPreference())
+  /** 用户关闭过的 jobId（关闭后该候选卡不再自动弹出；候选仍在取片台）。 */
+  const [dismissed, setDismissed] = useState<readonly string[]>(() => readDismissedJobs())
   /** 轮询定时器 ref。 */
   const pollRef = useRef<ReturnType<typeof setInterval> | undefined>(undefined)
   /** 当前 sessionId ref（闭包用）。 */
@@ -129,10 +185,20 @@ function DistillDock({
           && j.candidates !== undefined
           && j.candidates.some(c => c.state === 'pending'),
       )
-      setJob(found ?? null)
+      // 同 job 且「待取舍条数 + 总数」都没变时不换新对象（少一次重渲染，避免轮询
+      // 引起视觉抖动）；pending 数变化时更新（用户已在取片台处理掉一部分）。
+      setJob((prev) => {
+        if (found === undefined) return prev === null ? prev : null
+        if (prev !== null && prev.jobId === found.jobId) {
+          const prevPending = prev.candidates?.filter(c => c.state === 'pending').length ?? prev.factCount
+          const nextPending = found.candidates?.filter(c => c.state === 'pending').length ?? found.factCount
+          if (prevPending === nextPending && prev.factCount === found.factCount) return prev
+        }
+        return found
+      })
     } catch {
-      // RPC 失败静默（卡片不出现即可，不弹错——host 可能未加载）。
-      if (!disposedRef.current) setJob(null)
+      // RPC 失败静默：**保留上一次已知卡片**（清成 null 会让卡片在 Agent 运行期间
+      // 随偶发失败消失/再出现 = 闪烁）；真正的空列表由上面的 found===undefined 收敛。
     }
   }
 
@@ -162,15 +228,42 @@ function DistillDock({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [call, remote])
 
-  if (job === null) return null
+  // 缩小 / 展开：持久化偏好（下次再出卡也记住）。
+  const toggleCollapse = (): void => {
+    setCollapsed((prev) => {
+      const next = !prev
+      writeCollapsedPreference(next)
+      return next
+    })
+  }
+  // 关闭：只关掉这张卡（写 dismissed jobId），候选仍留在取片台等待取舍。
+  const dismiss = (jobId: string): void => {
+    setDismissed((prev) => {
+      if (prev.includes(jobId)) return prev
+      const next = [...prev, jobId].slice(-DISMISSED_MAX)
+      writeDismissedJobs(next)
+      return next
+    })
+  }
+
+  if (job === null || dismissed.includes(job.jobId)) return null
+
+  // 显示**待取舍**条数（最新）：用户已在取片台处理掉一部分时，总数 factCount 不变
+  // 但 pending 变少，不能拿总数当「待取舍 N 条」糊弄（用户反馈信息不是最新的）。
+  const pendingCount = job.candidates === undefined
+    ? job.factCount
+    : job.candidates.filter(c => c.state === 'pending').length
 
   return (
     <DistillCard
       key={job.jobId}
       jobId={job.jobId}
       sessionId={String(job.sessionId)}
-      factCount={job.factCount}
+      factCount={pendingCount}
       layout={layout}
+      collapsed={collapsed}
+      onToggleCollapse={toggleCollapse}
+      onDismiss={() => { dismiss(job.jobId) }}
     />
   )
 }
@@ -242,6 +335,12 @@ function AutoWrittenDock({
 export function apply(ctx: ClientContext): void {
   const connection = ctx.get('connection') as ConnectionHandle
   const call = makeCall(connection)
+  // remote 服务在 apply 里**取一次**固化成闭包常量：cordis 的 `ctx.remote` 属性读
+  // 每次可能给出不同代理对象 ⇒ 若在渲染闭包里现取当 prop，`useEffect([..., remote])`
+  // 会在每次重渲染时重跑。Agent 运行期间对话区高频重渲染 ⇒ DistillDock 的 `refresh()`
+  // 被连环触发（实测 8s 内 95 次 distillListPending，卡片内容抖动「闪烁」）+
+  // AutoWrittenDock 反复 setState(null) 把直写条闪掉。取一次即稳定。
+  const remote = ctx.remote
   // layout 经 ctx.get 取（能力探测：本插件不强依赖壳的 layout 能力面，
   // 运行时旧基座可能不具备 ⇒ 探测后回落/禁用）。服务名 'layout' 已在 inject
   // 声明（BUG-5：漏声明 ⇒ ctx.get 恒 undefined ⇒ 按钮恒 disabled）。
@@ -252,7 +351,7 @@ export function apply(ctx: ClientContext): void {
     (props: { sessionId?: SessionId }) => (
       props.sessionId === undefined
         ? null
-        : <DistillDock sessionId={props.sessionId} call={call} layout={layout} remote={ctx.remote} />
+        : <DistillDock sessionId={props.sessionId} call={call} layout={layout} remote={remote} />
     ),
   ))
   // A 写入方直写常驻条：同槽，order 6（排在沉淀卡之后）。
@@ -261,7 +360,32 @@ export function apply(ctx: ClientContext): void {
     (props: { sessionId?: SessionId }) => (
       props.sessionId === undefined
         ? null
-        : <AutoWrittenDock sessionId={props.sessionId} remote={ctx.remote} layout={layout} />
+        : <AutoWrittenDock sessionId={props.sessionId} remote={remote} layout={layout} />
     ),
+  ))
+  // 「经验提炼会话」的过程视图：注册为 conversation.view（id `distill`）。这类会话的
+  // 会话 store 预置 view='distill'（侧栏 resolveDistill 打开前写入 localStorage 的
+  // 会话视图偏好），故打开后主区渲染本过程视图（模型 / 轮次 / 已沉淀事实 / 停止按钮）
+  // 而不是 chat 视图。
+  ctx.slots.inject('conversation.view', () => ctx.slots.register(
+    { name: 'conversation.view', id: 'distill', order: 1, label: () => '提炼过程', locale: NS },
+    (props: { sessionId?: SessionId }) => (
+      props.sessionId === undefined
+        ? null
+        : <DistillProcessView sessionId={String(props.sessionId)} call={call} layout={layout} />
+    ),
+  ))
+  // 提炼会话的底部条：conversation.composer 链按 sessionId 前缀接替输入框
+  // （链席当选时 fallback 输入框 display:none），避免让用户对着无 Agent 的会话打字。
+  ctx.slots.inject('conversation.composer', () => ctx.slots.register(
+    {
+      name: 'conversation.composer',
+      priority: 20,
+      select: (owner: { sessionId?: SessionId | undefined }) =>
+        (owner?.sessionId !== undefined && String(owner.sessionId).startsWith(DISTILL_SESSION_PREFIX)
+          ? { reason: 'distill' }
+          : null),
+    },
+    DistillComposerBar,
   ))
 }

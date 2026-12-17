@@ -22,7 +22,7 @@ import { type WorkspaceSnapshot as WorkspaceListState, type WorkspaceView } from
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { SessionId, WorkspaceId } from '@deepseek-ai/dsh-api-remotes/client'
-import { isChatSessionId, isForkChild, isTaskSession, isTaskSessionId } from './session-visibility.ts'
+import { isChatSessionId, isDistillSessionId, isForkChild, isTaskSession, isTaskSessionId } from './session-visibility.ts'
 import { Menu } from '@deepseek-ai/dsh-client-ui-primitives'
 import { isHostAllocatedSessionDir } from '@corum/corum-ui-base/client'
 import {
@@ -407,13 +407,15 @@ export function SessionsPane(props: SessionsPaneInjected) {
   }, [openNewTaskForm])
 
   const current = currentSel.sessionId
-  // 侧栏可见行：任务会话（corum-task-* / 分叉子会话）+ corum-chat-* 咨询会话。
+  // 侧栏可见行：任务会话（corum-task-* / 分叉子会话）+ corum-chat-* 咨询会话
+  // + corum-distill-* 经验提炼会话（过程展示）。
   // ⚠️ 子 Agent 路由会话（origin='subagent'）**不进侧栏**（session-visibility.ts 已排除）。
   const allRows = useMemo(() => snapshot.ids
     .map(id => snapshot.byId[id])
     .filter((row): row is SessionSummary => row !== undefined && (
       isTaskSession(row) ||
-      isChatSessionId(row.id)
+      isChatSessionId(row.id) ||
+      isDistillSessionId(row.id)
     ))
     // blank 过滤（官方语义）：空（未发消息）会话不进列表，除非是 current。测试残留的
     // 空泳道（blank 卡住）自然被滤；有消息的泳道正常显示（2026-08-28 用户定调：空会话
@@ -425,7 +427,7 @@ export function SessionsPane(props: SessionsPaneInjected) {
   // 「归档了还在列表里」）。咨询会话（corum-chat-*）同理（2026-11-23 纳入侧栏）。
   const archived = useMemo(
     () => new Set(wsList.archivedSessionIds.filter((id) => {
-      if (isTaskSessionId(id) || isChatSessionId(id)) return true
+      if (isTaskSessionId(id) || isChatSessionId(id) || isDistillSessionId(id)) return true
       const row = snapshot.byId[id]
       return row !== undefined && isForkChild(row)
     })),
@@ -584,6 +586,7 @@ export function SessionsPane(props: SessionsPaneInjected) {
   // 否则分叉子会话「列表里看得见、搜不到」，正是同一缺陷的另一种表现。
   const visibleResults = results?.filter((item) => {
     if (isChatSessionId(item.sessionId)) return true
+    if (isDistillSessionId(item.sessionId)) return true
     if (isTaskSessionId(item.sessionId)) {
       const row = snapshot.byId[item.sessionId]
       return row === undefined || row.origin !== 'subagent'
@@ -1239,8 +1242,13 @@ function SessionRow({ row, active, renaming, readOnly, onOpen, onStartRename, on
         ...(onSave === undefined
           ? []
           : [{ id: 'save', label: '保存到…', icon: <Download size={14} strokeWidth={2} /> }]),
-        { type: 'separator', id: 'distill-sep' },
-        { id: 'distill', label: '提炼经验', icon: <Sparkles size={14} strokeWidth={2} />, disabled: onDistill === undefined },
+        // 经验提炼会话（corum-distill-*）本身不提供「提炼经验」入口（不再对过程会话二次提炼）。
+        ...(isDistillSessionId(row.id)
+          ? []
+          : [
+            { type: 'separator' as const, id: 'distill-sep' },
+            { id: 'distill', label: '提炼经验', icon: <Sparkles size={14} strokeWidth={2} />, disabled: onDistill === undefined },
+          ]),
       ]}
       onSelect={(id) => {
         setMenuOpen(false)

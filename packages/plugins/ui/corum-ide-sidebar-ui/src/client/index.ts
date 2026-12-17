@@ -91,6 +91,48 @@ function distillArchiveLayout(layout: unknown): DistillArchiveCapableLayout | un
 }
 
 /**
+ * 预置「提炼会话」的视图偏好：localStorage 键 `dsh.conversation.<sessionId>` 与
+ * @corum/corum-ui-conversation 的会话 store 持久化键逐字一致（见其
+ * `view-selection.ts` 的 `readConversationViewPreference`）。写入 `view: 'distill'`
+ * 后，打开该会话时 ConversationSession 直接渲染 corum-ui-distill-card 注册的
+ * `conversation.view`（id `distill`）——即「提炼过程」视图，而不是 chat 视图。
+ *
+ * 在 openSession **之前**写：会话 store 实例在首次渲染该会话时才创建并读 localStorage。
+ */
+function seedDistillViewPreference(sessionId: string): void {
+  if (typeof localStorage === 'undefined') return
+  localStorage.setItem(
+    `dsh.conversation.${sessionId}`,
+    JSON.stringify({ draft: '', view: 'distill', viewRequest: null }),
+  )
+}
+
+/**
+ * 等新会话行出现在客户端会话列表快照里（`sessions.retain` 对未知会话会抛
+ * `unknown session <id>`；新会话行经 host 的 api-session/added 事件异步到达）。
+ *
+ * @param list - 客户端会话列表快照源（`ctx.sessions.list`）。
+ * @param sessionId - 新会话 id。
+ * @param timeoutMs - 等待上限（毫秒）；超时返回 false（调用方回落旧行为）。
+ */
+async function waitForSessionRow(
+  list: { getSnapshot: () => unknown },
+  sessionId: string,
+  timeoutMs: number,
+): Promise<boolean> {
+  const has = (): boolean => {
+    const snapshot = list.getSnapshot() as { byId?: Record<string, unknown> }
+    return snapshot.byId !== undefined && snapshot.byId[sessionId] !== undefined
+  }
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (has()) return true
+    await new Promise(resolve => setTimeout(resolve, 60))
+  }
+  return has()
+}
+
+/**
  * Client plugin body: occupy corum.sidebar with the skeleton (declaring the
  * sessions/project child holes in the same register call), then fill the
  * open-source sessions hole.
@@ -321,14 +363,19 @@ export function apply(ctx: ClientContext): void {
             return (sessionId: SessionId) => archive.save(sessionId)
           },
           /**
-           * 经验沉淀（2026-11-19）：与 `resolveSaveSession` 同款「解析器」模式
-           * （每次渲染调用一次）。返回 `undefined` = 能力缺席（layout 不具备
-           * openDistillArchive 且不具备 openSettingsSection）⇒ 菜单项禁用（不伪造行为）。
+           * 经验沉淀（2026-11-19 实现；2026-12 改为「新开提炼会话展示过程」）：
+           * 与 `resolveSaveSession` 同款「解析器」模式（每次渲染调用一次）。
+           * 返回 `undefined` = 能力缺席（layout 不具备 openDistillArchive 且不具备
+           * openSettingsSection）⇒ 菜单项禁用（不伪造行为）。
            *
-           * 实现走 `corumAgent/distillStart({sessionId})` → 拿 jobId 后调
-           * `layout.openDistillArchive({jobId, sessionId})`（归档五 API）。
+           * 实现走 `corumAgent/distillStart({sessionId})` → 拿 `{ jobId, distillSessionId }`：
+           *   - 有 `distillSessionId`（host 新建的「提炼会话」`corum-distill-…`）：
+           *     预置该会话的视图偏好为 `distill`（主区渲染提炼过程视图：模型 /
+           *     轮次 / 已沉淀事实 / 停止按钮），等会话行到达列表后 `openSession`；
+           *   - 否则（旧 host / 行未到达 / 打开失败）：回落旧行为 — 打开取片台
+           *     `layout.openDistillArchive({jobId, sessionId})`。
            * distillStart 失败 ⇒ 抛出交由 SessionsPane 的 `.catch` 做 console.error。
-           * 不轮询、不弹窗（进度由归档视图自己轮询，通知由 host emit 驱动）。
+           * 不轮询、不弹窗（过程由提炼会话视图自己轮询，通知由 host emit 驱动）。
            *
            * layout 能力探测用本地 DistillArchiveCapableLayout 收窄（红线 3）；
            * 不具备 openDistillArchive 时回落 openSettingsSection('memory-agent')，
@@ -342,11 +389,24 @@ export function apply(ctx: ClientContext): void {
               // 方法形参均为 `input`（如 distillStart(input: { sessionId })），
               // 故 wire 必须是 { input: { sessionId } }。先例见 corum-memory
               // MemoryLibrary.tsx:144 `call('memory','listFacts',{ input: filter })`。
-              const { jobId } = await callAgentRemote<DistillStartResult>(
+              const started = await callAgentRemote<DistillStartResult>(
                 CORUM_AGENT_METHODS.distillStart,
                 { input: { sessionId: String(sessionId) } satisfies DistillStartArgs },
               )
-              // 能力探测：layout 具备 openDistillArchive 时打开归档面板，
+              const { jobId, distillSessionId } = started
+              if (distillSessionId !== undefined && distillSessionId !== '') {
+                try {
+                  seedDistillViewPreference(distillSessionId)
+                  const rowReady = await waitForSessionRow(ctx.sessions.list, distillSessionId, 6000)
+                  if (rowReady) {
+                    ctx.corumNavigation.openSession(distillSessionId as SessionId)
+                    return
+                  }
+                } catch (e) {
+                  console.warn('[sidebar] 打开提炼会话失败，回落取片台：', e)
+                }
+              }
+              // 回落：layout 具备 openDistillArchive 时打开归档面板，
               // 否则回落 openSettingsSection('memory-agent')。
               if (typeof layout.openDistillArchive === 'function') {
                 layout.openDistillArchive({ jobId, sessionId: String(sessionId) })

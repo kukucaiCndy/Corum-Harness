@@ -1,0 +1,267 @@
+/* DistillProcessView —— 「经验提炼会话」过程视图 + 只读底条。
+   颜色全用 CSS 变量（与 DistillCard.module.css 同族），字号带 --corum-ui-font-scale。 */
+
+.shell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 28px 20px 40px;
+  box-sizing: border-box;
+  width: 100%;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  max-width: 720px;
+  padding: 18px;
+  border-radius: 16px;
+  border: 1px solid var(--corum-glass-border, var(--dsw-alias-border-l1));
+  background: var(--corum-glass-1, var(--dsw-alias-bg-layer-1));
+  box-sizing: border-box;
+}
+
+.titleRow {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+}
+
+.avatar {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--corum-brand-bg, var(--dsw-alias-brand-primary));
+  color: var(--corum-brand-accent, var(--dsw-alias-brand-primary));
+}
+
+.title {
+  font-size: calc(16px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.chip {
+  margin-left: auto;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.chipRunning {
+  background: var(--corum-brand-bg, var(--dsw-alias-brand-primary));
+  color: var(--corum-brand-accent, var(--dsw-alias-brand-primary));
+}
+
+.chipSuccess {
+  background: var(--dsw-alias-state-success-bg, var(--corum-glass-2, transparent));
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.chipWarn {
+  background: var(--dsw-alias-state-warn-bg, var(--corum-glass-2, transparent));
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+.chipError {
+  background: var(--dsw-alias-state-error-tint, var(--corum-glass-2, transparent));
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+}
+
+.metaRow {
+  display: flex;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.metaKey {
+  flex: none;
+  min-width: 44px;
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.metaVal {
+  margin: 0;
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--corum-code-font-family, "JetBrains Mono", monospace);
+  word-break: break-word;
+}
+
+.metaSep {
+  margin: 0 8px;
+  color: var(--dsw-alias-label-dimmed);
+}
+
+.progressTrack {
+  width: 100%;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--corum-glass-2, var(--dsw-alias-border-l1));
+  overflow: hidden;
+}
+
+.progressFill {
+  height: 100%;
+  border-radius: 3px;
+  background: var(--dsw-alias-brand-primary);
+  transition: width 0.25s ease;
+}
+
+.progressStopped {
+  background: var(--dsw-alias-state-warn-primary);
+}
+
+.phase {
+  margin: 0;
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-secondary);
+}
+
+.note {
+  margin: 0;
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-secondary);
+}
+
+.error {
+  margin: 0;
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.factsBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--corum-glass-border, var(--dsw-alias-border-l1));
+  background: var(--corum-glass-2, transparent);
+}
+
+.factsHead {
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.factsList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding-left: 18px;
+}
+
+.factsItem {
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-primary);
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.factsMore {
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.actions {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.stopBtn,
+.primaryBtn {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 0;
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  transition: opacity 0.15s;
+}
+
+.stopBtn {
+  background: var(--dsw-alias-state-error-tint, var(--corum-glass-2, transparent));
+  color: var(--dsw-alias-state-error-primary);
+  border: 1px solid var(--dsw-alias-state-error-primary);
+}
+
+.primaryBtn {
+  background: var(--dsw-alias-brand-primary, var(--corum-state-running));
+  color: var(--corum-label-on-brand, #fff);
+}
+
+.stopBtn:hover:not(:disabled),
+.primaryBtn:hover:not(:disabled) {
+  opacity: 0.88;
+}
+
+.stopBtn:disabled,
+.primaryBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.stopBtn:focus-visible,
+.primaryBtn:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary, var(--corum-state-running));
+  outline-offset: 2px;
+}
+
+.hint {
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.footnote {
+  margin: 4px 0 0;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+  line-height: 1.5;
+}
+
+/* 提炼会话底部条（conversation.composer 链席位）：替代输入框的只读提示。 */
+.composerBar {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 0 24px 20px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px dashed var(--corum-glass-border, var(--dsw-alias-border-l1));
+  background: var(--corum-glass-1, var(--dsw-alias-bg-layer-1));
+  color: var(--dsw-alias-label-secondary);
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+}

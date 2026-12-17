@@ -41,9 +41,15 @@ describe('A 直写常驻条的槽位注册', () => {
   })
 
   it('★ 无 sessionId 时不渲染（与沉淀卡同款防御）', () => {
-    // 两个 dock 注册都应有 props.sessionId === undefined 的早退。
+    // 两个 dock 注册都应有 props.sessionId === undefined 的早退（2026-12 新增的
+    // conversation.view 提炼过程视图注册同款早退，故总数 ≥ 3；两个 dock 注册体必须各含一处）。
     const earlyReturns = stripped.match(/props\.sessionId === undefined/g) ?? []
-    expect(earlyReturns).toHaveLength(2)
+    expect(earlyReturns.length).toBeGreaterThanOrEqual(3)
+    const dockSections = stripped.split("ctx.slots.inject('conversation.input.dock'").slice(1)
+    expect(dockSections).toHaveLength(2)
+    for (const section of dockSections) {
+      expect(section).toContain('props.sessionId === undefined')
+    }
   })
 })
 

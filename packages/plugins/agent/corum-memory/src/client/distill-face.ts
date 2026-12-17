@@ -50,6 +50,20 @@ export interface DistillJob {
   sessionId: string
   candidates?: DistillCandidate[]
   origin?: string
+  /** 本次提炼使用的模型（展示串 `provider · model`）。 */
+  model?: string
+  /** 当前轮（1-based）。 */
+  round?: number
+  /** 总轮数。 */
+  totalRounds?: number
+  /** 已沉淀事实条数。 */
+  factsSoFar?: number
+  /** 已沉淀事实的文本预览。 */
+  facts?: string[]
+  /** 取消已受理但本轮 LLM 未收尾（true = 停止中）。 */
+  stopping?: boolean
+  /** 提炼过程展示会话 id（`corum-distill-…`）。 */
+  distillSessionId?: string
 }
 
 /** distillCommit 的入参项（只传勾选且编辑后的值）。 */
@@ -123,4 +137,23 @@ export function distillArchiveLayout(ctx: Context): DistillArchiveCapableLayout 
     }
   }
   return layout as unknown as DistillArchiveCapableLayout
+}
+
+/**
+ * 取片台「切换工作区自动收起」判据。
+ *
+ * 打开时的会话所在工作区 cwd 与切换后选中会话的 cwd 不同 ⇒ 收起取片台；同工作区
+ * 内换会话保留（用户 2026-12-16 报障：切到别的工区后取片台仍挂在右栏不消失）。
+ * 任意一侧读不到工作区身份（无会话 / 会话摘要未到）也收起（保守：宁可收起，也不把
+ * 上一个工作区的取片台留在屏幕上）。
+ *
+ * @param openedCwd - 打开取片台时会话所在工作区的 cwd。
+ * @param nextCwd - 切换后选中会话所在工作区的 cwd。
+ * @returns 是否应收起取片台。
+ */
+export function shouldCloseArchiveOnSelection(
+  openedCwd: string | undefined,
+  nextCwd: string | undefined,
+): boolean {
+  return openedCwd === undefined || nextCwd === undefined || nextCwd !== openedCwd
 }

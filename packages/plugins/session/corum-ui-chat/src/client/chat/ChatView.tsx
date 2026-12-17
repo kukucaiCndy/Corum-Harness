@@ -1,7 +1,7 @@
 // An enclosing `[data-conversation-scroll]` owns scrolling when present;
 // otherwise this view owns it. Each row subscribes to one stable node key.
 
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type MouseEvent as ReactMouseEvent } from 'react'
 import type {
   ConversationTimelineSnapshot, RenderMessageImages,
 } from '@corum/corum-ui-conversation/client'
@@ -24,6 +24,7 @@ import { TurnNavigator } from './TurnNavigator.tsx'
 import { mergeTurnRailItems, type TurnRailItem } from './turn-rail-items.ts'
 import { formatRunDuration } from './message-chrome.ts'
 import css from './ChatView.module.css'
+import { anchorHrefForExternalOpen } from '../open-external.ts'
 import { imageSlotOf } from './image-slot.ts'
 
 const FOLLOW_THRESHOLD = 24
@@ -355,6 +356,32 @@ export function ChatView({
 
   const listRef = useRef<HTMLDivElement | null>(null)
   const columnRef = useRef<HTMLDivElement | null>(null)
+  /**
+   * 会话流里的原生 HTTP(S) 锚点 → 内置浏览器（2026-12-17）。
+   *
+   * 官方工具卡（`ui-tool` 的 `WebBlock`/`SafeLink`/`ToolRow.fileLink`）渲染的是裸
+   * `<a target="_blank">`，没有 `MarkdownDelegateProvider` 接管 ⇒ 壳的 webContents
+   * 又没有 `setWindowOpenHandler`（除内置浏览器视图外） ⇒ 点击会开出一个裸 Electron
+   * 新窗口（弹窗）。这里在滚动容器上做**事件委托**：主键点击 http(s) 锚点时
+   * `preventDefault` 后走与 Markdown 外链同一条 `openExternalLink`（桌面壳 → 内置浏览器）。
+   * 带修饰键/非主键保留原生行为；已被别处 preventDefault 的（官方 MarkdownAnchor
+   * 走 delegate 时）不重复接管。
+   */
+  const onScrollClick = useCallback((event: ReactMouseEvent<HTMLDivElement>): void => {
+    if (event.defaultPrevented) return
+    const target = event.target
+    if (!(target instanceof Element)) return
+    const anchor = target.closest('a[href]')
+    if (anchor === null) return
+    const href = anchor.getAttribute('href')
+    const url = anchorHrefForExternalOpen(
+      { defaultPrevented: event.defaultPrevented, button: event.button, metaKey: event.metaKey, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey, altKey: event.altKey },
+      href,
+    )
+    if (url === null) return
+    event.preventDefault()
+    openExternalLink(url)
+  }, [openExternalLink])
   // A saved position starts disarmed; the first layout effect synchronously
   // restores it and normalizes a floor-clamped position back to following.
   const [atBottom, setAtBottom] = useState(() => chatScroll.read() === null)
@@ -866,7 +893,7 @@ export function ChatView({
     <AgentNameContext.Provider value={agentName}>
     <MarkdownDelegateProvider {...markdownDelegate}>
     <div className={css.root}>
-      <div ref={listRef} className={css.scroll}>
+      <div ref={listRef} className={css.scroll} onClick={onScrollClick}>
         <TurnNavigator
           items={railItems}
           activeTurn={activeTurn}

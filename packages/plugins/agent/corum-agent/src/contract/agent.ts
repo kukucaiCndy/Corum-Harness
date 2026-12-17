@@ -211,15 +211,31 @@ export interface DistillJob {
   candidates?: DistillCandidate[]
   /** 来源：`'auto'` 自动沉淀 / `'manual'` 手动触发。 */
   origin?: 'auto' | 'manual' | 'agent-proposal'
+  /** 本次提炼使用的模型（展示串 `provider · model`；手动提炼解析后填充）。 */
+  model?: string
+  /** 提炼过程轮次进度：当前正在处理的轮（1-based）。 */
+  round?: number
+  /** 提炼过程轮次总数。 */
+  totalRounds?: number
+  /** 已沉淀事实条数（逐轮累加）。 */
+  factsSoFar?: number
+  /** 已沉淀事实的文本预览（逐轮覆盖；供提炼过程视图展示）。 */
+  facts?: string[]
+  /** 取消请求已受理但本轮 LLM 尚未收尾（true = 停止中）。 */
+  stopping?: boolean
+  /** 本次提炼的「提炼会话」id（`corum-distill-…`；过程展示 + 停止入口）。 */
+  distillSessionId?: string
 }
 
 /** distillStart 入参：对哪棵会话树做沉淀。 */
 export type DistillStartArgs = {
   sessionId: string
 }
-/** distillStart 返回：jobId。 */
+/** distillStart 返回：jobId（+ 新建的提炼会话 id，可用时）。 */
 export interface DistillStartResult {
   jobId: string
+  /** 提炼过程展示会话 id（`corum-distill-…`）；UI 打开它展示过程并提供停止按钮。 */
+  distillSessionId?: string
 }
 
 /** distillStatus 入参。 */

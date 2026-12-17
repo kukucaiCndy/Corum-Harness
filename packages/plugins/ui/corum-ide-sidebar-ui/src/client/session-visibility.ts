@@ -68,3 +68,12 @@ export function isTaskSession(row: SessionSummary): boolean {
 export function isChatSessionId(id: SessionId): boolean {
   return id.startsWith('corum-chat-')
 }
+
+/**
+ * 是否为「经验提炼会话」（`corum-distill-` 前缀，手动提炼时 host 新建的过程展示
+ * 会话：id = `corum-distill-<jobId 后缀>`，中间区域展示模型/轮次/已沉淀事实 +
+ * 停止按钮）。与 task / chat 一样是完整会话，进侧栏时间流。
+ */
+export function isDistillSessionId(id: SessionId): boolean {
+  return id.startsWith('corum-distill-')
+}
