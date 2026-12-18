@@ -35,6 +35,9 @@ import { findSession } from './session-index.ts'
 import { corumHome } from './home.ts'
 import type { ProfileModel } from './profile.ts'
 import { buildOutcome, shouldRunAutoWriter, splitByImportance } from './memory-auto-writer.ts'
+import {
+  candidatePhaseText, DISTILL_CANDIDATE_LIMIT, refineDistilledFacts,
+} from './memory-distill-quality.ts'
 import { LOCALE_SETTINGS_NAMESPACE, languageNameOf, localeIdFromSection } from './output-language.ts'
 
 // ── 类型 ──────────────────────────────────────────────────────────────────────
@@ -649,16 +652,26 @@ async function distillViaLlm(
     : `Output language: write every "fact" value in ${outputLanguageName} (the user's selected UI language), even if the transcript is in another language.`
   const system = [
     'You are an experience distillation assistant. You are given a conversation transcript (or a compaction summary).',
-    'Extract reusable facts, lessons learned, preferences, and important decisions from it.',
+    'Your job is NOT to summarize what happened. Your job is to extract only what will still be useful in FUTURE, unrelated sessions.',
+    'Durable test — keep an item only if ALL of these hold:',
+    '  (1) It describes the project, the codebase, a convention, a user preference, or a reusable lesson — not just an event;',
+    '  (2) It is still true after this task ends;',
+    '  (3) A future session that never saw this conversation would benefit from knowing it.',
+    'DROP (never output) anything that fails the test. In particular DROP:',
+    '  - Process logs: PR numbers, commits, merge commits, CI runs, workflow runs, releases, tags, "was merged", "COMPLETED", "PASSED", "EXECUTED", branch cleanups;',
+    '  - Task status / action logs: what you did this session, what got deleted or updated, what is still open or pending;',
+    '  - Momentary state: current model/provider names, settings values, test counts, timings, line numbers, file lists that change every task;',
+    '  - Restatements of the transcript, rhetorical narrative, or anything only meaningful inside this one session.',
+    'Most conversations contain few or no durable facts. Outputting an empty array is the normal, expected result — do not pad the list.',
     'Each fact should be a concise, self-contained statement that would be useful in future sessions.',
     'Output a JSON array of objects. Each object has exactly these keys:',
     '"fact" (string, the fact itself),',
-    '"importance" (integer 0-100: 100 = a core constraint or hard-won lesson that must never be forgotten; 50 = an ordinary reusable fact; below 30 = trivia that is barely worth keeping),',
+    '"importance" (integer 0-100: 80-100 = a core constraint, user preference, or hard-won lesson that must never be forgotten; 50-70 = a useful convention or stable reusable fact; below 40 = situational detail — omit it instead of emitting it),',
     '"retention" (one of "permanent", "long", "short", "temporary": permanent = a discipline or permanent fact; long = stable conventions and preferences; short = a phase conclusion; temporary = immediate context).',
     'No markdown code fence, no extra text.',
     factLanguageRule,
     'Localize only the natural-language "fact" text; keep code identifiers, commands, file paths and the JSON keys verbatim.',
-    'Example output: [{"fact":"User prefers tabs over spaces","importance":60,"retention":"long"},{"fact":"The project uses pnpm","importance":45,"retention":"short"}]',
+    'Example output: [{"fact":"User prefers tabs over spaces","importance":75,"retention":"long"},{"fact":"The project uses pnpm","importance":55,"retention":"long"}]',
     'If there is nothing worth remembering, output an empty array: []',
     // —— 以下两段只在逐轮递进（carry 非空）时追加 ——
     ...(carry === undefined || carry.length === 0 ? [] : [
@@ -667,8 +680,10 @@ async function distillViaLlm(
       'Your output must be the COMPLETE updated fact set after this turn, not an increment:',
       '  - If this turn CONTRADICTS or INVALIDATES an existing fact (a later turn disproved it, a hypothesis was wrong, a decision was reversed), DROP it. Do not keep it "just in case".',
       '  - If this turn CORRECTS or REFINES an existing fact, rewrite it so the corrected version replaces the old one.',
-      '  - If an existing fact is still valid, keep it even if this turn does not mention it.',
-      '  - Add any new fact this turn establishes.',
+      '  - Re-apply the durable test to every existing fact: if it no longer passes (it was only a past event, a stale status, or situational detail), DROP it even if this turn did not mention it.',
+      '  - Keep an existing fact only if it still passes the durable test and this turn does not invalidate it.',
+      '  - Add any new durable fact this turn establishes.',
+      `  - Keep the set COMPACT: at most ${DISTILL_CANDIDATE_LIMIT} facts. If there are more, keep the most important and merge related ones. A short list of real lessons is strictly better than a long list.`,
       'A fact that survived several turns is more trustworthy than one from a single turn; prefer the version that the later evidence supports.',
     ]),
   ].join(' ')
@@ -863,6 +878,33 @@ function factsToCandidates(jobId: string, facts: readonly DistilledFact[]): Dist
   }))
 }
 
+/**
+ * 提炼结果 → 候选（**确定性收口**：先剔过程流水，再截断到上限）。
+ *
+ * 提取提示词已经要求模型只产出跨会话仍成立的经验；这里兜住模型不听话的
+ * 情况（2026-12-17 用户报障：一次手动沉淀产出 122 条候选，其中约 66 条是
+ * PR/commit/CI/发版/任务流水）。被过滤/折叠的条数经 `phase` 告知用户，不静默。
+ *
+ * @param jobId - 任务 id。
+ * @param facts - LLM 产出的全部事实（按原顺序）。
+ * @returns 候选 + phase 文本。
+ */
+function refineFactsToCandidates(
+  jobId: string,
+  facts: readonly DistilledFact[],
+): { candidates: DistillCandidate[]; phase: string } {
+  const refined = refineDistilledFacts(facts)
+  const candidates = factsToCandidates(jobId, refined.kept)
+  return {
+    candidates,
+    phase: candidatePhaseText(
+      candidates.length,
+      refined.droppedEphemeral.length,
+      refined.droppedOverflow.length,
+    ),
+  }
+}
+
 // ── A 写入方（会话沉淀器，2026-12-12）─────────────────────────────────────────
 
 /** A 写入方一次运行的入参。 */
@@ -926,8 +968,13 @@ export function runAutoWriterOnTurnEnd(ctx: Context, input: AutoWriterInput): vo
       // 2. LLM 提炼（用**记忆专用模型**，不再回落全局默认）。
       const facts = await distillViaLlmSafe(ctx, content, config.distillModel ?? undefined)
       if (facts.length === 0) return
+      // 2b. 确定性收口（2026-12-17）：过程流水/任务状态不进直写、不进取片台。
+      //     A 写入方没有 carry，提示词已经要求模型只产出耐用经验；这里兜住不听话的情况。
+      const refined = refineDistilledFacts(facts)
+      const reusable = refined.kept
+      if (reusable.length === 0) return
       // 3. 分档。
-      const split = splitByImportance(facts, config.autoWriterReviewThreshold)
+      const split = splitByImportance(reusable, config.autoWriterReviewThreshold)
       // 4. 直写（逐条 putFact；单条失败不中断后续）。
       const source = `auto-writer:${sessionId}`
       const author = `agent:${sessionId}`
@@ -957,7 +1004,7 @@ export function runAutoWriterOnTurnEnd(ctx: Context, input: AutoWriterInput): vo
           jobId,
           status: 'done',
           factCount: candidates.length,
-          phase: `已产出 ${candidates.length} 条候选`,
+          phase: candidatePhaseText(candidates.length, refined.droppedEphemeral.length, refined.droppedOverflow.length),
           sessionId,
           candidates,
           origin: 'auto',
@@ -1170,12 +1217,12 @@ export function autoDistillOnCompaction(ctx: Context, input: AutoDistillInput): 
       await memory.deleteBySource(source)
       // 用压缩摘要作为提炼输入（比读 shadowedSeqs 对应的事件更高效）。
       const facts = await distillViaLlmSafe(ctx, summary)
-      const candidates = factsToCandidates(jobId, facts)
+      const { candidates, phase } = refineFactsToCandidates(jobId, facts)
       const job: DistillJob & PersistExtras = {
         jobId,
         status: 'done',
         factCount: candidates.length,
-        phase: candidates.length > 0 ? `已产出 ${candidates.length} 条候选` : '无可沉淀内容',
+        phase,
         sessionId,
         ...(candidates.length === 0 ? {} : { candidates }),
         origin: 'auto',
@@ -1271,7 +1318,8 @@ function createDistillSessionForJob(ctx: Context, jobId: string, sourceSessionId
  * finally 的 persistJob 统一完成。
  */
 function finalizeCancelledJob(job: DistillJob & PersistExtras, carry: readonly DistilledFact[]): void {
-  const candidates = carry.length > 0 ? factsToCandidates(job.jobId, carry) : []
+  const refined = refineDistilledFacts(carry)
+  const candidates = refined.kept.length > 0 ? factsToCandidates(job.jobId, refined.kept) : []
   job.stopping = false
   job.factCount = candidates.length
   job.factsSoFar = candidates.length
@@ -1386,12 +1434,14 @@ async function runManualDistill(ctx: Context, job: DistillJob & PersistExtras, i
     //    抛 ENOENT 炸掉整个 job（2026-12-15 实测：单测夹具正是这种形态）。
     const facts: readonly DistilledFact[] = carry
     // 6. 生成候选（不直接写记忆——用户经 distillCommit 确认）。
-    const candidates = factsToCandidates(job.jobId, facts)
+    //    确定性收口：剔除过程流水 + 按重要度截断到上限（2026-12-17 用户报障：
+    //    一次手动沉淀产出 122 条，其中大量是 PR/commit/CI/发版/任务流水）。
+    const { candidates, phase } = refineFactsToCandidates(job.jobId, facts)
     job.status = 'done'
     job.factCount = candidates.length
     job.factsSoFar = candidates.length
     job.facts = candidates.slice(0, DISTILL_FACTS_PREVIEW_LIMIT).map(c => c.fact)
-    job.phase = candidates.length > 0 ? `已产出 ${candidates.length} 条候选` : '无可沉淀内容'
+    job.phase = phase
     if (candidates.length > 0) job.candidates = candidates
     emitDistillCompleted(ctx, { jobId: job.jobId, sessionId, factCount: candidates.length })
   } catch (e) {
