@@ -48,6 +48,22 @@ describe('LightTable 固定卡片宽高（设计稿 q2El6：424×264）', () => 
     expect(src).toContain('data-slot="corum.sidebar"')
   })
 
+  it('取材盘候选列表限高 + 内部滚动，action-bar 留在其外（2026-12-18 用户报障：保留项多了撑高把界面顶出视口）', () => {
+    expect(src).toContain("const TRAY_LIST_MAX_HEIGHT = 'clamp(88px, 26vh, 220px)'")
+    expect(src).toContain('data-tray-list=""')
+    // 限高 + 内部滚动挂在一个容器上（同一段样式里出现 maxHeight 与 overflowY: 'auto'）。
+    expect(src).toMatch(/maxHeight: TRAY_LIST_MAX_HEIGHT,\s*\n\s*overflowY: 'auto'/)
+    // action-bar 必须在 data-tray-list 之后（在滚动容器外），否则会被一起撑出视口。
+    const trayListAt = src.indexOf('data-tray-list=""')
+    const actionBarAt = src.indexOf('{/* action-bar */}')
+    expect(trayListAt).toBeGreaterThan(0)
+    expect(actionBarAt).toBeGreaterThan(trayListAt)
+    // tray 的 maxHeight 容器关闭后才是 action-bar：中间不得有 {tray.map 混进滚动容器外。
+    const trayMapAt = src.indexOf('{tray.map(shelf =>')
+    expect(trayMapAt).toBeGreaterThan(trayListAt)
+    expect(trayMapAt).toBeLessThan(actionBarAt)
+  })
+
   it('会话标题顶栏 + 取舍模式 chip + Esc 回到会话 + 记忆归档档案头 + 放大镜/取材盘', () => {
     expect(src).toContain('<ReviewTopbar')
     expect(src).toContain('取舍模式')
