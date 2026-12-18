@@ -83,7 +83,7 @@ export const IDE_TRANSPARENT_SLOTS: ReadonlySet<string> = new Set(['conversation
 // 移除），但仍是**像素固定宽**——隐藏编辑器 / 窗口缩放时侧栏保持自己的像素宽，
 // 不被按比例拉宽（原观感），sash 拖动改 weight 仍生效。minWidth 240 = 最小宽，
 // 拖动中跌破 min×0.5（120）自动折叠整列（snap）。
-registerSlot('corum.sidebar' satisfies IdeGridSlot, { label: '会话列表', defaultWeight: 244, minWidth: 240, pinned: true, collapsedWidth: 0, fixedWidth: true, visibility: 'fixed' })
+registerSlot('corum.sidebar' satisfies IdeGridSlot, { label: '会话列表', defaultWeight: 244, minWidth: 240, maxWidth: 510, pinned: true, collapsedWidth: 0, fixedWidth: true, visibility: 'fixed' })
 registerSlot('conversation' satisfies IdeGridSlot, { label: '对话区', defaultWeight: 509, minWidth: 360, visibility: 'fixed' })
 registerSlot('corum.editor' satisfies IdeGridSlot, { label: '编辑器', defaultWeight: 700, minWidth: 205, visibility: 'fixed' })
 // 轨迹区域（2026-09-09 用户定调：抽屉形态不好用，改为独立区域——与编辑器/终端

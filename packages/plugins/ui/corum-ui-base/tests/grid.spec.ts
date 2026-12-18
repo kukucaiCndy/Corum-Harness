@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   leafNode, loadGrid, registerSlot, rescaleGrid, resizeBranch, rowBranch, subtreeMinSize,
-  isCollapsibleSlot, slotMinWidth, shouldSnapCollapse, leafWeight, setLeafWeight,
+  isCollapsibleSlot, slotMinWidth, slotMaxWidth, shouldSnapCollapse, leafWeight, setLeafWeight,
   type GridNode,
 } from '../src/client/grid.ts'
 
@@ -224,5 +224,53 @@ describe('sidebar drag — fixedWidth / snap 折叠阈值 / 重量读写', () =>
   it('setLeafWeight：不在树里的槽原样返回（不改引用）', () => {
     const root = fixedRow()
     expect(setLeafWeight(root, 'spec.unknown', 500)).toBe(root)
+  })
+})
+
+// 2026-12-18：用户要求会话栏最大宽度 510。maxWidth 在 resizeBranch（增长侧
+// 夹住）、rescaleGrid（fixed 格及普通格夹住）、setLeafWeight（恢复原宽也夹）
+// 三处生效。
+describe('maxWidth — 会话栏上限 510', () => {
+  registerSlot('spec.maxSidebar', { label: '上限侧栏', defaultWeight: 244, minWidth: 240, maxWidth: 510, collapsedWidth: 0, fixedWidth: true })
+  registerSlot('spec.maxMain', { label: '上限主区', defaultWeight: 1402, minWidth: 360 })
+  function maxRow(): GridNode {
+    return rowBranch([leafNode('spec.maxSidebar'), leafNode('spec.maxMain')], [244, 1402])
+  }
+  it('slotMaxWidth：声明了返回上限，未声明为 Infinity', () => {
+    expect(slotMaxWidth('spec.maxSidebar')).toBe(510)
+    expect(slotMaxWidth('spec.maxMain')).toBe(Infinity)
+  })
+  it('resizeBranch：向右拖到超过上限时侧栏停在 510（不放行）', () => {
+    const root = maxRow()
+    const branchId = root.type === 'branch' ? root.id : ''
+    // 一次拖 1000px（远超 244→510 的 266px）：侧栏应封顶 510，主区让出 266。
+    const next = resizeBranch(root, branchId, 0, 1000)
+    const b = next.type === 'branch' ? next : null
+    expect(Math.round(b?.weights[0] ?? 0)).toBe(510)
+    expect(Math.round(b?.weights[1] ?? 0)).toBe(1402 - (510 - 244))
+    expect(Math.round((b?.weights ?? []).reduce((a, w) => a + w, 0))).toBe(244 + 1402)
+  })
+  it('resizeBranch：未超上限时照常增长（拖 100px → 344）', () => {
+    const root = maxRow()
+    const branchId = root.type === 'branch' ? root.id : ''
+    const next = resizeBranch(root, branchId, 0, 100)
+    const b = next.type === 'branch' ? next : null
+    expect(Math.round(b?.weights[0] ?? 0)).toBe(344)
+  })
+  it('rescaleGrid：持久化里超过上限的固定宽被夹到 510', () => {
+    const root = rowBranch([leafNode('spec.maxSidebar'), leafNode('spec.maxMain')], [600, 509])
+    const next = rescaleGrid(root, 1200, 900)
+    const b = next.type === 'branch' ? next : null
+    expect(Math.round(b?.weights[0] ?? 0)).toBe(510)
+  })
+  it('setLeafWeight：写超上限被夹到 510', () => {
+    const root = maxRow()
+    const next = setLeafWeight(root, 'spec.maxSidebar', 999)
+    expect(leafWeight(next, 'spec.maxSidebar')).toBe(510)
+  })
+  it('setLeafWeight：写下限以下被夹到 minWidth（240）', () => {
+    const root = maxRow()
+    const next = setLeafWeight(root, 'spec.maxSidebar', 10)
+    expect(leafWeight(next, 'spec.maxSidebar')).toBe(240)
   })
 })

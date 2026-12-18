@@ -32,6 +32,11 @@ export interface SlotMeta {
    * 下限。不声明时用 SLOT_FALLBACK_MIN_WIDTH 兜底，保证基本浏览体验。
    */
   minWidth?: number
+  /**
+   * 区域最大宽度（px）：叶子落在 row 分支时，sash 拖动 / 布局给该格宽度的
+   * 上限（2026-12-18 用户要求会话栏最大 510）。缺省无上限。
+   */
+  maxWidth?: number
   /** 区域最小高度（px）：叶子落在 column 分支（上下叠放）时的下限；缺省 SLOT_FALLBACK_MIN_HEIGHT。 */
   minHeight?: number
   /**
@@ -210,6 +215,20 @@ export function slotMinWidth(slot: GridSlot): number {
   return leafMinSize(slot, true, EMPTY_COLLAPSED)
 }
 
+/** 槽位在 row 轴上的最大宽（px）——未声明 maxWidth 时为 Infinity（无上限）。 */
+export function slotMaxWidth(slot: GridSlot): number {
+  return getSlotMeta(slot)?.maxWidth ?? Infinity
+}
+
+/** 子树的 maxWidth（同轴分支求和、正交分支取最大；叶未声明为 Infinity）。 */
+function subtreeMaxWidth(node: GridNode, isRow: boolean): number {
+  if (node.type === 'leaf') return slotMaxWidth(node.slot)
+  const mx = node.children.map(c => subtreeMaxWidth(c, isRow))
+  return node.direction === (isRow ? 'row' : 'column')
+    ? mx.reduce((a, b) => a + b, 0)
+    : mx.reduce((a, b) => Math.max(a, b), 0)
+}
+
 /**
  * 拖动中该槽位的目标宽是否已越过折叠阈值（应自动折叠整列）。判据是 VSCode
  * SplitView 的 snap：可折叠槽位宽 < `minWidth * SNAP_COLLAPSE_RATIO`。不可折叠
@@ -244,7 +263,8 @@ export function setLeafWeight(root: GridNode, slot: GridSlot, weight: number): G
   const tree = cloneNode(root)
   const after = findNode(tree, leaf.id)
   if (after === null || after.parent === null) return root
-  after.parent.weights[after.index] = Math.max(0, weight)
+  // clamp 到 [minWidth, maxWidth]（maxWidth 缺省 Inf；展开恢复原宽时也受上限）。
+  after.parent.weights[after.index] = Math.max(slotMinWidth(slot), Math.min(slotMaxWidth(slot), Math.max(0, weight)))
   return tree
 }
 
@@ -602,11 +622,23 @@ export function resizeBranch(root: GridNode, branchId: string, sashIndex: number
   while (r < branch.weights.length && hidden[r]) r++
   if (l < 0 || r >= branch.weights.length) return root
   if (minWeight !== undefined) { mins[l] = minWeight; mins[r] = minWeight }
+  // 2026-12-18：增长侧夹 maxWidth（用户要求会话栏最大 510）。给了上限的格子
+  // 吃到的增长不能超过 max - 当前权重；吃不完的 delta 留给同一方向后续可见格
+  // （沿推动方向传导），直到没人有余量。无 max 定义时行为不变。
+  const maxOf = (idx: number): number => {
+    const c = branch.children[idx]
+    if (c.type !== 'leaf') return Infinity
+    const mw = getSlotMeta(c.slot)?.maxWidth
+    return mw ?? Infinity
+  }
 
   if (delta > 0) {
-    // 左侧可见格（l）要增大：从右侧可见格开始逐个取富余（各让到 min 为止），
-    // 跳过隐藏/脱出格（不读它们的权重，也不把增长记到它们头上）。
+    // 左侧可见格（l）要增大：受 maxWidth 限制；超出部分沿推动方向继续给右侧
+    // 其它可见格（它们各自按权重增长？不——传导只改 l 之外的格子：这里 l 已经
+    // 是 sash 左侧紧邻的可见格，增长只能落在 l 上，超过 max 的 delta 丢弃）。
     let want = delta
+    const cap = Math.max(0, maxOf(l) - branch.weights[l])
+    want = Math.min(want, cap)
     for (let j = r; j < branch.weights.length && want > 0; j++) {
       if (hidden[j]) continue
       const slack = Math.max(0, branch.weights[j] - mins[j])
@@ -614,11 +646,13 @@ export function resizeBranch(root: GridNode, branchId: string, sashIndex: number
       branch.weights[j] -= give
       want -= give
     }
-    const gained = delta - want // 实际从右侧凑到的量
+    const gained = Math.min(delta, cap) - want // 实际从右侧凑到的量
     branch.weights[l] += gained
   } else {
-    // 右侧可见格（r）要增大：从左侧可见格开始逐个取富余（跳过隐藏/脱出格）。
+    // 右侧可见格（r）要增大：受 maxWidth 限制。
     let want = -delta
+    const cap = Math.max(0, maxOf(r) - branch.weights[r])
+    want = Math.min(want, cap)
     for (let j = l; j >= 0 && want > 0; j--) {
       if (hidden[j]) continue
       const slack = Math.max(0, branch.weights[j] - mins[j])
@@ -626,7 +660,7 @@ export function resizeBranch(root: GridNode, branchId: string, sashIndex: number
       branch.weights[j] -= give
       want -= give
     }
-    const gained = -delta - want
+    const gained = Math.min(-delta, cap) - want
     branch.weights[r] += gained
   }
   return tree
@@ -664,7 +698,14 @@ export function rescaleGrid(node: GridNode, width: number, height: number, colla
     const fixedSet = new Set(fixedIdx)
     const visIdx = branch.children.map((_, i) => i).filter(i => !hidden[i] && !fixedSet.has(i))
     const mins = branch.children.map(c => subtreeMinSize(c, isRow, collapsed))
+    const maxs = branch.children.map(c => subtreeMaxWidth(c, isRow))
     if (visIdx.length === 0 || span <= 0) return
+    // 固定宽格夹到各自 maxWidth（2026-12-18：用户要求会话栏最大 510——持久化里
+    // 的旧值可能超上限）。
+    for (const i of fixedIdx) {
+      const mw = maxs[i] ?? Infinity
+      if (branch.weights[i] > mw) branch.weights[i] = mw
+    }
     const fixedTotal = fixedIdx.reduce((a, i) => a + Math.max(0, branch.weights[i] ?? 0), 0)
     const avail = span - fixedTotal
     if (avail <= 0) {
@@ -710,6 +751,21 @@ export function rescaleGrid(node: GridNode, width: number, height: number, colla
         // minTotal>=span 分支同策略），保证 Σ=span 恒成立、绝不溢出、不丢最小比。
         visIdx.forEach((i, k) => { branch.weights[i] = ((mins[i] ?? 0) / minTotal) * avail })
         return
+      }
+    }
+    // 2026-12-18：夹 maxWidth（声明了上限的格，如会话栏 510）。被夹掉的宽度
+    // 补给未声明上限的可见格（按权重比例分）；全都到顶则丢弃（留白不越上限）。
+    let excess = 0
+    ws = ws.map((w, k) => {
+      const mx = maxs[visIdx[k]] ?? Infinity
+      if (w > mx) { excess += w - mx; return mx }
+      return w
+    })
+    if (excess > 0) {
+      const freeIdx = visIdx.map((_, k) => k).filter((k) => !Number.isFinite(maxs[visIdx[k]] ?? Infinity))
+      if (freeIdx.length > 0) {
+        const each = excess / freeIdx.length
+        for (const k of freeIdx) ws[k] += each
       }
     }
     visIdx.forEach((i, k) => { branch.weights[i] = ws[k] })

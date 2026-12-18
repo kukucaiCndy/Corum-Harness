@@ -301,24 +301,26 @@ function NodeView(props: GridViewProps & { node: GridNode; depth?: number }) {
  * weights 即各格目标像素；sash 拖动只在相邻两格转移 weight（Σ不变），所以
  * 非相邻格的计算结果像素严格不变——不传导。
  */
-function computeCellSizes(weights: number[], detached: boolean[], mins: number[], span: number, locked: readonly (number | null)[] = [], fixed: readonly boolean[] = []): number[] {
+function computeCellSizes(weights: number[], detached: boolean[], mins: number[], span: number, locked: readonly (number | null)[] = [], fixed: readonly boolean[] = [], maxs: readonly number[] = []): number[] {
   const n = weights.length
+  const maxOf = (i: number): number => maxs[i] ?? Infinity
   // locked 格：宽度锁定（折叠轨），从 span 先扣除，不参与 weight 分配。
   // fixed 格（SlotMeta.fixedWidth）：**宽度按自身 weight（像素）固定**，从 span
   // 先扣除后再把剩余按权重比例分给其它可见格（2026-12-18：侧栏开放拖动后仍要
   // 保「隐藏编辑器 / 窗口缩放时侧栏不被按比例拉宽」的观感；sash 拖动仍可改它
-  // 的 weight，与 lockedSlots 的完全锁死不同）。
+  // 的 weight，与 lockedSlots 的完全锁死不同）。fixed 格同时夹到 maxWidth
+  // （用户要求会话栏最大 510）。
   let fixedTotal = 0
   for (let i = 0; i < n; i++) {
     if (locked[i] != null) fixedTotal += locked[i] as number
-    else if (fixed[i] && !detached[i]) fixedTotal += Math.max(0, weights[i] ?? 0)
+    else if (fixed[i] && !detached[i]) fixedTotal += Math.min(Math.max(0, weights[i] ?? 0), maxOf(i))
   }
   const freeSpan = span - fixedTotal
   const visible = weights.map((_, i) => !detached[i] && locked[i] == null && !fixed[i])
   const visCount = visible.filter(Boolean).length
   const result: number[] = weights.map((_, i) => {
     if (locked[i] != null) return locked[i] as number
-    if (!detached[i] && fixed[i]) return Math.max(0, weights[i] ?? 0)
+    if (!detached[i] && fixed[i]) return Math.min(Math.max(0, weights[i] ?? 0), maxOf(i))
     return 0
   })
   if (visCount === 0 || freeSpan <= 0) return result
@@ -355,6 +357,22 @@ function computeCellSizes(weights: number[], detached: boolean[], mins: number[]
         const min = visible[i] ? mins[i] ?? 0 : 0
         return s > min ? s - (Math.max(0, s - min) / slack) * deficit : s
       })
+    }
+  }
+  // 2026-12-18：夹 maxWidth（声明了上限的格）。被夹掉的宽度按余量比例补给
+  // 无限上限的可见格（全到上限则丢弃）。
+  let excess = 0
+  sizes = sizes.map((s, i) => {
+    if (!visible[i]) return 0
+    const mx = maxOf(i)
+    if (s > mx) { excess += s - mx; return mx }
+    return s
+  })
+  if (excess > 0) {
+    const free = sizes.map((s, i) => (visible[i] && !Number.isFinite(maxOf(i)) ? i : -1)).filter(i => i >= 0)
+    if (free.length > 0) {
+      const each = excess / free.length
+      for (const i of free) sizes[i] += each
     }
   }
   for (let i = 0; i < n; i++) if (visible[i]) result[i] = sizes[i]
@@ -448,6 +466,15 @@ function BranchView(props: Omit<GridViewProps, 'root'> & { branch: BranchNode; d
       return c.children.every((d) => d.type === 'leaf' && getSlotMeta(d.slot)?.fixedWidth === true)
     })
     : branch.children.map(() => false)
+  // 各格 maxWidth（row 轴上，含 fixed 格）：声明了 maxWidth 的槽位宽度上限
+  // （2026-12-18 用户要求会话栏最大 510）。只在 row 轴有意义，其它方向不限。
+  const maxs = branch.direction === 'row'
+    ? branch.children.map((c) => {
+      if (c.type === 'leaf') return getSlotMeta(c.slot)?.maxWidth ?? Infinity
+      const m = c.children.map((d) => (d.type === 'leaf' ? getSlotMeta(d.slot)?.maxWidth ?? Infinity : Infinity))
+      return c.direction === 'row' ? m.reduce((a, b) => a + b, 0) : m.reduce((a, b) => Math.max(a, b), 0)
+    })
+    : branch.children.map(() => Infinity)
 
   // 每次渲染重建的最新 layout 闭包（读最新 branch/detached/locked），供 RO/rAF 调用。
   const layoutRef = useRef<() => void>(() => {})
@@ -464,7 +491,7 @@ function BranchView(props: Omit<GridViewProps, 'root'> & { branch: BranchNode; d
     // 脱出）不在其内；否则全 detached 支的 min 仍计入 minTotal，兄弟格被「隐形
     // min」顶住无法铺满空缺（2026-08-30：right-col 全隐藏后对话区不填满）。
     const mins = branch.children.map((c, i) => (detached[i] ? 0 : subtreeMinSize(c, isRow, rest.collapsedSlots)))
-    const sizes = computeCellSizes(branch.weights, detached, mins, span, locked, fixed)
+    const sizes = computeCellSizes(branch.weights, detached, mins, span, locked, fixed, maxs)
     // 顶层 row 的 leafTopOffset：内容格 top 下移、height 相应缩短（绝对定位格
     // 自身仍占满全高，内容格让位）。只作用于 depth=0 的 row 分支。
     const topOffsets = depth === 0 && isRow ? rest.leafTopOffset : undefined
