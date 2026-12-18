@@ -20,6 +20,14 @@ describe('LightTable 固定卡片宽高（设计稿 q2El6：424×264）', () => 
     expect(src).toMatch(/repeat\(\$\{COLUMNS\}, minmax\(0, 1fr\)\)/)
   })
 
+  it('选中态不得改变卡片边框宽度（否则 box-sizing:border-box 下内容宽差 1px → 文字重排换行）', () => {
+    // 2026-12-18 用户报障：卡片间切换焦点，失焦卡片文本换行变化。
+    // 根因 = 选中 1.5px 边框 / 未选中 1px，内容宽度随选中态差 1px。
+    // 守卫：边框宽度只能是单一字面量 1.5px，颜色才随 selected 变化。
+    expect(src).not.toMatch(/border: selected \? `1\.5px solid \$\{T\.brandAccent\}` : `1px solid \$\{T\.border\}`/)
+    expect(src).toMatch(/border: `1\.5px solid \$\{selected \? T\.brandAccent : T\.border\}`/)
+  })
+
   it('窄窗（Windows 1024 屏）仍保持固定卡片：滚动容器多留 20px、单列固定 424、放大镜抽屉', () => {
     expect(src).toMatch(/const SHEET_SCROLL_WIDTH = SHEET_WIDTH \+ 20/)
     expect(src).toMatch(/const TWO_COLUMN_MIN_OVERLAY = SHEET_SCROLL_WIDTH \+ 40/)

@@ -1009,7 +1009,10 @@ function PrintCard({
         padding: 12,
         borderRadius: 12,
         background: selected ? T.glass2 : T.glass1,
-        border: selected ? `1.5px solid ${T.brandAccent}` : `1px solid ${T.border}`,
+        // border 宽度必须与选中态无关（2026-12-18 用户报障：切换焦点时失焦卡片的
+        // 文本换行变化 —— 选中态曾改用 1.5px 边框、未选中 1px，box-sizing: border-box
+        // 下内容宽度差 1px，文字重排。宽度固定 1.5px，只切换颜色）。
+        border: `1.5px solid ${selected ? T.brandAccent : T.border}`,
         display: 'flex',
         flexDirection: 'column',
         gap: 8,
