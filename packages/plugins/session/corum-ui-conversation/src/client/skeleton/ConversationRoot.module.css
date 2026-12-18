@@ -91,6 +91,9 @@
   align-items: center;
   gap: calc(8px * var(--corum-density-scale, 1));
   min-width: 0;
+  /* 会话段被压窄（打开编辑器后对话列只剩 ~500px）时，行内内容不能溢出
+     到相邻列上（2026-12-18 用户报障：状态胶囊叠到编辑器标签行）。 */
+  overflow: hidden;
 }
 
 .titleCluster {
@@ -156,9 +159,13 @@
 
 .headerActions {
   display: flex;
-  flex: none;
+  /* 可收缩（2026-12-18）：壳贡献的状态胶囊占宽远超窄对话列；它必须能在
+     自身列内被压窄（内部渐省略），而不是把整行撑出列外叠到编辑器上。 */
+  flex: 0 1 auto;
+  min-width: 0;
   align-items: center;
   gap: calc(8px * var(--corum-density-scale, 1));
+  overflow: hidden;
 }
 
 .headerUtilities {

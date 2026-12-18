@@ -94,18 +94,26 @@
 /* 状态胶囊 + 详情卡的相对定位容器（详情卡 absolute 挂胶囊下方）。 */
 .agentStatusWrap {
   position: relative;
-  flex: none;
+  /* 可收缩（2026-12-18 用户报障：打开编辑器后状态胶囊叠到编辑器标签行）。
+     窄对话列里整段必须在自身列内收窄，而不是溢出到右列；内部内容按
+     「子 Agent 标签先省略、统计（轮次/耗时/上下文/命中）尽量保留」分档压缩。 */
+  flex: 0 1 auto;
+  min-width: 0;
   display: flex;
   align-items: center;
+  max-width: 100%;
 }
 
 .agentStatusPill {
   -webkit-app-region: no-drag; /* 状态胶囊（含 chevron 可点）不拖窗 */
   /* 状态胶囊不收缩（设计稿 b4p03B：轮次/耗时/token/命中率是核心信息，完整
      显示不截断）——flex:none，宽度由内容决定；空间不足由标题压缩（跑马灯）
-     让位。原 flex:0 1 auto 允许收缩会把 stats 压到 ellipsis（命中 61%→命中…）。 */
-  flex: none;
+     让位。原 flex:0 1 auto 允许收缩会把 stats 压到 ellipsis（命中 61%→命中…）。
+     2026-12-18 起改为可收缩：编辑器打开后对话列只剩 ~500px，胶囊 630px 溢出
+     到编辑器标签上；现按「标签先省略 → 统计再省略」的优先级在列内压缩。 */
+  flex: 0 1 auto;
   min-width: 0;
+  max-width: 100%;
   display: flex;
   align-items: center;
   gap: calc(6px * var(--corum-density-scale, 1));
@@ -141,13 +149,16 @@
   font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
   color: var(--dsw-alias-label-secondary);
   white-space: nowrap;
-  /* 完整显示不截断（设计稿 b4p03B：命中 61% 不可省略成「命中…」）——去掉
-     ellipsis，宽度由内容决定；空间不足由标题跑马灯让位。 */
-  overflow: visible;
-  flex: none;
+  /* 完整显示优先（设计稿 b4p03B：命中 61% 不可省略成「命中…」）：shrink 1
+     与 .agentCapsuleLabel 的 1000 相比，只有标签被压到 0 之后它才开始省略。 */
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .agentChev {
+  flex: none;
   color: var(--dsw-alias-label-tertiary);
   transition: transform 0.15s ease;
 }
@@ -1501,7 +1512,9 @@
   color: var(--dsw-alias-label-primary);
 }
 .agentCapsuleLabel {
-  flex: 0 1 auto;
+  /* 收缩优先级最高（2026-12-18）：标签是胶囊里最次要的信息，窄列先省略它，
+     把宽度让给统计与计数；shrink 1000 相对 .agentStats 的 1 是分档压缩的权。 */
+  flex: 0 1000 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1516,7 +1529,6 @@
   color: var(--dsw-alias-label-tertiary);
 }
 .agentCapsuleMore {
-  flex: none;
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
   color: var(--dsw-alias-label-tertiary);
 }
@@ -1524,15 +1536,24 @@
 .agentCapsuleDot[data-done='true'] {
   background: var(--dsw-alias-label-tertiary);
 }
+/* 尾注/尾计数段压缩优先级（2026-12-18）：窄对话列里它们先于主统计省略，
+   把宽度让给轮次/耗时/上下文/命中；完整值在点击展开的详情浮层里。 */
+.agentCapsuleMore,
+.agentCapsuleDone,
+.agentCapsuleAborted {
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* 「M 已完成」尾注（运行中段之后的补充信息）。 */
 .agentCapsuleDone {
-  flex: none;
   font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
   color: var(--dsw-alias-label-tertiary);
 }
 /* 「N 手动终止」计数段（warn 色调，与已完成区分）。 */
 .agentCapsuleAborted {
-  flex: none;
   font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
   color: var(--dsw-alias-state-warn-primary);
 }
