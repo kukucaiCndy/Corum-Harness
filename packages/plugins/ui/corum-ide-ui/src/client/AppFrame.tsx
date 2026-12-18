@@ -29,7 +29,7 @@ import { ArrowDownToLine, Blocks, FlaskConical, FolderKanban, Lock, MessageSquar
 import { BrandMark, GridView } from '@corum/corum-ui-base/client'
 import {
   loadGrid, saveGrid, dropLeaf, resizeBranch, findLeafBySlot,
-  rescaleGrid, setLeafHidden, addSlotAt, hiddenSlots,
+  rescaleGrid, setLeafHidden, setLeafWeight, addSlotAt, hiddenSlots,
   addSlot, cloneNode, findNode, getSlotMeta,
   FloatingLayer, useFloatingLayer,
   type GridNode, type GridSlot, type DropZone,
@@ -77,10 +77,12 @@ import css from './AppFrame.module.css'
 const TITLEBAR_TOP_OFFSET = 40
 
 /**
- * 会话列表固定宽（px，用户 2026-10-03 定调）：锁死后两侧 sash 隐藏、不可拖拽。
- * 改这个值即可调整侧栏宽；它不是「最小宽」而是「唯一宽」。
+ * 会话列表默认宽（px）：默认布局的 root row 权重里是 244（见 ide-layout 的
+ * ideDefaultGrid → [244, 509, 509, 905]）。2026-12-18 起宽度**不再锁死**
+ * （用户要求开放左右拖拽）；旧的 `lockedSlots` 无条件锁 244 已移除，侧栏宽度
+ * 由 root sash 拖动改 weights（下限 = SlotMeta.minWidth 240），拖过 min×0.5
+ * 自动折叠整列（snap 折叠，见 GridView 的 onSnapCollapse）。
  */
-const SIDEBAR_LOCKED_WIDTH = 244
 
 /**
  * 活动栏宽（px）：与标题栏红绿灯让位区严格同宽（2026-09-30 定案）。
@@ -1958,18 +1960,58 @@ export function IdeAppFrame({
   }, [detached, hiddenByDefault, testSuiteOpen, splitPaneOpen])
   // 同步给上方 grid 数学用的 ref 镜像（渲染期赋值，与 collapsedRef 同款）。
   detachedRef.current = effectiveDetached
-  // 会话列表**恒锁 244**（用户 2026-10-03：「把 session list 的最小宽度再调小，
-  // 然后固定，不允许变更宽度」；宽度值随候选38「Codex 式会话栏」由 220 改为 244）。
-  // 原先只在「右侧三栏全隐藏」时才锁 300；现在改为
-  // **无条件锁**（折叠态除外）：
-  //   - 走 lockedSlots 而非 SlotMeta.minWidth —— locked 格宽度锁定、不参与 weight
-  //     分配、**两侧 sash 隐藏不可拖**，正是「不允许变更宽度」的现成机制；
-  //   - 显式排除折叠态：GridView 里 lockedSlots 优先于 collapsedSlots，若折叠时仍
-  //     锁着，collapsedWidth=0 会被压制、折叠失效（2026-08-31 已付过这笔学费）。
-  const lockedSlots = useMemo<ReadonlyMap<string, number>>(
-    () => (sidebarCollapsed ? new Map() : new Map([['corum.sidebar', SIDEBAR_LOCKED_WIDTH]])),
-    [sidebarCollapsed],
-  )
+  // 会话列表宽度**不再锁死**（2026-12-18 用户要求开放左右拖拽）：移除了旧
+  // `lockedSlots` 无条件锁 244 的做法，侧栏宽度由 root sash 拖动改 weights
+  // （下限 = SlotMeta.minWidth 240）。
+  //
+  // snap 折叠（用户确认「拖过最小阈值自动折叠整列」）：拖动中侧栏目标宽跌破
+  // min×0.5 时 GridView 触发 onSnapCollapse(slot, restoreWidth)，这里记下折叠
+  // 前宽度 + 把权重写回 restoreWidth（拖动中 resizeBranch 已把它夹到 min，若不
+  // 写回展开会回到 min 而不是原宽），再置 sidebarCollapsed=true（整列隐藏）。
+  // 折叠态的边界 sash 是展开把手：向右拖过阈值 → onSnapExpand → 展开并保持
+  // restoreWidth。
+  //
+  // 只有 **snap 折叠** 才需要恢复宽度（它把 weight 夹到了 min）；点标题栏/
+  // 活动栏按钮折叠时 weight 原样保留，展开即回原宽——故 restore ref 只在
+  // snap 折叠时被赋值（其它路径不覆盖），展开时只在它非 null 时写回。
+  const sidebarRestoreWidthRef = useRef<number | null>(null)
+  const onSnapCollapse = useCallback((slot: GridSlot, restoreWidth: number) => {
+    sidebarRestoreWidthRef.current = restoreWidth
+    setGrid((g) => {
+      const next = setLeafWeight(g, slot, restoreWidth)
+      saveIdeGrid(next)
+      return next
+    })
+    setSidebarCollapsed(true)
+  }, [setSidebarCollapsed])
+  const onSnapExpand = useCallback((slot: GridSlot) => {
+    const restore = sidebarRestoreWidthRef.current
+    sidebarRestoreWidthRef.current = null
+    if (restore !== null) {
+      setGrid((g) => {
+        const next = setLeafWeight(g, slot, restore)
+        saveIdeGrid(next)
+        return next
+      })
+    }
+    setSidebarCollapsed(false)
+  }, [setSidebarCollapsed])
+  // 点标题栏/活动栏按钮展开时：若是 snap 折叠的（ref 非 null）恢复原宽；
+  // 按钮折叠的（weight 原样保留）不动权重，展开即原宽。
+  const prevSidebarCollapsedRef = useRef(sidebarCollapsed)
+  useEffect(() => {
+    const prev = prevSidebarCollapsedRef.current
+    prevSidebarCollapsedRef.current = sidebarCollapsed
+    if (prev && !sidebarCollapsed && sidebarRestoreWidthRef.current !== null) {
+      const restore = sidebarRestoreWidthRef.current
+      sidebarRestoreWidthRef.current = null
+      setGrid((g) => {
+        const next = setLeafWeight(g, 'corum.sidebar', restore)
+        saveIdeGrid(next)
+        return next
+      })
+    }
+  }, [sidebarCollapsed])
 
   // ── Floating-window mode ──
   const floatKey = floatingSlotKey()
@@ -2154,7 +2196,8 @@ export function IdeAppFrame({
             transparentSlots={IDE_TRANSPARENT_SLOTS}
             leafTopOffset={leafTopOffsetForCell}
             collapsedSlots={COLLAPSED_SIDEBAR}
-            lockedSlots={lockedSlots}
+            onSnapCollapse={onSnapCollapse}
+            onSnapExpand={onSnapExpand}
           />
         </div>
 

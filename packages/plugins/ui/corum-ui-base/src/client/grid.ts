@@ -50,6 +50,13 @@ export interface SlotMeta {
    */
   collapsedWidth?: number
   /**
+   * 像素固定宽（2026-12-18）：该槽位在 row 分支里**宽度恒等于自身 weight（像素）
+   * ，不参与「剩余空间按权重比例瓜分」**——隐藏邻格 / 窗口缩放时不会被按比例
+   * 拉宽或压窄（IDE 侧栏的观感）；但 sash 拖动仍可改它的 weight（区别于
+   * `lockedSlots` 的完全锁死：那会让两侧 sash 隐藏不可拖）。缺省 false。
+   */
+  fixedWidth?: boolean
+  /**
    * 可见性（C1 插件自声明槽）：
    *   - 'fixed'   —— 壳/专职插件固定占位的槽（侧栏/对话区/编辑器…），不进
    *                 「添加区域」面板与插件中心视图管理；
@@ -175,6 +182,70 @@ function leafMinSize(slot: GridSlot, isRow: boolean, collapsed: ReadonlySet<stri
   }
   const declared = isRow ? meta?.minWidth : meta?.minHeight
   return declared ?? (isRow ? SLOT_FALLBACK_MIN_WIDTH : SLOT_FALLBACK_MIN_HEIGHT)
+}
+
+/**
+ * 折叠触发阈值（px）：可折叠的槽位在 sash 拖动中宽度降到 `leafMinSize *
+ * SNAP_COLLAPSE_RATIO` 以下即自动折叠整列（VSCode SplitView 的 `snap` 同款：
+ * 拖过最小宽的一半就吸附收起）。折叠态的边界 sash 向右拖过
+ * `SNAP_EXPAND_MIN` 即请求展开。
+ */
+export const SNAP_COLLAPSE_RATIO = 0.5
+/** 折叠态边界 sash 向右拖过多少 px 即触发展开。 */
+export const SNAP_EXPAND_MIN = 8
+
+/** 槽位是否「可折叠」（声明了 collapsedWidth）。 */
+export function isCollapsibleSlot(slot: GridSlot): boolean {
+  return getSlotMeta(slot)?.collapsedWidth !== undefined
+}
+
+/** 节点是否像素固定宽（SlotMeta.fixedWidth；branch 看所有叶子都固定宽）。 */
+function isFixedWidthNode(node: GridNode): boolean {
+  if (node.type === 'leaf') return getSlotMeta(node.slot)?.fixedWidth === true
+  return node.children.every(isFixedWidthNode)
+}
+
+/** 槽位在 row 轴上的最小宽（px）——折叠阈值的基准（缺省走兜底）。 */
+export function slotMinWidth(slot: GridSlot): number {
+  return leafMinSize(slot, true, EMPTY_COLLAPSED)
+}
+
+/**
+ * 拖动中该槽位的目标宽是否已越过折叠阈值（应自动折叠整列）。判据是 VSCode
+ * SplitView 的 snap：可折叠槽位宽 < `minWidth * SNAP_COLLAPSE_RATIO`。不可折叠
+ * 的槽位恒 false。
+ */
+export function shouldSnapCollapse(slot: GridSlot, targetWidth: number): boolean {
+  return isCollapsibleSlot(slot) && targetWidth <= slotMinWidth(slot) * SNAP_COLLAPSE_RATIO
+}
+
+/**
+ * 叶子在父分支里的当前权重（px，weights 即目标像素）。
+ * 不在树里/根 leaf（无父）时返回 null。
+ */
+export function leafWeight(root: GridNode, slot: GridSlot): number | null {
+  const leaf = findLeafBySlot(root, slot)
+  if (leaf === null) return null
+  const loc = findNode(root, leaf.id)
+  if (loc === null || loc.parent === null) return null
+  return loc.parent.weights[loc.index] ?? null
+}
+
+/**
+ * 把某槽位叶子的权重写成 `weight`（px）。用于折叠态展开恢复原宽、或拖动折叠
+ * 时把权重写回折叠前的值（权重即像素，见 grid.ts 单位约定）。返回新树；
+ * 叶子不在树里/根 leaf 时原样返回（不改引用）。
+ */
+export function setLeafWeight(root: GridNode, slot: GridSlot, weight: number): GridNode {
+  const leaf = findLeafBySlot(root, slot)
+  if (leaf === null) return root
+  const loc = findNode(root, leaf.id)
+  if (loc === null || loc.parent === null) return root
+  const tree = cloneNode(root)
+  const after = findNode(tree, leaf.id)
+  if (after === null || after.parent === null) return root
+  after.parent.weights[after.index] = Math.max(0, weight)
+  return tree
 }
 
 /**
@@ -587,26 +658,39 @@ export function rescaleGrid(node: GridNode, width: number, height: number, colla
     // < minHeight 200，sash 拖动 slack 恒 0、整列拖不动）。隐藏格的旧 weight
     // 原样保留（重新显示时再参与归一），只按可见格重新瓜分 span。
     const hidden = branch.children.map(c => nodeDetached(c, detached))
-    const visIdx = branch.children.map((_, i) => i).filter(i => !hidden[i])
+    // 像素固定宽槽位（SlotMeta.fixedWidth，row 分支，如 IDE 侧栏）：weight 不随
+    // 容器缩放重标定（保持像素原值），从 span 扣除后才把剩余分给其它可见格。
+    const fixedIdx = isRow ? branch.children.map((c, i) => (isFixedWidthNode(c) ? i : -1)).filter(i => i >= 0 && !hidden[i]) : []
+    const fixedSet = new Set(fixedIdx)
+    const visIdx = branch.children.map((_, i) => i).filter(i => !hidden[i] && !fixedSet.has(i))
     const mins = branch.children.map(c => subtreeMinSize(c, isRow, collapsed))
     if (visIdx.length === 0 || span <= 0) return
+    const fixedTotal = fixedIdx.reduce((a, i) => a + Math.max(0, branch.weights[i] ?? 0), 0)
+    const avail = span - fixedTotal
+    if (avail <= 0) {
+      // 固定宽已占满（窗口极窄）：固定格按比例压到 span，其余归零。
+      const ft = fixedTotal
+      for (const i of fixedIdx) branch.weights[i] = ((branch.weights[i] ?? 0) / ft) * span
+      for (const i of visIdx) branch.weights[i] = 0
+      return
+    }
     const total = visIdx.reduce((a, i) => a + Math.max(0, branch.weights[i] ?? 0), 0)
     if (total <= 0) {
-      const each = span / visIdx.length
+      const each = avail / visIdx.length
       for (const i of visIdx) branch.weights[i] = each
       return
     }
-    // 先按比例分配（仅可见格）。
-    let ws = visIdx.map(i => (Math.max(0, branch.weights[i] ?? 0) / total) * span)
+    // 先按比例分配（仅非固定可见格）。
+    let ws = visIdx.map(i => (Math.max(0, branch.weights[i] ?? 0) / total) * avail)
     // 每格至少自己的 min；但若 Σmin 超过可用空间（窗口太窄），按各格 min 的
     // 比例分配（而非等比平分）——保住各区域声明的最小比，小窗不丢布局、
     // 大窗恢复后仍贴近用户拖的比例，绝不溢出截断。
     const minTotal = visIdx.reduce((a, i) => a + (mins[i] ?? 0), 0)
-    if (minTotal >= span) {
-      visIdx.forEach((i, k) => { branch.weights[i] = ((mins[i] ?? 0) / minTotal) * span })
+    if (minTotal >= avail) {
+      visIdx.forEach((i, k) => { branch.weights[i] = ((mins[i] ?? 0) / minTotal) * avail })
       return
     }
-    // 正常：夹 min，夹取的差额从仍有富余的格里补给（保持 Σ = span）。
+    // 正常：夹 min，夹取的差额从仍有富余的格里补给（保持 Σ = avail）。
     let deficit = 0
     ws = ws.map((w, k) => {
       const i = visIdx[k]
@@ -624,7 +708,7 @@ export function rescaleGrid(node: GridNode, width: number, height: number, colla
       } else {
         // 富余不够补差额（多格同时低于 min）：按各格 min 比例分配（与上面
         // minTotal>=span 分支同策略），保证 Σ=span 恒成立、绝不溢出、不丢最小比。
-        visIdx.forEach((i, k) => { branch.weights[i] = ((mins[i] ?? 0) / minTotal) * span })
+        visIdx.forEach((i, k) => { branch.weights[i] = ((mins[i] ?? 0) / minTotal) * avail })
         return
       }
     }

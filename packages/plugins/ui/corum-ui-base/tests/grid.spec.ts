@@ -6,6 +6,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   leafNode, loadGrid, registerSlot, rescaleGrid, resizeBranch, rowBranch, subtreeMinSize,
+  isCollapsibleSlot, slotMinWidth, shouldSnapCollapse, leafWeight, setLeafWeight,
   type GridNode,
 } from '../src/client/grid.ts'
 
@@ -177,5 +178,51 @@ describe('loadGrid — 拖拽重排后的顶层布局刷新仍保留', () => {
       const b = root.type === 'branch' ? root : null
       expect(b?.children.map(c => (c.type === 'leaf' ? c.slot : '?'))).toEqual(['spec.main', 'spec.other'])
     })
+  })
+})
+
+// 2026-12-18：侧栏开放左右拖拽 + 拖过最小阈值自动折叠整列（用户确认方案）。
+// 这里钉住 grid 数学侧的三条：fixedWidth 不随比例拉伸、可折叠槽位判定、
+// snap 阈值 = minWidth × 0.5、展开恢复重量（setLeafWeight / leafWeight）。
+describe('sidebar drag — fixedWidth / snap 折叠阈值 / 重量读写', () => {
+  registerSlot('spec.fixedSidebar', { label: '固定侧栏', defaultWeight: 244, minWidth: 240, collapsedWidth: 0, fixedWidth: true })
+  registerSlot('spec.stretchMain', { label: '伸缩主区', defaultWeight: 509, minWidth: 360 })
+  function fixedRow(): GridNode {
+    return rowBranch([leafNode('spec.fixedSidebar'), leafNode('spec.stretchMain')], [244, 509])
+  }
+  it('rescaleGrid：fixedWidth 槽 weight 不随容器缩放改变，差额归伸缩格', () => {
+    const next = rescaleGrid(fixedRow(), 1200, 900)
+    const b = next.type === 'branch' ? next : null
+    expect(Math.round(b?.weights[0] ?? 0)).toBe(244)
+    expect(Math.round((b?.weights[0] ?? 0) + (b?.weights[1] ?? 0))).toBe(1200)
+  })
+  it('rescaleGrid：窗口变化后固定宽格仍保持像素宽', () => {
+    const a = rescaleGrid(fixedRow(), 1200, 900)
+    const b = rescaleGrid(a, 1600, 900)
+    const br = b.type === 'branch' ? b : null
+    expect(Math.round(br?.weights[0] ?? 0)).toBe(244)
+  })
+  it('isCollapsibleSlot / slotMinWidth：声明了 collapsedWidth 的槽可折叠，min 取 minWidth', () => {
+    expect(isCollapsibleSlot('spec.fixedSidebar')).toBe(true)
+    expect(isCollapsibleSlot('spec.stretchMain')).toBe(false)
+    expect(slotMinWidth('spec.fixedSidebar')).toBe(240)
+  })
+  it('shouldSnapCollapse：目标宽 <= min×0.5 才触发，不可折叠槽恒 false', () => {
+    expect(shouldSnapCollapse('spec.fixedSidebar', 120)).toBe(true)
+    expect(shouldSnapCollapse('spec.fixedSidebar', 121)).toBe(false)
+    expect(shouldSnapCollapse('spec.fixedSidebar', 300)).toBe(false)
+    expect(shouldSnapCollapse('spec.stretchMain', 10)).toBe(false)
+  })
+  it('leafWeight / setLeafWeight：读写某槽在父分支里的像素权重', () => {
+    const root = fixedRow()
+    expect(leafWeight(root, 'spec.fixedSidebar')).toBe(244)
+    const next = setLeafWeight(root, 'spec.fixedSidebar', 344)
+    expect(leafWeight(next, 'spec.fixedSidebar')).toBe(344)
+    // 原树不被就地改写（clone 语义）
+    expect(leafWeight(root, 'spec.fixedSidebar')).toBe(244)
+  })
+  it('setLeafWeight：不在树里的槽原样返回（不改引用）', () => {
+    const root = fixedRow()
+    expect(setLeafWeight(root, 'spec.unknown', 500)).toBe(root)
   })
 })

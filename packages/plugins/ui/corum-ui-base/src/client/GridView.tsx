@@ -8,7 +8,7 @@
 import { forwardRef, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { BranchNode, DropZone, GridNode, GridSlot, LeafNode } from './grid.ts'
-import { subtreeMinSize, isPinnedSlot, getSlotMeta } from './grid.ts'
+import { subtreeMinSize, isPinnedSlot, getSlotMeta, isCollapsibleSlot, shouldSnapCollapse, SNAP_EXPAND_MIN } from './grid.ts'
 import { RegionCard, INTERACTIVE_SELECTOR, CARD_SELECTOR } from './RegionCard.tsx'
 import css from './GridView.module.css'
 
@@ -53,20 +53,42 @@ export interface GridViewProps {
    * 300:509 占比被拉宽，2026-08-30 用户定调 A）。
    */
   lockedSlots?: ReadonlyMap<string, number>
+  /**
+   * 拖动越过折叠阈值 → 请求把该槽位折叠整列（snap 折叠，VSCode SplitView 同款）。
+   * `restoreWidth` = 本次拖动开始前该格的像素宽（壳据此在展开时恢复原宽）。
+   * 仅对声明了 SlotMeta.collapsedWidth 的槽位触发。
+   */
+  onSnapCollapse?: (slot: GridSlot, restoreWidth: number) => void
+  /**
+   * 折叠态边界 sash 向右拖过阈值 → 请求展开该槽位（配合 `collapsedSlots`）。
+   */
+  onSnapExpand?: (slot: GridSlot) => void
 }
 
 /** 每格主轴最小尺寸来自各子树的 subtreeMinSize（grid.ts 注册表 + 兜底），本文件不再持有硬编码常量。 */
 
 /** 一条 sash（沿用 AppFrame 验证过的 VSCode 机制）；ref 透传给分支布局写位置。 */
-const Sash = forwardRef<HTMLDivElement, { direction: 'row' | 'column'; onDrag: (delta: number) => void }>(function Sash(props, ref) {
+const Sash = forwardRef<HTMLDivElement, {
+  direction: 'row' | 'column'
+  onDrag: (delta: number) => void
+  /** 拖动开始（mousedown 时）——分支用它快照相邻格的起始像素宽（snap 折叠用）。 */
+  onDragStart?: () => void
+  /** 拖动结束（mouseup 时）——分支用它清拖动状态。 */
+  onDragEnd?: () => void
+}>(function Sash(props, ref) {
   const vertical = props.direction === 'row' // row 分支的 sash 是竖条（拖左右）
   const origin = useRef(0)
   const cbRef = useRef(props.onDrag)
   cbRef.current = props.onDrag
+  const startRef = useRef(props.onDragStart)
+  startRef.current = props.onDragStart
+  const endRef = useRef(props.onDragEnd)
+  endRef.current = props.onDragEnd
 
   const onMouseDown = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0) return
     e.preventDefault()
+    startRef.current?.()
     origin.current = vertical ? e.clientX : e.clientY
     const cursor = vertical ? 'col-resize' : 'row-resize'
     const style = document.createElement('style')
@@ -81,6 +103,7 @@ const Sash = forwardRef<HTMLDivElement, { direction: 'row' | 'column'; onDrag: (
       window.removeEventListener('mousemove', onMove, true)
       window.removeEventListener('mouseup', onUp, true)
       style.remove()
+      endRef.current?.()
     }
     window.addEventListener('mousemove', onMove, true)
     window.addEventListener('mouseup', onUp, true)
@@ -278,15 +301,26 @@ function NodeView(props: GridViewProps & { node: GridNode; depth?: number }) {
  * weights 即各格目标像素；sash 拖动只在相邻两格转移 weight（Σ不变），所以
  * 非相邻格的计算结果像素严格不变——不传导。
  */
-function computeCellSizes(weights: number[], detached: boolean[], mins: number[], span: number, locked: readonly (number | null)[] = []): number[] {
+function computeCellSizes(weights: number[], detached: boolean[], mins: number[], span: number, locked: readonly (number | null)[] = [], fixed: readonly boolean[] = []): number[] {
   const n = weights.length
   // locked 格：宽度锁定（折叠轨），从 span 先扣除，不参与 weight 分配。
-  let lockedTotal = 0
-  for (let i = 0; i < n; i++) if (locked[i] != null) lockedTotal += locked[i] as number
-  const freeSpan = span - lockedTotal
-  const visible = weights.map((_, i) => !detached[i] && locked[i] == null)
+  // fixed 格（SlotMeta.fixedWidth）：**宽度按自身 weight（像素）固定**，从 span
+  // 先扣除后再把剩余按权重比例分给其它可见格（2026-12-18：侧栏开放拖动后仍要
+  // 保「隐藏编辑器 / 窗口缩放时侧栏不被按比例拉宽」的观感；sash 拖动仍可改它
+  // 的 weight，与 lockedSlots 的完全锁死不同）。
+  let fixedTotal = 0
+  for (let i = 0; i < n; i++) {
+    if (locked[i] != null) fixedTotal += locked[i] as number
+    else if (fixed[i] && !detached[i]) fixedTotal += Math.max(0, weights[i] ?? 0)
+  }
+  const freeSpan = span - fixedTotal
+  const visible = weights.map((_, i) => !detached[i] && locked[i] == null && !fixed[i])
   const visCount = visible.filter(Boolean).length
-  const result: number[] = weights.map((_, i) => (locked[i] != null ? (locked[i] as number) : 0))
+  const result: number[] = weights.map((_, i) => {
+    if (locked[i] != null) return locked[i] as number
+    if (!detached[i] && fixed[i]) return Math.max(0, weights[i] ?? 0)
+    return 0
+  })
   if (visCount === 0 || freeSpan <= 0) return result
   let total = 0
   for (let i = 0; i < n; i++) if (visible[i]) total += Math.max(0, weights[i] ?? 0)
@@ -328,24 +362,32 @@ function computeCellSizes(weights: number[], detached: boolean[], mins: number[]
 }
 
 /**
- * sash 是否可见：sashIndex 左邻格必须可见（隐藏/脱出格 size=0 不占位），且其
- * 右侧存在最近可见格；两侧均非 locked 才显示。隐藏格夹在中间时（如默认隐藏的
- * corum.splitpane）由**左邻可见格自己那条** sash 承担该边界（同一边界上其余
- * sash 因左邻不可见而隐藏，不会出现两条重叠 sash）——与 resizeBranch 的
- * 「跨过隐藏格找有效两侧」同一判据。
+ * sash 是否可见（2026-12-18 改）：
+ *   - 只有「左邻是可见格（或折叠格把手）」的那一条 sash 显示——隐藏/脱出格
+ *     （如默认隐藏的 corum.splitpane）夹在中间时，由左侧最近可见格自己那条
+ *     承担该边界（同一位置只显示一条，不重复）。
+ *   - 折叠格（collapsedWidth===0 的整列隐藏，`collapsed[i]`）也作左锚点：它的
+ *     右边界 sash 就是「拖出展开」的把手，只要右侧有可见且非 locked 的格即显示。
+ *   - 两侧都可见且非折叠格 → 两侧均非 locked 才显示（locked 折叠轨不可拖）。
  */
 function sashVisible(
   sizes: readonly number[],
   detached: readonly boolean[],
   locked: readonly (number | null)[],
   sashIndex: number,
+  collapsed: readonly boolean[] = [],
 ): boolean {
-  const visibleAt = (i: number): boolean => i >= 0 && i < sizes.length && !detached[i] && (sizes[i] ?? 0) > 0
-  if (!visibleAt(sashIndex)) return false
+  const anchorAt = (i: number): boolean => i >= 0 && i < sizes.length && !detached[i] && ((sizes[i] ?? 0) > 0 || (collapsed[i] ?? false))
+  if (!anchorAt(sashIndex)) return false
   let b = sashIndex + 1
-  while (b < sizes.length && !visibleAt(b)) b++
+  while (b < sizes.length && !anchorAt(b)) b++
   if (b >= sizes.length) return false
-  return locked[sashIndex] == null && locked[b] == null
+  // 左邻是折叠格（宽 0 的把手）：右邻可见且非 locked 即显示。
+  if (collapsed[sashIndex] ?? false) return locked[b] == null
+  if (locked[sashIndex] != null) return false
+  // 右侧是折叠格（它自己那条承载把手）→ 本 sash 不显示，避免同位置重复。
+  if (collapsed[b] ?? false) return false
+  return locked[b] == null
 }
 
 /**
@@ -391,6 +433,21 @@ function BranchView(props: Omit<GridViewProps, 'root'> & { branch: BranchNode; d
     if (!(rest.collapsedSlots?.has(c.slot) ?? false)) return null
     return getSlotMeta(c.slot)?.collapsedWidth ?? null
   })
+  // 折叠态（声明 collapsedWidth 且当前在 collapsedSlots 里）——collapsedWidth===0
+  // 的是「整列隐藏」，其边界 sash 作为「拖出展开」的把手显示（见 sashVisible
+  // 注释）；非 0 的折叠轨（如 56px 图标轨）按原行为两侧 sash 隐藏。
+  const collapsed = branch.children.map((c) =>
+    c.type === 'leaf'
+      && (rest.collapsedSlots?.has(c.slot) ?? false)
+      && getSlotMeta(c.slot)?.collapsedWidth === 0)
+  // 像素固定宽格（SlotMeta.fixedWidth，仅 row 分支）：宽度恒等于自身 weight，
+  // 不参与剩余空间的比例瓜分（见 computeCellSizes 注释）。
+  const fixed = branch.direction === 'row'
+    ? branch.children.map((c) => {
+      if (c.type === 'leaf') return getSlotMeta(c.slot)?.fixedWidth === true
+      return c.children.every((d) => d.type === 'leaf' && getSlotMeta(d.slot)?.fixedWidth === true)
+    })
+    : branch.children.map(() => false)
 
   // 每次渲染重建的最新 layout 闭包（读最新 branch/detached/locked），供 RO/rAF 调用。
   const layoutRef = useRef<() => void>(() => {})
@@ -407,7 +464,7 @@ function BranchView(props: Omit<GridViewProps, 'root'> & { branch: BranchNode; d
     // 脱出）不在其内；否则全 detached 支的 min 仍计入 minTotal，兄弟格被「隐形
     // min」顶住无法铺满空缺（2026-08-30：right-col 全隐藏后对话区不填满）。
     const mins = branch.children.map((c, i) => (detached[i] ? 0 : subtreeMinSize(c, isRow, rest.collapsedSlots)))
-    const sizes = computeCellSizes(branch.weights, detached, mins, span, locked)
+    const sizes = computeCellSizes(branch.weights, detached, mins, span, locked, fixed)
     // 顶层 row 的 leafTopOffset：内容格 top 下移、height 相应缩短（绝对定位格
     // 自身仍占满全高，内容格让位）。只作用于 depth=0 的 row 分支。
     const topOffsets = depth === 0 && isRow ? rest.leafTopOffset : undefined
@@ -424,10 +481,16 @@ function BranchView(props: Omit<GridViewProps, 'root'> & { branch: BranchNode; d
           // 默认隐藏的 corum.splitpane 夹在 conversation 与 right-col 之间，导致
           // 两条 sash 全 hidden，整行不可调宽）。判据改为「本 sash 右侧格 i 可见
           // 且左侧存在最近的可见格（跨过隐藏格），两者均非 locked」。
-          const show = sashVisible(sizes, detached, locked, i - 1)
+          const show = sashVisible(sizes, detached, locked, i - 1, collapsed)
           sash.style.visibility = show ? 'visible' : 'hidden'
+          // 折叠态边界 sash 是展开把手：折叠格宽 0 → offset 落在它右缘（= 相邻
+          // 可见格左缘），sash 的 8px 命中区会被容器左缘裁掉一半，故把手整体
+          // 右移 4px 贴在内侧。属性供 CSS/测试识别。
+          const snapHandle = collapsed[i - 1] ?? false
+          if (snapHandle) sash.setAttribute('data-snap-collapsed', '')
+          else sash.removeAttribute('data-snap-collapsed')
           if (isRow) {
-            sash.style.left = `${offset - 4}px`
+            sash.style.left = `${snapHandle ? offset : offset - 4}px`
             sash.style.top = '0px'
             sash.style.height = `${h}px`
           } else {
@@ -494,8 +557,69 @@ function BranchView(props: Omit<GridViewProps, 'root'> & { branch: BranchNode; d
   }, [])
 
   // sash 拖动：把 px delta 直接当像素转移（weights 就是像素），交给上层改树。
+  // 另外做「snap 折叠」判定（2026-12-18）：对可折叠槽位（声明 collapsedWidth，
+  // 如侧栏），用本次拖动的**累计目标宽**（拖动开始时的像素宽 + 累计 delta，
+  // 不受 min 夹取）与阈值比较；越过 min×0.5 即请求壳折叠整列（VSCode SplitView
+  // snap 同款），同时不再把 delta 传给 onResize（避免折叠前把权重压到 min 之后
+  // 展开回不到原宽——壳会在展开时恢复 restoreWidth）。
+  // 折叠态下，折叠格与相邻可见格之间的 sash 是「展开把手」：向右拖过
+  // SNAP_EXPAND_MIN 即请求展开。
+  const dragStateRef = useRef<{ sashIndex: number; startWidths: number[]; dx: number; snapDone: boolean } | null>(null)
   const makeSashDrag = (sashIndex: number) => (pxDelta: number) => {
+    const st = dragStateRef.current
+    if (st === null || st.sashIndex !== sashIndex) {
+      dragStateRef.current = { sashIndex, startWidths: branch.children.map(() => 0), dx: 0, snapDone: false }
+      return
+    }
+    st.dx += pxDelta
+    if (st.snapDone) return
+    // 定位 sash 的有效两侧（跨过隐藏/脱出格，但**保留**折叠格作有效侧——
+    // 折叠格宽度 0 但它的边界 sash 就是展开把手）。
+    const skip = (i: number): boolean => detached[i] || (locked[i] != null && locked[i] !== 0)
+    let l = sashIndex
+    while (l >= 0 && skip(l)) l--
+    let r = sashIndex + 1
+    while (r < branch.children.length && skip(r)) r++
+    const leafAt = (i: number): LeafNode | null => (i >= 0 && i < branch.children.length && branch.children[i].type === 'leaf' ? branch.children[i] as LeafNode : null)
+    // 只对「可折叠槽位」（声明 collapsedWidth）触发 snap；其它槽位照旧走 onResize。
+    for (const side of ['l', 'r'] as const) {
+      const idx = side === 'l' ? l : r
+      const leaf = leafAt(idx)
+      if (leaf === null || !isCollapsibleSlot(leaf.slot)) continue
+      const collapsed = rest.collapsedSlots?.has(leaf.slot) ?? false
+      if (collapsed) {
+        // 折叠态展开把手：向展开方向拖（折叠格在左 → dx>0；在右 → dx<0）。
+        const expandDir = side === 'l' ? 1 : -1
+        if (st.dx * expandDir >= SNAP_EXPAND_MIN && rest.onSnapExpand) {
+          st.snapDone = true
+          rest.onSnapExpand(leaf.slot)
+          return
+        }
+        continue
+      }
+      // 展开态：目标宽 = 拖动起始宽 + 该格随鼠标位移的宽度变化（左格跟随 dx，
+      // 右格反向 -dx）。dx 自带符号，不再额外乘方向。
+      const deltaSize = side === 'l' ? st.dx : -st.dx
+      const baseWidth = st.startWidths[idx] ?? 0
+      const target = baseWidth + deltaSize
+      if (shouldSnapCollapse(leaf.slot, target) && rest.onSnapCollapse) {
+        st.snapDone = true
+        rest.onSnapCollapse(leaf.slot, baseWidth)
+        return
+      }
+    }
     rest.onResize(branch.id, sashIndex, pxDelta)
+  }
+  // 拖动开始时快照各格当前像素宽（用于累计目标宽与恢复原宽）。
+  const onSashDragStart = (sashIndex: number): void => {
+    const widths = branch.children.map((c, i) => {
+      const cell = cellRefs.current.get(c.id)
+      return cell ? cell.getBoundingClientRect().width : 0
+    })
+    dragStateRef.current = { sashIndex, startWidths: widths, dx: 0, snapDone: false }
+  }
+  const onSashDragEnd = (): void => {
+    dragStateRef.current = null
   }
 
   const cells: ReactNode[] = []
@@ -511,6 +635,8 @@ function BranchView(props: Omit<GridViewProps, 'root'> & { branch: BranchNode; d
           }}
           direction={branch.direction}
           onDrag={makeSashDrag(sashIndex)}
+          onDragStart={() => { onSashDragStart(sashIndex) }}
+          onDragEnd={onSashDragEnd}
         />,
       )
     }
