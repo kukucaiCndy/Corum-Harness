@@ -509,7 +509,7 @@ export function prune(node: GridNode): GridNode {
  * 各格最小份额 = 各侧子树的 subtreeMinSize（SlotMeta 声明 + 兜底）；minWeight
  * 显式传入时覆盖紧贴 sash 的两侧（保留给特殊调方）。
  */
-export function resizeBranch(root: GridNode, branchId: string, sashIndex: number, delta: number, minWeight?: number, collapsed: ReadonlySet<string> = EMPTY_COLLAPSED): GridNode {
+export function resizeBranch(root: GridNode, branchId: string, sashIndex: number, delta: number, minWeight?: number, collapsed: ReadonlySet<string> = EMPTY_COLLAPSED, detached?: ReadonlySet<string>): GridNode {
   if (delta === 0) return root
   const tree = cloneNode(root)
   const found = findNode(tree, branchId)
@@ -519,33 +519,58 @@ export function resizeBranch(root: GridNode, branchId: string, sashIndex: number
   if (i < 0 || i >= branch.weights.length - 1) return root
   const isRow = branch.direction === 'row'
   const mins = branch.children.map(c => subtreeMinSize(c, isRow, collapsed))
-  if (minWeight !== undefined) { mins[i] = minWeight; mins[i + 1] = minWeight }
+  // 2026-12-18：折叠/隐藏格（detachedSlots / leaf.hidden）不参与 sash 传导——
+  // 否则拖可见两列之间的 sash 时，delta 会先被夹在中间的隐藏格（如默认隐藏的
+  // corum.splitpane）的权重吃掉，表现为「拖了半天没反应 / 传到看不见的格」。
+  const hidden = branch.children.map(c => nodeDetached(c, detached))
+  // sash i 的**有效两侧**：向左/向右最近的可见格（跨过隐藏/脱出格）。
+  // 隐藏格的 weight 不被改动、也不接收增长——增长/减少只落在真正可见的两格上。
+  let l = i
+  while (l >= 0 && hidden[l]) l--
+  let r = i + 1
+  while (r < branch.weights.length && hidden[r]) r++
+  if (l < 0 || r >= branch.weights.length) return root
+  if (minWeight !== undefined) { mins[l] = minWeight; mins[r] = minWeight }
 
   if (delta > 0) {
-    // 左侧 i 要增大：从右侧 i+1, i+2, ... 依次取富余（各让到 min 为止）。
+    // 左侧可见格（l）要增大：从右侧可见格开始逐个取富余（各让到 min 为止），
+    // 跳过隐藏/脱出格（不读它们的权重，也不把增长记到它们头上）。
     let want = delta
-    // i 自身也有上限？无——i 可以无限增大（只受对侧能让出多少限制）。
-    for (let j = i + 1; j < branch.weights.length && want > 0; j++) {
+    for (let j = r; j < branch.weights.length && want > 0; j++) {
+      if (hidden[j]) continue
       const slack = Math.max(0, branch.weights[j] - mins[j])
       const give = Math.min(slack, want)
       branch.weights[j] -= give
       want -= give
     }
     const gained = delta - want // 实际从右侧凑到的量
-    branch.weights[i] += gained
+    branch.weights[l] += gained
   } else {
-    // 右侧 i+1 要增大：从左侧 i, i-1, ... 依次取富余。
+    // 右侧可见格（r）要增大：从左侧可见格开始逐个取富余（跳过隐藏/脱出格）。
     let want = -delta
-    for (let j = i; j >= 0 && want > 0; j--) {
+    for (let j = l; j >= 0 && want > 0; j--) {
+      if (hidden[j]) continue
       const slack = Math.max(0, branch.weights[j] - mins[j])
       const give = Math.min(slack, want)
       branch.weights[j] -= give
       want -= give
     }
     const gained = -delta - want
-    branch.weights[i + 1] += gained
+    branch.weights[r] += gained
   }
   return tree
+}
+
+/**
+ * 节点是否整体不可见（leaf.hidden 或运行时脱出 detachedSlots；branch 看全部
+ * 后代）。与 GridView 的 allDetached 同一判据——sash 显示与权重传导共用。
+ */
+function nodeDetached(node: GridNode, detached: ReadonlySet<string> | undefined): boolean {
+  if (node.type === 'leaf') {
+    if (node.hidden === true) return true
+    return detached?.has(node.slot) ?? false
+  }
+  return node.children.every(c => nodeDetached(c, detached))
 }
 
 /**
@@ -553,44 +578,62 @@ export function resizeBranch(root: GridNode, branchId: string, sashIndex: number
  * weights 是像素；窗口缩放时各列等比缩放，不截断、不溢出。row 分支沿宽度
  * 缩放、column 分支沿高度缩放——按方向分别处理。
  */
-export function rescaleGrid(node: GridNode, width: number, height: number, collapsed: ReadonlySet<string> = EMPTY_COLLAPSED): GridNode {
+export function rescaleGrid(node: GridNode, width: number, height: number, collapsed: ReadonlySet<string> = EMPTY_COLLAPSED, detached?: ReadonlySet<string>): GridNode {
   const scale = (branch: BranchNode, span: number): void => {
-    // 主轴方向各格最小尺寸 = 各子树的 subtreeMinSize（SlotMeta 声明 + 兜底）。
     const isRow = branch.direction === 'row'
+    // 2026-12-18：隐藏/脱出格（leaf.hidden 或运行时 detachedSlots）**不参与**
+    // 权重重标定——旧实现把它们的 weight 也算进 total，可见格被按比例压到
+    // 自己 min 以下（实测：右列隐藏轨迹/蒸馏/测试中心后，编辑器 weight 198.64
+    // < minHeight 200，sash 拖动 slack 恒 0、整列拖不动）。隐藏格的旧 weight
+    // 原样保留（重新显示时再参与归一），只按可见格重新瓜分 span。
+    const hidden = branch.children.map(c => nodeDetached(c, detached))
+    const visIdx = branch.children.map((_, i) => i).filter(i => !hidden[i])
     const mins = branch.children.map(c => subtreeMinSize(c, isRow, collapsed))
-    const total = branch.weights.reduce((a, b) => a + b, 0)
-    if (total <= 0 || span <= 0) return
-    // 先按比例分配。
-    let ws = branch.weights.map((w) => (w / total) * span)
+    if (visIdx.length === 0 || span <= 0) return
+    const total = visIdx.reduce((a, i) => a + Math.max(0, branch.weights[i] ?? 0), 0)
+    if (total <= 0) {
+      const each = span / visIdx.length
+      for (const i of visIdx) branch.weights[i] = each
+      return
+    }
+    // 先按比例分配（仅可见格）。
+    let ws = visIdx.map(i => (Math.max(0, branch.weights[i] ?? 0) / total) * span)
     // 每格至少自己的 min；但若 Σmin 超过可用空间（窗口太窄），按各格 min 的
     // 比例分配（而非等比平分）——保住各区域声明的最小比，小窗不丢布局、
     // 大窗恢复后仍贴近用户拖的比例，绝不溢出截断。
-    const minTotal = mins.reduce((a, b) => a + b, 0)
+    const minTotal = visIdx.reduce((a, i) => a + (mins[i] ?? 0), 0)
     if (minTotal >= span) {
-      branch.weights = mins.map((m) => (m / minTotal) * span)
+      visIdx.forEach((i, k) => { branch.weights[i] = ((mins[i] ?? 0) / minTotal) * span })
       return
     }
     // 正常：夹 min，夹取的差额从仍有富余的格里补给（保持 Σ = span）。
     let deficit = 0
-    ws = ws.map((w, i) => {
-      if (w < mins[i]) { deficit += mins[i] - w; return mins[i] }
+    ws = ws.map((w, k) => {
+      const i = visIdx[k]
+      const min = mins[i] ?? 0
+      if (w < min) { deficit += min - w; return min }
       return w
     })
     if (deficit > 0) {
-      const slack = ws.reduce((a, w, i) => a + Math.max(0, w - mins[i]), 0)
+      const slack = ws.reduce((a, w, k) => a + Math.max(0, w - (mins[visIdx[k]] ?? 0)), 0)
       if (slack > deficit) {
-        ws = ws.map((w, i) => (w > mins[i] ? w - (Math.max(0, w - mins[i]) / slack) * deficit : w))
+        ws = ws.map((w, k) => {
+          const min = mins[visIdx[k]] ?? 0
+          return w > min ? w - (Math.max(0, w - min) / slack) * deficit : w
+        })
       } else {
         // 富余不够补差额（多格同时低于 min）：按各格 min 比例分配（与上面
         // minTotal>=span 分支同策略），保证 Σ=span 恒成立、绝不溢出、不丢最小比。
-        branch.weights = mins.map((m) => (m / minTotal) * span)
+        visIdx.forEach((i, k) => { branch.weights[i] = ((mins[i] ?? 0) / minTotal) * span })
         return
       }
     }
-    branch.weights = ws
+    visIdx.forEach((i, k) => { branch.weights[i] = ws[k] })
   }
   const walk = (n: GridNode, w: number, h: number): void => {
     if (n.type === 'leaf') return
+    // 整支隐藏（全部后代不可见）的分支不重标定，也不往下走。
+    if (nodeDetached(n, detached)) return
     const isRow = n.direction === 'row'
     scale(n, isRow ? w : h)
     // 子分支的正交尺寸 = 父分支该方向尺寸；子分支沿其主轴的尺寸 = 它自己的 weight。
@@ -673,15 +716,14 @@ export function loadGrid(fallback: () => GridNode, key: string = DEFAULT_GRID_ST
   if (typeof localStorage === 'undefined') return fallback()
   const raw = localStorage.getItem(key)
   if (raw === null) return fallback()
-  // 从子壳默认布局提取顶层 row 的拓扑签名（叶子=槽名、分支='*'）作为守卫
-  // 基准——默认布局本身是子壳特化（如 ide-layout 的 [sidebar, conversation,
-  // right-col(分支)]），本包不硬编码业务槽名。默认布局顶层不是 row 时不施加
-  // 守卫。
-  const def = fallback()
-  const topLevelRow = def.type === 'branch' && def.direction === 'row'
-    ? def.children.map((c) => (c.type === 'leaf' ? c.slot : '*'))
-    : undefined
-  return deserializeGrid(raw, topLevelRow) ?? fallback()
+  // 2026-12-18：不再用「顶层 row 槽序必须与默认一致」的严格签名守卫——
+  // 用户拖拽重组（交换顶层两格 / 把一格分到另一格边上）必然改变顶层槽序，
+  // 旧守卫会把用户刚拖好的布局在下次加载时整树废弃回默认（实测：会话区与
+  // 编辑器中心交换后刷新，布局回到默认）。标题栏让位已改为按「格是否与标题栏
+  // 带横向重叠」动态计算（AppFrame 的 topBand），不再依赖顶层格序，故旧拓扑
+  // （历史把 conversation 嵌进 right-col 的布局）也能正确让位，无需再整树废弃。
+  // `topLevelRow` 形参保留（向后兼容的公开签名），传了仍按旧规则校验。
+  return deserializeGrid(raw) ?? fallback()
 }
 
 /** 写持久化布局。key 缺省 DEFAULT_GRID_STORAGE_KEY。 */

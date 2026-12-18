@@ -33,8 +33,10 @@ export interface GridViewProps {
   transparentSlots?: ReadonlySet<string>
   /** 顶层 row 分支各格内容顶部下移像素（design.pen：titlebar-row 只压左列，
    *  sidebar/conversation 格内容让位标题栏，right-col 格顶到容器顶）。
-   *  沿主轴按 child 下标取数（root row 的格序固定）。 */
-  leafTopOffset?: readonly number[]
+   *  数组 = 沿主轴按 child 下标取数（默认布局的格序固定）；函数 = 按格实时几何
+   *  取数（用户拖拽重排顶层格后，下标不再对应「哪一格在标题栏下」，必须用
+   *  实际 cellLeft 与标题栏带右缘比较）。 */
+  leafTopOffset?: readonly number[] | ((slot: GridSlot | null, index: number, cellLeft: number) => number)
   /**
    * 折叠收起的槽位集合（如 IDE 侧栏收成 56px 图标轨）：这些 leaf 渲染为各自
    *  SlotMeta.collapsedWidth 的固定宽（不参与 weight 分配、两侧 sash 隐藏不可
@@ -197,6 +199,13 @@ function LeafView(props: {
     // 而非网格内拆分。网格内释放则走各 leaf 的 onDrop（split / swap）。
     const onDragEndDoc = (ev: DragEvent) => {
       document.removeEventListener('dragend', onDragEndDoc, true)
+      // ghost 清理同时收在 document 级 dragend（capture）：drop 改树后源 leaf
+      // 可能被摘除/换位（split/swap → 源 LeafView 卸载），React 的 onDragEnd
+      // 不再派发 ⇒ ghost 残留在 DOM（实测 drop 后仍有 [data-drag-ghost]）。
+      ghostCleanupRef.current?.()
+      ghostCleanupRef.current = null
+      setSourceDragging(false)
+      setZone(null)
       const outX = ev.clientX <= 0 || ev.clientX >= window.innerWidth
       const outY = ev.clientY <= 0 || ev.clientY >= window.innerHeight
       if ((outX || outY) && onPopOut) onPopOut(leaf.slot)
@@ -319,6 +328,27 @@ function computeCellSizes(weights: number[], detached: boolean[], mins: number[]
 }
 
 /**
+ * sash 是否可见：sashIndex 左邻格必须可见（隐藏/脱出格 size=0 不占位），且其
+ * 右侧存在最近可见格；两侧均非 locked 才显示。隐藏格夹在中间时（如默认隐藏的
+ * corum.splitpane）由**左邻可见格自己那条** sash 承担该边界（同一边界上其余
+ * sash 因左邻不可见而隐藏，不会出现两条重叠 sash）——与 resizeBranch 的
+ * 「跨过隐藏格找有效两侧」同一判据。
+ */
+function sashVisible(
+  sizes: readonly number[],
+  detached: readonly boolean[],
+  locked: readonly (number | null)[],
+  sashIndex: number,
+): boolean {
+  const visibleAt = (i: number): boolean => i >= 0 && i < sizes.length && !detached[i] && (sizes[i] ?? 0) > 0
+  if (!visibleAt(sashIndex)) return false
+  let b = sashIndex + 1
+  while (b < sizes.length && !visibleAt(b)) b++
+  if (b >= sizes.length) return false
+  return locked[sashIndex] == null && locked[b] == null
+}
+
+/**
  * 渲染一个分支（VSCode SplitView 式绝对定位）：容器 position:relative，每格
  * position:absolute，left/top/width/height 由 JS 沿主轴累加 offset 算出并
  * 直接写 DOM style（不经 setState，避免每格重渲染）。容器尺寸用
@@ -389,7 +419,12 @@ function BranchView(props: Omit<GridViewProps, 'root'> & { branch: BranchNode; d
         const sash = sashRefs.current.get(i - 1)
         if (sash) {
           // 折叠轨相邻的 sash 隐藏（折叠格宽度锁定不可拖；拖它会改锁定格）。
-          const show = size > 0 && (sizes[i - 1] ?? 0) > 0 && locked[i] == null && locked[i - 1] == null
+          // 2026-12-18：单元格 hidden/detached（size=0）夹在两格之间时，两侧的
+          // sash 不能跟着消失——否则拖动可见两列之间的分隔条永远拖不动（实测：
+          // 默认隐藏的 corum.splitpane 夹在 conversation 与 right-col 之间，导致
+          // 两条 sash 全 hidden，整行不可调宽）。判据改为「本 sash 右侧格 i 可见
+          // 且左侧存在最近的可见格（跨过隐藏格），两者均非 locked」。
+          const show = sashVisible(sizes, detached, locked, i - 1)
           sash.style.visibility = show ? 'visible' : 'hidden'
           if (isRow) {
             sash.style.left = `${offset - 4}px`
@@ -416,7 +451,10 @@ function BranchView(props: Omit<GridViewProps, 'root'> & { branch: BranchNode; d
             // 内容格让位：top 下移 offset、height 缩短 offset（卡片从标题栏下方开始）。
             const inner = innerRefs.current.get(branch.children[i].id)
             if (inner) {
-              const topOff = topOffsets?.[i] ?? 0
+              const child = branch.children[i]
+              const topOff = typeof topOffsets === 'function'
+                ? topOffsets(child.type === 'leaf' ? child.slot : null, i, offset)
+                : (topOffsets?.[i] ?? 0)
               inner.style.top = `${topOff}px`
               inner.style.height = `${Math.max(0, h - topOff)}px`
             }

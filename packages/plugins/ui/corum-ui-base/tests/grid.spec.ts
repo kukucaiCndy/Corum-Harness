@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
-  leafNode, registerSlot, rescaleGrid, resizeBranch, rowBranch, subtreeMinSize,
+  leafNode, loadGrid, registerSlot, rescaleGrid, resizeBranch, rowBranch, subtreeMinSize,
   type GridNode,
 } from '../src/client/grid.ts'
 
@@ -68,5 +68,114 @@ describe('resizeBranch — sash 拖拽时折叠叶子不被压过/拉过折叠�
     const next = resizeBranch(root, branchId, 0, -10_000, undefined, COLLAPSED)
     const branch = next.type === 'branch' ? next : null
     expect(branch?.weights[0]).toBeGreaterThanOrEqual(56)
+  })
+})
+
+// 2026-12-18：隐藏/脱出格（leaf.hidden 或运行时 detachedSlots）夹在中间时，
+// 可见两列之间的 sash 必须仍可拖——跨过隐藏格找有效两侧，delta 不落在隐藏格上。
+describe('resizeBranch — 跨过隐藏/脱出格找有效两侧', () => {
+  registerSlot('spec.hidden', { label: '隐藏格', defaultWeight: 400, minWidth: 50 })
+  function rowWithHidden(): GridNode {
+    return rowBranch(
+      [leafNode('spec.main'), leafNode('spec.other'), leafNode('spec.hidden')],
+      [500, 300, 400],
+    )
+  }
+  it('拖 sash0 时 delta 不落在中间隐藏格上', () => {
+    const root = rowWithHidden()
+    const branchId = root.type === 'branch' ? root.id : ''
+    const next = resizeBranch(root, branchId, 0, 50, undefined, NONE, new Set(['spec.hidden']))
+    const branch = next.type === 'branch' ? next : null
+    expect(branch?.weights[0]).toBe(550)
+    expect(branch?.weights[1]).toBe(250)
+  })
+  it('被隐藏格夹在中间的两条 sash：从右侧可见格跨过去也能拖', () => {
+    const root = rowWithHidden()
+    const branchId = root.type === 'branch' ? root.id : ''
+    // sash1 在 other 与 hidden 之间；hidden 是最后一格，无右侧可见格 → 不动
+    const noop = resizeBranch(root, branchId, 1, 50, undefined, NONE, new Set(['spec.hidden']))
+    const nb = noop.type === 'branch' ? noop : null
+    expect(nb?.weights[0]).toBe(500)
+  })
+  it('隐藏格自身的 weight 不被改动', () => {
+    const root = rowWithHidden()
+    const branchId = root.type === 'branch' ? root.id : ''
+    const next = resizeBranch(root, branchId, 0, 50, undefined, NONE, new Set(['spec.hidden']))
+    const branch = next.type === 'branch' ? next : null
+    expect(branch?.weights[2]).toBe(400)
+  })
+})
+
+// 2026-12-18：rescaleGrid 不把隐藏/脱出格算进权重分配——旧实现把隐藏格的
+// weight 也算进 total，可见格被压到自己 min 以下（sash 无余量、整列拖不动）。
+describe('rescaleGrid — 隐藏/脱出格不占权重份额', () => {
+  registerSlot('spec.colEditor', { label: '列编辑', defaultWeight: 700, minHeight: 200 })
+  registerSlot('spec.colHidden', { label: '列隐藏', defaultWeight: 260, minHeight: 200 })
+  registerSlot('spec.colPanel', { label: '列面板', defaultWeight: 227, minHeight: 227 })
+  function colTree(): GridNode {
+    return {
+      type: 'branch', id: 'col-1', direction: 'column',
+      children: [leafNode('spec.colEditor'), leafNode('spec.colHidden'), leafNode('spec.colPanel')],
+      weights: [198, 198, 227],
+    }
+  }
+  it('隐藏格不参与分配：可见两格之和 = 容器高', () => {
+    const next = rescaleGrid(colTree(), 800, 900, NONE, new Set(['spec.colHidden']))
+    const b = next.type === 'branch' ? next : null
+    expect(Math.round((b?.weights[0] ?? 0) + (b?.weights[2] ?? 0))).toBe(900)
+  })
+  it('可见格不被压到 min 以下（有后续 sash 拖动余量）', () => {
+    const next = rescaleGrid(colTree(), 800, 900, NONE, new Set(['spec.colHidden']))
+    const b = next.type === 'branch' ? next : null
+    expect(b?.weights[0]).toBeGreaterThanOrEqual(200)
+    expect(b?.weights[2]).toBeGreaterThanOrEqual(227)
+  })
+  it('隐藏格旧 weight 原样保留（重新显示时再参与归一）', () => {
+    const next = rescaleGrid(colTree(), 800, 900, NONE, new Set(['spec.colHidden']))
+    const b = next.type === 'branch' ? next : null
+    expect(b?.weights[1]).toBe(198)
+  })
+  it('隐藏格恢复可见后重新参与分配（总和仍 = 容器高）', () => {
+    const next = rescaleGrid(colTree(), 800, 900, NONE, new Set())
+    const b = next.type === 'branch' ? next : null
+    const sum = (b?.weights ?? []).reduce((a, w) => a + w, 0)
+    expect(Math.round(sum)).toBe(900)
+  })
+})
+
+// 2026-12-18：loadGrid 不再用「顶层 row 槽序必须与默认一致」的签名守卫——用户
+// 拖拽重排（交换顶层两格 / split 到另一格边上）会改变顶层槽序，旧守卫会让布局
+// 在刷新后整树回退默认。本组钉住「顶层改序的持久化布局必须原样加载」。
+describe('loadGrid — 拖拽重排后的顶层布局刷新仍保留', () => {
+  const KEY = 'spec.grid.reordered'
+  function withStorage(raw: string | null, fn: () => void): void {
+    const store = new Map<string, string>()
+    if (raw !== null) store.set(KEY, raw)
+    const prev = (globalThis as { localStorage?: unknown }).localStorage
+    ;(globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v) },
+      removeItem: (k: string) => { store.delete(k) },
+    }
+    try { fn() } finally { (globalThis as { localStorage?: unknown }).localStorage = prev }
+  }
+  it('顶层交换（main ↔ other）的布局不被废弃回默认', () => {
+    // 默认 = row[main, other]；持久化的被换成 row[other, main]（用户中心交换后）
+    const persisted = JSON.stringify({
+      t: 'b', d: 'row', c: [{ t: 'l', slot: 'spec.other' }, { t: 'l', slot: 'spec.main' }],
+      w: [200, 500],
+    })
+    withStorage(persisted, () => {
+      const root = loadGrid(() => rowBranch([leafNode('spec.main'), leafNode('spec.other')], [500, 200]), KEY)
+      const b = root.type === 'branch' ? root : null
+      expect(b?.children.map(c => (c.type === 'leaf' ? c.slot : '?'))).toEqual(['spec.other', 'spec.main'])
+    })
+  })
+  it('无持久化时回退默认', () => {
+    withStorage(null, () => {
+      const root = loadGrid(() => rowBranch([leafNode('spec.main'), leafNode('spec.other')], [500, 200]), KEY)
+      const b = root.type === 'branch' ? root : null
+      expect(b?.children.map(c => (c.type === 'leaf' ? c.slot : '?'))).toEqual(['spec.main', 'spec.other'])
+    })
   })
 })
