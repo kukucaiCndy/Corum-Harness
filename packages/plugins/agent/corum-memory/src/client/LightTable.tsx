@@ -110,6 +110,16 @@ const INLINE_LOUPE_MIN_OVERLAY = TWO_COLUMN_MIN_OVERLAY + 434
 /** 放大镜列宽（设计稿 434）。 */
 const LOUPE_WIDTH = 434
 
+/**
+ * 取材盘候选列表的最大高度（超出内部滚动）。
+ *
+ * 2026-12-18 用户报障：保留项一多，取材盘里的 chip 不断换行撑高，把上方接触印相
+ * 挤没、action-bar 也被顶出视口（外层 overflow:hidden 裁掉，无法点击/查看）——
+ * 取材盘必须限高并在自身滚动，action-bar 永远留在底部可见。
+ * 用 clamp 兼顾小窗（不抢掉接触印相全部高度）与大屏（不无限长）。
+ */
+const TRAY_LIST_MAX_HEIGHT = 'clamp(88px, 26vh, 220px)'
+
 /** 运行态轮询间隔（毫秒）。 */
 const POLL_INTERVAL_MS = 2000
 
@@ -822,35 +832,50 @@ export function LightTable(props: LightTableProps): ReactNode {
               {sortMode === 'importance' ? '按重要度排序' : '按留存排序'}
             </button>
           </div>
-          {tray.map(shelf => (
-            <div key={shelf.retention} style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 5, width: 128, flex: 'none' }}>
-                <span style={{ ...chipBase, ...retentionColor(shelf.retention) }}>{shelf.label}</span>
-                <span style={{ fontSize: 10, color: T.labelTertiary }}>→</span>
-                <span style={{ fontSize: 10.5, color: T.labelSecondary }}>{shelf.dest}</span>
+          {/* 保留项列表：限高 + 内部滚动（2026-12-18 用户报障：保留项多了
+              后会无限撑高，把接触印相和 action-bar 顶出视口、无法点击）。
+              action-bar 在滚动容器外，始终留在底部可见。 */}
+          <div
+            data-tray-list=""
+            style={{
+              maxHeight: TRAY_LIST_MAX_HEIGHT,
+              overflowY: 'auto',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+              paddingRight: 4,
+              boxSizing: 'border-box',
+            }}
+          >
+            {tray.map(shelf => (
+              <div key={shelf.retention} style={{ display: 'flex', alignItems: 'flex-start', gap: 10, flex: 'none' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, width: 128, flex: 'none', minHeight: 28 }}>
+                  <span style={{ ...chipBase, ...retentionColor(shelf.retention) }}>{shelf.label}</span>
+                  <span style={{ fontSize: 10, color: T.labelTertiary }}>→</span>
+                  <span style={{ fontSize: 10.5, color: T.labelSecondary }}>{shelf.dest}</span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', flex: 1, minWidth: 0, gap: 8, flexWrap: 'wrap' }}>
+                  {shelf.items.length === 0
+                    ? <span style={{ fontSize: 10, color: T.labelTertiary }}>本次没有保留的候选 · 空档不写入</span>
+                    : shelf.items.map(it => (
+                      <span key={it.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, maxWidth: '100%', padding: '6px 10px', borderRadius: 8, background: T.glass1, border: `1px solid ${T.border}`, boxSizing: 'border-box' }}>
+                        <span style={{ width: 5, height: 5, borderRadius: '50%', background: retentionColor(it.retention).fg, flex: 'none' }} />
+                        <span style={{ fontSize: 11, color: T.labelPrimary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{it.fact}</span>
+                        <button
+                          type="button"
+                          onClick={() => setDecision(it.id, 'none', false)}
+                          title="取消保留（回到未定，不是删除候选）"
+                          aria-label="取消保留"
+                          style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: 0, border: 0, background: 'transparent', color: T.labelTertiary, cursor: 'pointer', flex: 'none' }}
+                        >
+                          <XGlyph size={11} />
+                        </button>
+                      </span>
+                    ))}
+                </div>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', flex: 1, minWidth: 0, gap: 8, flexWrap: 'wrap' }}>
-                {shelf.items.length === 0
-                  ? <span style={{ fontSize: 10, color: T.labelTertiary }}>本次没有保留的候选 · 空档不写入</span>
-                  : shelf.items.map(it => (
-                    <span key={it.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, maxWidth: '100%', padding: '6px 10px', borderRadius: 8, background: T.glass1, border: `1px solid ${T.border}`, boxSizing: 'border-box' }}>
-                      <span style={{ width: 5, height: 5, borderRadius: '50%', background: retentionColor(it.retention).fg, flex: 'none' }} />
-                      <span style={{ fontSize: 11, color: T.labelPrimary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{it.fact}</span>
-                      <button
-                        type="button"
-                        onClick={() => setDecision(it.id, 'none', false)}
-                        title="取消保留（回到未定，不是删除候选）"
-                        aria-label="取消保留"
-                        style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: 0, border: 0, background: 'transparent', color: T.labelTertiary, cursor: 'pointer', flex: 'none' }}
-                      >
-                        <XGlyph size={11} />
-                      </button>
-                    </span>
-                  ))}
-              </div>
-            </div>
-          ))}
-
+            ))}
+          </div>
           {/* action-bar */}
           <div style={{ height: 52, paddingTop: 6, display: 'flex', alignItems: 'center', gap: 10, boxSizing: 'border-box', flex: 'none' }}>
             {confirmDiscard ? (
@@ -984,7 +1009,10 @@ function PrintCard({
         padding: 12,
         borderRadius: 12,
         background: selected ? T.glass2 : T.glass1,
-        border: selected ? `1.5px solid ${T.brandAccent}` : `1px solid ${T.border}`,
+        // border 宽度必须与选中态无关（2026-12-18 用户报障：切换焦点时失焦卡片的
+        // 文本换行变化 —— 选中态曾改用 1.5px 边框、未选中 1px，box-sizing: border-box
+        // 下内容宽度差 1px，文字重排。宽度固定 1.5px，只切换颜色）。
+        border: `1.5px solid ${selected ? T.brandAccent : T.border}`,
         display: 'flex',
         flexDirection: 'column',
         gap: 8,

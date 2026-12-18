@@ -78,7 +78,12 @@ export const IDE_TRANSPARENT_SLOTS: ReadonlySet<string> = new Set(['conversation
 // 当 locked 宽度用（grid.ts leafMinSize / GridView 的 locked 映射），0 ⇒ 该格不
 // 占位、主区吃满；原值 56 会在折叠后留一条空槽。展开入口 = 常驻标题栏最左的
 // 折叠/展开按钮（NavTitleBar），折叠态不再留图标轨。
-registerSlot('corum.sidebar' satisfies IdeGridSlot, { label: '会话列表', defaultWeight: 260, minWidth: 240, pinned: true, collapsedWidth: 0, visibility: 'fixed' })
+//
+// fixedWidth（2026-12-18 用户要求开放左右拖拽）：宽度不再锁死（旧 lockedSlots
+// 移除），但仍是**像素固定宽**——隐藏编辑器 / 窗口缩放时侧栏保持自己的像素宽，
+// 不被按比例拉宽（原观感），sash 拖动改 weight 仍生效。minWidth 240 = 最小宽，
+// 拖动中跌破 min×0.5（120）自动折叠整列（snap）。
+registerSlot('corum.sidebar' satisfies IdeGridSlot, { label: '会话列表', defaultWeight: 244, minWidth: 240, maxWidth: 510, pinned: true, collapsedWidth: 0, fixedWidth: true, visibility: 'fixed' })
 registerSlot('conversation' satisfies IdeGridSlot, { label: '对话区', defaultWeight: 509, minWidth: 360, visibility: 'fixed' })
 registerSlot('corum.editor' satisfies IdeGridSlot, { label: '编辑器', defaultWeight: 700, minWidth: 205, visibility: 'fixed' })
 // 轨迹区域（2026-09-09 用户定调：抽屉形态不好用，改为独立区域——与编辑器/终端
@@ -176,8 +181,9 @@ export function ideDefaultGrid(): GridNode {
         [450, 260, 260, 227, 450],
       ),
     ],
-    // sidebar 300 / convo 509 / splitpane 509（替身同量级）/ right-col 905 的相对份额。
+    // sidebar 244（fixedWidth 像素固定，2026-12-18 开放拖拽后默认宽即旧锁定宽）
+    // / convo 509 / splitpane 509（替身同量级）/ right-col 905 的相对份额。
     // 记忆归档（corum.distill）在 right-col column 分支内，不占 root row 份额。
-    [300, 509, 509, 905],
+    [244, 509, 509, 905],
   )
 }

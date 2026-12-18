@@ -180,3 +180,18 @@
   z-index: 40;
   transition: left 80ms ease, top 80ms ease, width 80ms ease, height 80ms ease;
 }
+
+/* ── 折叠态边界 sash（展开把手，2026-12-18）──
+   折叠格（collapsedWidth 0，侧栏整列隐藏）与相邻可见格的边界 sash 仍可见：
+   它是「拖出展开」的把手（向右拖过阈值即展开并恢复原宽）。折叠格宽 0 ⇒ 边界
+   落在容器最左缘（offset=0），JS 把 left 写成 0，命中区整体留在容器内侧（不被
+   overflow:hidden 裁掉一半）。悬停时显示一条竖线提示可拖。 */
+.sashV[data-snap-collapsed],
+.sashH[data-snap-collapsed] {
+  cursor: col-resize;
+}
+
+.sashV[data-snap-collapsed]::after,
+.sashH[data-snap-collapsed]::after {
+  opacity: 0.55;
+}

@@ -89,6 +89,10 @@
   height: 100%;
   box-sizing: border-box;
   min-width: 0;
+  /* 会话段严格裁在自己列内（2026-12-18 用户报障：打开编辑器后状态胶囊
+     溢出到编辑器标签行、叠在标签上抢点击）。右侧是编辑器内容区，带子
+     不覆盖它——段内 occupant（状态胶囊）必须收缩/裁切，不能越界。 */
+  overflow: hidden;
   border-bottom: 1px solid var(--corum-glass-border);
 }
 
@@ -96,6 +100,7 @@
   flex: 1;
   min-width: 0;
   height: 100%;
+  overflow: hidden;
 }
 
 /* ── 控件层（窗口控制按钮）────────────────────────────────────────────── */

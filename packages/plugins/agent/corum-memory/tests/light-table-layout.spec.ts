@@ -20,6 +20,14 @@ describe('LightTable 固定卡片宽高（设计稿 q2El6：424×264）', () => 
     expect(src).toMatch(/repeat\(\$\{COLUMNS\}, minmax\(0, 1fr\)\)/)
   })
 
+  it('选中态不得改变卡片边框宽度（否则 box-sizing:border-box 下内容宽差 1px → 文字重排换行）', () => {
+    // 2026-12-18 用户报障：卡片间切换焦点，失焦卡片文本换行变化。
+    // 根因 = 选中 1.5px 边框 / 未选中 1px，内容宽度随选中态差 1px。
+    // 守卫：边框宽度只能是单一字面量 1.5px，颜色才随 selected 变化。
+    expect(src).not.toMatch(/border: selected \? `1\.5px solid \$\{T\.brandAccent\}` : `1px solid \$\{T\.border\}`/)
+    expect(src).toMatch(/border: `1\.5px solid \$\{selected \? T\.brandAccent : T\.border\}`/)
+  })
+
   it('窄窗（Windows 1024 屏）仍保持固定卡片：滚动容器多留 20px、单列固定 424、放大镜抽屉', () => {
     expect(src).toMatch(/const SHEET_SCROLL_WIDTH = SHEET_WIDTH \+ 20/)
     expect(src).toMatch(/const TWO_COLUMN_MIN_OVERLAY = SHEET_SCROLL_WIDTH \+ 40/)
@@ -46,6 +54,22 @@ describe('LightTable 固定卡片宽高（设计稿 q2El6：424×264）', () => 
     expect(src).toContain('left: overlayLeft')
     expect(src).toContain('measureOverlayLeft')
     expect(src).toContain('data-slot="corum.sidebar"')
+  })
+
+  it('取材盘候选列表限高 + 内部滚动，action-bar 留在其外（2026-12-18 用户报障：保留项多了撑高把界面顶出视口）', () => {
+    expect(src).toContain("const TRAY_LIST_MAX_HEIGHT = 'clamp(88px, 26vh, 220px)'")
+    expect(src).toContain('data-tray-list=""')
+    // 限高 + 内部滚动挂在一个容器上（同一段样式里出现 maxHeight 与 overflowY: 'auto'）。
+    expect(src).toMatch(/maxHeight: TRAY_LIST_MAX_HEIGHT,\s*\n\s*overflowY: 'auto'/)
+    // action-bar 必须在 data-tray-list 之后（在滚动容器外），否则会被一起撑出视口。
+    const trayListAt = src.indexOf('data-tray-list=""')
+    const actionBarAt = src.indexOf('{/* action-bar */}')
+    expect(trayListAt).toBeGreaterThan(0)
+    expect(actionBarAt).toBeGreaterThan(trayListAt)
+    // tray 的 maxHeight 容器关闭后才是 action-bar：中间不得有 {tray.map 混进滚动容器外。
+    const trayMapAt = src.indexOf('{tray.map(shelf =>')
+    expect(trayMapAt).toBeGreaterThan(trayListAt)
+    expect(trayMapAt).toBeLessThan(actionBarAt)
   })
 
   it('会话标题顶栏 + 取舍模式 chip + Esc 回到会话 + 记忆归档档案头 + 放大镜/取材盘', () => {

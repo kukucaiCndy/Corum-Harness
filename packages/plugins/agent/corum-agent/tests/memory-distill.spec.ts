@@ -257,7 +257,16 @@ async function waitForJob(ctx: Context, jobId: string, timeoutMs = 5000): Promis
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     const job = await getDistillJob(jobId)
-    if (job !== null && job.status !== 'running') return job
+    if (job !== null && job.status !== 'running') {
+      // ⚠️ 必须同时等到盘文件出现：`runManualDistill` 把 status 置 done 后还留在
+      // try 里，落盘在 finally 的 `await persistJob(job)`。若测试此刻结束（afterEach
+      // 把 CORUM_HOME 恢复成真实值并删掉临时 home），finally 里的 corumHome() 会读到
+      // 真实的 ~/.corum ⇒ 测试夹具 job（sess-1 / test-model）被写进用户真实
+      // distill-jobs（2026-12-18 实测：145 个 sess-1 泄漏文件）。等盘文件出现即等
+      // finally 的 persistJob 完成。
+      await waitForJobFile(jobId, timeoutMs)
+      return job
+    }
     await new Promise(r => setTimeout(r, 10))
   }
   throw new Error(`waitForJob 超时: ${jobId}`)
@@ -1308,5 +1317,93 @@ describe('提炼输出语言跟随界面语言（settings.locale.preference）',
     const { jobId } = startManualDistill(ctx, { sessionId: 'sess-1' })
     await waitForJob(ctx, jobId)
     expect(systems[0]).toContain('same language as the conversation transcript')
+  })
+})
+
+// ── 确定性收口（2026-12-17 用户报障：一次手动沉淀产出 122 条，大量过程流水）──────
+
+describe('经验沉淀确定性收口（过程流水过滤 + 候上限）', () => {
+  it('★ 过程流水不进候选；phase 如实带出被过滤条数（不静默丢）', async () => {
+    const { llm } = makeRecordingLlmFace([JSON.stringify([
+      { fact: 'PR #266 was MERGED into main: merge commit 112d9c93', importance: 60, retention: 'long' },
+      { fact: 'User prefers tabs over spaces.', importance: 70, retention: 'long' },
+      { fact: 'README update COMPLETED and included in PR #266\'s diff', importance: 35, retention: 'short' },
+      { fact: 'Branch cleanup EXECUTED per user-approved plan', importance: 40, retention: 'short' },
+    ])])
+    const { ctx } = makeCtxWithLlm(llm, { 'sess-1': { events: turnsFixture(1) } })
+    const { jobId } = startManualDistill(ctx, { sessionId: 'sess-1' })
+    const job = await waitForJob(ctx, jobId)
+    expect(job!.status).toBe('done')
+    expect(job!.factCount).toBe(1)
+    expect(job!.candidates!.map(c => c.fact)).toEqual(['User prefers tabs over spaces.'])
+    expect(job!.phase).toContain('已产出 1 条候选')
+    expect(job!.phase).toContain('3 条过程型/流水已过滤')
+  })
+
+  it('★ 超过上限（30 条）⇒ 只留重要度最高的 30 条，phase 标注被折叠条数', async () => {
+    const many = Array.from({ length: 40 }, (_, i) => ({
+      fact: `可复用事实 ${i}：项目约定示例`,
+      importance: i < 5 ? 40 : 80,
+      retention: 'long',
+    }))
+    const { llm } = makeRecordingLlmFace([JSON.stringify(many)])
+    const { ctx } = makeCtxWithLlm(llm, { 'sess-1': { events: turnsFixture(1) } })
+    const { jobId } = startManualDistill(ctx, { sessionId: 'sess-1' })
+    const job = await waitForJob(ctx, jobId)
+    expect(job!.status).toBe('done')
+    expect(job!.factCount).toBe(30)
+    expect(job!.candidates).toHaveLength(30)
+    // 低重要度 5 条全部被折叠。
+    expect(job!.candidates!.some(c => c.fact.startsWith('可复用事实 0：'))).toBe(false)
+    expect(job!.phase).toContain('10 条超出上限已折叠')
+  })
+
+  it('★ 全部是过程流水 ⇒ 0 候选（不编造经验）', async () => {
+    const { llm } = makeRecordingLlmFace([JSON.stringify([
+      { fact: 'PR #270 was MERGED into main', importance: 70, retention: 'long' },
+      { fact: 'corum v0.9.0 was released 2026-12-14 (GitHub release)', importance: 45, retention: 'long' },
+    ])])
+    const { ctx } = makeCtxWithLlm(llm, { 'sess-1': { events: turnsFixture(1) } })
+    const { jobId } = startManualDistill(ctx, { sessionId: 'sess-1' })
+    const job = await waitForJob(ctx, jobId)
+    expect(job!.status).toBe('done')
+    expect(job!.factCount).toBe(0)
+    expect(job!.candidates).toBeUndefined()
+    expect(job!.phase).toContain('无可沉淀内容')
+    expect(job!.phase).toContain('2 条过程型/流水已过滤')
+  })
+
+  it('★ 提示词含「什么不值得记」条款与紧凑上限（回归网：防提示词退回纯「要什么」）', async () => {
+    const { llm, calls } = makeRecordingLlmFace([JSON.stringify([
+      { fact: 'User prefers tabs over spaces.', importance: 70, retention: 'long' },
+    ])])
+    const { ctx } = makeCtxWithLlm(llm, { 'sess-1': { events: turnsFixture(2) } })
+    const { jobId } = startManualDistill(ctx, { sessionId: 'sess-1' })
+    await waitForJob(ctx, jobId)
+    // 2026-12-18 用户澄清：经验沉淀是方法论（Agent 的记忆），不是项目记忆。
+    expect(calls[0]!.system).toContain('METHODOLOGY')
+    expect(calls[0]!.system).toContain('NOT project memory')
+    expect(calls[0]!.system).toContain('Project facts:')
+    expect(calls[0]!.system).toContain('DROP (never output)')
+    expect(calls[0]!.system).toContain('Process logs')
+    expect(calls[0]!.system).toContain('Task status / action logs')
+    expect(calls[0]!.system).toContain('Outputting an empty array is the normal, expected result')
+    // 逐轮 carry 的指令必须允许 DROP 而非只增不减。
+    expect(calls[1]!.system).toContain('Re-apply the durable test to every existing fact')
+    expect(calls[1]!.system).toContain('Keep the set COMPACT')
+  })
+
+  it('★ 项目事实不进候选（只带项目锚点无方法论判据）；phase 如实带「项目事实已过滤」', async () => {
+    const { llm } = makeRecordingLlmFace([JSON.stringify([
+      { fact: '@deepseek-ai/dsh-session-persistence-jsonl 的 0.2.1-rc.3 API 形态：导出改为 Cordis 插件形态', importance: 65, retention: 'long' },
+      { fact: '测试陷阱：落盘只能在 finally 统一做一次，否则会因 ENOENT 炸掉 job', importance: 65, retention: 'long' },
+    ])])
+    const { ctx } = makeCtxWithLlm(llm, { 'sess-1': { events: turnsFixture(1) } })
+    const { jobId } = startManualDistill(ctx, { sessionId: 'sess-1' })
+    const job = await waitForJob(ctx, jobId)
+    expect(job!.status).toBe('done')
+    expect(job!.factCount).toBe(1)
+    expect(job!.candidates!.map(c => c.fact)).toEqual(['测试陷阱：落盘只能在 finally 统一做一次，否则会因 ENOENT 炸掉 job'])
+    expect(job!.phase).toContain('1 条项目事实已过滤')
   })
 })
