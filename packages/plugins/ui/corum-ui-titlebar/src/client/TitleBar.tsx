@@ -24,6 +24,7 @@ import { ArrowLeft, Columns2, Copy, Minus, PanelLeftClose, PanelLeftOpen, Square
 import type { InjectFace, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ChromeState } from '@corum/corum-ide-ui/client'
 import { resolveTrafficLightInset } from './traffic-light-inset.ts'
+import { titlebarBandGeometry } from './titlebar-band-geometry.ts'
 import css from './TitleBar.module.css'
 
 /**
@@ -107,7 +108,7 @@ function IconButton({ icon, label, onClick }: {
 
 /** The unified titlebar band (see module doc). */
 export function TitleBar({
-  variant, bandWidth, controlsWidth, useChrome, useSessionBand, renderSlot,
+  variant, bandWidth, controlsWidth, sessionRight, useChrome, useSessionBand, renderSlot,
   toggleSidebarCollapsed, toggleRegion, closeSession,
 }: TitleBarProps) {
   const sidebarCollapsed = useChrome(c => c.sidebarCollapsed)
@@ -153,11 +154,18 @@ export function TitleBar({
   }, [showWindowControls, desktop])
 
   const spacerWidth = floating ? 0 : Math.max(0, controlsWidth - leftColumnReserve - controlsNatural)
-  // 会话段 = 自 controlsWidth 起铺到带子右缘（对话区格右缘）；带子变窄时收缩到 0。
-  // win32/linux 上右上角有自绘窗口控制按钮（固定 138px = 3 按钮 × 46），
-  // 会话段需让出这段，否则拖拽带会盖到按钮下。
-  const windowControlsW = showWindowControls ? 138 : 0
-  const sessionWidth = Math.max(0, bandWidth - (floating ? leftColumnReserve : controlsWidth) - windowControlsW)
+  // 会话段宽 + 尾部拖拽填充宽（几何判据见 titlebar-band-geometry.ts 的模块头：
+  // 2026-12-18 用户报障——win32/linux 打开编辑器后窗口按钮不在右上角；壳把
+  // bandWidth 铺到窗口右缘、另传 sessionRight=对话区右缘，会话段止于对话区右缘，
+  // 右侧由 .dragTail 填充，窗口按钮贴带子最右缘 = 窗口右上角）。
+  const { sessionWidth, tailWidth } = titlebarBandGeometry({
+    bandWidth,
+    sessionRight,
+    controlsWidth,
+    leftColumnReserve,
+    showWindowControls,
+    floating,
+  })
 
   return (
     <div className={css.band} data-variant={variant}>
@@ -223,9 +231,19 @@ export function TitleBar({
           </div>
         )}
       </div>
+      {showWindowControls && tailWidth > 0 && (
+        /* 会话段右缘 → 窗口按钮左缘（编辑器/终端上方那一段）：纯拖拽填充。
+           不带交互内容（不变式 ②）；窗口按钮由下面的 .windowControls 贴最右。 */
+        <div
+          className={css.dragTail}
+          style={{ width: tailWidth }}
+          data-drag-band="main:tail-spacer"
+          aria-hidden="true"
+        />
+      )}
       {showWindowControls && (
         /* 窗口控制按钮组（右上角）：仅 win32/linux。显式 no-drag，与 .controls
-           同款规则（不变式 ②）。三个按钮等宽铺到带子右缘。 */
+           同款规则（不变式 ②）。三个按钮等宽贴带子最右缘（= 窗口右上角）。 */
         <div className={css.windowControls} data-drag-band="main:window-controls">
           <button
             type="button"

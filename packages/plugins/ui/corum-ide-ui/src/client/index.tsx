@@ -339,10 +339,19 @@ export interface CorumSidebarOwnerProps {
 export interface TitlebarOwnerProps {
   /** `'main'` = 主窗（红绿灯让位 76）；`'floating'` = 浮窗自带顶栏（让位 66）。 */
   variant: 'main' | 'floating'
-  /** 带子总宽（px）：右缘 = 活动栏 + 侧栏 + 对话区格右缘（见 AppFrame 的测量）。 */
+  /**
+   * 带子总宽（px）：右缘 = 活动栏 + 侧栏 + 对话区格右缘（见 AppFrame 的测量）；
+   * win32/linux 上铺到窗口右缘（自绘窗口控制按钮贴窗口右上角，2026-12-18）。
+   */
   bandWidth: number
   /** 控件段右缘（px）：会话段自它起渲染（P2 起用）。 */
   controlsWidth: number
+  /**
+   * 会话段右缘（px）：= 对话区格右缘（旧 bandWidth 的语义）。win32/linux 上
+   * bandWidth 铺到窗口右缘后，会话段仍必须止于对话区右缘（否则盖到编辑器/
+   * 终端上方）；macOS 上可缺省（= bandWidth）。
+   */
+  sessionRight?: number
 }
 
 /** Required services (cordis fiber inject). `locale` feeds the settings shell's
