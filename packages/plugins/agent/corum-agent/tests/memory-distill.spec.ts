@@ -1380,6 +1380,10 @@ describe('经验沉淀确定性收口（过程流水过滤 + 候上限）', () =
     const { ctx } = makeCtxWithLlm(llm, { 'sess-1': { events: turnsFixture(2) } })
     const { jobId } = startManualDistill(ctx, { sessionId: 'sess-1' })
     await waitForJob(ctx, jobId)
+    // 2026-12-18 用户澄清：经验沉淀是方法论（Agent 的记忆），不是项目记忆。
+    expect(calls[0]!.system).toContain('METHODOLOGY')
+    expect(calls[0]!.system).toContain('NOT project memory')
+    expect(calls[0]!.system).toContain('Project facts:')
     expect(calls[0]!.system).toContain('DROP (never output)')
     expect(calls[0]!.system).toContain('Process logs')
     expect(calls[0]!.system).toContain('Task status / action logs')
@@ -1387,5 +1391,19 @@ describe('经验沉淀确定性收口（过程流水过滤 + 候上限）', () =
     // 逐轮 carry 的指令必须允许 DROP 而非只增不减。
     expect(calls[1]!.system).toContain('Re-apply the durable test to every existing fact')
     expect(calls[1]!.system).toContain('Keep the set COMPACT')
+  })
+
+  it('★ 项目事实不进候选（只带项目锚点无方法论判据）；phase 如实带「项目事实已过滤」', async () => {
+    const { llm } = makeRecordingLlmFace([JSON.stringify([
+      { fact: '@deepseek-ai/dsh-session-persistence-jsonl 的 0.2.1-rc.3 API 形态：导出改为 Cordis 插件形态', importance: 65, retention: 'long' },
+      { fact: '测试陷阱：落盘只能在 finally 统一做一次，否则会因 ENOENT 炸掉 job', importance: 65, retention: 'long' },
+    ])])
+    const { ctx } = makeCtxWithLlm(llm, { 'sess-1': { events: turnsFixture(1) } })
+    const { jobId } = startManualDistill(ctx, { sessionId: 'sess-1' })
+    const job = await waitForJob(ctx, jobId)
+    expect(job!.status).toBe('done')
+    expect(job!.factCount).toBe(1)
+    expect(job!.candidates!.map(c => c.fact)).toEqual(['测试陷阱：落盘只能在 finally 统一做一次，否则会因 ENOENT 炸掉 job'])
+    expect(job!.phase).toContain('1 条项目事实已过滤')
   })
 })

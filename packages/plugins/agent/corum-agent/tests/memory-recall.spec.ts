@@ -152,11 +152,13 @@ describe('recall 协议预算防回归（2026-12-15）', () => {
     applyMemory(fake.ctx, memory, makeProfile())
     const text = fake.sections[0]!.text()
     expect(text).toContain('MEMORY')
+    // 2026-12-18 用户澄清：记忆是 Agent 的方法论，不是项目事实。
+    expect(text).toContain('Memory = methodology (how to work), not project facts or task logs.')
     expect(text).toContain('A proposal is NOT saved')
     expect(text).toContain('PROPOSE with the write action')
     expect(text).toContain('you found a root cause')
     expect(text).toContain('the user corrected you')
-    expect(text).toContain('project constraint, convention, or hard-won lesson')
+    expect(text).toContain('you learned a reusable method, principle, or working preference')
     expect(text).toContain('Propose in that same turn')
     // 全文长度必须 ≤ 预算（否则上面某条必然被截）。
     expect(text.length).toBeLessThanOrEqual(500)

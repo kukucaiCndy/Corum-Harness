@@ -651,27 +651,29 @@ async function distillViaLlm(
     ? 'Output language: write every "fact" value in the same language as the conversation transcript — do not translate it into English unless the transcript is English.'
     : `Output language: write every "fact" value in ${outputLanguageName} (the user's selected UI language), even if the transcript is in another language.`
   const system = [
-    'You are an experience distillation assistant. You are given a conversation transcript (or a compaction summary).',
-    'Your job is NOT to summarize what happened. Your job is to extract only what will still be useful in FUTURE, unrelated sessions.',
+    'You are a methodology distillation assistant. You are given a conversation transcript (or a compaction summary).',
+    'Your memory is THIS AGENT\'S personal memory of METHODOLOGY — how to work. It is NOT project memory: what the project is, its files, its versions, its current state do NOT belong here (they live in project docs/code).',
+    'Your job is NOT to summarize what happened. Your job is to extract only transferable METHODOLOGY — reusable lessons, rules, working preferences, diagnostic/verification approaches — that will still be useful in FUTURE, unrelated sessions.',
     'Durable test — keep an item only if ALL of these hold:',
-    '  (1) It describes the project, the codebase, a convention, a user preference, or a reusable lesson — not just an event;',
+    '  (1) It teaches HOW to work: a method, principle, criterion, pitfall, or working preference — not merely a fact about a project;',
     '  (2) It is still true after this task ends;',
-    '  (3) A future session that never saw this conversation would benefit from knowing it.',
+    '  (3) A future session in a DIFFERENT project would also benefit from knowing it.',
     'DROP (never output) anything that fails the test. In particular DROP:',
     '  - Process logs: PR numbers, commits, merge commits, CI runs, workflow runs, releases, tags, "was merged", "COMPLETED", "PASSED", "EXECUTED", branch cleanups;',
     '  - Task status / action logs: what you did this session, what got deleted or updated, what is still open or pending;',
-    '  - Momentary state: current model/provider names, settings values, test counts, timings, line numbers, file lists that change every task;',
+    '  - Project facts: repository/package/file paths, file names, version numbers, branch names, project-specific identifiers, current model/provider names, settings values, test counts, line numbers, file lists that change every task — these are project memory, not agent methodology;',
     '  - Restatements of the transcript, rhetorical narrative, or anything only meaningful inside this one session.',
-    'Most conversations contain few or no durable facts. Outputting an empty array is the normal, expected result — do not pad the list.',
-    'Each fact should be a concise, self-contained statement that would be useful in future sessions.',
+    'A project artifact may be mentioned ONLY when it is essential evidence for a general method, and the sentence must teach the transferable method (e.g. "When a sync and async path canonicalization disagree, unify on the platform-native realpath call"). A pure project fact (e.g. "file X currently uses function Y") is dropped.',
+    'Most conversations contain few or no durable methodology items. Outputting an empty array is the normal, expected result — do not pad the list.',
+    'Each fact should be a concise, self-contained statement of the method that would be useful in future sessions.',
     'Output a JSON array of objects. Each object has exactly these keys:',
     '"fact" (string, the fact itself),',
-    '"importance" (integer 0-100: 80-100 = a core constraint, user preference, or hard-won lesson that must never be forgotten; 50-70 = a useful convention or stable reusable fact; below 40 = situational detail — omit it instead of emitting it),',
-    '"retention" (one of "permanent", "long", "short", "temporary": permanent = a discipline or permanent fact; long = stable conventions and preferences; short = a phase conclusion; temporary = immediate context).',
+    '"importance" (integer 0-100: 80-100 = a core method, discipline, or hard-won lesson that must never be forgotten; 50-70 = a useful working preference or criterion; below 40 = situational detail — omit it instead of emitting it),',
+    '"retention" (one of "permanent", "long", "short", "temporary": permanent = a discipline or permanent method; long = stable working preferences; short = a phase-level method; temporary = immediate context).',
     'No markdown code fence, no extra text.',
     factLanguageRule,
     'Localize only the natural-language "fact" text; keep code identifiers, commands, file paths and the JSON keys verbatim.',
-    'Example output: [{"fact":"User prefers tabs over spaces","importance":75,"retention":"long"},{"fact":"The project uses pnpm","importance":55,"retention":"long"}]',
+    'Example output: [{"fact":"Before declaring a test fix done, break the implementation on purpose and confirm the new assertion fails (negative control).","importance":85,"retention":"permanent"},{"fact":"User prefers concise reports that lead with the conclusion.","importance":70,"retention":"long"}]',
     'If there is nothing worth remembering, output an empty array: []',
     // —— 以下两段只在逐轮递进（carry 非空）时追加 ——
     ...(carry === undefined || carry.length === 0 ? [] : [
@@ -680,10 +682,10 @@ async function distillViaLlm(
       'Your output must be the COMPLETE updated fact set after this turn, not an increment:',
       '  - If this turn CONTRADICTS or INVALIDATES an existing fact (a later turn disproved it, a hypothesis was wrong, a decision was reversed), DROP it. Do not keep it "just in case".',
       '  - If this turn CORRECTS or REFINES an existing fact, rewrite it so the corrected version replaces the old one.',
-      '  - Re-apply the durable test to every existing fact: if it no longer passes (it was only a past event, a stale status, or situational detail), DROP it even if this turn did not mention it.',
+      '  - Re-apply the durable test to every existing fact: if it no longer passes (it was only a past event, a stale status, situational detail, or a project fact rather than methodology), DROP it even if this turn did not mention it.',
       '  - Keep an existing fact only if it still passes the durable test and this turn does not invalidate it.',
-      '  - Add any new durable fact this turn establishes.',
-      `  - Keep the set COMPACT: at most ${DISTILL_CANDIDATE_LIMIT} facts. If there are more, keep the most important and merge related ones. A short list of real lessons is strictly better than a long list.`,
+      '  - Add any new durable methodology item this turn establishes.',
+      `  - Keep the set COMPACT: at most ${DISTILL_CANDIDATE_LIMIT} facts. If there are more, keep the most important and merge related ones. A short list of real methodology is strictly better than a long list.`,
       'A fact that survived several turns is more trustworthy than one from a single turn; prefer the version that the later evidence supports.',
     ]),
   ].join(' ')
@@ -765,10 +767,11 @@ async function mergeBatchedFacts(
     ctx.logger?.warn?.(`memory-distill: 整合输入超限，保留靠后的 ${kept.length}/${facts.length} 条`)
   }
   const system = [
-    'You are merging experience facts distilled from several consecutive segments of one long conversation.',
+    'You are merging methodology items distilled from several consecutive segments of one long conversation.',
     'The input is a JSON array of facts; the same lesson may appear more than once because segments overlap.',
-    'Your job: deduplicate, merge near-duplicates into one better statement, and drop items that are only meaningful inside one session.',
-    'Keep every distinct reusable lesson, preference, constraint, and important decision. Never invent facts that are not in the input.',
+    'This is an AGENT\'s personal memory of METHODOLOGY (how to work), not project memory.',
+    'Your job: deduplicate, merge near-duplicates into one better statement, drop items that are only meaningful inside one session, and drop pure project facts (paths, file names, versions, branches, statuses) that do not teach a transferable method.',
+    'Keep every distinct reusable method, lesson, and working preference. Never invent facts that are not in the input.',
     'Output a JSON array of objects with exactly these keys: "fact" (string), "importance" (integer 0-100), "retention" (one of "permanent","long","short","temporary").',
     'When merging duplicates keep the highest importance and the longest retention.',
     'No markdown code fence, no extra text.',
@@ -901,6 +904,7 @@ function refineFactsToCandidates(
       candidates.length,
       refined.droppedEphemeral.length,
       refined.droppedOverflow.length,
+      refined.droppedProjectFacts.length,
     ),
   }
 }
@@ -1004,7 +1008,12 @@ export function runAutoWriterOnTurnEnd(ctx: Context, input: AutoWriterInput): vo
           jobId,
           status: 'done',
           factCount: candidates.length,
-          phase: candidatePhaseText(candidates.length, refined.droppedEphemeral.length, refined.droppedOverflow.length),
+          phase: candidatePhaseText(
+            candidates.length,
+            refined.droppedEphemeral.length,
+            refined.droppedOverflow.length,
+            refined.droppedProjectFacts.length,
+          ),
           sessionId,
           candidates,
           origin: 'auto',
@@ -1325,7 +1334,10 @@ function finalizeCancelledJob(job: DistillJob & PersistExtras, carry: readonly D
   job.factsSoFar = candidates.length
   if (candidates.length > 0) {
     job.candidates = candidates
-    job.phase = `已停止 · 已提炼 ${candidates.length} 条候选`
+    const droppedProjectNotes = refined.droppedProjectFacts.length > 0
+      ? `（另有 ${refined.droppedProjectFacts.length} 条项目事实已过滤）`
+      : ''
+    job.phase = `已停止 · 已提炼 ${candidates.length} 条候选${droppedProjectNotes}`
   } else {
     job.phase = '已停止（尚未提炼出经验）'
   }

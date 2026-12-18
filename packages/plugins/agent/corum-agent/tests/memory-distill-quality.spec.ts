@@ -3,12 +3,14 @@
  *
  * 用户报障（2026-12-17）：一次手动沉淀产出 122 条候选，大量是 PR/commit/CI/发版/
  * 任务动作流水（「PR #266 ... MERGED into main」「npm publish COMPLETED」）。
+ * 用户澄清（2026-12-18）：**经验沉淀主要是方法论，记忆是 Agent 的记忆，不是项目记忆**。
  *
  * 本文件钉住确定性收口（B 线）：
  *   ① 过程流水/任务动作/瞬时状态 ⇒ 剔除（`ephemeralReasonOf` 非 null）；
  *   ② 带耐用判据词的（lesson / never / root cause / 教训 / 必须…）即使含 PR 号也不剔；
- *   ③ 上限：按 importance → retention → 原顺序挑 top-N，kept 保留原顺序；
- *   ④ phase 文本如实带出被过滤/折叠的条数（不静默丢）。
+ *   ③ 项目事实（带项目锚点且无方法论判据词）⇒ 剔除（`isProjectFact`）；
+ *   ④ 上限：按 importance → retention → 原顺序挑 top-N，kept 保留原顺序；
+ *   ⑤ phase 文本如实带出被过滤/折叠的条数（不静默丢）。
  *
  * @module @corum/corum-agent/tests/memory-distill-quality
  */
@@ -18,6 +20,7 @@ import {
   DISTILL_CANDIDATE_LIMIT,
   ephemeralReasonOf,
   isEphemeralFact,
+  isProjectFact,
   refineDistilledFacts,
 } from '../src/memory-distill-quality.ts'
 
@@ -123,6 +126,27 @@ describe('refineDistilledFacts 确定性收口', () => {
     expect(out.droppedEphemeral).toHaveLength(2)
   })
 
+  it('项目事实（带项目锚点 + 无方法论判据词）⇒ droppedProjectFacts', () => {
+    const input = [
+      fact('@deepseek-ai/dsh-session-persistence-jsonl 的 0.2.1-rc.3 API 形态：导出从类默认导出改为 Cordis 插件形态', 65),
+      fact('packages/desktop/src/host/default-session-directory-files.ts 现在使用 realpathSync.native', 60),
+    ]
+    const out = refineDistilledFacts(input)
+    expect(out.kept).toHaveLength(0)
+    expect(out.droppedProjectFacts).toHaveLength(2)
+    expect(out.droppedEphemeral).toHaveLength(0)
+  })
+
+  it('挂着项目锚点但承载方法论判据的教训不误伤', () => {
+    const input = [
+      fact('跨平台路径语义硬教训（Windows）：同步与异步 realpath 混用会致路径校验恒假 —— 路径比较两侧必须用同一解析方式', 90),
+      fact('memory-distill 模块测试陷阱（改该模块必踩）：在提炼循环内加 await persistJob(job) 会因 ENOENT 炸掉整个 job，落盘只能在 finally 统一做一次', 65),
+    ]
+    const out = refineDistilledFacts(input)
+    expect(out.kept).toHaveLength(2)
+    expect(out.droppedProjectFacts).toHaveLength(0)
+  })
+
   it('空输入 / limit=0 边界', () => {
     expect(refineDistilledFacts([]).kept).toEqual([])
     const out = refineDistilledFacts([fact('可复用', 80)], 0)
@@ -146,5 +170,41 @@ describe('candidatePhaseText', () => {
   it('有过滤/折叠 ⇒ 如实带数量（不静默丢）', () => {
     expect(candidatePhaseText(30, 66, 26)).toBe('已产出 30 条候选（另有 66 条过程型/流水已过滤，26 条超出上限已折叠）')
     expect(candidatePhaseText(0, 5, 0)).toBe('无可沉淀内容（另有 5 条过程型/流水已过滤）')
+  })
+
+  it('项目事实过滤如实带上（2026-12-18 新口径）', () => {
+    expect(candidatePhaseText(29, 0, 0, 1)).toBe('已产出 29 条候选（另有 1 条项目事实已过滤）')
+    expect(candidatePhaseText(0, 3, 2, 1)).toBe('无可沉淀内容（另有 3 条过程型/流水已过滤，1 条项目事实已过滤，2 条超出上限已折叠）')
+  })
+})
+
+describe('isProjectFact（记忆是 Agent 的方法论，不是项目记忆）', () => {
+  it('带项目锚点 + 无方法论判据 ⇒ 是项目事实', () => {
+    for (const text of [
+      '@deepseek-ai/dsh-session-persistence-jsonl 的 0.2.1-rc.3 API 形态：导出改为 Cordis 插件形态',
+      'PR #266 was MERGED into main（这条会先被 ephemeral 拦，但作为项目锚点也成立）',
+      'feat/default-session-directory-migration 分支改了 3 个文件',
+      'LightTable 用了 createPortal，位于 packages/plugins/agent/corum-memory/src/client/LightTable.tsx',
+      'distill-jobs 目录里有 122 个候选',
+    ]) {
+      expect(isProjectFact(text), text).toBe(true)
+    }
+  })
+
+  it('带方法论判据词 ⇒ 不是项目事实（不误伤教训）', () => {
+    for (const text of [
+      'Windows 路径校验必须用同一解析方式 —— realpathSync 与异步 realpath 混用会恒假',
+      '测试陷阱：在提炼循环内 persistJob 会因 ENOENT 炸掉整个 job，落盘只能在 finally 做',
+      'Lesson: verify the registry tarball endpoint rather than trusting workflow green',
+      '切记：不要手打长路径，必须从工具输出复制',
+    ]) {
+      expect(isProjectFact(text), text).toBe(false)
+    }
+  })
+
+  it('纯方法论/偏好（无项目锚点）⇒ false；空串 ⇒ false', () => {
+    expect(isProjectFact('User prefers tabs over spaces.')).toBe(false)
+    expect(isProjectFact('')).toBe(false)
+    expect(isProjectFact(undefined as unknown as string)).toBe(false)
   })
 })

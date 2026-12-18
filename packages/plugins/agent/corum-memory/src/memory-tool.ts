@@ -116,13 +116,13 @@ export interface MemoryToolConfig {
 
 /** 工具 description：英文，表达「仅在可能有帮助时使用；不强制每次使用」。 */
 const TOOL_DESCRIPTION = [
-  'Search and retrieve your own past experience (memory) by keyword, fetch a specific memory by id, or propose a new memory worth keeping.',
+  'Search and retrieve your own past methodology (agent memory) by keyword, fetch a specific memory by id, or propose a new memory worth keeping. Agent memory stores how to work — methodology, not project facts or task logs.',
   'Recall (search/get) is optional — use it when past experience may help. Proposing (write) is REQUIRED once you learn something durable; see the write action below.',
   '',
   'Actions:',
   '- search: query your memories by keyword. Returns progressive clues (id + fact snippet + retention/importance/score) — NOT full evidence. Use `get` with an id to read the full text.',
   '- get: fetch the full text and metadata of one memory by id.',
-  '- write: propose one or more new memories. Proposals are NOT written immediately — they become pending candidates the user reviews and approves. Do not assume a proposal is saved. REQUIRED, not optional, in the same turn whenever you: found a root cause or proved a hypothesis wrong; were corrected by the user or had a non-obvious choice confirmed; confirmed a project constraint, convention, or hard-won lesson.',
+  '- write: propose one or more new memories. Proposals are NOT written immediately — they become pending candidates the user reviews and approves. Do not assume a proposal is saved. REQUIRED, not optional, in the same turn whenever you: found a root cause or proved a hypothesis wrong; were corrected by the user or had a non-obvious choice confirmed; learned a reusable method, principle, or working preference.',
   '',
   'You can only access memories belonging to your own agent scope. Memories are not injected automatically — you decide when to look them up.',
 ].join('\n')
@@ -192,9 +192,9 @@ export function createMemoryRecallTool(
           type: 'object',
           additionalProperties: false,
           properties: {
-            fact: { type: 'string', required: true, description: 'The fact to remember. A concise, self-contained statement.' },
-            importance: { type: 'integer', description: '0-100. 100 = a core constraint or hard-won lesson; 50 = an ordinary reusable fact; below 30 = barely worth keeping.' },
-            retention: { type: 'string', enum: ['temporary', 'short', 'long', 'permanent'], description: 'permanent = a discipline or permanent fact; long = stable convention; short = phase conclusion; temporary = immediate context.' },
+            fact: { type: 'string', required: true, description: 'The methodology to remember — a reusable method, principle, or working preference. A concise, self-contained statement. Not a project fact or task status.' },
+            importance: { type: 'integer', description: '0-100. 80-100 = a core method, discipline, or hard-won lesson; 50-70 = a useful working preference or criterion; below 40 = situational detail — omit instead of proposing.' },
+            retention: { type: 'string', enum: ['temporary', 'short', 'long', 'permanent'], description: 'permanent = a discipline or permanent method; long = stable working preference; short = a phase-level method; temporary = immediate context.' },
           },
         },
       },

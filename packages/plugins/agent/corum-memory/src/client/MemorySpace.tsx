@@ -757,7 +757,7 @@ function AddToSpace({ call, agentId, busy, onAdded, onError }: {
           onChange={setText}
           disabled={disabled}
           onEnter={() => { void submit() }}
-          placeholder="写一条事实，例如「本项目用 pnpm 而非 npm」…"
+          placeholder="写一条方法论，例如「验证前先故意改坏实现确认测试会红」…"
         />
         <Select
           width={140}
