@@ -1762,17 +1762,26 @@ export function IdeAppFrame({
   // 带子总宽：对话区格右缘；取不到（对话区被拖走/隐藏/浮出）或比控件段还窄时
   // 退控件段宽（只画控件段，不画会话段）。
   const bandWidth = conversationRight > controlsWidth ? conversationRight : controlsWidth
+  // 2026-12-18：win32/linux 上自绘窗口控制按钮必须贴**窗口右上角**。旧实现
+  // 标题栏带子只铺到「对话区右缘」⇒ 打开编辑器后窗口按钮落在对话区右缘（画面
+  // 中间），不在窗口右上角（用户 Windows 实机报障）。
+  // 修法：win32/linux 的带子铺到**窗口右缘**（frameWidth），另传 sessionRight
+  // （对话区右缘）给 TitleBar —— 会话段仍止于对话区右缘，右侧（编辑器/终端上方）
+  // 由 .dragTail 填充拖拽区，窗口按钮留在最右。macOS 有系统红绿灯、无自绘按钮，
+  // 带子仍只铺到对话区右缘（编辑器上方顶到窗口顶的既有观感不变）。
+  const titlebarMountWidth = HAS_TRAFFIC_LIGHT ? bandWidth : Math.max(frameWidth, controlsWidth)
 
   // 顶层格内容是否让位标题栏带子：**按几何判**（格的左缘是否落在带子横向
   // 范围内），不再用「root 子格下标 → 固定数组」。用户拖拽重排顶层格后
   // （如会话区与编辑器中心交换）下标不再对应「谁在标题栏下」，硬编码数组会
   // 让编辑器被 40px 标题栏压住、把对话区抬起 40px 留一条空带——这正是
-  // 「拖完布局坏了」的成因之一。带子右缘 = bandWidth（fx 坐标），网格容器
-  // 左缘 = 活动栏宽（工作台行的 flex 兄弟），故 cellLeft + ACTIVITY_BAR_WIDTH
-  // 与 bandWidth 比较即可。bandRight 经 ref 取最新值：函数体每次布局都读它，
-  // 但引用保持稳定（GridView 的 layout 在每次渲染后重跑）。
-  const bandRightRef = useRef(bandWidth)
-  bandRightRef.current = bandWidth
+  // 「拖完布局坏了」的成因之一。带子右缘 = titlebarMountWidth（fx 坐标），
+  // 网格容器左缘 = 活动栏宽（工作台行的 flex 兄弟），故 cellLeft +
+  // ACTIVITY_BAR_WIDTH 与它比较即可。bandRight 经 ref 取最新值。
+  // win32/linux 的带子铺满窗口（titlebarMountWidth = 窗口宽）⇒ **所有**顶层格
+  // 都让位 40px（编辑器/终端标签行下移，不被带子与窗口按钮压住）。
+  const bandRightRef = useRef(titlebarMountWidth)
+  bandRightRef.current = titlebarMountWidth
   const leafTopOffsetForCell = useCallback((_slot: GridSlot | null, _index: number, cellLeft: number) => {
     return ACTIVITY_BAR_WIDTH + cellLeft < bandRightRef.current ? TITLEBAR_TOP_OFFSET : 0
   }, [])
@@ -2116,14 +2125,14 @@ export function IdeAppFrame({
           leafTopOffset 给 sidebar/conversation 格内容让位本带子。 */}
       <div
         className={css.titlebarMount}
-        style={{ right: 'auto', width: bandWidth }}
+        style={{ right: 'auto', width: titlebarMountWidth }}
         hidden={integrationsOpen}
       >
         {/* fallback：插件未装载/被停用时至少留一条红绿灯让位拖拽带，窗口仍可拖
             （不是第二条 drag owner——此时带子里没有 occupant）。 */}
         {renderSlot(
           'corum.titlebar',
-          { variant: 'main', bandWidth, controlsWidth },
+          { variant: 'main', bandWidth: titlebarMountWidth, controlsWidth, sessionRight: bandWidth },
           { fallback: <div className={css.titlebarFallback} data-drag-band="main:left-inset" aria-hidden="true" /> },
         )}
       </div>
