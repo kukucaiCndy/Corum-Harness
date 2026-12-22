@@ -57,6 +57,10 @@ import type { ReadChildProgress } from './session-bar.tsx'
 import type { SubagentCatalogEntry } from './session-bar.tsx'
 import { createLayoutStore } from './stores.ts'
 import { LayoutController } from './service.ts'
+import {
+  createPanelRegistryCore, WORKSPACE_PANEL_ID,
+  type PanelDescriptor, type PanelRegistryFace, type PanelRegistryState,
+} from './panel-registry.ts'
 import { Blocks, FolderKanban, Lock, MessageSquare, Search } from 'lucide-react'
 import { ThemePresenter } from '@corum/corum-ui-base/client'
 import { GLASS_TOKENS } from './theme-layer.ts'
@@ -504,6 +508,52 @@ export function apply(ctx: ClientContext): void {
     ctx.effect(() => () => { for (const dispose of unwatch) dispose() })
     const disposeService = ctx.reflect.provide('layout', layout)
 
+    // ── 右区 TAB 面板注册表（design.lib.pen C 段 ⑦ 面板容器 6 条）──────────
+    // 红线 1：provide 成 cordis 服务（根上下文 reflect.store 天然跨 bundle 单例），
+    // **不是** window 全局 / 模块级单例——面板的读者与写者跨 bundle（壳渲染 TAB 条、
+    // occupant 包注册面板、侧栏与标题栏开关面板）。
+    //
+    // ⚠️ provide 必须落在 **client root 的同步 apply 体**里（不能放进嵌套 inject 块：
+    // `corum-desktop/src/client/index.ts` 的注释记着「nested inject block provides are
+    // invisible to sibling bundles」）。本处与 ctx.layout 同级，符合。
+    const panelCore = createPanelRegistryCore()
+    const panelListeners = new Set<(state: PanelRegistryState) => void>()
+    const notifyPanels = (state: PanelRegistryState): void => {
+      for (const listener of [...panelListeners]) listener(state)
+    }
+    const panelRegistryImpl: PanelRegistryFace = {
+      register: (descriptor: PanelDescriptor) => {
+        notifyPanels(panelCore.register(descriptor))
+        return () => { notifyPanels(panelCore.unregister(descriptor.id)) }
+      },
+      getState: () => panelCore.getState(),
+      open: (id) => { notifyPanels(panelCore.open(id)) },
+      close: (id) => { notifyPanels(panelCore.close(id)) },
+      focus: (id) => { notifyPanels(panelCore.focus(id)) },
+      closeOthers: (id) => { notifyPanels(panelCore.closeOthers(id)) },
+      subscribe: (listener) => {
+        panelListeners.add(listener)
+        return () => { panelListeners.delete(listener) }
+      },
+    }
+    const disposePanelRegistry = ctx.reflect.provide('panelRegistry', panelRegistryImpl)
+
+    // 壳内置面板注册（内建）：工作区（编辑器 + 资源管理器）与测试中心。
+    // 测试中心由扩展包注册（`corum-test-suite-ui`），壳只声明工作区这一个内建面板；
+    // 面板 = 「右区里放什么」，槽位声明权仍归壳，occupant 零改动（见 panel-registry.ts）。
+    ctx.effect(() => {
+      const disposes: Array<() => void> = []
+      disposes.push(panelRegistryImpl.register({
+        id: WORKSPACE_PANEL_ID,
+        title: '工作区',
+        kind: 'builtin',
+        order: 10,
+        // ⑦-⑥：只有工作区不是满高 —— 它 = 上部 fill + 1px + 底部面板 150。
+        fullHeight: false,
+      }))
+      return () => { for (const d of disposes) d() }
+    }, 'ide-shell: builtin panel registration')
+
     // ── 壳内置活动栏入口注册（注册驱动：与扩展包入口走同一条通道） ──────
     // 任务 / 项目 / 搜索 = 主导航组（nav）；集成中心 = 底部工具组（tools）。
     // 测试中心不由壳注册——它由 corum-test-suite-ui 扩展包注册（卸载后消失）。
@@ -802,6 +852,7 @@ export function apply(ctx: ClientContext): void {
       offFontFamily()
       void disposeService()
       void disposeRegistry()
+      void disposePanelRegistry()
     }
   }, 'ide-shell: service + token layer + root registration')
 

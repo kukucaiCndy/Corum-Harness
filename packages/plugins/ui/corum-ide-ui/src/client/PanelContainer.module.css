@@ -1,0 +1,211 @@
+/* PanelContainer —— 右区 TAB 面板容器（design.lib.pen C 段 ⑦ 面板容器 6 条）。
+   只用设计 token；全直角 r0、只有 1px 分隔线、无 gutter（设计稿几何常数）。 */
+
+.container {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+/* ── tab 条（设计稿 panel-tab：74×28 · r6 · gap 6 · pad [0,10] · name fs12 · x 11×11）── */
+
+.tabStrip {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--corum-density-scale, 1));
+  flex: none;
+  min-width: 0;
+}
+
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--corum-density-scale, 1));
+  height: calc(28px * var(--corum-density-scale, 1));
+  padding: 0 calc(10px * var(--corum-density-scale, 1));
+  border: 1px solid transparent;
+  border-radius: 6px;
+  min-width: 0;
+}
+/* 选中态：$glass-2 + active-border（与底部面板 tab 同款语义）。 */
+.tab[aria-selected='true'] {
+  background: var(--corum-glass-2);
+  border-color: var(--corum-glass-border-active);
+}
+
+.tabName {
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  min-width: 0;
+  white-space: nowrap;
+}
+.tab[aria-selected='true'] .tabName {
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+.tabName:disabled {
+  color: var(--dsw-alias-label-tertiary);
+  cursor: default;
+}
+
+.tabClose {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.tabClose:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+.spacer {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ── 「+」面板选择器（设计稿 ⑦-②）── */
+
+.pickerAnchor {
+  position: relative;
+  flex: none;
+}
+
+.pickerTrigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(28px * var(--corum-density-scale, 1));
+  height: calc(28px * var(--corum-density-scale, 1));
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+.pickerTrigger:hover {
+  background: var(--corum-glass-2);
+  color: var(--dsw-alias-label-primary);
+}
+
+.picker {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 180px;
+  padding: calc(4px * var(--corum-density-scale, 1));
+  background: var(--corum-glass-1);
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 6px;
+  backdrop-filter: blur(20px) saturate(140%);
+}
+
+.pickerItem {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  height: calc(28px * var(--corum-density-scale, 1));
+  padding: 0 calc(10px * var(--corum-density-scale, 1));
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  text-align: left;
+}
+.pickerItem:hover:not(:disabled) {
+  background: var(--corum-glass-3);
+  color: var(--dsw-alias-label-primary);
+}
+.pickerItem:disabled {
+  color: var(--dsw-alias-label-tertiary);
+  cursor: default;
+}
+
+.pickerLabel {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+}
+/* 「扩展」标识（设计稿 ⑦-②：扩展面板在菜单里带「扩展」标识）。 */
+.pickerBadge {
+  flex: none;
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+.pickerHint {
+  flex: none;
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.pickerEmpty {
+  padding: calc(8px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* ── 内容区 ── */
+
+.body {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+}
+
+/* 已开面板全挂载、只显示 active（关掉面板只隐藏、不卸载 —— 保住终端会话等运行态）。 */
+.panelBody {
+  position: absolute;
+  inset: 0;
+  min-width: 0;
+  min-height: 0;
+}
+.panelBody[hidden] {
+  display: none;
+}
+
+/* ── 空态（设计稿 ⑦-③：关掉最后一个 tab → 居中提示 + 「打开面板」，右区仍在）── */
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: calc(12px * var(--corum-density-scale, 1));
+  height: 100%;
+  min-height: 0;
+}
+
+.emptyHint {
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.emptyAction {
+  height: calc(28px * var(--corum-density-scale, 1));
+  padding: 0 calc(12px * var(--corum-density-scale, 1));
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 6px;
+  background: var(--corum-glass-2);
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+}
+.emptyAction:hover {
+  background: var(--corum-glass-3);
+}
