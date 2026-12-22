@@ -93,6 +93,22 @@ export const BUILTIN_COMBOS: Combo[] = [
     lastUsedAt: now,
     builtin: true,
   },
+  {
+    id: 'celer',
+    name: 'Celer',
+    description: '新框架骨架（design.lib C 段 ①–⑨）：固定块 + 抽屉侧栏 + TAB 面板容器',
+    agentPreset: 'standard',
+    // 本阶段只做框架层（用户 2026-12-19 裁决）：业务区是 slot-hint 占位，
+    // 不挂 agent / skill / mcp —— 框架跑通后再逐个往里填。
+    plugins: [],
+    env: { CORUM_DESKTOP_MODE: 'celer' },
+    cwd: '',
+    patches: [],
+    icon: { type: 'lucide', value: 'layout-panel-left' },
+    createdAt: now,
+    lastUsedAt: now,
+    builtin: true,
+  },
 ]
 
 // ── 持久化（壳层文件） ────────────────────────────────────────────────

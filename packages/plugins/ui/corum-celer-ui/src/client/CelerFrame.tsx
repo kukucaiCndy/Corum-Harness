@@ -1,0 +1,658 @@
+/**
+ * Celer 壳的整窗骨架（`design.lib.pen` → `C · 框架 区域` ①–⑨，1:1 还原）。
+ *
+ * ## 整窗结构（设计稿 l3ZmF / UektP / Z8O9M1）
+ *
+ * ```
+ * macOS   标题栏 40 │ 统一标题栏 264 │1│ 会话块 508 │1│ 右块 826 = TAB 条(+8) + 拖动留白 + 面板开关 28×28
+ *         body 960  │ 侧栏 264 │1│ 会话栏 508 │1│ 右区 826 = 面板内容 809 + 1px + 底部面板 150
+ * Win/Linux 侧栏 264 从 y=0 顶到窗口底（跨过标题栏）；标题栏 + body 从 x=265 起（1335 宽）：
+ *         标题栏 40 │ 会话块 508 │1│ 右块 余宽（TAB 条 + 拖动留白 + 面板开关 + 窗口三键 138）
+ * ```
+ *
+ * ## 与旧壳的三条根本差别
+ *
+ * 1. **固定块，不是网格**：块宽是像素常数（264/508/826），窗口 minWidth = 1600。
+ *   区块宽度余量给右区（⑨-⑤「右区（编辑器，余宽）」）：窗口 > 1600 时右区吃满右缘。
+ * 2. **侧栏是抽屉**：钉住占 264；未钉住 8px 热区悬停拉出（悬浮覆盖不重排）。
+ * 3. **右区只有一种容器**：TAB 面板（⑦ 六条）。
+ *
+ * ## 面板 TAB 条（设计稿 MLDq4）
+ *
+ * 在标题栏右块内、**从右区左缘 +8 起**（⑨-⑤：tab 永远与编辑器左边缘对齐）：
+ * `tab 工作区（选中 74×28）+ tab 测试中心（86×28）+ tab 浏览器（74×28）+ tab-add 26×26`。
+ *
+ * ## 平台 Chrome（⑨ ④ 条 · ⑨-⑦ 互斥）
+ *
+ * - macOS：`hiddenInset` 保留系统红绿灯（在左 264 块内，无额外占位）；
+ *   收起入口 = 悬浮 logo（贴左缘、8px 热区悬停拉出、不占宽）。
+ * - Win/Linux：`titleBarStyle: 'hidden'` 移除了原生栏 → 渲染层自绘三键 46×40×3
+ *   （关闭 hover `#E81123`）；收起入口 = 标题栏左上角 logo 按钮（28×28，x=8）。
+ *   两种 chrome **绝不同框**。
+ *
+ * @module @corum/corum-celer-ui/client/CelerFrame
+ */
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { ReactElement, ReactNode } from 'react'
+import { Minus, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, Search, Square, X } from 'lucide-react'
+import {
+  BODY_HEIGHT, PANEL_TOGGLE, RIGHT_WIDTH,
+  SEPARATOR_WIDTH, SIDEBAR_HOTZONE_WIDTH, TAB_STRIP_OFFSET, TITLEBAR_HEIGHT,
+} from './geometry.ts'
+import {
+  INITIAL_DRAWER_STATE, clickCollapseEntry, collapseEntryKind, entryIsHoverTriggered,
+  hoverEnter, hoverLeave, pin, sidebarOccupiesWidth, sidebarVisible, togglePin,
+  type DrawerPlatform, type DrawerState,
+} from './sidebar-drawer.ts'
+import {
+  INITIAL_PANEL_TABS_STATE, PANEL_TAB_IDS, PANEL_TAB_LABELS, onPanelSwitch,
+  selectPanelTab, type PanelTabsState,
+} from './panel-tabs.ts'
+import {
+  INITIAL_LAYOUT_SIZES, restoreLayoutSizes, setSize, type LayoutSizes, type ResizeKey,
+} from './layout-resize.ts'
+import { PanelContainer } from './PanelContainer.tsx'
+import { ResizeHandle } from './ResizeHandle.tsx'
+import { CelerBrandHead, CelerSidebar, DESIGN_SIDEBAR_DATA } from './CelerSidebar.tsx'
+import { CelerMark } from './CelerMark.tsx'
+import type { PanelId, PanelRegistryState } from './panel-registry.ts'
+import { bgGradientCss } from './tokens.ts'
+import css from './CelerFrame.module.css'
+
+/**
+ * 桌面桥的窗口控制面（红线 3：局部窄化，不 declare global）。
+ *
+ * 只有 Win/Linux 用得到 —— 那两个平台是 `titleBarStyle: 'hidden'`，原生栏被移除，
+ * 渲染层自绘三键（设计稿 ⑨-b / xEeb8 46×40）。macOS 用系统红绿灯（⑨-a）。
+ */
+interface WindowControlBridge {
+  getPlatform?: () => 'darwin' | 'linux' | 'win32'
+  minimizeWindow?: () => void
+  toggleMaximizeWindow?: () => void
+  closeWindow?: () => void
+  isMaximized?: () => Promise<boolean>
+  onMaximizeChange?: (callback: (maximized: boolean) => void) => () => void
+}
+
+/** 读桌面桥（非桌面 / SSR 返回 undefined）。 */
+function readWindowBridge(): WindowControlBridge | undefined {
+  if (typeof window === 'undefined') return undefined
+  return (window as unknown as { corumDesktop?: WindowControlBridge }).corumDesktop
+}
+
+/** CelerFrame 的注入面。 */
+export interface CelerFrameProps {
+  /** 运行期平台（决定收起入口形态与窗口 chrome，⑨-⑧ / ⑨-⑦）。 */
+  readonly platform: DrawerPlatform
+  /** 面板注册表状态快照（**必须**由 `useSyncExternalStore` 订阅，否则 open/close 不重渲染）。 */
+  readonly panels: PanelRegistryState
+  /** 打开 / 聚焦一个面板。 */
+  readonly onOpenPanel: (id: PanelId) => void
+  /** 关掉一个面板。 */
+  readonly onClosePanel: (id: PanelId) => void
+  /** 渲染面板内容（工作区 / 消息中心 / 测试中心 / 浏览器）。 */
+  readonly renderPanel: (id: PanelId) => ReactNode
+  /**
+   * 标题栏左块（macOS：264 侧栏宽内，系统红绿灯自己画在上面；Win/Linux：不渲染，
+   * 那块区域被 264 侧栏整列占据）。
+   */
+  readonly titlebarLeft?: ReactNode
+  /**
+   * 未读消息数（决定收起态 C logo 右上角的未读圆点，设计稿 `pl3Te`）。
+   * 缺省取设计稿示例（`DESIGN_SIDEBAR_DATA.foot.unread`）。**0 时不显示圆点** ——
+   * 用户要求：只有有消息才出现，否则就是正常 C 图标。
+   */
+  readonly unread?: number
+}
+
+/**
+ * Celer 整窗骨架。
+ * @param props - 见 {@link CelerFrameProps}。
+ * @returns 骨架元素树。
+ */
+export function CelerFrame({
+  platform, panels, onOpenPanel, onClosePanel, renderPanel, titlebarLeft,
+  unread = DESIGN_SIDEBAR_DATA.foot.unread,
+}: CelerFrameProps): ReactElement {
+  const [drawer, setDrawer] = useState<DrawerState>(INITIAL_DRAWER_STATE)
+  const [tabs, setTabs] = useState<PanelTabsState>(INITIAL_PANEL_TABS_STATE)
+  const [rightOpen, setRightOpen] = useState(true)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [maximized, setMaximized] = useState(false)
+  const hoverTimer = useRef<number | null>(null)
+  // 可拖宽度（用户 2026-12-19 裁决）：侧栏 / 会话栏 / 资源管理器 / 底部面板，各自有
+  // min–max 区间 + 右区 ≥826 的余宽保护（见 layout-resize.ts）。
+  const [sizes, setSizes] = useState<LayoutSizes>(INITIAL_LAYOUT_SIZES)
+  // 拖拽起点：按下时记下「当时的尺寸」，拖拽中按「起点 + 累计位移」算新值（不累加 delta，
+  // 否则夹到下限后回拖会「粘」住——实测坑）。
+  const dragStart = useRef<{ key: ResizeKey; size: number } | null>(null)
+  // 视口宽（拖动时按当前窗口宽做余宽保护）。
+  const viewportW = useRef(typeof window === 'undefined' ? 1600 : window.innerWidth)
+
+  // Win/Linux 自绘三键：最大化态换图标（设计稿 ⑨ ② 条「Windows 最大化后中间键变还原图标」），
+  // 经 preload 桥订阅主进程的 maximize 事件。macOS 没有三键（⑨-⑦ 平台 chrome 互斥）。
+  useEffect(() => {
+    if (platform === 'darwin') return undefined
+    const bridge = readWindowBridge()
+    if (bridge?.onMaximizeChange === undefined) return undefined
+    void bridge.isMaximized?.().then((value) => { setMaximized(value) }).catch(() => { /* 查询失败保持默认 */ })
+    return bridge.onMaximizeChange((value) => { setMaximized(value) })
+  }, [platform])
+
+  // ⑦-④：底部面板只属于「工作区」面板 —— 切走整体收起，切回恢复（状态保留）。
+  //
+  // ⚠️ 空态（`active === null`，⑦-③）**也必须收起**：空态没有任何面板在显示，
+  // 底部面板没有宿主。传 `''`（不是任何面板 id）让 onPanelSwitch 判为「非工作区」。
+  // 早先写 `panels.active ?? 'workspace'` 会把空态当成工作区 ⇒ 底部面板赖着不走
+  // （2026-12-19 实测）。
+  const activePanelId = panels.active ?? ''
+  useEffect(() => {
+    setTabs(prev => onPanelSwitch(prev, activePanelId))
+  }, [activePanelId])
+
+  const occupies = sidebarOccupiesWidth(drawer)
+  const visible = sidebarVisible(drawer)
+  const entryKind = collapseEntryKind(drawer, platform)
+
+  // 视口宽 + **缩窗 / 钉住伸缩后的重新夹取**：拖宽某块后把窗口缩小（或把抽屉从「悬浮
+  // 不占宽」钉成「占 264」），若不重夹，右区会被 flex 压到 826 下限之下（几何不变式
+  // ⑨-⑤ 被静默打破，且没有任何 UI 提示）。两处都收成同一句 restoreLayoutSizes。
+  useEffect(() => {
+    const onResizeViewport = (): void => {
+      viewportW.current = window.innerWidth
+      setSizes(prev => restoreLayoutSizes(prev, window.innerWidth, rightOpen, occupies))
+    }
+    window.addEventListener('resize', onResizeViewport)
+    return () => { window.removeEventListener('resize', onResizeViewport) }
+  }, [rightOpen, occupies])
+  useEffect(() => {
+    setSizes(prev => restoreLayoutSizes(prev, viewportW.current, rightOpen, occupies))
+  }, [rightOpen, occupies])
+
+  // 抽屉的悬停开合：触发面是「C logo 图标」（设计稿 ④/⑤「悬停 C logo → 浮层预览」），
+  // 不是贴边 8px 热区。进入 logo 拉出；离开 logo 或抽屉后延迟收起（120ms 便于
+  // 鼠标从 logo 滑进抽屉时不断开——logo 在 (12,10) 28×28，抽屉从 y=40 起，两者相接）。
+  const onHotzoneEnter = useCallback(() => {
+    if (hoverTimer.current !== null) window.clearTimeout(hoverTimer.current)
+    setDrawer(prev => hoverEnter(prev))
+  }, [])
+  const onDrawerLeave = useCallback(() => {
+    hoverTimer.current = window.setTimeout(() => { setDrawer(prev => hoverLeave(prev)) }, 120)
+  }, [])
+  useEffect(() => () => {
+    if (hoverTimer.current !== null) window.clearTimeout(hoverTimer.current)
+  }, [])
+
+  // ⑦-⑥：只有工作区不是满高 —— 它 = 上部 fill + 1px + 底部面板 150。
+  const showBottomPanel = !tabs.suspended && rightOpen
+  // 底部面板高：尺寸拖拽（sizes.bottomPanel）与 tab 组状态（tabs.height）合并到一处
+  // —— tabs.height 由旧的 range 控件写入，尺寸拖拽写 sizes.bottomPanel（见 sync 下面）。
+  const bottomHeight = sizes.bottomPanel
+
+  /** 拖拽开始：记下起点尺寸（累计位移算法，不累加 delta）。 */
+  const beginResize = useCallback((key: ResizeKey) => {
+    dragStart.current = { key, size: key === 'sidebar' ? sizes.sidebar : key === 'conversation' ? sizes.conversation : key === 'explorer' ? sizes.explorer : sizes.bottomPanel }
+  }, [sizes])
+
+  /**
+   * 拖拽中：按「起点 + 累计位移」算新值并夹取。
+   * @param key - 维度（与 beginResize 一致）。
+   * @param offset - 累计位移（px）。
+   */
+  const applyResize = useCallback((key: ResizeKey, offset: number) => {
+    const start = dragStart.current
+    if (start === null || start.key !== key) return
+    const next = setSize(sizes, key, start.size + offset, viewportW.current, rightOpen, occupies)
+    setSizes(next)
+    // 底部面板同步 tabs.height（旧 range 控件读它）
+    if (key === 'bottomPanel') setTabs(prev => (prev.height === next.bottomPanel ? prev : { ...prev, height: next.bottomPanel }))
+  }, [sizes, rightOpen, occupies])
+  /** 拖拽结束：清起点（尺寸已在 setSizes 里落定）。 */
+  const endResize = useCallback(() => { dragStart.current = null }, [])
+
+  // Win/Linux 帧（设计稿 UektP）：侧栏 264 从 y=0 顶到窗口底部（跨过标题栏），
+  // 标题栏与 body 从 x=265 起、高 1000；macOS 帧（l3ZmF）：标题栏 40 横贯整窗，
+  // 侧栏在 body 内（y=40 起）。这是⑨-b「侧栏 264 直接顶到窗口顶部（标题栏从 x=265 起）」。
+  const winFrame = platform !== 'darwin'
+  // Win/Linux 帧收起：侧栏列不占宽 → 会话栏吃掉侧栏那 264（设计稿 ⑨-b3「侧栏隐藏不占宽 →
+  // 标题栏与 body 从 x=0 起，会话栏吃掉 264 变 772」）。macOS 帧收起仍是有 8px 热区占位
+  // 的会话块 517（⑨-⑤），不在这里。
+  const sidebarWidth = occupies ? sizes.sidebar : 0
+  const conversationWidth = winFrame
+    ? (occupies ? sizes.conversation : sizes.conversation + sizes.sidebar)
+    : sizes.conversation
+
+  // 侧栏抽屉在 body 内是「钉住占 264 / 未钉住 = 8 热区 + 悬浮覆盖」。两种都在 DOM 里常驻
+  // （收起时滑出 + 淡出，不是卸载）—— 这样展开/收起才有动画可 transition（DESIGN.md §7
+  // 抽屉 400ms 基础缓动），也避免每次折叠重挂载侧栏子树。`data-open` 驱动。
+  const sidebarOpen = visible
+
+  /** 统一标题栏的两个按钮（btn-sidebar 折叠/展开 · btn-search 搜索）—— macOS 帧用。
+   *  钉住态挂在 `.titlebarLeft`（占 264）；**收起态挂在 `.titlebarConversation`**：
+   *  收起时 titlebarLeft 宽 0，按钮挂在零宽祖先下面会让 app-region 的 no-drag 失效 ⇒
+   *  真鼠标点击被标题栏 drag 区吃掉（用户 2026-12-19：「收起后点展开按钮没作用」）。 */
+  const unifiedButtons = (
+    <>
+      <button
+        type="button"
+        className={`${css.tbIconBtn} ${css.tbBtnSidebar}`}
+        aria-label={drawer.pinned ? '折叠侧栏' : '展开并钉住'}
+        data-titlebar-btn="sidebar"
+        /* Win/Linux：收起态这对按钮要和侧栏头里那对（`.headBtnSearch { right:42 }` /
+           `.headBtnCollapse { right:12 }`，宽 26）**同一 x** —— 否则收起↔展开/浮层时按钮会
+           跳 116px（2026-12-21 用户：「这两个按钮的位置也不应该改变」）。
+           macOS 保持标题栏固定的 80/112（CSS 的 left）。 */
+        style={winFrame ? { left: sizes.sidebar - 38 } : undefined}
+        onClick={() => { setDrawer(prev => togglePin(prev)) }}
+      >
+        {drawer.pinned
+          ? <PanelLeftClose size={14} strokeWidth={2} color="var(--celer-label-secondary)" />
+          : <PanelLeftOpen size={14} strokeWidth={2} color="var(--celer-label-secondary)" />}
+      </button>
+      <button
+        type="button"
+        className={`${css.tbIconBtn} ${css.tbBtnSearch}`}
+        aria-label="搜索"
+        data-titlebar-btn="search"
+        style={winFrame ? { left: sizes.sidebar - 68 } : undefined}
+      >
+        <Search size={14} strokeWidth={2} color="var(--celer-label-secondary)" />
+      </button>
+    </>
+  )
+
+  /** 侧栏抽屉本体（两个平台各自挂在对应的列容器里）。 */
+  const sidebarAside = (
+    <aside
+      className={css.sidebar}
+      style={{ width: sizes.sidebar }}
+      data-overlay={occupies ? 'false' : 'true'}
+      data-open={sidebarOpen ? 'true' : 'false'}
+      aria-hidden={!sidebarOpen}
+      /* 鼠标从 C logo 滑进抽屉要继续开着（清掉那条 120ms 收起定时）；移出抽屉才收。 */
+      onPointerEnter={occupies ? undefined : onHotzoneEnter}
+      onPointerLeave={occupies ? undefined : onDrawerLeave}
+    >
+      <CelerSidebar
+        pinned={drawer.pinned}
+        /* Win/Linux 的侧栏头自己带搜索/折叠按钮（钉住与浮层预览都由它提供）；macOS 恒 hidden
+           （那对按钮住在标题栏里）。
+           浮层预览时标题栏那对临时不渲染（见 titlebarConversation 的 `!occupies && !(winFrame
+           && sidebarOpen)`）—— 浮层从 y=0 起会盖住它，而侧栏根底色是 transparent+blur，不隐藏
+           就会透出两套按钮（2026-12-21 用户报「很不合理」）。 */
+        headButtons={winFrame ? 'visible' : 'hidden'}
+        onCollapse={() => { setDrawer(prev => togglePin(prev)) }}
+        onOpenSettings={() => { onOpenPanel('settings') }}
+      />
+    </aside>
+  )
+
+  return (
+    <div
+      className={css.frame}
+      data-platform={platform}
+      data-sidebar-pinned={drawer.pinned ? 'true' : 'false'}
+      data-sidebar-occupies={occupies ? 'true' : 'false'}
+      data-sidebar-open={sidebarOpen ? 'true' : 'false'}
+      data-right-open={rightOpen ? 'true' : 'false'}
+      style={{
+        ['--celer-titlebar-h' as string]: `${TITLEBAR_HEIGHT}px`,
+        ['--celer-body-h' as string]: `${BODY_HEIGHT}px`,
+        ['--celer-sidebar-w' as string]: `${sidebarWidth}px`,
+        ['--celer-conversation-w' as string]: `${sizes.conversation}px`,
+        ['--celer-right-min-w' as string]: `${RIGHT_WIDTH}px`,
+        ['--celer-sep-w' as string]: `${SEPARATOR_WIDTH}px`,
+        ['--celer-hotzone-w' as string]: `${SIDEBAR_HOTZONE_WIDTH}px`,
+        ['--celer-tabstrip-offset' as string]: `${TAB_STRIP_OFFSET}px`,
+        ['--celer-toggle-inset' as string]: `${PANEL_TOGGLE.inset}px`,
+        ['--celer-toggle-size' as string]: `${PANEL_TOGGLE.size}px`,
+        ['--celer-bg-gradient' as string]: bgGradientCss(),
+      }}
+    >
+      {/* Win/Linux 帧：侧栏 264 顶到窗口顶部（y=0..1000），独立于标题栏 / body 的列。
+          ⚠️ 列宽必须含那条 1px 分隔线：设计稿 UektP「侧栏 264 + separator 1 = 265」，
+          主列（标题栏 / body）从 x=265 起。列只给 264 会让分隔线溢出到列外 ⇒ 主列落到
+          x=264（Windows 实测踩到，差 1px）。 */}
+      {winFrame && (
+        <div
+          className={css.winSidebarCol}
+          style={{ width: occupies ? sizes.sidebar + SEPARATOR_WIDTH : 0 }}
+          data-win-sidebar-col="true"
+          data-collapsed={occupies ? 'false' : 'true'}
+        >
+          {sidebarAside}
+          {occupies && (
+            <ResizeHandle
+              axis="vertical"
+              label="调整侧栏宽度"
+              testId="resize-sidebar-win"
+              onResizeStart={() => { beginResize('sidebar') }}
+              onResize={(offset) => { applyResize('sidebar', offset) }}
+              onResizeEnd={endResize}
+            />
+          )}
+        </div>
+      )}
+
+      {/* 主列：macOS 帧 = 整窗；Win/Linux 帧 = x=265 起的余宽 */}
+      <div className={css.mainCol}>
+        {/* ── 标题栏 40 ── */}
+        <header className={css.titlebar} style={{ height: TITLEBAR_HEIGHT }}>
+          {!winFrame && occupies && (
+            <>
+              {/* macOS 钉住态左 264 块 = 「统一标题栏 · 融合（macOS · 侧栏头）」（设计稿 AH1lN
+                  17:20 版，264×40 layout=none）：红绿灯让位 76 + btn-sidebar @80,7 +
+                  btn-search @112,7（紧跟 sidebar 钮，收起 / 展开都不换位）。
+                  收起态这块不渲染 —— 两个按钮改挂在会话块里（见 titlebarConversation）。 */}
+              <div className={css.titlebarLeft} style={{ width: sidebarWidth }}>
+                {titlebarLeft}
+                <div className={css.unifiedTitlebar} data-unified-titlebar="true">
+                  {unifiedButtons}
+                </div>
+              </div>
+              <div className={css.separatorV} style={{ width: SEPARATOR_WIDTH }} />
+            </>
+          )}
+          {/* 右区关闭时：只有一个吃满的会话块（设计稿 ② 的 NNkuz「拖动区（会话块 · 右区关闭吃满）」），
+              展开按钮落在它最右端（⑨-⑥「收起态落在会话块最右」）。 */}
+          <div
+            className={css.titlebarConversation}
+            style={rightOpen ? { width: conversationWidth } : undefined}
+          >
+            {/* Win/Linux 收起态：**常显整块品牌头**（铭牌 Celer 0.2.0 + 搜索 + 折叠/展开按钮）
+                —— 2026-12-21 用户要求「按截图常显，视觉上更好」。复用侧栏的 CelerBrandHead，
+                与展开态逐像素同一（mark 20 @(12,10)、按钮右锚 196/226）；不再只留一个 C logo。
+                浮层预览打开时（sidebarOpen）这块不渲染：浮层自带同一份头部，避免两套。
+                ⚠️ 它必须挂在 titlebarConversation 里（零宽祖先下 no-drag 失效 → 点不动）。 */}
+            {winFrame && !occupies && !sidebarOpen && (
+              <div
+                className={css.winBrandHead}
+                data-win-brand-head="true"
+                style={{ width: sizes.sidebar }}
+              >
+                <CelerBrandHead
+                  brand={DESIGN_SIDEBAR_DATA.brand}
+                  pinned={false}
+                  onCollapse={() => { setDrawer(prev => togglePin(prev)) }}
+                />
+              </div>
+            )}
+            {/* Win/Linux 收起态：品牌头左边那块是「悬停/点击展开」的入口（C 本身）。
+                它是覆盖在 CelerBrandHead 上的透明命中区：悬停 = 浮层预览、点击 = 钉住
+                （macOS 的 hover-logo 同语义）。放在品牌头之上，所以不会被浮层盖住。 */}
+            {winFrame && !occupies && (
+              <button
+                type="button"
+                className={css.winBrandHit}
+                aria-label="展开侧栏"
+                title={sidebarOpen ? '点击钉住侧栏' : '悬停展开 · 点击钉住'}
+                data-collapse-entry="titlebar-logo-button"
+                onPointerEnter={onHotzoneEnter}
+                onPointerLeave={onDrawerLeave}
+                onClick={() => { setDrawer(prev => clickCollapseEntry(prev)) }}
+              />
+            )}
+            {/* macOS 收起态：统一标题栏的两个按钮（展开并钉住 + 搜索）挂在**这个**会话块里
+                （设计稿 ④⑤ 的「拖动区 · 会话块 517」里就有 btn-sidebar @80 与 btn-search）——
+                不能挂在 width:0 的 titlebarLeft 下面（零宽祖先下 no-drag 失效 → 点不动）。 */}
+            {!winFrame && !occupies && (
+              <div className={css.unifiedTitlebar} data-unified-titlebar="true">
+                {unifiedButtons}
+              </div>
+            )}
+            {!rightOpen && (
+              <>
+                <span className={css.dragGap} />
+                <button
+                  type="button"
+                  className={css.panelToggle}
+                  aria-label="展开面板"
+                  onClick={() => { setRightOpen(true) }}
+                >
+                  <PanelRightOpen size={PANEL_TOGGLE.icon} strokeWidth={2} color="var(--celer-label-secondary)" />
+                </button>
+              </>
+            )}
+          </div>
+          {rightOpen && <div className={css.separatorV} style={{ width: SEPARATOR_WIDTH }} />}
+          {rightOpen && (
+            <div className={css.titlebarRight}>
+              {/* 面板 TAB 条：从右区左缘 +8 起（⑨-⑤：tab 与编辑器左边缘对齐）。 */}
+              <div className={css.panelTabStrip} style={{ marginLeft: TAB_STRIP_OFFSET }}>
+                {panels.open.map((id) => {
+                  const panel = panels.registered.find(p => p.id === id)
+                  if (panel === undefined) return null
+                  const selected = id === panels.active
+                  return (
+                    <div
+                      key={id}
+                      className={css.panelTab}
+                      role="tab"
+                      aria-selected={selected}
+                      data-panel-id={id}
+                      data-active={selected ? 'true' : 'false'}
+                    >
+                      <button
+                        type="button"
+                        className={css.panelTabName}
+                        onClick={() => { onOpenPanel(id) }}
+                      >
+                        {panel.title}
+                      </button>
+                      <button
+                        type="button"
+                        className={css.panelTabClose}
+                        aria-label={`关闭 ${panel.title}`}
+                        onClick={() => { onClosePanel(id) }}
+                      >
+                        <X size={11} strokeWidth={2} color="var(--celer-label-tertiary)" />
+                      </button>
+                    </div>
+                  )
+                })}
+                {/* tab-add · 新增面板（26×26） */}
+                <button
+                  type="button"
+                  className={css.panelTabAdd}
+                  aria-label="新增面板"
+                  aria-haspopup="menu"
+                  aria-expanded={pickerOpen}
+                  data-panel-tab-add="true"
+                  onClick={() => { setPickerOpen(v => !v) }}
+                >
+                  <Plus size={15} strokeWidth={2} color="var(--celer-label-secondary)" />
+                </button>
+              </div>
+              <span className={css.dragGap} />
+              {/* ⑨-06：面板开关恒在「最后一个可见块」右端。 */}
+              <button
+                type="button"
+                className={css.panelToggle}
+                aria-label="收起面板"
+                onClick={() => { setRightOpen(false) }}
+              >
+                <PanelRightClose size={PANEL_TOGGLE.icon} strokeWidth={2} color="var(--celer-label-secondary)" />
+              </button>
+            </div>
+          )}
+          {/* Win/Linux 自绘三键（⑨-b / xEeb8 46×40）：macOS 帧不渲染（⑨-⑦ 平台 chrome 互斥）。
+              ⑨-06「Win/Linux 帧的最右是窗口三键，所以面板开关落在三键左侧」—— 本块排在最后。 */}
+          {winFrame && (
+            <div className={css.winCtl} data-win-ctl="true">
+              <button
+                type="button"
+                className={css.winBtn}
+                aria-label="最小化"
+                onClick={() => { readWindowBridge()?.minimizeWindow?.() }}
+              >
+                <Minus size={12} strokeWidth={2} color="var(--celer-label-secondary)" />
+              </button>
+              <button
+                type="button"
+                className={css.winBtn}
+                aria-label={maximized ? '还原' : '最大化'}
+                onClick={() => { readWindowBridge()?.toggleMaximizeWindow?.() }}
+              >
+                <Square size={12} strokeWidth={2} color="var(--celer-label-secondary)" />
+              </button>
+              <button
+                type="button"
+                className={`${css.winBtn} ${css.winBtnClose}`}
+                aria-label="关闭"
+                onClick={() => { readWindowBridge()?.closeWindow?.() }}
+              >
+                <X size={12} strokeWidth={2} color="#FF7B6E" />
+              </button>
+            </div>
+          )}
+        </header>
+
+        {/* ── body 960 ── */}
+        <div className={css.body} style={{ height: BODY_HEIGHT }}>
+          {/* macOS 帧左侧槽：宽 265（钉住：侧栏 264 + 分隔 1）↔ 9（未钉住：热区 8 + 分隔 1）。
+              用 width 过渡让会话栏 / 右区的挤压也是平滑的（避免钉住↔未钉住时瞬间跳位）。
+              Win/Linux 帧的侧栏在 .winSidebarCol 里（顶到窗口顶部），这里不重复。 */}
+          {!winFrame && (
+            <div
+              className={css.sidebarSlot}
+              style={{ width: occupies ? sizes.sidebar + SEPARATOR_WIDTH : SIDEBAR_HOTZONE_WIDTH + SEPARATOR_WIDTH }}
+            >
+              {!occupies && (
+                /* 8px 热区只做「占位」（⑨-05 会话块 517 = 8 + 1 + 508 的像素账），
+                   不再承担悬停触发 —— 设计稿 ④/⑤ 写的是「悬停 C logo → 浮层出现」，
+                   触发面是那个 28×28 的 logo 图标本身（见 .hoverLogo）。 */
+                <div
+                  className={css.hotzone}
+                  style={{ width: SIDEBAR_HOTZONE_WIDTH }}
+                  data-collapse-entry={entryKind}
+                />
+              )}
+              {sidebarAside}
+              {occupies ? (
+                <ResizeHandle
+                  axis="vertical"
+                  label="调整侧栏宽度"
+                  testId="resize-sidebar"
+                  onResizeStart={() => { beginResize('sidebar') }}
+                  onResize={(offset) => { applyResize('sidebar', offset) }}
+                  onResizeEnd={endResize}
+                />
+              ) : (
+                <div className={css.separatorV} style={{ width: SEPARATOR_WIDTH }} />
+              )}
+            </div>
+          )}
+
+          {/* macOS 收起入口：悬浮 logo（设计稿 Y5g3s = (12,10) 28×28，内含 mark 20 @0,0）
+              —— 与展开态侧栏铭牌的 mark 20 同在 (12,10)，收起/展开不跳动。
+              ① **悬停这个 C logo 才拉出浮层**（设计稿 ④/⑤「悬停 C logo → 浮层预览」），
+                 贴边 8px 热区不再触发；离开 logo 走延迟收起（鼠标滑进抽屉不断开）。
+              ② **点击 C logo = 钉住**（用户 2026-12-19 要求：悬停拉出后点它一下正式钉住，
+                 之后侧栏占位 264、鼠标离开也不收）。钉住后 `entryKind === 'none'`，
+                 这个按钮不再渲染（收起入口消失了）。
+              ③ 未读圆点（`pl3Te`）只在 unread > 0 且收起态出现；抽屉展开时整个收起态
+                 C logo 渐隐（见 CSS 的 data-sidebar-open，带 400ms 延迟等抽屉收完才渐显）。
+              与 Win 按钮绝不并存。 */}
+          {entryKind === 'hover-logo' && (
+            <button
+              type="button"
+              className={css.hoverLogo}
+              aria-label={sidebarOpen ? '钉住侧栏' : '展开侧栏'}
+              title={sidebarOpen ? '点击钉住侧栏' : '悬停展开 · 点击钉住'}
+              data-collapse-entry="hover-logo"
+              onPointerEnter={onHotzoneEnter}
+              onPointerLeave={onDrawerLeave}
+              onClick={() => { setDrawer(prev => pin(prev)) }}
+            >
+              <CelerMark size={20} />
+              {unread > 0 && <span className={css.hoverLogoDot} aria-hidden="true" />}
+            </button>
+          )}
+
+          {/* 会话栏 508（设计稿 fVubt：会话顶栏 36 + 消息流 + Chat Input 96）。
+              右区关闭 → 吃满剩余宽（② / ⑩：1335 为 1600 窗下的值；窗口更宽时同样吃满）。 */}
+          <main
+            className={css.conversation}
+            style={rightOpen ? { width: conversationWidth } : undefined}
+          >
+            {/* 设计稿：会话栏只剩一个居中的 slot-hint（fs10 · $label-tertiary · opacity .6），
+                文案按状态取设计稿原文：① 已钉住 / ② 右关闭 / ③ 消息中心。 */}
+            <div className={css.conversationSlot}>
+              <span className={css.slotHint}>
+                {panels.active === 'messages'
+                  ? '会话栏（消息中心打开时不变）'
+                  : (rightOpen
+                    ? '会话栏（消息流 + Chat Input）'
+                    : '会话栏（消息流 + Chat Input）· 右区域关闭后整列 1335')}
+              </span>
+            </div>
+          </main>
+
+          {rightOpen && (
+            <ResizeHandle
+              axis="vertical"
+              label="调整会话栏宽度"
+              testId="resize-conversation"
+              onResizeStart={() => { beginResize('conversation') }}
+              onResize={(offset) => { applyResize('conversation', offset) }}
+              onResizeEnd={endResize}
+            />
+          )}
+
+          {/* 右区（flex:1 → 余宽 ≥ 826）：TAB 面板容器 + 底部面板 150。 */}
+          {rightOpen && (
+            <section className={css.right}>
+              <div className={css.panelArea}>
+                <PanelContainer
+                  state={panels}
+                  renderPanel={renderPanel}
+                  onOpen={onOpenPanel}
+                  pickerOpen={pickerOpen}
+                  onClosePicker={() => { setPickerOpen(false) }}
+                  onOpenPicker={() => { setPickerOpen(true) }}
+                />
+              </div>
+              {showBottomPanel && (
+                <ResizeHandle
+                  axis="horizontal"
+                  label="调整底部面板高度"
+                  testId="resize-bottom-panel"
+                  onResizeStart={() => { beginResize('bottomPanel') }}
+                  onResize={(offset) => { applyResize('bottomPanel', -offset) }}
+                  onResizeEnd={endResize}
+                />
+              )}
+              {showBottomPanel && (
+                <div className={css.bottomPanel} style={{ height: bottomHeight }}>
+                  {/* ⑧ 底部面板：tabs 槽 26 + 内容槽 96（设计稿 2026-12-19 去掉描边与圆角） */}
+                  <div className={css.bottomTabs} role="tablist" aria-label="底部面板">
+                    {PANEL_TAB_IDS.map(id => (
+                      <button
+                        key={id}
+                        type="button"
+                        role="tab"
+                        className={css.bottomTab}
+                        aria-selected={tabs.active === id}
+                        data-tab-id={id}
+                        data-active={tabs.active === id ? 'true' : 'false'}
+                        onClick={() => { setTabs(prev => selectPanelTab(prev, id)) }}
+                      >
+                        {PANEL_TAB_LABELS[id]}
+                      </button>
+                    ))}
+                    {/* 底部面板高度只由拖拽手柄调（用户 2026-12-19：去掉那个 range 滑条）。
+                        这里只留一个可伸长的占位，把 tabs 槽右端撑开。 */}
+                    <span className={css.bottomSpacer} />
+                  </div>
+                  <div className={css.bottomContent}>
+                    <span className={css.slotHint}>底部面板（终端 / 输出 / 问题）</span>
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}

@@ -9,6 +9,7 @@
     "@corum/corum-api-remotes": "workspace:*",
     "@corum/corum-artgen": "workspace:*",
     "@corum/corum-cdp-router": "workspace:*",
+    "@corum/corum-celer-ui": "workspace:*",
     "@corum/corum-credentials-local": "workspace:*",
     "@corum/corum-extension-pack": "workspace:*",
     "@corum/corum-extension-registry": "workspace:*",

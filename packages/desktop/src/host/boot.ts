@@ -88,11 +88,12 @@ export { BOOT_DIAGNOSTICS_FILENAME }
  * combo (combo.env, see src/electron/combos.ts) before spawning the host child,
  * so this process sees a single source. A malformed value is not a boot error —
  * it falls back to the default rather than stranding a launch.
- * @returns `ide` when the injected variable is `ide`, otherwise `minimal`.
+ * @returns `ide` / `celer` when the injected variable matches, otherwise `minimal`.
  */
 export function resolveDesktopMode(): DesktopMode {
   const value = process.env[DESKTOP_MODE_ENV]
   if (value === 'ide') return 'ide'
+  if (value === 'celer') return 'celer'
   return 'minimal'
 }
 
@@ -145,6 +146,14 @@ const DESKTOP_PATCH = join(PACKAGE_ROOT, 'cordis.patch.yml')
 
 /** The IDE-mode overlay: applied only when the desktop mode resolves to `ide`. */
 const IDE_PATCH = join(PACKAGE_ROOT, 'cordis.ide.patch.yml')
+
+/**
+ * The Celer-mode overlay: applied only when the desktop mode resolves to `celer`.
+ *
+ * Celer 壳（`celer` combo）是按 `design.lib.pen` C 段 ①–⑨ 从头实现的固定块骨架，
+ * 与 IDE 壳的网格权重模型无继承关系。两者互斥：celer overlay 显式禁用 `ide-shell` 行。
+ */
+const CELER_PATCH = join(PACKAGE_ROOT, 'cordis.celer.patch.yml')
 
 /**
  * 正式构建（B 线）专属的 patch 层：**四个私有云的插件行定义**。
@@ -210,7 +219,7 @@ function resolveComboOverlays(): { rows: PatchOptions[]; patches: PatchOptions[]
 }
 
 /** Desktop UI mode: `minimal` keeps the official three-column chat shell. */
-export type DesktopMode = 'minimal' | 'ide'
+export type DesktopMode = 'minimal' | 'ide' | 'celer'
 
 /** The session-telemetry row id the DSH_TELEMETRY_DISABLED switch targets. */
 const TELEMETRY_ROW_ID = 'session-telemetry-otel'
@@ -683,6 +692,7 @@ export async function bootDesktop(onDirectoryMigration?: (active: boolean) => vo
         DESKTOP_PATCH,
         PRESETS_PATCH,
         ...(mode === 'ide' ? [IDE_PATCH] : []),
+        ...(mode === 'celer' ? [CELER_PATCH] : []),
         // 正式构建（B 线）才有这个文件：四个私有云插件的行定义。公开默认构建里
         // 文件不存在 ⇒ 这一层不追加 ⇒ 那四行根本不存在（不报缺包、不留 console error）。
         // ⚠️ 只按「文件存在」判，不按 disabled/mode 过滤——`disabled` 行有双重职责，
@@ -712,7 +722,11 @@ export async function bootDesktop(onDirectoryMigration?: (active: boolean) => vo
   // dsh-web-app's dsh.bundle.patch). This layer overrides those four rows'
   // config.plugins with corum delegation.
   const presetOverlays = loadOverlayPatches(NAME, PRESETS_PATCH)
-  const modeOverlays = mode === 'ide' ? loadOverlayPatches(NAME, IDE_PATCH) : []
+  const modeOverlays = mode === 'ide'
+    ? loadOverlayPatches(NAME, IDE_PATCH)
+    : mode === 'celer'
+      ? loadOverlayPatches(NAME, CELER_PATCH)
+      : []
   const bundlePatches = profile.layers.flatMap(layer => layer.patches)
   t('loadPatches')
 

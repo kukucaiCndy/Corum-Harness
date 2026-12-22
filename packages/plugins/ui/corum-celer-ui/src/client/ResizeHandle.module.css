@@ -1,0 +1,55 @@
+/* ResizeHandle —— 可拖分隔条：视觉 1px 线 + 5px 透明命中区。
+   竖线（拖宽度）cursor: col-resize，横线（拖高度）cursor: row-resize。
+   手柄必须 no-drag（标题栏拖动区会吞鼠标事件）。 */
+
+.handle {
+  position: relative;
+  flex: none;
+  -webkit-app-region: no-drag;
+  touch-action: none;
+  user-select: none;
+}
+.handle[data-axis='vertical'] {
+  width: 5px;
+  cursor: col-resize;
+  /* 命中区跨在分隔线两侧：左右各 2px（±2px），视觉线居中 */
+  margin: 0 -2px;
+  z-index: 40;
+}
+.handle[data-axis='horizontal'] {
+  height: 5px;
+  cursor: row-resize;
+  margin: -2px 0;
+  z-index: 40;
+}
+/* 1px 视觉线：设计稿 split/separator 的 fill = #00000000（透明）——**不画线**，
+   这 1px 缝透出整窗的 bg·渐变（225°/4 段）就是那根细细的灰线（中段 bg-grad-2 亮处最明显）。
+   画成 var(--celer-glass-border) 会比设计稿重 3 倍（实测设计稿缝比两侧亮 +11，18% 会到 +40）。 */
+.line {
+  position: absolute;
+  background: transparent;
+}
+.handle[data-axis='vertical'] .line {
+  left: 2px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+}
+.handle[data-axis='horizontal'] .line {
+  top: 2px;
+  left: 0;
+  right: 0;
+  height: 1px;
+}
+/* hover / 拖拽中：给一点可见的提示（玻璃色） */
+.handle:hover .line,
+.handle:active .line {
+  background: var(--celer-glass-border-active, rgba(242, 239, 229, 0.3));
+}
+/* 全局拖拽光标（拖拽时 cursor 必须保持，否则鼠标一动光标就变箭头） */
+:global(body[data-resizing='vertical']) {
+  cursor: col-resize !important;
+}
+:global(body[data-resizing='horizontal']) {
+  cursor: row-resize !important;
+}

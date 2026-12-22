@@ -1,0 +1,217 @@
+/* MessagesPanel —— design.lib.pen C 段 ③ app-frame · 消息中心 1:1。
+   规格：826×960 满高 · head 48 pad [0,16] gap 10 · filters 40 pad [0,16] gap 18 ·
+   msg 64 高 pad [0,16] gap 12 · 未读条 2px $brand-primary · 类型图标 28×28 $glass-3 r999 ·
+   tag $glass-2 r999 pad [0,8] · 未读底 #F2EFE50E。 */
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--celer-glass-1);
+  backdrop-filter: blur(20px) saturate(140%);
+}
+
+/* ── head · 48：pad [0,16] gap 10 ── */
+
+.head {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: calc(10px * var(--corum-density-scale, 1));
+  height: 48px;
+  padding: 0 calc(16px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+}
+.headTitle {
+  flex: none;
+  font-size: calc(14px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--celer-label-primary);
+}
+/* 未读角标：$brand-accent r999 pad [0,6] */
+.headBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 19px;
+  height: 18px;
+  padding: 0 calc(6px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  border-radius: 999px;
+  background: var(--celer-brand-accent);
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--celer-label-on-brand);
+}
+.spacer {
+  flex: 1;
+  min-width: 0;
+}
+.readAll {
+  flex: none;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-tertiary);
+  cursor: pointer;
+}
+.readAll:hover {
+  color: var(--celer-label-primary);
+}
+.headClose {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.separator {
+  flex: none;
+  height: 1px;
+  background: transparent;
+}
+
+/* ── filters · 40：pad [0,16] gap 18 ── */
+
+.filters {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: calc(18px * var(--corum-density-scale, 1));
+  height: 40px;
+  padding: 0 calc(16px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+}
+/* tab · 全部：stroke $brand-primary（选中下划线）pad [0,2] gap 5 */
+.filterTab {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: calc(5px * var(--corum-density-scale, 1));
+  height: 40px;
+  padding: 0 calc(2px * var(--corum-density-scale, 1));
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  cursor: pointer;
+}
+.filterTab[data-active='true'] {
+  border-bottom-color: var(--celer-brand-primary);
+}
+.filterLabel {
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-tertiary);
+}
+.filterTab[data-active='true'] .filterLabel {
+  font-weight: 600;
+  color: var(--celer-label-primary);
+}
+.filterCount {
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-tertiary);
+}
+.filterTab[data-active='true'] .filterCount {
+  color: var(--celer-brand-text);
+}
+
+/* ── list ── */
+
+.list {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* msg：64 高 · pad [0,16] · gap 12 */
+.msg {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: calc(12px * var(--corum-density-scale, 1));
+  height: 64px;
+  padding: 0 calc(16px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  cursor: pointer;
+}
+.msg[data-unread='true'] {
+  background: #F2EFE50E;
+}
+.unreadBar {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--celer-brand-primary);
+}
+.typeIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  background: var(--celer-glass-3);
+}
+.typeDot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+}
+.col {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  gap: calc(3px * var(--corum-density-scale, 1));
+}
+.msgTitle {
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.msg[data-unread='true'] .msgTitle {
+  font-weight: 600;
+  color: var(--celer-label-primary);
+}
+.msgDesc {
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* tag · 需处理：$glass-2 r999 pad [0,8] */
+.tag {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 20px;
+  padding: 0 calc(8px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  border-radius: 999px;
+  background: var(--celer-glass-2);
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-secondary);
+}
+.msgTime {
+  flex: none;
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-tertiary);
+}

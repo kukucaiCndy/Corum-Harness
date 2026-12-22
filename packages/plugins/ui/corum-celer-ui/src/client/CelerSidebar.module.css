@@ -1,0 +1,629 @@
+/* CelerSidebar —— design.lib.pen C 段 ⑥ region · 侧栏 264（合并）1:1 还原。
+   规格逐条来自设计稿节点：head 40 / nav 4 项 264×29 gap 1 / nav-sub 264×27 /
+   body pad [10,8] gap 8 / btn-new-session 248×32 r6 / sr 248×30 r8 / foot 44。
+   颜色全部走 --celer-* token（tokens.ts），不写字面色值。 */
+
+.sidebar {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  /* 宽 = 父容器（抽屉 aside / Win 列）的 100% —— 侧栏可拖 200–400（layout-resize.ts），
+     不能写死 264，否则内层不跟着缩（2026-12-19 实测：aside 200 时内层仍 264 被裁）。 */
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  /* 设计稿 2026-12-19 最新版：侧栏根容器透明（保留 blur 20）· nav 与 body 两段各自带 $glass-1 */
+  background: transparent;
+  backdrop-filter: blur(20px) saturate(140%);
+}
+
+/* ── head · 40（设计稿 2026-12-19 最终版）：铭牌 214×34 @8,3 + btn-search 26×26 @196,7
+      + btn-sidebar 折叠 26×26 @226,7。macOS 帧里这两个按钮在标题栏（统一标题栏·融合）里，
+      侧栏内这份 opacity 0（隐藏）—— 由 CelerFrame 传 `headButtons` 决定显隐。 ── */
+
+.head {
+  position: relative;
+  flex: none;
+  height: 40px;
+}
+/* 铭牌：214×34 @8,3（layout=none 的绝对定位，不再有底色 / 描边）。
+   宽 = 侧栏宽 − 8（左）− 42（右侧留给按钮列 = btn-search 26 + gap 8 + 右边距 8）：
+   264 宽时 214（设计稿原值），侧栏拖窄 / 拖宽时跟着变。 */
+.nameplate {
+  position: absolute;
+  left: 8px;
+  top: 3px;
+  display: flex;
+  flex-direction: column;
+  width: calc(100% - 50px);
+  max-width: 214px;
+  height: 34px;
+  box-sizing: border-box;
+}
+/* inset rule：gap 4 · pad [0,4] · ai=center（不再 justify space-between） */
+.nameplateInset {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  gap: calc(4px * var(--corum-density-scale, 1));
+  padding: 0 calc(4px * var(--corum-density-scale, 1));
+}
+.wordmark {
+  display: flex;
+  align-items: center;
+  gap: -1.2px;
+  min-width: 0;
+}
+/* mark 20 · 标识 v3（三层同心圆 + 粉点） */
+.mark {
+  position: relative;
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+.markBand {
+  position: absolute;
+  border-radius: 999px;
+  background: var(--celer-mark-cream);
+}
+.markDot {
+  position: absolute;
+  left: 10px;
+  top: 9px;
+  width: 2px;
+  height: 2px;
+  border-radius: 0.1168px;
+  background: var(--celer-mark-pink);
+}
+.wordmarkText {
+  font-size: calc(27px * var(--corum-ui-font-scale, 1));
+  font-weight: 800;
+  line-height: 1;
+  color: var(--celer-mark-cream);
+  letter-spacing: -0.54px;
+}
+/* 构建戳：9px / ls 1.1 / lh 1 · @76.8,21.5（相对铭牌） */
+.version {
+  position: absolute;
+  left: 76.8px;
+  top: 21.5px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: calc(9px * var(--corum-ui-font-scale, 1));
+  line-height: 1;
+  letter-spacing: 1.1px;
+  color: #F2EFE58C;
+  white-space: nowrap;
+}
+
+.headDivider {
+  display: none;
+}
+
+/* head 图标钮（26×26，图标 14 · $label-secondary）：btn-search / btn-sidebar。
+   设计稿在 264 宽下是 @196,7 与 @226,7 —— 等价于「贴右：btn-sidebar right 12 /
+   btn-search right 42」（264-12-26=226，264-42-26=196）。写成 right 而不是 left，
+   侧栏被拖宽 / 拖窄（200–400）时按钮跟着贴右缘。 */
+.headBtn {
+  position: absolute;
+  top: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+.headBtn:hover {
+  background: var(--celer-glass-3);
+}
+.headBtnSearch {
+  right: 42px;
+}
+.headBtnCollapse {
+  right: 12px;
+}
+/* macOS 帧：这两个按钮在标题栏里（侧栏内隐藏，设计稿实例覆写 opacity 0） */
+.sidebar[data-head-buttons='hidden'] .headBtn {
+  opacity: 0;
+  pointer-events: none;
+}
+
+
+/* ── nav · 4 项（264×29 gap 1 pad [0,10,0,16]）── */
+
+.nav {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  gap: calc(1px * var(--corum-density-scale, 1));
+  background: var(--celer-glass-1);
+}
+.navItem {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  height: 29px;
+  padding: 0 calc(10px * var(--corum-density-scale, 1)) 0 calc(16px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  cursor: pointer;
+}
+.navItem[data-active='true'] {
+  background: var(--celer-glass-3);
+}
+.navItem[data-locked='true'] {
+  cursor: default;
+}
+.navIndicator {
+  flex: none;
+  width: 2px;
+  height: 13px;
+  margin-left: -16px;
+  margin-right: calc(6px * var(--corum-density-scale, 1));
+  border-radius: 2px;
+  background: var(--celer-brand-primary);
+}
+.navLabel {
+  flex: none;
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-secondary);
+}
+.navItem[data-active='true'] .navLabel {
+  font-weight: 600;
+  color: var(--celer-label-primary);
+}
+.navSpacer {
+  flex: 1;
+  min-width: 0;
+}
+
+/* nav-sub · 集成中心 4 项（264×27 pad [0,10,0,28]） */
+.navSub {
+  display: flex;
+  flex-direction: column;
+  padding: calc(1px * var(--corum-density-scale, 1)) 0;
+}
+.navSubItem {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  height: 27px;
+  padding: 0 calc(10px * var(--corum-density-scale, 1)) 0 calc(28px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  cursor: pointer;
+}
+.navSubItem[data-active='true'] {
+  background: var(--celer-glass-3);
+}
+.navSubLabel {
+  flex: none;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-secondary);
+}
+.navSubItem[data-active='true'] .navSubLabel {
+  color: var(--celer-label-primary);
+}
+
+.divider {
+  flex: none;
+  height: 1px;
+  background: var(--celer-glass-border);
+}
+
+/* ── body：pad [10,8] gap 8 ── */
+
+.body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  padding: calc(10px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  background: var(--celer-glass-1);
+}
+
+.newSession {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: calc(6px * var(--corum-density-scale, 1));
+  height: 32px;
+  padding: 0;
+  border: none;
+  background: var(--celer-brand-primary);
+  cursor: pointer;
+}
+.newSessionLabel {
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--celer-label-on-brand);
+}
+
+/* scroll · 会话 + 工作区（单一滚动区） */
+.scroll {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  overflow-y: auto;
+}
+
+.sessionGroup {
+  display: flex;
+  flex-direction: column;
+  gap: calc(1px * var(--corum-density-scale, 1));
+}
+.groupHead {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: calc(6px * var(--corum-density-scale, 1));
+  height: 24px;
+  padding: 0 calc(6px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+}
+.groupLabel {
+  flex: none;
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--celer-label-tertiary);
+}
+.groupCount {
+  flex: none;
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-tertiary);
+}
+.groupSpacer {
+  flex: 1;
+  min-width: 0;
+}
+
+/* sr · 会话行：248×30 r8 pad [0,8] gap 8 */
+.sessionRow {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  height: 30px;
+  padding: 0 calc(8px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  cursor: pointer;
+}
+.sessionRow[data-active='true'] {
+  background: var(--celer-glass-3);
+}
+/* 工作区内子会话：26 高 r6 pad [0,8,0,24]（设计稿 a09DzG）；左侧 rail 1×26 @16,0 #F2EFE538 */
+.sessionRow[data-compact='true'] {
+  position: relative;
+  height: 26px;
+  padding: 0 calc(8px * var(--corum-density-scale, 1)) 0 calc(24px * var(--corum-density-scale, 1));
+}
+.rail {
+  position: absolute;
+  left: 16px;
+  top: 0;
+  width: 1px;
+  height: 26px;
+  background: #F2EFE538;
+  pointer-events: none;
+}
+.dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+}
+.sessionRow[data-compact='true'] .dot {
+  width: 5px;
+  height: 5px;
+}
+.sessionTitle {
+  flex: 1;
+  min-width: 0;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sessionRow[data-active='true'] .sessionTitle {
+  color: var(--celer-label-primary);
+}
+.sessionRow[data-compact='true'] .sessionTitle {
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+}
+.sessionTime {
+  flex: none;
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-tertiary);
+}
+
+/* sec · 工作区（工作 / 会话集合） */
+.workspaceSection {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--corum-density-scale, 1));
+}
+/* ws · 集合行：248×30 r7 pad [0,8,0,6] gap 6 */
+.workspaceRow {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: calc(6px * var(--corum-density-scale, 1));
+  height: 30px;
+  padding: 0 calc(8px * var(--corum-density-scale, 1)) 0 calc(6px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  cursor: pointer;
+}
+.folderTile {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  background: var(--celer-glass-3);
+}
+.workspaceName {
+  flex: 1;
+  min-width: 0;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 500;
+  color: var(--celer-label-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.workspaceRow[data-active='true'] .workspaceName {
+  font-weight: 600;
+  color: var(--celer-label-primary);
+}
+.workspaceKids {
+  display: flex;
+  flex-direction: column;
+  padding: 0 0 calc(4px * var(--corum-density-scale, 1));
+}
+
+/* ── foot · 44：avatar 24 + who + edition-badge + 消息铃铛 26×26 ── */
+
+.foot {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  height: 44px;
+  padding: 0 calc(10px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  /* 侧栏可拖到 200（`layout-resize.ts` 的 RESIZE_LIMITS.sidebar[0]）：此时
+     avatar 24 + who 48 + edition-badge 70 + 铃铛 26 + gap 24 = 216 > 内容宽 180
+     ⇒ 铃铛被挤出右边界（2026-12-21 实测：left 192 + 26 = 218，foot 内容只到 184）。
+     容器查询让下面的子项在窄宽度下自行收缩（见 @container）。 */
+  container-type: inline-size;
+}
+/* 窄侧栏（≤ 240）：档位徽标只留图标，省下「社区版」三个字的宽度 */
+@container (max-width: 219px) {
+  .editionText { display: none; }
+}
+.avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--celer-glass-border);
+  border-radius: 999px;
+  background: var(--celer-glass-3);
+}
+.who {
+  display: flex;
+  flex-direction: column;
+  /* 可收缩：侧栏窄时让位给铃铛（`min-width: 0` 是 ellipsis 生效的前提）。 */
+  flex: 0 1 auto;
+  min-width: 0;
+  gap: 0;
+}
+.whoName {
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-primary);
+  line-height: 15px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.whoSub {
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-tertiary);
+  line-height: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 用户区按钮（footer 用户区 = 用户菜单开关）：按钮复位，保持与原有 avatar+who 同排版 */
+.whoTrigger {
+  display: inline-flex;
+  align-items: center;
+  /* 可收缩（avatar 仍 `flex: none` 不缩），文字走 whoName/whoSub 的 ellipsis。 */
+  flex: 0 1 auto;
+  min-width: 0;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+
+/* ── 用户菜单（设计稿 yGmDX / xiAsi）：200 宽 · $glass-4 · 1px $glass-border-active 描边 ·
+      padding 8 · gap 2 · 阴影 0 -6 32 #000000A6 ── */
+.userMenu {
+  position: absolute;
+  left: 8px;
+  /* 设计稿：顶边 y=775（1000 高窗）、自然高 191（含 1px 描边）→ 底边 966 → bottom 34 */
+  bottom: 34px;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--corum-density-scale, 1));
+  width: 200px;
+  padding: calc(8px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  border: 1px solid var(--celer-glass-border-active);
+  background: var(--celer-glass-4);
+  backdrop-filter: blur(20px) saturate(140%);
+  box-shadow: 0 -6px 32px #000000A6;
+}
+/* menu-head：gap 8 · padding [4,6]（竖 4 横 6，pen 的 array = [vertical, horizontal]） */
+.menuHead {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  padding: calc(4px * var(--corum-density-scale, 1)) calc(6px * var(--corum-density-scale, 1));
+}
+.menuAvatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--celer-glass-border);
+  border-radius: 999px;
+  background: var(--celer-glass-2);
+  box-sizing: border-box;
+}
+.menuInfo {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  gap: calc(1px * var(--corum-density-scale, 1));
+}
+.menuName {
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-primary);
+  line-height: 1.2;
+}
+.menuSub {
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-tertiary);
+  line-height: 1.2;
+}
+.menuDivider {
+  flex: none;
+  height: 1px;
+  background: var(--celer-glass-border);
+}
+/* item：gap 8 · padding [5,6] · ai=center · 文字 12 · 图标 14
+   行高锁 15px：设计稿实测 item 高 25（padding 10 + 内容 15）、行距 27；不锁定会被 body
+   的 line-height 撑到 27（菜单总高 200 vs 设计稿 190）。 */
+.menuItem {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  width: 100%;
+  padding: calc(5px * var(--corum-density-scale, 1)) calc(6px * var(--corum-density-scale, 1));
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+.menuItem:hover {
+  background: var(--celer-glass-3);
+}
+.menuItemText {
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  line-height: 15px;
+  color: var(--celer-label-secondary);
+  white-space: nowrap;
+}
+.menuItemText[data-primary='true'] {
+  font-weight: 600;
+  color: var(--celer-brand-text);
+}
+.menuItemSpacer {
+  flex: 1;
+  min-width: 0;
+}
+/* 「有更新」提示：6×6 圆点 + 版本号 9.5（$state-error） */
+.menuUpdateDot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 99px;
+  background: var(--celer-state-error);
+}
+.menuUpdateVer {
+  flex: none;
+  font-size: calc(9.5px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-state-error);
+  white-space: nowrap;
+}
+/* edition-badge · 档位徽标：68×22 r999 + $glass-border + pad [0,8] gap 5 */
+.editionBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: calc(5px * var(--corum-density-scale, 1));
+  height: 22px;
+  padding: 0 calc(8px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  border: 1px solid var(--celer-glass-border);
+  border-radius: 999px;
+  background: var(--celer-glass-2);
+}
+.editionMark {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+}
+.editionText {
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--celer-label-secondary);
+}
+.footSpacer {
+  flex: 1;
+  min-width: 0;
+}
+.bellButton {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+/* 角标 · 未读：$brand-accent r999 + $bg-base 描边 pad [0,3] */
+.bellBadge {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 12px;
+  height: 13px;
+  padding: 0 calc(3px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  border: 1px solid var(--celer-bg-base);
+  border-radius: 999px;
+  background: var(--celer-brand-accent);
+  font-size: calc(9px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--celer-label-on-brand);
+}

@@ -1,0 +1,150 @@
+# corum-desktop — Celer 模式 overlay（`celer` combo）。
+#
+# 只有当桌面模式解析为 `celer` 时（combo.env.CORUM_DESKTOP_MODE=celer）才作为最高
+# patch 层叠加。本层只负责「换壳」：禁用官方 presentation 行 + 旧 IDE 壳行，插入
+# @corum/corum-celer-ui（按 design.lib.pen C 段 ①–⑨ 从头实现的固定块骨架）。
+#
+# 纪律同 cordis.ide.patch.yml：只走行覆盖 + insert，不改官方包。
+#
+# ⚠️ 红线 5：`disabled` 行**绝不能**被 filter 掉 —— 它们同时承担「停用」与
+# 「抑制官方包、让 fork 独占 cordis service 名」两件事（docs/LESSONS.md §1.17）。
+
+# ── 官方 presentation 行：Celer 模式禁用 ────────────────────────────────
+
+# 官方三栏 AppFrame：由 @corum/corum-celer-ui 接管（固定块骨架 + 面板注册表）。
+- id: ui-layout
+  disabled: true
+
+# 官方侧栏：Celer 壳的左列是自己画的 264 抽屉。
+- id: ui-sidebar
+  disabled: true
+
+# 官方工作区浏览区（挂在 sidebar.workspaces 槽内；ui-sidebar 禁用后无处挂载）。
+- id: ui-workspace
+  disabled: true
+
+# 官方对话区 / Chat 视图：本阶段只做框架层，业务区是 slot-hint 占位。
+- id: ui-conversation
+  disabled: true
+
+- id: ui-chat
+  disabled: true
+
+# 官方设置面板：Celer 壳本阶段不做设置。
+- id: ui-settings-general
+  disabled: true
+
+# 这四个官方 ui 插件硬依赖 uiConversation 服务（inject），ui-conversation 已禁用
+# ⇒ 永久 pending、阻塞 web boot。显式禁用（同 cordis.ide.patch.yml 的理由）。
+- id: ui-workflow-run
+  disabled: true
+
+- id: ui-deliverables
+  disabled: true
+
+# ── 其余会永久 pending 的官方行（硬依赖上面已禁用的服务）─────────────────
+#
+# ⚠️ 与 cordis.ide.patch.yml 的差别：ide 里 `ui-approval` / `ui-user-questions` /
+# `session-query-sqlite` 三行是「禁官方 + 挂 fork」配套的（只禁不挂会让审批 /
+# 提问 / 中文检索 fail-closed）。Celer 阶段**不做业务**，这三行同样禁用即可 ——
+# 它们自身不阻塞 boot（pending 不计入 boot 失败），本阶段也没有对应功能要保。
+#
+# 下面这些行**必须**禁用，否则 web boot 因「entries did not activate」失败、
+# 壳根本挂不上（2026-12-19 实测：celer combo 首启 `主界面加载超时`）。
+
+# 官方轨迹视图：原形态是 conversation.view 的「对话/轨迹」选项卡，依赖已禁用的
+# ui-conversation。
+- id: ui-trajectory
+  disabled: true
+
+# 官方 Agent 预设设置面板：依赖已禁用的 ui-settings-general。
+- id: ui-agent-preset
+  disabled: true
+
+# corum-directory-picker-surface inject uiWorkspace（已禁用）⇒ pending。
+- id: corum-directory-picker-surface
+  disabled: true
+
+# 官方审批 / 提问：依赖 ui-conversation / conversation（已禁用）⇒ pending。
+- id: ui-approval
+  disabled: true
+
+- id: ui-user-questions
+  disabled: true
+
+# 这三个硬依赖官方工作区面板的 uiWorkspace 服务（已禁用）⇒ pending。
+- id: ui-subagent
+  disabled: true
+
+- id: ui-schedule
+  disabled: true
+
+- id: entry-customization
+  disabled: true
+
+# 官方会话检索后端：Celer 阶段无侧栏搜索，不需要。
+- id: session-query-sqlite
+  disabled: true
+
+# ── 渲染端门禁要求「零 pending」（dsh-web-frontend 的 `if(r.length>0) throw`）───
+#
+# ⚠️ 与 host 侧不同：host 的 `auditStartupEntries` 只对 8 个 required id 抛错
+# （agent-loop / webserver / web-runtime / modules / connection / headless-runner /
+# acp / sdk-jsonrpc-server），其余 pending 只是 warning；**渲染端是硬失败** ——
+# 任何一个插件停在 pending 就抛 `web boot: N entries did not activate`、壳根本挂不上。
+#
+# 所以 Celer 壳不提供的每一个服务（layout / sidebarRight / sidebarRightTabs /
+# uiConversation），其消费者**必须**在这里显式禁用。2026-12-19 实测：漏掉下面
+# 任何一组都会让 celer combo 卡在「主界面加载超时」。
+
+# 等 `layout`（Celer 壳不提供 —— 面板注册表 `panelRegistry` 是另一套服务面）。
+- id: ui-sidebar-right
+  disabled: true
+
+- id: ui-plugin-manager
+  disabled: true
+
+# 等 `sidebarRight` / `sidebarRightTabs`（Celer 壳的右区是 TAB 面板容器，不提供官方右栏）。
+- id: ui-sidebar-documentpreview
+  disabled: true
+
+- id: ui-sidebar-browser
+  disabled: true
+
+- id: ui-sidebar-terminal
+  disabled: true
+
+- id: ui-sidebar-files
+  disabled: true
+
+# 等 `uiConversation`（Celer 阶段会话栏是 slot-hint 占位，无对话数据流）。
+- id: ui-skill
+  disabled: true
+
+- id: ui-reference
+  disabled: true
+
+- id: ui-secret-mask
+  disabled: true
+
+- id: ui-goal
+  disabled: true
+
+- id: ui-plan
+  disabled: true
+
+# corum-memory（corum 行，来自 cordis.patch.yml）：inject layout + corumNavigation，
+# 两者 Celer 壳都不提供。
+- id: corum-memory
+  disabled: true
+
+# ── 旧 IDE 壳行：Celer 模式必须禁用（两个壳不能同时挂 root）──────────────
+
+- id: ide-shell
+  disabled: true
+
+# ── Celer 壳 ────────────────────────────────────────────────────────────
+
+- insert:
+    - id: celer-shell
+      name: '@corum/corum-celer-ui'
