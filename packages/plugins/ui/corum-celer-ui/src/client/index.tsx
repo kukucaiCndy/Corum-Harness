@@ -21,14 +21,22 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 // Type-only: pulls the `ctx.theme` Context merge + the `theme/change` event.
 import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
 import { type Context as ClientContext } from '@deepseek-ai/cordis'
-import { useCallback, useSyncExternalStore } from 'react'
+import { useCallback, useRef, useSyncExternalStore } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 import { CelerFrame } from './CelerFrame.tsx'
 import type { CelerFrameProps } from './CelerFrame.tsx'
+import type { SidebarData } from './CelerSidebar.tsx'
 import { MessagesPanel } from './MessagesPanel.tsx'
 import { WorkspacePanel } from './WorkspacePanel.tsx'
 import { SettingsCenter } from './SettingsCenter.tsx'
 import { assembleSessionsFace, assembleSettingsFace } from './settings-face-assemble.ts'
+import { createSidebarSessionsFace } from './sidebar-sessions.ts'
+import type {
+  NavigationServiceFace, SessionsServiceFace, SidebarSessionsFace, UiSessionServiceFace,
+  WorkspaceOrderBridge, WorkspacesServiceFace,
+} from './sidebar-sessions.ts'
+import type { SidebarActions } from './CelerSidebar.tsx'
+import type { SortMode } from './sidebar-sessions.ts'
 import { applyTokens, isDarkTheme } from './tokens.ts'
 import { applyAppearanceVars, loadAppearancePrefs } from './appearance-prefs.ts'
 import type { DrawerPlatform } from './sidebar-drawer.ts'
@@ -40,6 +48,33 @@ import {
 } from './panel-registry.ts'
 
 /**
+ * Celer 壳自己声明的槽位面。
+ *
+ * `conversation` 是**继承官方契约的槽**（与 ide 壳逐字相同：`kind: 'single'` +
+ * `scope: 'session-maybe'`）—— 声明权在壳（本壳是它的排他渲染者），occupant 由
+ * `@corum/corum-ui-conversation` 经 `ctx.slots.inject('conversation', …)` 填。
+ * 不声明它，occupant 无处挂载、`SlotView` 也没有该域（实测报
+ * `'conversation' does not exist in type 'ChildrenDecl'`）。
+ *
+ * `corum.titlebar.session` 是 **conversation fork 在 apply 期注册**的会话顶栏槽
+ * （`corum-ui-conversation/src/client/apply.ts:786`），其声明权原本归
+ * `@corum/corum-ui-titlebar`（该包在 celer 下未挂）。槽注册要求父条目先声明它，
+ * 否则 conversation 的 fiber 直接 **FAILED**：
+ * `slot "corum.titlebar.session" is not declared (a parent entry's children table
+ * must declare it)` —— 2026-12-22 实机抓到（渲染端「零 pending」门禁只报
+ * `failed`，真因要从 fiber 的 `_error` 读）。故本壳补上声明，occupant 零改动。
+ *
+ * ⚠️ 与 titlebar 包 / conversation fork 的同名声明必须**逐字一致**
+ * （`{ kind: 'single'; scope: 'session' }`）—— TS 接口合并要求属性类型完全相同。
+ */
+declare module '@deepseek-ai/dsh-client-ui-slots' {
+  interface SlotMap {
+    conversation: { kind: 'single'; scope: 'session-maybe'; owner: Record<string, never> }
+    'corum.titlebar.session': { kind: 'single'; scope: 'session' }
+  }
+}
+
+/**
  * 本插件的 inject 声明（红线 4）。
  *
  * 设置中心的数据面要读 `remote.settings`（写设置）与 `configForms`（读镜像）——
@@ -49,11 +84,27 @@ import {
  * `configForms` / `connection` 同理。
  *
  * 这些行在 celer combo 下都未被禁用（`cordis.celer.patch.yml` 只禁 presentation
- * 层），故声明为硬依赖安全；可选服务（`notifications` / `fontPrefs` /
- * `editorDisplayPrefs` / `shortcuts` / `sessions` / `workspaces`）仍走
- * `ctx.get(..., false)`，缺席时各页按事实说明降级。
+ * 层），故声明为硬依赖安全。`workspaces` 也必须在 inject 里声明：cordis 只有在
+ * 声明后才会等它 provide 完成，否则 `apply` 期 `ctx.get('workspaces', false)`
+ * 会永久捕获 `undefined`（实测「工作区恒 0」的根因）。其余可选服务
+ * （`notifications` / `fontPrefs` / `editorDisplayPrefs` / `shortcuts` /
+ * `sessions`）仍走 `ctx.get(..., false)`，缺席时各页按事实说明降级。
  */
-export const inject = ['slots', 'theme', 'remote', 'remote.settings', 'remote.credentials', 'configForms', 'connection']
+export const inject = ['slots', 'theme', 'remote', 'remote.settings', 'remote.credentials', 'configForms', 'connection', 'workspaces']
+
+/**
+ * 槽组件从注册表拿到的子槽渲染面（官方机制：`props.renderSlot` 直接传下来，
+ * **不需要**经 `uiRenderer` 服务取 `SlotView` 组件 —— 那是给「非槽组件」跨 bundle
+ * 渲染槽内容用的间接层；本壳自己是 `root` 的槽组件，直接消费 props 即可）。
+ *
+ * 这里按红线 3 收窄成「本壳只用到的那一个键」，不 import 官方 slots 类型。
+ */
+export interface CelerSlotRenderShare {
+  /** 渲染一个已声明的子槽（`conversation`）。 */
+  readonly renderSlot: (key: 'conversation', owner: Record<string, never>) => ReactNode
+  /** `session-maybe` 域子槽的会话作用域 Provider。 */
+  readonly SessionProvider?: (props: { sessionId: string; children: ReactNode }) => ReactNode
+}
 
 /** 面板注册表的服务名。 */
 export const PANEL_REGISTRY_SERVICE = 'panelRegistry'
@@ -75,6 +126,28 @@ function resolvePlatform(): DrawerPlatform {
   if (/Win/.test(ua)) return 'win32'
   if (/Linux|X11/.test(ua)) return 'linux'
   return 'win32'
+}
+
+/**
+ * 工作区手动排序的持久化桥（主进程 `desktop-settings.json`，经 IPC）。
+ *
+ * 与外观偏好（`appearance-prefs.ts`）同一套模式：真源在主进程，渲染层只是缓存。
+ * host webserver 绑临时端口，每次重启全新 origin ⇒ localStorage 读回 null。
+ * @returns 桥面（桥缺席时为 undefined）。
+ */
+function createWorkspaceOrderBridge(): WorkspaceOrderBridge | undefined {
+  if (typeof window === 'undefined') return undefined
+  const b = (window as unknown as {
+    corumDesktop?: {
+      getWorkspaceManualOrders?: () => Promise<Record<string, string[]>>
+      setWorkspaceManualOrder?: (workspaceId: string, order: string[]) => Promise<void>
+    }
+  }).corumDesktop
+  if (b === undefined) return undefined
+  return {
+    getWorkspaceManualOrders: typeof b.getWorkspaceManualOrders === 'function' ? b.getWorkspaceManualOrders.bind(b) : undefined,
+    setWorkspaceManualOrder: typeof b.setWorkspaceManualOrder === 'function' ? b.setWorkspaceManualOrder.bind(b) : undefined,
+  }
 }
 
 /** 内置面板清单（设计稿 ⑦ 面板清单表）。 */
@@ -121,32 +194,105 @@ function renderPanelContent(id: string, settingsFace: SettingsFace, sessionsFace
  * @param ctx - client root context.
  */
 /**
- * 订阅面板注册表状态（`useSyncExternalStore`）。
+ * 订阅面板注册表 + 侧栏会话数据（`useSyncExternalStore`）。
  *
  * ## 为什么需要这层包装
  *
  * 注册表是纯状态机，变更靠 `subscribe` 通知。若把 `core.getState()` 的**一次性快照**
  * 当 props 传给 CelerFrame，open/close 改了 core 却**不会触发重渲染** —— tab 条与内容区
  * 永远停在初始态（2026-12-19 实测：「+」打开消息中心后 tab 列表不变、底部面板不收起）。
- * 故必须经 uSES 订阅，让注册表变更驱动渲染。
- * @param props.registry - 注册表面。
+ * 侧栏会话列表同理：`sessions` / `corumNavigation.selection` 的变更也必须经 uSES 订阅
+ * 才能驱动重渲染（否则新建会话后列表不动、选中高亮不跟）。
+ *
+ * ⚠️ `getSnapshot` 必须返回**稳定引用** —— uSES 每次渲染都调它，引用一变就无限重渲染。
+ * 故侧栏快照缓存引用，订阅回调里失效，由下一次 `getSnapshot` 重算。
+ * @param props.registry - 面板注册表面。
+ * @param props.sidebarSessions - 侧栏会话数据面（缺席则不订阅）。
  * @returns 骨架元素树。
  */
 function CelerFrameSubscribed({
-  registry, ...rest
-}: Omit<CelerFrameProps, 'panels' | 'onOpenPanel' | 'onClosePanel'> & {
+  registry, sidebarSessions, renderSlot, ...rest
+}: Omit<CelerFrameProps, 'panels' | 'onOpenPanel' | 'onClosePanel' | 'sidebarData' | 'onNewSession' | 'onSelectSession'> & {
   registry: PanelRegistryFace
+  sidebarSessions?: SidebarSessionsFace | undefined
+  /** 官方机制：子槽渲染面由注册表按声明的 children 传下来（`PropsRenderSlots`）。 */
+  renderSlot: CelerSlotRenderShare['renderSlot']
 }): ReactElement {
   const panels = useSyncExternalStore(
     useCallback((listener: () => void) => registry.subscribe(() => { listener() }), [registry]),
     () => registry.getState(),
   )
+  const sidebarCache = useRef<{ data: SidebarData | undefined }>({ data: undefined })
+  const subscribeSidebar = useCallback((listener: () => void) => {
+    if (sidebarSessions === undefined) return () => {}
+    const invalidate = (): void => {
+      sidebarCache.current = { data: undefined }
+      listener()
+    }
+    const off = sidebarSessions.subscribe(invalidate)
+    // ⚠️ **就绪重试**（2026-12-22 实机：工作区恒 0 的真根因）：
+    // 壳的 apply 早于 `workspaces` / `sessions` 的 `phase: pending → ready`，首次
+    // `getSnapshot()` 拿到空表并被缓存；而快照源**只在数据真变化时通知**
+    // （实测 `workspaces.list.subscribe` 在 items 早已 30 项且 ready 时 fired 次数 = 0）
+    // ⇒ 缓存永远不失效。
+    //
+    // ❌ 不能让 `getSnapshot` 在未就绪时返回新对象 —— uSES 契约要求它**无条件**
+    // 返回稳定引用，否则「Maximum update depth exceeded」（React error #185）把
+    // root 槽打崩（已实测两次）。
+    //
+    // ✅ 故在**订阅侧**轮询就绪：就绪那一刻主动失效一次缓存，此后停止轮询。
+    let retryTimer: number | undefined
+    const poll = (): void => {
+      if (sidebarSessions.isDataReady()) {
+        invalidate()
+        return
+      }
+      retryTimer = window.setTimeout(poll, 150)
+    }
+    poll()
+    return () => {
+      off()
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer)
+    }
+  }, [sidebarSessions])
+  // ⚠️ `getSnapshot` **必须永远返回稳定引用**（uSES 每次渲染都调它；返回新对象就
+  // 触发「Maximum update depth exceeded」把 root 槽打崩 —— React error #185，
+  // 2026-12-22 实机两次）。故缓存只在 subscribe 回调 / 就绪轮询里失效。
+  const sidebarData = useSyncExternalStore(
+    subscribeSidebar,
+    () => {
+      if (sidebarSessions === undefined) return undefined
+      const cached = sidebarCache.current.data
+      if (cached === undefined) sidebarCache.current = { data: sidebarSessions.getSnapshot() }
+      return sidebarCache.current.data
+    },
+  )
+  // 侧栏工作区动作面（从 sidebarSessions face 构造，传给 CelerFrame → CelerSidebar）。
+  const sidebarActions: SidebarActions | undefined = sidebarSessions === undefined ? undefined : {
+    onToggleWorkspace: (id: string) => { sidebarSessions.toggleWorkspace(id) },
+    onCreateWorkspace: () => { void sidebarSessions.createWorkspace() },
+    onRenameWorkspace: (workspaceId: string, title: string) => { void sidebarSessions.renameWorkspace(workspaceId, title) },
+    onRemoveWorkspace: (workspaceId: string) => { void sidebarSessions.removeWorkspace(workspaceId) },
+    onOpenWorkspaceFolder: (_workspaceId: string, _path: string) => {
+      // 「打开文件夹」需要主进程的 shell.openPath —— 现阶段先不接线（设计稿 ⋯ 菜单有入口，
+      // 实际打开行为由父 Agent 在实机验收时决定是否接 window.corumDesktop 的文件系统桥）。
+    },
+    onCreateSessionInWorkspace: (workspaceId: string) => { void sidebarSessions.createSession(workspaceId) },
+    onSetSortMode: (mode: SortMode) => { sidebarSessions.setSortMode(mode) },
+    onSaveManualOrder: (workspaceId: string, order: string[]) => { sidebarSessions.saveManualOrder(workspaceId, order) },
+  }
+
   return (
     <CelerFrame
       {...rest}
       panels={panels}
       onOpenPanel={id => { registry.open(id) }}
       onClosePanel={id => { registry.close(id) }}
+      sidebarData={sidebarData}
+      onNewSession={sidebarSessions === undefined ? undefined : () => { void sidebarSessions.createSession() }}
+      onSelectSession={sidebarSessions === undefined ? undefined : (id: string) => { void sidebarSessions.selectSession(id) }}
+      sidebarActions={sidebarActions}
+      conversation={renderSlot('conversation', {})}
     />
   )
 }
@@ -189,6 +335,24 @@ export function apply(ctx: ClientContext): void {
   } catch (error) {
     console.error('[celer-shell] sessions face assembly failed', error)
     sessionsFace = undefined
+  }
+
+  // 侧栏会话数据面（真实 `sessions` / `workspaces` / `corumNavigation` / `uiSession`）。
+  // 四个服务都按可选取（红线 4 的可选口径）：任一缺席时对应能力降级，绝不抛错拖垮壳。
+  // 手动排序持久化走主进程 IPC（desktop-settings.json），不用 localStorage。
+  let sidebarSessions: SidebarSessionsFace | undefined
+  try {
+    const sessions = ctx.get('sessions', false) as SessionsServiceFace | undefined
+    const workspaces = ctx.get('workspaces', false) as WorkspacesServiceFace | undefined
+    const navigation = ctx.get('corumNavigation', false) as NavigationServiceFace | undefined
+    const uiSession = ctx.get('uiSession', false) as UiSessionServiceFace | undefined
+    const orderBridge = createWorkspaceOrderBridge()
+    if (sessions !== undefined) {
+      sidebarSessions = createSidebarSessionsFace(sessions, workspaces, navigation, uiSession, orderBridge)
+    }
+  } catch (error) {
+    console.error('[celer-shell] sidebar sessions face assembly failed', error)
+    sidebarSessions = undefined
   }
 
   ctx.effect(() => {
@@ -261,10 +425,23 @@ export function apply(ctx: ClientContext): void {
     const disposeRoot = ctx.slots.register(
       {
         name: 'root',
-        children: {},
+        children: {
+          // 对话区：声明权在壳（本壳是它的排他渲染者），occupant 由
+          // `@corum/corum-ui-conversation` 经 `ctx.slots.inject('conversation', …)`
+          // 填（inject 保证「声明先于注册」的时序）。scope 与 ide 壳同款：
+          // `session-maybe` —— 没有选中会话时 occupant 渲染空态分支。
+          conversation: { kind: 'single', scope: 'session-maybe' },
+          // 会话顶栏段：conversation fork 在 apply 期 `slots.register` 它（apply.ts:786），
+          // 注册要求父条目先声明 —— 本壳不声明，conversation 的 fiber 直接 FAILED
+          // （`slot "corum.titlebar.session" is not declared`，2026-12-22 实机抓到）。
+          // celer 不挂 titlebar 包，故声明权收归本壳；本壳不渲染它（会话栏有自己
+          // 的顶栏位），声明只为让 occupant 挂得上。
+          'corum.titlebar.session': { kind: 'single', scope: 'session' },
+        },
         inject: () => ({
           platform,
           registry,
+          sidebarSessions,
           renderPanel: (id: string) => renderPanelContent(id, settingsFace, sessionsFace),
         }),
       },

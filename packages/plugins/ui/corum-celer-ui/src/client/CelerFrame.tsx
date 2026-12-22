@@ -54,6 +54,7 @@ import {
 import { PanelContainer } from './PanelContainer.tsx'
 import { ResizeHandle } from './ResizeHandle.tsx'
 import { CelerBrandHead, CelerSidebar, DESIGN_SIDEBAR_DATA } from './CelerSidebar.tsx'
+import type { SidebarActions, SidebarData } from './CelerSidebar.tsx'
 import { CelerMark } from './CelerMark.tsx'
 import type { PanelId, PanelRegistryState } from './panel-registry.ts'
 import { bgGradientCss } from './tokens.ts'
@@ -103,6 +104,24 @@ export interface CelerFrameProps {
    * 用户要求：只有有消息才出现，否则就是正常 C 图标。
    */
   readonly unread?: number
+  /**
+   * 侧栏数据（真实会话 / 工作区）。缺省回落设计稿示例数据 —— 只有壳层没接上
+   * `sessions` 服务时才走这条路径（单测与静态态用）。
+   */
+  readonly sidebarData?: SidebarData | undefined
+  /** 点「新会话」（缺省不可点，保持设计稿静态态）。 */
+  readonly onNewSession?: (() => void) | undefined
+  /** 点会话行 → 切到该会话（缺省不可点）。 */
+  readonly onSelectSession?: ((id: string) => void) | undefined
+  /** 侧栏工作区动作面（展开/收起、新建/重命名/移除工作区、排序）。 */
+  readonly sidebarActions?: SidebarActions | undefined
+  /**
+   * 会话栏内容（`conversation` 槽的渲染结果）。
+   *
+   * 缺省时渲染设计稿的居中 slot-hint（框架阶段形态）。接上 conversation fork 后
+   * 由壳层传真实对话视图进来。
+   */
+  readonly conversation?: ReactNode
 }
 
 /**
@@ -113,6 +132,7 @@ export interface CelerFrameProps {
 export function CelerFrame({
   platform, panels, onOpenPanel, onClosePanel, renderPanel, titlebarLeft,
   unread = DESIGN_SIDEBAR_DATA.foot.unread,
+  sidebarData = DESIGN_SIDEBAR_DATA, onNewSession, onSelectSession, sidebarActions, conversation,
 }: CelerFrameProps): ReactElement {
   const [drawer, setDrawer] = useState<DrawerState>(INITIAL_DRAWER_STATE)
   const [tabs, setTabs] = useState<PanelTabsState>(INITIAL_PANEL_TABS_STATE)
@@ -283,6 +303,10 @@ export function CelerFrame({
         headButtons={winFrame ? 'visible' : 'hidden'}
         onCollapse={() => { setDrawer(prev => togglePin(prev)) }}
         onOpenSettings={() => { onOpenPanel('settings') }}
+        data={sidebarData}
+        onNewSession={onNewSession}
+        onSelectSession={onSelectSession}
+        actions={sidebarActions}
       />
     </aside>
   )
@@ -575,17 +599,20 @@ export function CelerFrame({
             className={css.conversation}
             style={rightOpen ? { width: conversationWidth } : undefined}
           >
-            {/* 设计稿：会话栏只剩一个居中的 slot-hint（fs10 · $label-tertiary · opacity .6），
-                文案按状态取设计稿原文：① 已钉住 / ② 右关闭 / ③ 消息中心。 */}
-            <div className={css.conversationSlot}>
-              <span className={css.slotHint}>
-                {panels.active === 'messages'
-                  ? '会话栏（消息中心打开时不变）'
-                  : (rightOpen
-                    ? '会话栏（消息流 + Chat Input）'
-                    : '会话栏（消息流 + Chat Input）· 右区域关闭后整列 1335')}
-              </span>
-            </div>
+            {/* 接上 conversation fork 后渲染真实对话视图；未接时保留设计稿的居中
+                slot-hint（fs10 · $label-tertiary · opacity .6），文案按状态取设计稿原文：
+                ① 已钉住 / ② 右关闭 / ③ 消息中心。 */}
+            {conversation ?? (
+              <div className={css.conversationSlot}>
+                <span className={css.slotHint}>
+                  {panels.active === 'messages'
+                    ? '会话栏（消息中心打开时不变）'
+                    : (rightOpen
+                      ? '会话栏（消息流 + Chat Input）'
+                      : '会话栏（消息流 + Chat Input）· 右区域关闭后整列 1335')}
+                </span>
+              </div>
+            )}
           </main>
 
           {rightOpen && (

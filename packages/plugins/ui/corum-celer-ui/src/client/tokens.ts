@@ -108,6 +108,11 @@ export const STATIC_COLORS: Readonly<Record<string, string>> = {
   'brand-paper': '#F5F5FA',
   'brand-tile': '#EDECF6',
   'brand-hair': '#0E0E1C14',
+  // 设计稿 ⑥b 的 4 个例外色值（不随主题变，建 token 不写死 hex）：
+  // rail（集合内会话行左侧竖线）：米白 22%
+  'ws-rail': '#F2EFE538',
+  // 菜单 / 浮层 / toast 底色
+  'overlay-bg': '#12121EFA',
 }
 
 /**

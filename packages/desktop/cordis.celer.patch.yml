@@ -143,6 +143,32 @@
 - id: ide-shell
   disabled: true
 
+# ── 会话 / 对话（2026-12-22 MVP）────────────────────────────────────────
+#
+# 三个 fork 行按 ide overlay 的同款顺序插入（`corum-navigation` →
+# `corum-conversation` → `corum-chat`），上方的官方对应行已全部 disabled。
+# 激活时序由 cordis inject 保证：navigation 只 inject `sessions`（最先激活并提供
+# `corumNavigation`）→ conversation inject `corumNavigation`（提供 `uiConversation` /
+# `conversationEmbed`）→ chat inject `uiConversation` + `corumNavigation`。
+#
+# ⚠️ 与 ide overlay 的唯一实质差别：ide 壳提供 `layout`，Celer 壳**不提供**。
+# `corum-ui-chat` 的模块级 inject 硬声明 `layout`（`apply.ts:196-217`），
+# 但它只把 layout 当**能力面**用 —— `openDetails` / `closeDetails` /
+# `openSplitPane` 三个可选调用（`apply.ts:120-165` 的能力接口），缺面时全部
+# no-op。故本阶段先不 insert `corum-chat`（否则渲染端「零 pending」硬门禁会
+# 直接让壳挂不上），等 Celer 壳提供 `layout` 能力面后再补这一行。
+
+- insert:
+    - id: corum-navigation
+      name: '@corum/corum-ui-navigation'
+
+    # 对话数据流骨架（fork）。⚠️ 2026-10-31 起已把 `layout` 从硬 inject 移除
+    # （改 ctx.get 延迟取），故在 Celer 壳下可独立激活 —— 这是 MVP 能先跑起来的
+    # 关键前提。它自己 provide `uiConversation` / `conversationEmbed`，并填
+    # `conversation` 根槽（`apply.ts:359` 注册、`apply.ts:982` inject）。
+    - id: corum-conversation
+      name: '@corum/corum-ui-conversation'
+
 # ── Celer 壳 ────────────────────────────────────────────────────────────
 
 - insert:

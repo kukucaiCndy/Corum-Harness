@@ -1,35 +1,30 @@
-/* CelerSidebar —— design.lib.pen C 段 ⑥ region · 侧栏 264（合并）1:1 还原。
-   规格逐条来自设计稿节点：head 40 / nav 4 项 264×29 gap 1 / nav-sub 264×27 /
-   body pad [10,8] gap 8 / btn-new-session 248×32 r6 / sr 248×30 r8 / foot 44。
-   颜色全部走 --celer-* token（tokens.ts），不写字面色值。 */
+/* CelerSidebar —— design.lib.pen C 段 ⑥b（工作区 15 态）+ S 段 eNE2a（手动排序）。
+   规格逐条来自设计稿节点表。颜色全部走 --celer-* token（tokens.ts），零字面 hex。
+   font-size 走 calc(Npx * var(--corum-ui-font-scale, 1))；间距走 calc(Npx * var(--corum-density-scale, 1))。
+   图标尺寸固定 px。全直角 r0（只有 dot 999 圆、迷你滚动条 2）。 */
 
 .sidebar {
   position: relative;
   display: flex;
   flex-direction: column;
-  /* 宽 = 父容器（抽屉 aside / Win 列）的 100% —— 侧栏可拖 200–400（layout-resize.ts），
-     不能写死 264，否则内层不跟着缩（2026-12-19 实测：aside 200 时内层仍 264 被裁）。 */
   flex: 1 1 auto;
   min-width: 0;
   height: 100%;
   min-height: 0;
-  /* 设计稿 2026-12-19 最新版：侧栏根容器透明（保留 blur 20）· nav 与 body 两段各自带 $glass-1 */
   background: transparent;
   backdrop-filter: blur(20px) saturate(140%);
 }
 
-/* ── head · 40（设计稿 2026-12-19 最终版）：铭牌 214×34 @8,3 + btn-search 26×26 @196,7
-      + btn-sidebar 折叠 26×26 @226,7。macOS 帧里这两个按钮在标题栏（统一标题栏·融合）里，
-      侧栏内这份 opacity 0（隐藏）—— 由 CelerFrame 传 `headButtons` 决定显隐。 ── */
+/* ── head · 40 ── */
 
 .head {
   position: relative;
   flex: none;
   height: 40px;
 }
-/* 铭牌：214×34 @8,3（layout=none 的绝对定位，不再有底色 / 描边）。
-   宽 = 侧栏宽 − 8（左）− 42（右侧留给按钮列 = btn-search 26 + gap 8 + 右边距 8）：
-   264 宽时 214（设计稿原值），侧栏拖窄 / 拖宽时跟着变。 */
+.headStandalone {
+  /* 复用形态（收起态常显），与 .head 同高 */
+}
 .nameplate {
   position: absolute;
   left: 8px;
@@ -41,7 +36,6 @@
   height: 34px;
   box-sizing: border-box;
 }
-/* inset rule：gap 4 · pad [0,4] · ai=center（不再 justify space-between） */
 .nameplateInset {
   display: flex;
   align-items: center;
@@ -53,10 +47,8 @@
 .wordmark {
   display: flex;
   align-items: center;
-  gap: -1.2px;
   min-width: 0;
 }
-/* mark 20 · 标识 v3（三层同心圆 + 粉点） */
 .mark {
   position: relative;
   flex: none;
@@ -70,11 +62,6 @@
 }
 .markDot {
   position: absolute;
-  left: 10px;
-  top: 9px;
-  width: 2px;
-  height: 2px;
-  border-radius: 0.1168px;
   background: var(--celer-mark-pink);
 }
 .wordmarkText {
@@ -84,7 +71,6 @@
   color: var(--celer-mark-cream);
   letter-spacing: -0.54px;
 }
-/* 构建戳：9px / ls 1.1 / lh 1 · @76.8,21.5（相对铭牌） */
 .version {
   position: absolute;
   left: 76.8px;
@@ -93,18 +79,12 @@
   font-size: calc(9px * var(--corum-ui-font-scale, 1));
   line-height: 1;
   letter-spacing: 1.1px;
-  color: #F2EFE58C;
+  color: var(--celer-label-tertiary);
   white-space: nowrap;
 }
-
 .headDivider {
   display: none;
 }
-
-/* head 图标钮（26×26，图标 14 · $label-secondary）：btn-search / btn-sidebar。
-   设计稿在 264 宽下是 @196,7 与 @226,7 —— 等价于「贴右：btn-sidebar right 12 /
-   btn-search right 42」（264-12-26=226，264-42-26=196）。写成 right 而不是 left，
-   侧栏被拖宽 / 拖窄（200–400）时按钮跟着贴右缘。 */
 .headBtn {
   position: absolute;
   top: 7px;
@@ -128,14 +108,12 @@
 .headBtnCollapse {
   right: 12px;
 }
-/* macOS 帧：这两个按钮在标题栏里（侧栏内隐藏，设计稿实例覆写 opacity 0） */
 .sidebar[data-head-buttons='hidden'] .headBtn {
   opacity: 0;
   pointer-events: none;
 }
 
-
-/* ── nav · 4 项（264×29 gap 1 pad [0,10,0,16]）── */
+/* ── nav · 4 项 ── */
 
 .nav {
   display: flex;
@@ -181,8 +159,6 @@
   flex: 1;
   min-width: 0;
 }
-
-/* nav-sub · 集成中心 4 项（264×27 pad [0,10,0,28]） */
 .navSub {
   display: flex;
   flex-direction: column;
@@ -212,10 +188,10 @@
 .divider {
   flex: none;
   height: 1px;
-  background: var(--celer-glass-border);
+  background: transparent;
 }
 
-/* ── body：pad [10,8] gap 8 ── */
+/* ── body ── */
 
 .body {
   display: flex;
@@ -227,7 +203,6 @@
   box-sizing: border-box;
   background: var(--celer-glass-1);
 }
-
 .newSession {
   display: flex;
   align-items: center;
@@ -246,29 +221,95 @@
   color: var(--celer-label-on-brand);
 }
 
-/* scroll · 会话 + 工作区（单一滚动区） */
+/* scroll · 会话 + 工作区（外层不滚：slot 视口与工作区列表各有独立滚动区） */
 .scroll {
+  position: relative;
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
   gap: calc(8px * var(--corum-density-scale, 1));
-  overflow-y: auto;
 }
 
-.sessionGroup {
+/* slot · 会话（未归入工作区）· 固定 300（设计稿：h=300，clip=true，layout=vertical，gap=1）
+   —— 「固定高度 300px 不挤压下方工作区」。滚动由内层 .sessionSlotViewport 负责。 */
+.sessionSlot {
   display: flex;
   flex-direction: column;
+  flex: 0 0 300px;
   gap: calc(1px * var(--corum-density-scale, 1));
+  position: relative;
+  overflow: hidden;
 }
+
+/* 8 行视口（设计稿：24 分组头 + 8×30 行 + 7×1 gap = 272 = 视口高）。
+   默认态 overflow: hidden 只露 8 行；展开态（点「更多」后）可滚。 */
+.sessionSlotViewport {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  gap: calc(1px * var(--corum-density-scale, 1));
+  overflow: hidden;
+}
+.sessionSlotViewport[data-expanded='true'] {
+  overflow-y: auto;
+}
+.sessionSlotViewport::-webkit-scrollbar {
+  width: 3px;
+}
+.sessionSlotViewport::-webkit-scrollbar-track {
+  background: var(--celer-glass-2);
+}
+.sessionSlotViewport::-webkit-scrollbar-thumb {
+  background: var(--celer-label-dimmed);
+}
+
+/* 「更多 N 条」按钮（设计稿：248×26，fill $glass-2，gap 6，居中） */
+.moreBtn {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(6px * var(--corum-density-scale, 1));
+  width: 100%;
+  height: calc(26px * var(--corum-density-scale, 1));
+  padding: 0;
+  border: none;
+  background: var(--celer-glass-2);
+  cursor: pointer;
+}
+.moreBtnText {
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  color: var(--celer-label-secondary);
+}
+
+/* 分组头（设计稿 DjlXa：248×24 pad [0,6] gap 6）—— 无 fill（透明），吸顶 */
 .groupHead {
   display: flex;
   align-items: center;
   flex: none;
   gap: calc(6px * var(--corum-density-scale, 1));
-  height: 24px;
+  height: calc(24px * var(--corum-density-scale, 1));
   padding: 0 calc(6px * var(--corum-density-scale, 1));
   box-sizing: border-box;
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+/* 分组头展开/收起钮（设计稿：16×16，内含 chevron-down 11） */
+.groupToggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
 }
 .groupLabel {
   flex: none;
@@ -286,13 +327,13 @@
   min-width: 0;
 }
 
-/* sr · 会话行：248×30 r8 pad [0,8] gap 8 */
+/* 会话行（设计稿 su66B：248×30 pad [0,8] gap 8） */
 .sessionRow {
   display: flex;
   align-items: center;
   flex: none;
   gap: calc(8px * var(--corum-density-scale, 1));
-  height: 30px;
+  height: calc(30px * var(--corum-density-scale, 1));
   padding: 0 calc(8px * var(--corum-density-scale, 1));
   box-sizing: border-box;
   cursor: pointer;
@@ -300,28 +341,125 @@
 .sessionRow[data-active='true'] {
   background: var(--celer-glass-3);
 }
-/* 工作区内子会话：26 高 r6 pad [0,8,0,24]（设计稿 a09DzG）；左侧 rail 1×26 @16,0 #F2EFE538 */
+/* 集合内会话行（设计稿 ZS4ir：248×26 pad [0,8,0,24]） */
 .sessionRow[data-compact='true'] {
   position: relative;
-  height: 26px;
+  height: calc(26px * var(--corum-density-scale, 1));
   padding: 0 calc(8px * var(--corum-density-scale, 1)) 0 calc(24px * var(--corum-density-scale, 1));
 }
-.rail {
+/* 手动排序模式（设计稿 eNE2a ② / qMkj2）：行高 30（容手柄）、选中底改 $glass-2。
+   仅工作区内会话行（SessionRowView compact + drag 传入）会有 data-manual。 */
+.sessionRow[data-compact='true'][data-manual='true'] {
+  height: calc(30px * var(--corum-density-scale, 1));
+}
+.sessionRow[data-compact='true'][data-manual='true'][data-active='true'] {
+  background: var(--celer-glass-2);
+}
+/* 拖拽中：原位置保留 30% 占位（设计稿 sr(拖动中) 的 op=0.3） */
+.sessionRow[data-dragging='true'] {
+  opacity: 0.3;
+}
+/* 拖拽手柄（设计稿 xPqYu：12×12，默认 $label-dimmed，悬停 / 聚焦 $label-secondary） */
+.grip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  color: var(--celer-label-dimmed);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.grip:hover,
+.grip:focus-visible {
+  color: var(--celer-label-secondary);
+}
+.grip:active {
+  cursor: grabbing;
+}
+/* 落点线（设计稿：高 2px，fill $brand-accent，铺满列表宽；top 由拖拽态给） */
+.dropLine {
   position: absolute;
-  left: 16px;
-  top: 0;
-  width: 1px;
-  height: 26px;
-  background: #F2EFE538;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--celer-brand-accent);
+  pointer-events: none;
+  z-index: 6;
+}
+/* 浮起行 drag-ghost（设计稿 qSYuC：224×30，$glass-4 底，pad [0,8,0,24]，gap 8，
+   阴影 outer #00000080 offset(0,10) blur 24） */
+.dragGhost {
+  position: absolute;
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  width: calc(224px * var(--corum-density-scale, 1));
+  height: calc(30px * var(--corum-density-scale, 1));
+  padding: 0 calc(8px * var(--corum-density-scale, 1)) 0 calc(24px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  background: var(--celer-glass-4);
+  box-shadow: 0 10px 24px color-mix(in srgb, var(--celer-bg-deep) 50%, transparent);
   pointer-events: none;
 }
+.ghostTitle {
+  flex: 1;
+  min-width: 0;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ghostTime {
+  flex: none;
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-tertiary);
+}
+/* 已保存回执（设计稿 jLqLq：90×22，$glass-3 底，pad [0,10]，居中，fs 10 $label-secondary）
+   设计稿只给了 stage 内坐标（b=56,222，252 高 stage 底部）—— 落成「侧栏底部居中浮层」。 */
+.savedTip {
+  position: absolute;
+  left: 50%;
+  bottom: calc(56px * var(--corum-density-scale, 1));
+  transform: translateX(-50%);
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 90px;
+  height: 22px;
+  padding: 0 calc(10px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  background: var(--celer-glass-3);
+}
+.savedTipText {
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  color: var(--celer-label-secondary);
+  white-space: nowrap;
+}
+/* rail（设计稿 iWEpG：1×26 @16,0） */
+.rail {
+  position: absolute;
+  left: calc(16px * var(--corum-density-scale, 1));
+  top: 0;
+  width: 1px;
+  height: 100%;
+  background: var(--celer-ws-rail);
+  pointer-events: none;
+}
+/* dot（设计稿 edM8t：散会话 6×6 / 集合内 aaERt 5×5，999 圆） */
 .dot {
   flex: none;
   width: 6px;
   height: 6px;
   border-radius: 999px;
 }
-.sessionRow[data-compact='true'] .dot {
+.dot[data-compact='true'] {
   width: 5px;
   height: 5px;
 }
@@ -346,23 +484,130 @@
   color: var(--celer-label-tertiary);
 }
 
-/* sec · 工作区（工作 / 会话集合） */
+/* 工作区区（设计稿 sec · 工作区：h=fill_container，clip=true，gap=2） */
 .workspaceSection {
   display: flex;
   flex-direction: column;
+  flex: 1;
+  min-height: 0;
   gap: calc(2px * var(--corum-density-scale, 1));
+  overflow: hidden;
 }
-/* ws · 集合行：248×30 r7 pad [0,8,0,6] gap 6 */
+/* scroll · 工作区列表（独立内部滚动区，sec-head 不滚） */
+.workspaceList {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  gap: calc(2px * var(--corum-density-scale, 1));
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--celer-label-dimmed) var(--celer-glass-2);
+}
+.workspaceList::-webkit-scrollbar {
+  width: 3px;
+}
+.workspaceList::-webkit-scrollbar-track {
+  background: var(--celer-glass-2);
+}
+.workspaceList::-webkit-scrollbar-thumb {
+  background: var(--celer-label-dimmed);
+}
+/* 手动排序 chip（设计稿：51×18，$glass-2 底，pad [0,6]，fs 9.5/600 $brand-accent） */
+.sortChip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: calc(18px * var(--corum-density-scale, 1));
+  padding: 0 calc(6px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  background: var(--celer-glass-2);
+  font-size: calc(9.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--celer-brand-accent);
+  white-space: nowrap;
+}
+/* 排序方式子菜单（设计稿 eNE2a：210 宽，pad 7 gap 2，r=0，阴影 0 8 24） */
+.sortMenu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--corum-density-scale, 1));
+  width: 210px;
+  padding: calc(7px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  background: var(--celer-overlay-bg);
+  border: 1px solid var(--celer-glass-border);
+  box-shadow: 0 8px 24px var(--celer-bg-deep);
+}
+.sortMenuItem {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  width: 100%;
+  height: calc(26px * var(--corum-density-scale, 1));
+  padding: 0 calc(7px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+.sortMenuItem[data-selected='true'] {
+  background: var(--celer-glass-3);
+}
+.sortMenuItemText {
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-secondary);
+}
+.sortMenuItem[data-selected='true'] .sortMenuItemText {
+  color: var(--celer-label-primary);
+}
+/* 工作区标题悬停时露按钮 */
+.groupHead[data-ws-head='true'][data-hovered='true'] .wsHeadBtn {
+  opacity: 1;
+}
+.wsHeadBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(18px * var(--corum-density-scale, 1));
+  height: calc(18px * var(--corum-density-scale, 1));
+  padding: 0;
+  border: none;
+  background: var(--celer-glass-3);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.wsHeadBtn:hover {
+  background: var(--celer-glass-3);
+}
+
+/* 工作区行（设计稿 Qg01h：248×30 pad [0,8,0,6] gap 6） */
 .workspaceRow {
   display: flex;
   align-items: center;
   flex: none;
   gap: calc(6px * var(--corum-density-scale, 1));
-  height: 30px;
+  height: calc(30px * var(--corum-density-scale, 1));
   padding: 0 calc(8px * var(--corum-density-scale, 1)) 0 calc(6px * var(--corum-density-scale, 1));
   box-sizing: border-box;
   cursor: pointer;
+  position: relative;
 }
+.workspaceRow[data-hovered='true'] {
+  background: var(--celer-glass-3);
+}
+.workspaceRow[data-expanded='true'] .workspaceName {
+  font-weight: 600;
+  color: var(--celer-label-primary);
+}
+/* folder tile（设计稿 rg47q：20×20 @6,5） */
 .folderTile {
   display: inline-flex;
   align-items: center;
@@ -370,7 +615,7 @@
   flex: none;
   width: 20px;
   height: 20px;
-  background: var(--celer-glass-3);
+  cursor: pointer;
 }
 .workspaceName {
   flex: 1;
@@ -381,18 +626,313 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  cursor: pointer;
 }
-.workspaceRow[data-active='true'] .workspaceName {
-  font-weight: 600;
+/* ⊕ / ⋯ 钮（设计稿 lJIxm：18×18，透明底） */
+.wsActionBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+.wsActionBtn:hover {
+  background: var(--celer-glass-3);
+}
+
+/* ⋯ 菜单（设计稿 tOVXu：168×96，三项 154×26 pad 7 gap 2） */
+.wsMenu {
+  position: absolute;
+  right: 0;
+  top: calc(100% - 2px);
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--corum-density-scale, 1));
+  width: 168px;
+  padding: calc(7px * var(--corum-density-scale, 1));
+  background: var(--celer-overlay-bg);
+  border: 1px solid var(--celer-glass-border);
+  box-shadow: 0 8px 24px var(--celer-bg-deep);
+}
+.wsMenuItem {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  width: 100%;
+  height: calc(26px * var(--corum-density-scale, 1));
+  padding: 0 calc(7px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+.wsMenuItem:hover {
+  background: var(--celer-glass-3);
+}
+.wsMenuItem[data-danger='true']:hover {
+  background: var(--celer-glass-3);
+}
+.wsMenuItemText {
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-secondary);
+}
+.wsMenuItem[data-danger='true']:hover .wsMenuItemText {
+  color: var(--celer-state-error);
+}
+.wsMenuItem[data-danger='true']:hover svg {
+  color: var(--celer-state-error);
+}
+
+/* ＋ 菜单（设计稿 ZFmWu：210×40，一项） */
+.plusMenu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--corum-density-scale, 1));
+  width: 210px;
+  padding: calc(7px * var(--corum-density-scale, 1));
+  background: var(--celer-overlay-bg);
+  border: 1px solid var(--celer-glass-border);
+  box-shadow: 0 8px 24px var(--celer-bg-deep);
+}
+.plusMenuItem {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  width: 100%;
+  height: calc(26px * var(--corum-density-scale, 1));
+  padding: 0 calc(7px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+.plusMenuItem,
+.plusMenuItem:hover,
+.plusMenuItem[data-highlighted='true'] {
+  background: var(--celer-glass-3);
+}
+.plusMenuItemText {
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
   color: var(--celer-label-primary);
 }
+
+/* 重命名 / 新建输入态（设计稿 CH4B3：248×30 pad [0,8,0,6] 玻璃底+边框+光标） */
+.wsInputRow {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: calc(6px * var(--corum-density-scale, 1));
+  height: calc(30px * var(--corum-density-scale, 1));
+  padding: 0 calc(8px * var(--corum-density-scale, 1)) 0 calc(6px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  background: var(--celer-glass-2);
+  border: 1px solid var(--celer-brand-border-30);
+}
+.wsInput {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--celer-label-primary);
+  caret-color: var(--celer-brand-primary);
+  outline: none;
+}
+.wsInputHint {
+  font-size: calc(9.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  color: var(--celer-label-tertiary);
+  padding-left: calc(8px * var(--corum-density-scale, 1));
+  margin-top: calc(4px * var(--corum-density-scale, 1));
+}
+
+/* 集合内会话（设计稿 ws-kids：pad [0,0,4,0]） */
 .workspaceKids {
+  position: relative;
   display: flex;
   flex-direction: column;
   padding: 0 0 calc(4px * var(--corum-density-scale, 1));
 }
+.wsKidsEmpty {
+  position: relative;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  color: var(--celer-label-tertiary);
+  padding: 0 calc(8px * var(--corum-density-scale, 1)) 0 calc(24px * var(--corum-density-scale, 1));
+  height: calc(26px * var(--corum-density-scale, 1));
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+}
 
-/* ── foot · 44：avatar 24 + who + edition-badge + 消息铃铛 26×26 ── */
+/* 空态（无工作区，设计稿 Wpm9V） */
+.wsEmptyState {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: calc(5px * var(--corum-density-scale, 1));
+  margin-top: calc(22px * var(--corum-density-scale, 1));
+}
+.wsEmptyTile {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  background: var(--celer-glass-3);
+}
+.wsEmptyTitle {
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--celer-label-secondary);
+}
+.wsEmptyDesc {
+  font-size: calc(9.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  color: var(--celer-label-tertiary);
+}
+.wsEmptyBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(5px * var(--corum-density-scale, 1));
+  height: calc(23px * var(--corum-density-scale, 1));
+  padding: calc(5px * var(--corum-density-scale, 1)) calc(9px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  border: 1px solid var(--celer-glass-border);
+  background: transparent;
+  cursor: pointer;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  color: var(--celer-label-secondary);
+}
+.wsEmptyBtn:hover {
+  background: var(--celer-glass-3);
+}
+
+/* 移除 toast（设计稿 eqq97：232×22 pad [5,7] gap 6） */
+.toast {
+  position: absolute;
+  left: calc(8px * var(--corum-density-scale, 1));
+  bottom: calc(152px * var(--corum-density-scale, 1));
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--corum-density-scale, 1));
+  width: calc(232px * var(--corum-density-scale, 1));
+  height: calc(22px * var(--corum-density-scale, 1));
+  padding: calc(5px * var(--corum-density-scale, 1)) calc(7px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  background: var(--celer-overlay-bg);
+  border: 1px solid var(--celer-glass-border);
+  box-shadow: 0 8px 24px var(--celer-bg-deep);
+}
+.toastText {
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-secondary);
+}
+
+/* 矮窗模式（窗口 ≤560）：工作区降级为一行入口 */
+.wsCompactEntry {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--corum-density-scale, 1));
+  width: 100%;
+  height: calc(30px * var(--corum-density-scale, 1));
+  padding: 0 calc(8px * var(--corum-density-scale, 1)) 0 calc(6px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  border: none;
+  background: var(--celer-glass-3);
+  cursor: pointer;
+}
+.wsCompactEntry:hover {
+  background: var(--celer-glass-3);
+}
+.wsCompactEntryLabel {
+  flex: none;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--celer-label-primary);
+}
+.wsCompactCount {
+  flex: none;
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-tertiary);
+}
+
+/* 矮窗浮层（设计稿 eCal1：232×145，项 218×24 pad 7 gap 2） */
+.wsFloat {
+  position: absolute;
+  left: calc(8px * var(--corum-density-scale, 1));
+  bottom: calc(-2px * var(--corum-density-scale, 1));
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--corum-density-scale, 1));
+  width: calc(232px * var(--corum-density-scale, 1));
+  max-height: calc(145px * var(--corum-density-scale, 1));
+  overflow-y: auto;
+  padding: calc(7px * var(--corum-density-scale, 1));
+  background: var(--celer-overlay-bg);
+  border: 1px solid var(--celer-glass-border);
+  box-shadow: 0 8px 24px var(--celer-bg-deep);
+}
+.wsFloatItem {
+  display: flex;
+  align-items: center;
+  gap: calc(7px * var(--corum-density-scale, 1));
+  width: 100%;
+  height: calc(24px * var(--corum-density-scale, 1));
+  padding: 0 calc(7px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+.wsFloatItem:hover {
+  background: var(--celer-glass-3);
+}
+.wsFloatItem[data-active='true'] {
+  background: var(--celer-glass-3);
+}
+.wsFloatItemText {
+  flex: 1;
+  min-width: 0;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wsFloatItem[data-active='true'] .wsFloatItemText {
+  color: var(--celer-label-primary);
+}
+.wsFloatItemText[data-new='true'] {
+  color: var(--celer-label-tertiary);
+}
+.wsFloatCount {
+  flex: none;
+  font-size: calc(9.5px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-tertiary);
+}
+
+/* ── foot · 44 ── */
 
 .foot {
   display: flex;
@@ -402,13 +942,8 @@
   height: 44px;
   padding: 0 calc(10px * var(--corum-density-scale, 1));
   box-sizing: border-box;
-  /* 侧栏可拖到 200（`layout-resize.ts` 的 RESIZE_LIMITS.sidebar[0]）：此时
-     avatar 24 + who 48 + edition-badge 70 + 铃铛 26 + gap 24 = 216 > 内容宽 180
-     ⇒ 铃铛被挤出右边界（2026-12-21 实测：left 192 + 26 = 218，foot 内容只到 184）。
-     容器查询让下面的子项在窄宽度下自行收缩（见 @container）。 */
   container-type: inline-size;
 }
-/* 窄侧栏（≤ 240）：档位徽标只留图标，省下「社区版」三个字的宽度 */
 @container (max-width: 219px) {
   .editionText { display: none; }
 }
@@ -426,7 +961,6 @@
 .who {
   display: flex;
   flex-direction: column;
-  /* 可收缩：侧栏窄时让位给铃铛（`min-width: 0` 是 ellipsis 生效的前提）。 */
   flex: 0 1 auto;
   min-width: 0;
   gap: 0;
@@ -447,11 +981,9 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* 用户区按钮（footer 用户区 = 用户菜单开关）：按钮复位，保持与原有 avatar+who 同排版 */
 .whoTrigger {
   display: inline-flex;
   align-items: center;
-  /* 可收缩（avatar 仍 `flex: none` 不缩），文字走 whoName/whoSub 的 ellipsis。 */
   flex: 0 1 auto;
   min-width: 0;
   gap: calc(8px * var(--corum-density-scale, 1));
@@ -462,12 +994,10 @@
   text-align: left;
 }
 
-/* ── 用户菜单（设计稿 yGmDX / xiAsi）：200 宽 · $glass-4 · 1px $glass-border-active 描边 ·
-      padding 8 · gap 2 · 阴影 0 -6 32 #000000A6 ── */
+/* ── 用户菜单 ── */
 .userMenu {
   position: absolute;
   left: 8px;
-  /* 设计稿：顶边 y=775（1000 高窗）、自然高 191（含 1px 描边）→ 底边 966 → bottom 34 */
   bottom: 34px;
   z-index: 60;
   display: flex;
@@ -479,9 +1009,8 @@
   border: 1px solid var(--celer-glass-border-active);
   background: var(--celer-glass-4);
   backdrop-filter: blur(20px) saturate(140%);
-  box-shadow: 0 -6px 32px #000000A6;
+  box-shadow: 0 -6px 32px var(--celer-bg-deep);
 }
-/* menu-head：gap 8 · padding [4,6]（竖 4 横 6，pen 的 array = [vertical, horizontal]） */
 .menuHead {
   display: flex;
   align-items: center;
@@ -521,9 +1050,6 @@
   height: 1px;
   background: var(--celer-glass-border);
 }
-/* item：gap 8 · padding [5,6] · ai=center · 文字 12 · 图标 14
-   行高锁 15px：设计稿实测 item 高 25（padding 10 + 内容 15）、行距 27；不锁定会被 body
-   的 line-height 撑到 27（菜单总高 200 vs 设计稿 190）。 */
 .menuItem {
   display: flex;
   align-items: center;
@@ -552,7 +1078,6 @@
   flex: 1;
   min-width: 0;
 }
-/* 「有更新」提示：6×6 圆点 + 版本号 9.5（$state-error） */
 .menuUpdateDot {
   flex: none;
   width: 6px;
@@ -566,7 +1091,6 @@
   color: var(--celer-state-error);
   white-space: nowrap;
 }
-/* edition-badge · 档位徽标：68×22 r999 + $glass-border + pad [0,8] gap 5 */
 .editionBadge {
   display: inline-flex;
   align-items: center;
@@ -608,7 +1132,6 @@
   background: transparent;
   cursor: pointer;
 }
-/* 角标 · 未读：$brand-accent r999 + $bg-base 描边 pad [0,3] */
 .bellBadge {
   position: absolute;
   top: 0;

@@ -20,7 +20,7 @@ import { createInputHal, type InputHal } from './input-hal.ts'
 import { getPlatformModule } from './platform/index.ts'
 import { takeTrayResidentHint, type CorumTray } from './tray.ts'
 import type { CorumDock } from './dock.ts'
-import { readStartupAnimationEnabled, writeStartupAnimationEnabled, readEditorDisplayPrefs, writeEditorDisplayPrefs, readAppearancePrefs, writeAppearancePrefs, settingsHome } from './startup-settings.ts'
+import { readStartupAnimationEnabled, writeStartupAnimationEnabled, readEditorDisplayPrefs, writeEditorDisplayPrefs, readAppearancePrefs, writeAppearancePrefs, readWorkspaceManualOrders, writeWorkspaceManualOrder, settingsHome } from './startup-settings.ts'
 import { readLastSession, writeLastSession } from './last-session.ts'
 import type { createStartupScreen } from './startup-screen.ts'
 import { listStartupThemes, importStartupTheme, selectStartupTheme, deleteStartupTheme, resolveStartupTheme } from './startup-themes.ts'
@@ -365,6 +365,19 @@ export function registerIpc(
   ipcMain.handle('corum:appearance-set', (event, prefs: unknown) => {
     if (!isOwnShellFrame(event) || typeof prefs !== 'object' || prefs === null || Array.isArray(prefs)) throw new Error('无效的外观设置请求')
     return writeAppearancePrefs(prefs)
+  })
+
+  // ── 工作区手动排序（侧栏拖拽排序持久化）──────────────────────────────
+  //
+  // 与外观偏好同一套模式：落 `desktop-settings.json`，`isOwnShellFrame` 守卫。
+  // 排序只是观感，不随 host 端口改变（同 origin 隔离问题）。
+  ipcMain.handle('corum:workspace-orders-get', event => {
+    if (!isOwnShellFrame(event)) throw new Error('无效的工作区排序请求')
+    return readWorkspaceManualOrders()
+  })
+  ipcMain.handle('corum:workspace-order-set', (event, workspaceId: unknown, order: unknown) => {
+    if (!isOwnShellFrame(event) || typeof workspaceId !== 'string' || !Array.isArray(order)) throw new Error('无效的工作区排序请求')
+    return writeWorkspaceManualOrder(workspaceId, order.filter((id): id is string => typeof id === 'string'))
   })
 
   // ── 上次选中的会话（#258：host 重启后整页重载，把用户带回原会话）──────────

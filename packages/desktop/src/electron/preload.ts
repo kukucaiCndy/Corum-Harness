@@ -322,6 +322,10 @@ contextBridge.exposeInMainWorld('corumDesktop', {
   setEditorDisplayPrefs: (prefs: unknown): Promise<void> => ipcRenderer.invoke('corum:editor-display-set', prefs),
   getAppearancePrefs: (): Promise<unknown> => ipcRenderer.invoke('corum:appearance-get'),
   setAppearancePrefs: (prefs: unknown): Promise<unknown> => ipcRenderer.invoke('corum:appearance-set', prefs),
+  getWorkspaceManualOrders: (): Promise<Record<string, string[]>> =>
+    ipcRenderer.invoke('corum:workspace-orders-get'),
+  setWorkspaceManualOrder: (workspaceId: string, order: string[]): Promise<void> =>
+    ipcRenderer.invoke('corum:workspace-order-set', workspaceId, order),
   getLastSession: (): Promise<{ sessionId: string; at: number } | null> =>
     ipcRenderer.invoke('corum:last-session-get'),
   setLastSession: (sessionId: string): Promise<void> =>

@@ -129,3 +129,57 @@ export function writeAppearancePrefs(value: unknown, home = settingsHome()): App
   writePreference('appearancePrefs', next, home)
   return next
 }
+
+/* ── 工作区手动排序持久化 ──────────────────────────────────────────── */
+
+/**
+ * 工作区手动排序的持久化形态：`workspaceId → sessionId[]`。
+ *
+ * 与外观偏好同一套模式（落 `desktop-settings.json`，`isOwnShellFrame` 守卫）。
+ * 排序只是观感，数据损坏时回落空记录，绝不抛错拖垮壳。
+ */
+
+/** 规范化一个工作区的手动顺序（只保留字符串数组，否则返回空数组）。 */
+function normalizeOrder(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.filter((id): id is string => typeof id === 'string')
+}
+
+/**
+ * 规范化全部工作区手动顺序（逐工作区校验，坏数据不影响好的）。
+ * @param value - 待规范化的对象（可来自磁盘）。
+ * @returns `workspaceId → sessionId[]` 映射。
+ */
+export function normalizeWorkspaceManualOrders(value: unknown): Record<string, string[]> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
+  const src = value as Record<string, unknown>
+  const out: Record<string, string[]> = {}
+  for (const [wid, order] of Object.entries(src)) {
+    if (typeof wid !== 'string' || wid === '') continue
+    const normalized = normalizeOrder(order)
+    if (normalized.length > 0) out[wid] = normalized
+  }
+  return out
+}
+
+/** 读全部工作区手动顺序（缺失/损坏给空对象，不抛错）。 */
+export function readWorkspaceManualOrders(home = settingsHome()): Record<string, string[]> {
+  try {
+    return normalizeWorkspaceManualOrders(readPreferences(home).workspaceManualOrders)
+  } catch { return {} }
+}
+
+/**
+ * 写单个工作区的手动顺序（合并写：只改这一个工作区，其它保留）。
+ * @param workspaceId - 工作区 id。
+ * @param order - 会话 id 数组。
+ * @param home - CORUM_HOME。
+ */
+export function writeWorkspaceManualOrder(
+  workspaceId: string, order: string[], home = settingsHome(),
+): Record<string, string[]> {
+  const current = readWorkspaceManualOrders(home)
+  const next = { ...current, [workspaceId]: normalizeOrder(order) }
+  writePreference('workspaceManualOrders', next, home)
+  return next
+}

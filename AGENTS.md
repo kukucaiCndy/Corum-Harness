@@ -113,7 +113,19 @@
   UI/CSS, sessions, subagents/orchestration, event bus, models, debugging
   recipes, collaboration). Rules do **not** go here; they graduate into
   `dev-conventions.md`.
-- `docs/HANDOFF-2026-12-20-celer-settings-center.md` — **最新交接（本文件是起点）**
+- `docs/HANDOFF-2026-12-22-celer-mvp-sidebar-and-conversation.md` — **最新交接（本文件是起点）**
+  （2026-12-22 场：**celer 壳 MVP** —— 用户定调「把核心 MVP 跑起来：侧栏会话/工作区 + 会话对话 +
+  Agent 能力」。**已打通**：对话视图（conversation fiber ACTIVE，空态卡 + Agent + 模型选择器）·
+  321 个真实会话列表 + 切会话（`corumNavigation.openSession` 真指针验）· 侧栏 15 态静态几何全符合
+  设计稿。**两个关键解封**：① conversation 激活失败根因 = `slot "corum.titlebar.session" is not
+  declared`（渲染端门禁只报 `failed`，真因要从 **fiber 的 `_error`** 读；celer 壳补槽声明后 ACTIVE）
+  ② 会话列表恒 0 根因 = 订阅口错（`sessions`/`workspaces` 服务**本身没有 `subscribe`**，必须订
+  `list.subscribe`）。**卡住**：工作区分组恒显示 0（服务 30 项 ready，侧栏渲染空态）—— 已排除 7 条假设，
+  最强未追线索 = 52 个 fiber 的 `ctx.get('workspaces')` 都返回 30 项但 `sameAsRoot: false`。
+  **§2 = 卡点与已排除清单（别重复）**；§3 = 已验部分（别重验）；§4 = 待办；§5 = **本场最贵教训：
+  又没读设计稿就拍了 6 条语义全错**（纪律：走 `corum-pencil-to-ide` 六步、提取表等用户确认、
+  **禁止读 `.pen` JSON**）；§6 = 快速命令 + 关键不变量。**下个 session 从这里开始。**）
+- `docs/HANDOFF-2026-12-20-celer-settings-center.md` — 上一份交接
   （2026-12-20 场起：**celer 设置中心按 `设置中心.pen` v4 全量实现** —— 面板 826×960 =
   nav 176 + content 650，6 组 19 项导航，23 页；新建 12 个文件约 4900 行；
   `remote.settings` 的 cordis inject 名门禁 / `bash-sandbox` ns / shortcuts revision 是 UUID
