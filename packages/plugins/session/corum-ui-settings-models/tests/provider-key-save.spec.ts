@@ -42,6 +42,7 @@ const EDIT: ProviderProfileEdit = {
   key: 'sk-typed',
   isOfficial: false,
   baseURL: 'https://gateway.example/v1',
+  baseURLStored: '',
   systemRole: false,
   systemRoleStored: false,
 }
@@ -126,6 +127,26 @@ describe('providerProfileOps —— 存密钥必须同时把引用声明回 prof
       { op: 'set', path: ['providers', 'local', 'apiKeyEnv'], value: 'LOCAL_API_KEY' },
     ])
   })
+
+  it('**回归**：内置目录路由（profile 无 baseURL）只改密钥 ⇒ 不写空 baseURL', () => {
+    // 事故：详情页把空输入框的 `` 当成 baseURL 写入（`baseURL: ""`），pi-ai 适配器
+    // 以 `has an empty baseURL` 拒绝整次 settings.mutate；profile 写失败 ⇒ 页面
+    // 直接返回错误、`credentials.set` 根本没执行，于是「改了 API Key 没生效」。
+    const ops = providerProfileOps({ ...EDIT, baseURL: '', baseURLStored: '', declaredApiKeyEnv: 'MINIMAX_CN_API_KEY', keyRef: 'MINIMAX_CN_API_KEY', key: 'sk-cp-new' })
+    expect(ops).toEqual([])
+    expect(ops.some(op => op.path[op.path.length - 1] === 'baseURL')).toBe(false)
+  })
+
+  it('地址未改动 ⇒ 不写 baseURL（已存地址照旧保留）', () => {
+    const ops = providerProfileOps({ ...EDIT, baseURL: 'https://gateway.example/v1', baseURLStored: 'https://gateway.example/v1' })
+    expect(ops.some(op => op.path[op.path.length - 1] === 'baseURL')).toBe(false)
+  })
+
+  it('清空已存地址 ⇒ unset baseURL 回目录默认，而不是写空串', () => {
+    const ops = providerProfileOps({ ...EDIT, baseURL: '', baseURLStored: 'https://gateway.example/v1' })
+    expect(ops).toContainEqual({ op: 'unset', path: ['providers', 'local', 'baseURL'] })
+    expect(ops.some(op => op.op === 'set' && op.path[op.path.length - 1] === 'baseURL')).toBe(false)
+  })
 })
 
 describe('saveProviderProfile —— profile 先落盘，credential 后写', () => {
@@ -160,6 +181,23 @@ describe('saveProviderProfile —— profile 先落盘，credential 后写', () 
     expect(message).toBe('keychain unavailable')
     expect(rec.calls).toEqual(['mutate:llm-pi-ai', 'credentials.set'])
     expect(rec.ops).toContainEqual({ op: 'set', path: ['providers', 'local', 'apiKeyEnv'], value: 'LOCAL_API_KEY' })
+  })
+
+  it('**回归**：内置目录路由（无 baseURL）存密钥 ⇒ 仍会写 credential', async () => {
+    const rec = recorder()
+    const message = await saveProviderProfile(rec.api, 'llm-pi-ai', {
+      ...EDIT,
+      baseURL: '',
+      baseURLStored: '',
+      declaredApiKeyEnv: 'MINIMAX_CN_API_KEY',
+      keyRef: 'MINIMAX_CN_API_KEY',
+      key: 'sk-cp-new',
+    }, undefined)
+    expect(message).toBeUndefined()
+    // profile 没有任何要改的字段（apiKeyEnv 已声明、baseURL 未动）⇒ 一次 mutate 都不发；
+    // 关键：credential 仍然被写入，而不是像事故里那样卡在失败的 mutate 前。
+    expect(rec.calls).toEqual(['credentials.set'])
+    expect(rec.stored).toEqual(['MINIMAX_CN_API_KEY=sk-cp-new'])
   })
 
   it('未填密钥 ⇒ 不触碰 credential 面', async () => {

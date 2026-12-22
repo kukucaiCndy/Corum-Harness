@@ -156,6 +156,7 @@ export function ProviderDetailView({ provider, state, api, schema, onBack, onOpe
         key,
         isOfficial,
         baseURL,
+        baseURLStored: provider.baseURL ?? '',
         systemRole,
         systemRoleStored,
       }, namespace?.revision)

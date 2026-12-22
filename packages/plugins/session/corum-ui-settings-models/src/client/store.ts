@@ -424,6 +424,15 @@ export interface ProviderProfileEdit {
   readonly isOfficial: boolean
   /** The endpoint field's current value. */
   readonly baseURL: string
+  /**
+   * The endpoint the resolved profile stores at load (empty string when the
+   * profile names none, e.g. a built-in catalog route that relies on the
+   * catalog default). Diffing against it keeps an untouched empty field from
+   * writing `baseURL: ""`, which the pi-ai adapter rejects for the whole
+   * provider — and a rejected profile write aborts the save before the
+   * credential is stored.
+   */
+  readonly baseURLStored: string
   /** The message-role switch's current value. */
   readonly systemRole: boolean
   /** The message-role switch's stored value, for the changed test. */
@@ -494,7 +503,15 @@ export function providerProfileOps(edit: ProviderProfileEdit): SettingsPathOpVie
     ops.push({ op: 'set', path: [...edit.settingsPath, 'apiKeyEnv'], value: edit.keyRef })
   }
   if (!edit.isOfficial) {
-    ops.push({ op: 'set', path: [...edit.settingsPath, 'baseURL'], value: edit.baseURL.trim() })
+    const nextBaseURL = edit.baseURL.trim()
+    const storedBaseURL = edit.baseURLStored.trim()
+    if (nextBaseURL !== storedBaseURL) {
+      // 空串不是合法 endpoint：清空一个曾经显式写过的地址 = unset 回目录默认，
+      // 绝不写 `baseURL: ""`（官方适配器会拒绝整个 provider 配置）。
+      ops.push(nextBaseURL === ''
+        ? { op: 'unset', path: [...edit.settingsPath, 'baseURL'] }
+        : { op: 'set', path: [...edit.settingsPath, 'baseURL'], value: nextBaseURL })
+    }
     // 兼容性开关只在改动时写：开 → false，关 → 删键（回到 pi-ai 的 URL 自动判定）。
     if (edit.systemRole !== edit.systemRoleStored) {
       const compatPath = [...edit.settingsPath, 'compat', 'supportsDeveloperRole']
