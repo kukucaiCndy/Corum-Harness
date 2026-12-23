@@ -33,6 +33,7 @@ import {
   Search, Settings, SquarePen, Star, Store, Trash2, User,
 } from 'lucide-react'
 import { CelerMark } from './CelerMark.tsx'
+import { UsageStatsModal } from './UsageStatsModal.tsx'
 import { computeDropOrder, keyboardMoveOrder } from './sidebar-sessions.ts'
 import type { SortMode } from './sidebar-sessions.ts'
 import css from './CelerSidebar.module.css'
@@ -1004,7 +1005,7 @@ export interface SidebarActions {
 export function CelerSidebar({
   data = DESIGN_SIDEBAR_DATA, pinned, headButtons = 'visible', onCollapse, onOpenSettings,
   onOpenSettingsSection, getUpdateState, checkForUpdates, installUpdate,
-  onNewSession, onSelectSession, actions,
+  onNewSession, onSelectSession, actions, loadUsageRows,
 }: {
   data?: SidebarData
   pinned: boolean
@@ -1013,6 +1014,11 @@ export function CelerSidebar({
   onOpenSettings?: (() => void) | undefined
   /** 打开设置中心并直接落到指定 section（用户菜单「账户与用量」/「升级 PRO」用）。 */
   onOpenSettingsSection?: ((section: string) => void) | undefined
+  /**
+   * 读 `session/list` 的 RPC 返回值（用量统计弹窗的数据面）。
+   * 侧栏不碰 cordis ctx：能力面由 `client/index.tsx` 构造后经 props 传下来。
+   */
+  loadUsageRows?: (() => Promise<unknown>) | undefined
   /**
    * 读 updateChecker 快照（`updateChecker/getUpdateState`，服务缺席/调用失败时返回 undefined）。
    *
@@ -1033,6 +1039,13 @@ export function CelerSidebar({
   const [menuOpen, setMenuOpen] = useState(false)
   const menuRef = useRef<HTMLDivElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
+  // 用量统计弹窗（用户菜单「用量统计」→ 主窗居中弹窗，设计稿 e9oWVn）。
+  const [usageModalOpen, setUsageModalOpen] = useState(false)
+  const closeUsageModal = (): void => {
+    setUsageModalOpen(false)
+    // 关闭后焦点回到触发处（用户菜单触发器 —— 菜单本身已关闭，菜单项已卸载）。
+    triggerRef.current?.focus()
+  }
   // 更新状态（三态：无更新 / 有更新未下载 / 已下载待重启）。
   const [updateState, setUpdateState] = useState<CelerUpdateState | undefined>(undefined)
   useEffect(() => {
@@ -1462,8 +1475,8 @@ export function CelerSidebar({
             <span className={css.menuItemText}>账户与用量</span>
           </button>
           <button type="button" role="menuitem" className={css.menuItem} data-menu-item="用量统计"
-                  disabled aria-disabled="true" title="用量统计功能开发中"
-                  style={{ opacity: 0.45, cursor: 'not-allowed' }}>
+                  data-menu-trigger="usage-stats"
+                  onClick={() => { setMenuOpen(false); setUsageModalOpen(true) }}>
             <ChartColumn size={14} strokeWidth={2} color="var(--celer-label-secondary)" />
             <span className={css.menuItemText}>用量统计</span>
           </button>
@@ -1514,6 +1527,15 @@ export function CelerSidebar({
             <span className={css.menuItemText}>设置</span>
           </button>
         </div>
+      )}
+
+      {/* 用量统计弹窗（设计稿 e9oWVn）：居中弹窗 + 遮罩，Esc / 点遮罩关闭。 */}
+      {usageModalOpen && (
+        <UsageStatsModal
+          onClose={closeUsageModal}
+          loadRows={loadUsageRows}
+          onOpenSession={onSelectSession}
+        />
       )}
     </div>
   )

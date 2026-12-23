@@ -462,6 +462,21 @@ export function apply(ctx: ClientContext): void {
     installUpdate === undefined ? undefined : (path: string) => installUpdate(path),
   )
 
+  // 用量统计弹窗的数据面：读 `session/list`（与设置中心「账户与用量」同一条 RPC）。
+  // RPC 缺席 / 失败 ⇒ 返回 undefined（弹窗按「不可用」显示 —，不编造）。
+  const rpc = connection?.rpc
+  const loadUsageRows = rpc === undefined
+    ? undefined
+    : async (): Promise<unknown> => {
+      try {
+        const res = await rpc.call('/api', 'session/list', { args: { _request: { limit: 500 } } })
+        if (!res.ok) return undefined
+        return res.value
+      } catch {
+        return undefined
+      }
+    }
+
   ctx.effect(() => {
     // 设计 token 写入根元素（--celer-*）。
     //
@@ -551,6 +566,7 @@ export function apply(ctx: ClientContext): void {
           sidebarSessions,
           settingsNav,
           updateApi,
+          loadUsageRows,
           renderPanel: (id: string) => renderPanelContent(id, settingsFace, sessionsFace, settingsNav),
         }),
       },

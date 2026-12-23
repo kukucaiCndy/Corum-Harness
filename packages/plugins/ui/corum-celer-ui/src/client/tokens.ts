@@ -113,6 +113,14 @@ export const STATIC_COLORS: Readonly<Record<string, string>> = {
   'ws-rail': '#F2EFE538',
   // 菜单 / 浮层 / toast 底色
   'overlay-bg': '#12121EFA',
+  // 用量统计弹窗月历热力图的 **5 档固定色阶**（设计稿 e9oWVn 字面色值，不在
+  // GetVariables 的变量表里 —— 逐字取自设计稿 caption「色阶 5 档固定阈值
+  // （0 / 1–29 / 30–54 / 55–74 / 75+ 次）」，建 token 不写死在 CSS 里）：
+  'usage-heat-1': '#232331',
+  'usage-heat-2': '#34365C',
+  'usage-heat-3': '#4F53A8',
+  'usage-heat-4': '#7F84EA',
+  'usage-heat-5': '#C4C7FF',
 }
 
 /**

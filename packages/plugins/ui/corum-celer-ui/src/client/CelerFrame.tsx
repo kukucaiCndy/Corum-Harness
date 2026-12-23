@@ -126,6 +126,8 @@ export interface CelerFrameProps {
   readonly checkForUpdates?: (() => Promise<CelerUpdateState | undefined>) | undefined
   /** 重启安装已下载的更新（桌面桥 IPC）。 */
   readonly installUpdate?: ((path: string) => Promise<{ ok: boolean; error?: string }>) | undefined
+  /** 读 `session/list` 的 RPC 返回值（用量统计弹窗的数据面；缺席按不可用降级）。 */
+  readonly loadUsageRows?: (() => Promise<unknown>) | undefined
   /**
    * 会话栏内容（`conversation` 槽的渲染结果）。
    *
@@ -144,7 +146,7 @@ export function CelerFrame({
   platform, panels, onOpenPanel, onClosePanel, renderPanel, titlebarLeft,
   unread = DESIGN_SIDEBAR_DATA.foot.unread,
   sidebarData = DESIGN_SIDEBAR_DATA, onNewSession, onSelectSession, sidebarActions, conversation,
-  onOpenSettingsSection, getUpdateState, checkForUpdates, installUpdate,
+  onOpenSettingsSection, getUpdateState, checkForUpdates, installUpdate, loadUsageRows,
 }: CelerFrameProps): ReactElement {
   const [drawer, setDrawer] = useState<DrawerState>(INITIAL_DRAWER_STATE)
   const [tabs, setTabs] = useState<PanelTabsState>(INITIAL_PANEL_TABS_STATE)
@@ -323,6 +325,7 @@ export function CelerFrame({
         onNewSession={onNewSession}
         onSelectSession={onSelectSession}
         actions={sidebarActions}
+        loadUsageRows={loadUsageRows}
       />
     </aside>
   )

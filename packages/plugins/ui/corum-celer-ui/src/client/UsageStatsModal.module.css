@@ -1,0 +1,775 @@
+/* 用量统计弹窗（设计稿 e9oWVn · K · 每月用量统计 · 入口与弹窗）。
+   规格逐条来自设计稿节点实测值：月度态 920×638 / 日级明细态 920×766；
+   全直角 r0，颜色全部走 --celer-* token（热力图 5 档为 tokens.ts 的 usage-heat-1..5）。
+   font-size 走 calc(Npx * var(--corum-ui-font-scale, 1))；
+   间距走 calc(Npx * var(--corum-density-scale, 1))。 */
+
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--celer-bg-deep) 60%, transparent);
+}
+
+.modal {
+  display: flex;
+  flex-direction: column;
+  gap: calc(18px * var(--corum-density-scale, 1));
+  width: 920px;
+  max-width: calc(100vw - 48px);
+  max-height: calc(100vh - 48px);
+  padding: calc(24px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  background: var(--celer-glass-4);
+  border: 1px solid var(--celer-glass-border);
+  backdrop-filter: blur(20px) saturate(140%);
+  outline: none;
+  overflow: auto;
+}
+
+.spacer {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* ── modal-head 872×34，gap 12 ── */
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: calc(12px * var(--corum-density-scale, 1));
+  height: 34px;
+  flex: none;
+}
+
+.headIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  background: var(--celer-glass-3);
+}
+
+.headCol {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--corum-density-scale, 1));
+  min-width: 0;
+}
+
+.title {
+  font-size: calc(15px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--celer-label-primary);
+}
+
+.subtitle {
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  line-height: 1.2;
+  color: var(--celer-label-tertiary);
+  white-space: nowrap;
+}
+
+.monthSwitcher {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(2px * var(--corum-density-scale, 1));
+  flex: none;
+  width: 133px;
+  height: 30px;
+  padding: 0 calc(4px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  background: var(--celer-glass-2);
+}
+
+.monthBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+.monthBtn:hover {
+  background: var(--celer-glass-3);
+}
+
+.monthLabel {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: center;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--celer-label-primary);
+  white-space: nowrap;
+}
+
+.closeBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+.closeBtn:hover {
+  background: var(--celer-glass-3);
+}
+
+/* ── stats 872×168（两行 gap 10；每卡 211×79）── */
+
+.stats {
+  display: flex;
+  flex-direction: column;
+  gap: calc(10px * var(--corum-density-scale, 1));
+  flex: none;
+}
+
+.statsRow {
+  display: flex;
+  gap: calc(9.33px * var(--corum-density-scale, 1));
+}
+
+.statCard {
+  display: flex;
+  flex-direction: column;
+  gap: calc(3px * var(--corum-density-scale, 1));
+  flex: 1 1 0;
+  min-width: 0;
+  height: 79px;
+  padding: calc(12px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  background: var(--celer-glass-2);
+}
+
+.statK {
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  line-height: 1.2;
+  color: var(--celer-label-tertiary);
+  white-space: nowrap;
+}
+
+.statVRow {
+  display: flex;
+  align-items: baseline;
+  gap: calc(4px * var(--corum-density-scale, 1));
+  min-width: 0;
+}
+
+.statV {
+  font-size: calc(20px * var(--corum-ui-font-scale, 1));
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--celer-label-primary);
+  white-space: nowrap;
+}
+
+.statU {
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-tertiary);
+  white-space: nowrap;
+}
+
+.statSub {
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  line-height: 1.2;
+  color: var(--celer-label-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── body 872×304（月度）/ 432（日级），gap 24 ── */
+
+.body {
+  display: flex;
+  gap: calc(24px * var(--corum-density-scale, 1));
+  flex: none;
+}
+.bodyMonth {
+  height: 304px;
+  max-height: 304px;
+}
+.bodyDay {
+  height: 432px;
+  max-height: 432px;
+}
+
+.gridCol {
+  display: flex;
+  flex-direction: column;
+  gap: calc(10px * var(--corum-density-scale, 1));
+  flex: none;
+  width: 358px;
+  min-width: 0;
+}
+
+.detailCol {
+  display: flex;
+  flex-direction: column;
+  gap: calc(12px * var(--corum-density-scale, 1));
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* ── 月历热力图 358×254（5 周 × 7 天，每格 46×46，gap 6）──
+   高度钉死 254：5 周月 = 设计稿 46px/行；6 周月（如 11 月 1 日是周日）行高均分，
+   否则会多出 46+6=52px 把左列顶出 body 432。 ── */
+
+.weekdays {
+  display: flex;
+  gap: calc(6px * var(--corum-density-scale, 1));
+  height: 18px;
+  flex: none;
+}
+
+.weekday {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 46px;
+  height: 18px;
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-tertiary);
+}
+
+.weeks {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px * var(--corum-density-scale, 1));
+  height: 254px;
+  flex: none;
+}
+
+.week {
+  display: flex;
+  gap: calc(6px * var(--corum-density-scale, 1));
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.dayCell {
+  display: inline-flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  flex: none;
+  width: 46px;
+  align-self: stretch;
+  padding: calc(4px * var(--corum-density-scale, 1)) 0 0 calc(6px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  border: none;
+  font-family: inherit;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-dimmed);
+  cursor: pointer;
+  text-align: left;
+}
+.dayCell[data-empty='true'] {
+  background: transparent;
+  cursor: default;
+}
+.dayCell[data-level='0'] {
+  background: var(--celer-usage-heat-1);
+  color: var(--celer-label-dimmed);
+}
+.dayCell[data-level='1'] {
+  background: var(--celer-usage-heat-2);
+  color: var(--celer-label-secondary);
+}
+.dayCell[data-level='2'] {
+  background: var(--celer-usage-heat-3);
+  color: var(--celer-label-secondary);
+}
+/* 浅色底（level 3/4）用 #0E0E1C + fw 600 —— 静态墨色走 mark-ink（不随主题变），
+   深色底（level 1/2）用 $label-secondary + fw normal，无用量格（level 0）用 $label-dimmed。 */
+.dayCell[data-level='3'] {
+  background: var(--celer-usage-heat-4);
+  font-weight: 600;
+  color: var(--celer-mark-ink);
+}
+.dayCell[data-level='4'] {
+  background: var(--celer-usage-heat-5);
+  font-weight: 600;
+  color: var(--celer-mark-ink);
+}
+/* 所选方块加 2px 描边（设计稿 caption 原文）；键盘光标（data-focused）同款。 */
+.dayCell[data-selected='true'],
+.dayCell[data-focused='true'] {
+  box-shadow: inset 0 0 0 2px var(--celer-label-primary);
+}
+.dayCell:focus-visible {
+  outline: 2px solid var(--celer-brand-accent);
+  outline-offset: -2px;
+}
+
+/* ── legend 358×12，gap 5 ── */
+
+.legend {
+  display: flex;
+  align-items: center;
+  gap: calc(5px * var(--corum-density-scale, 1));
+  height: 12px;
+  flex: none;
+}
+
+.legendText {
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  line-height: 1;
+  color: var(--celer-label-tertiary);
+  white-space: nowrap;
+}
+
+.legendSwatch {
+  flex: none;
+  width: 11px;
+  height: 11px;
+}
+.legendSwatch[data-level='0'] {
+  background: var(--celer-usage-heat-1);
+}
+.legendSwatch[data-level='1'] {
+  background: var(--celer-usage-heat-2);
+}
+.legendSwatch[data-level='2'] {
+  background: var(--celer-usage-heat-3);
+}
+.legendSwatch[data-level='3'] {
+  background: var(--celer-usage-heat-4);
+}
+.legendSwatch[data-level='4'] {
+  background: var(--celer-usage-heat-5);
+}
+
+/* ── 卡片（分类明细 / 高峰日 / 时段分布 / 会话明细）── */
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: calc(10px * var(--corum-density-scale, 1));
+  flex: none;
+  padding: calc(14px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  background: var(--celer-glass-2);
+}
+
+.cardCats {
+  height: 144px;
+}
+.cardCats .catList {
+  overflow: hidden;
+}
+.cardTop3 {
+  height: 144px;
+  gap: calc(8px * var(--corum-density-scale, 1));
+}
+.cardHours {
+  height: 118px;
+  gap: calc(8px * var(--corum-density-scale, 1));
+}
+.cardDaySummary {
+  height: 106px;
+}
+.cardSessions {
+  height: 153px;
+  overflow: hidden;
+}
+
+.cardHead {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  flex: none;
+  min-width: 0;
+}
+
+.cardTitle {
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--celer-label-primary);
+  white-space: nowrap;
+}
+
+.cardNote {
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ── 分类明细三行（每行 462×24，vertical gap 5）── */
+
+.catList {
+  display: flex;
+  flex-direction: column;
+  gap: calc(5px * var(--corum-density-scale, 1));
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.catRow {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--corum-density-scale, 1));
+  height: 24px;
+  flex: none;
+}
+.catRow[data-selected='true'] .catName,
+.catRow[data-selected='true'] .catVal {
+  color: var(--celer-brand-accent);
+}
+
+.catTop {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--corum-density-scale, 1));
+  height: 17px;
+  flex: none;
+  min-width: 0;
+}
+
+.catName {
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-secondary);
+  white-space: nowrap;
+}
+
+.catVal {
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--celer-label-primary);
+  white-space: nowrap;
+}
+
+.catBar {
+  height: 5px;
+  flex: none;
+  background: var(--celer-glass-3);
+}
+
+.catFill {
+  height: 5px;
+}
+.catFill[data-kind='ai'] {
+  background: var(--celer-brand-accent);
+}
+.catFill[data-kind='agent'] {
+  background: var(--celer-state-warn);
+}
+.catFill[data-kind='terminal'] {
+  background: var(--celer-state-success);
+}
+
+/* ── 高峰日 Top 3（每行 462×26，gap 8）── */
+
+.topRow {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  height: 26px;
+  flex: none;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.topRow:hover {
+  background: var(--celer-glass-3);
+}
+
+.topDate {
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--celer-label-primary);
+  white-space: nowrap;
+}
+
+.topWeek {
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-tertiary);
+  white-space: nowrap;
+}
+
+.topCount {
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-secondary);
+  white-space: nowrap;
+}
+
+/* ── 当日时段分布（hours 330×48 gap 3 + axis 330×12）── */
+
+.hours {
+  display: flex;
+  align-items: flex-end;
+  gap: calc(3px * var(--corum-density-scale, 1));
+  height: 48px;
+  flex: none;
+}
+
+.hourBar {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 11px;
+  background: var(--celer-usage-heat-1);
+}
+.hourBar[data-level='0'] {
+  background: var(--celer-usage-heat-1);
+}
+.hourBar[data-level='1'] {
+  background: var(--celer-usage-heat-2);
+}
+.hourBar[data-level='2'] {
+  background: var(--celer-usage-heat-3);
+}
+.hourBar[data-level='3'] {
+  background: var(--celer-usage-heat-4);
+}
+.hourBar[data-level='4'] {
+  background: var(--celer-usage-heat-5);
+}
+
+.axis {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  height: 12px;
+  flex: none;
+  font-size: calc(9px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-tertiary);
+}
+
+/* ── 当日总计 490×106 ── */
+
+.dayDate {
+  font-size: calc(14px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--celer-label-primary);
+  white-space: nowrap;
+}
+
+.dayWeek {
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-tertiary);
+  white-space: nowrap;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 20px;
+  padding: 0 calc(8px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  background: var(--celer-glass-3);
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--celer-state-warn);
+  white-space: nowrap;
+}
+
+.dayStats {
+  display: flex;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  height: 48px;
+  flex: none;
+}
+
+.dayStat {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--corum-density-scale, 1));
+  flex: 1 1 0;
+  min-width: 0;
+  padding: calc(9px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  background: var(--celer-glass-3);
+}
+
+.dayStatK {
+  font-size: calc(9.5px * var(--corum-ui-font-scale, 1));
+  line-height: 1.2;
+  color: var(--celer-label-tertiary);
+  white-space: nowrap;
+}
+
+.dayStatV {
+  font-size: calc(14px * var(--corum-ui-font-scale, 1));
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--celer-label-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ── 会话明细（每条 462×27，gap 8）── */
+
+.sessionList {
+  display: flex;
+  flex-direction: column;
+  gap: calc(4px * var(--corum-density-scale, 1));
+  min-height: 0;
+}
+
+.sessionEmpty {
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-tertiary);
+}
+
+.sessionRow {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  height: 27px;
+  flex: none;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.sessionRow:hover {
+  background: var(--celer-glass-3);
+}
+
+.sessionCol {
+  display: flex;
+  flex-direction: column;
+  gap: calc(1px * var(--corum-density-scale, 1));
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.sessionTitle {
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--celer-label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sessionMeta {
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-tertiary);
+  white-space: nowrap;
+}
+
+.sessionTokCol {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: calc(1px * var(--corum-density-scale, 1));
+  flex: none;
+}
+
+.sessionTok {
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-secondary);
+  white-space: nowrap;
+}
+
+.sessionFee {
+  font-size: calc(9.5px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-tertiary);
+  white-space: nowrap;
+}
+
+/* ── modal-foot 872×30，gap 10 ── */
+
+.foot {
+  display: flex;
+  align-items: center;
+  gap: calc(10px * var(--corum-density-scale, 1));
+  height: 30px;
+  flex: none;
+}
+
+.footNote {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--corum-density-scale, 1));
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.n1 {
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  line-height: 1.2;
+  color: var(--celer-label-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.n2 {
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  line-height: 1.2;
+  color: var(--celer-label-dimmed);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 30px;
+  border: none;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btnExport {
+  padding: 0 calc(12px * var(--corum-density-scale, 1));
+  background: var(--celer-glass-2);
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-secondary);
+}
+.btnExport:hover {
+  background: var(--celer-glass-3);
+}
+
+.btnSecondary {
+  padding: 0 calc(12px * var(--corum-density-scale, 1));
+  background: var(--celer-glass-2);
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-secondary);
+}
+.btnSecondary:hover {
+  background: var(--celer-glass-3);
+}
+
+.btnPrimary {
+  padding: 0 calc(14px * var(--corum-density-scale, 1));
+  background: var(--celer-brand-primary);
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--celer-label-on-brand);
+}
+.btnPrimary:hover {
+  opacity: 0.9;
+}
