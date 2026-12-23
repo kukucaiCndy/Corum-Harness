@@ -29,14 +29,134 @@ import css from './SettingsCenter.module.css'
 /* ── 账户与用量（p1FBy）───────────────────────────────────────────── */
 
 /**
+ * 本机用量聚合结果。
+ *
+ * 字段**只取** `session/list` 行里真有的投影数据
+ * （`projections.values.tokenUsage` / `sessionStats` / `sessionListMetadata`）——
+ * 分类明细、费用、时段分布、月历热力图本机没有对应字段，故不出现。
+ */
+export interface LocalUsageStats {
+  /** 会话总数（`session/list` 返回的全部行）。 */
+  readonly sessionsTotal: number
+  /** 有词元记录的会话数（tokenUsage 合计 > 0 的行数）。 */
+  readonly sessionsWithTokens: number
+  /** 输入 Token 合计（`uncachedInputTokens`）。 */
+  readonly inputTokens: number
+  /** 输出 Token 合计（`outputTokens`）。 */
+  readonly outputTokens: number
+  /** 缓存读 Token 合计（`cacheReadTokens`）。 */
+  readonly cacheReadTokens: number
+  /** 模型请求次数（`sessionStats.steps` 合计；1 次 = 一次模型请求，含工具调用轮次）。 */
+  readonly modelRequests: number
+  /** 最早 / 最新 `lastPromptAt`（毫秒；全缺为 null）。 */
+  readonly firstPromptAt: number | null
+  readonly lastPromptAt: number | null
+}
+
+/** 读一个未知值的数字字段（缺 / 非有限数 → 0）。 */
+function numOf(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0
+}
+
+/**
+ * 把 `session/list` 的返回值聚合成 {@link LocalUsageStats}。
+ *
+ * 形状不对（不是对象 / 没有 items 数组）返回 null —— 调用方按「不可用」如实说明，
+ * **不造数字**（同本文件头的降级纪律）。
+ * @param value - `connection.rpc.call('/api', 'session/list', …)` 的 value。
+ * @returns 聚合结果，或形状不对时为 null。
+ */
+export function aggregateLocalUsage(value: unknown): LocalUsageStats | null {
+  if (value === null || typeof value !== 'object') return null
+  const items = (value as { items?: unknown }).items
+  if (!Array.isArray(items)) return null
+  let sessionsWithTokens = 0
+  let inputTokens = 0
+  let outputTokens = 0
+  let cacheReadTokens = 0
+  let modelRequests = 0
+  let firstPromptAt: number | null = null
+  let lastPromptAt: number | null = null
+  for (const item of items) {
+    if (item === null || typeof item !== 'object') continue
+    const values = (item as { projections?: { values?: Record<string, unknown> } }).projections?.values
+    if (values === undefined || values === null) continue
+    const usage = values.tokenUsage as {
+      uncachedInputTokens?: unknown; outputTokens?: unknown; cacheReadTokens?: unknown
+    } | undefined
+    const input = numOf(usage?.uncachedInputTokens)
+    const output = numOf(usage?.outputTokens)
+    const cacheRead = numOf(usage?.cacheReadTokens)
+    if (input + output + cacheRead > 0) sessionsWithTokens += 1
+    inputTokens += input
+    outputTokens += output
+    cacheReadTokens += cacheRead
+    const stats = values.sessionStats as { steps?: unknown } | undefined
+    modelRequests += numOf(stats?.steps)
+    const metadata = values.sessionListMetadata as { lastPromptAt?: unknown } | undefined
+    if (typeof metadata?.lastPromptAt === 'number' && Number.isFinite(metadata.lastPromptAt)) {
+      const t = metadata.lastPromptAt
+      if (firstPromptAt === null || t < firstPromptAt) firstPromptAt = t
+      if (lastPromptAt === null || t > lastPromptAt) lastPromptAt = t
+    }
+  }
+  return {
+    sessionsTotal: items.length,
+    sessionsWithTokens,
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    modelRequests,
+    firstPromptAt,
+    lastPromptAt,
+  }
+}
+
+/** 整数计数（千分位：`1,284`）。 */
+function formatCount(n: number): string {
+  return Math.round(n).toLocaleString('en-US')
+}
+
+/**
+ * 词元数（大数用 M / K / B，一位小数；小数千分位）。
+ * @param n - 数量。
+ * @returns 展示串。
+ */
+function formatTokens(n: number): string {
+  const abs = Math.abs(n)
+  if (abs >= 1e9) return `${(n / 1e9).toFixed(1)}B`
+  if (abs >= 1e6) return `${(n / 1e6).toFixed(1)}M`
+  if (abs >= 1e3) return `${(n / 1e3).toFixed(1)}K`
+  return formatCount(n)
+}
+
+/** 毫秒时间戳 → 本地 `YYYY-MM-DD`（缺值为 `—`）。 */
+function formatTime(ms: number | null): string {
+  if (ms === null) return '—'
+  const d = new Date(ms)
+  if (Number.isNaN(d.getTime())) return '—'
+  const p = (x: number): string => String(x).padStart(2, '0')
+  return `${String(d.getFullYear())}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+}
+
+/**
  * 账户与用量（设计稿 `p1FBy`）。
  *
- * 公开构建不含云端账户包 ⇒ 整页给事实卡（不渲染 PRO / 额度 / 用量数字）。
+ * 公开构建不含云端账户包 ⇒ 上半页给事实卡（不渲染 PRO / 额度）。
+ * 下半页「用量」走**本机真实统计**：读 `session/list` 行的 `projections.values`
+ * （`tokenUsage` / `sessionStats` / `sessionListMetadata`）在渲染层聚合 —— 与
+ * 标题栏统计同一条官方投影数据源，零日志 I/O；RPC 不可用或缺投影时给「—」与
+ * 如实说明，**不编造任何数字**。
  * header 右侧是 month-picker（28 高）。
+ * @param props.face - 数据面（`face.rpc` 调 `session/list`）。
  * @param props.shell - 壳回填面。
  * @returns 页面。
  */
-export function AccountPage({ shell }: SettingsPageProps): ReactElement {
+export function AccountPage({ face, shell }: SettingsPageProps): ReactElement {
+  const rpc = face.rpc
+  const [stats, setStats] = useState<LocalUsageStats | null>(null)
+  const [usageState, setUsageState] = useState<'loading' | 'ready' | 'unavailable'>('loading')
+
   useEffect(() => {
     shell?.setHeaderRight(() => (
       <HeaderControl>
@@ -44,6 +164,29 @@ export function AccountPage({ shell }: SettingsPageProps): ReactElement {
       </HeaderControl>
     ))
   }, [shell])
+
+  useEffect(() => {
+    if (rpc === undefined) {
+      setUsageState('unavailable')
+      return undefined
+    }
+    let cancelled = false
+    void (async () => {
+      try {
+        const value = await rpc<unknown>('session', 'list', { _request: {} })
+        const next = aggregateLocalUsage(value)
+        if (cancelled) return
+        setStats(next)
+        setUsageState(next === null ? 'unavailable' : 'ready')
+      } catch {
+        // 服务未装配 / 调用失败 ⇒ 按「不可用」如实说明，不抛错、不显示假数字。
+        if (!cancelled) setUsageState('unavailable')
+      }
+    })()
+    return () => { cancelled = true }
+  }, [rpc])
+
+  const usage = usageState === 'ready' ? stats : null
 
   return (
     <>
@@ -56,9 +199,44 @@ export function AccountPage({ shell }: SettingsPageProps): ReactElement {
         </Card>
       </Sec>
       <Sec title="用量">
-        <Card pad="pad14">
-          <EmptyNote>云端用量与会话明细需要账户服务；本机词元统计尚未提供聚合接口。</EmptyNote>
-        </Card>
+        {usage === null
+          ? (
+            <Card pad="pad14">
+              <EmptyNote>
+                {usageState === 'loading'
+                  ? '正在读取本机会话统计…'
+                  : '本机会话统计不可用（会话列表或统计投影服务未装配）。'}
+              </EmptyNote>
+            </Card>
+          )
+          : (
+            <Card pad="pad14">
+              <Row pad label="会话总数" desc="本机全部会话（含空白会话）">
+                <span className={css.statsChipV}>{formatCount(usage.sessionsTotal)}</span>
+              </Row>
+              <Row pad label="有词元记录的会话" desc="至少有 1 个词元记录的会话">
+                <span className={css.statsChipV}>{formatCount(usage.sessionsWithTokens)}</span>
+              </Row>
+              <Row pad label="输入 Token" desc="未命中缓存的上游提示词元合计">
+                <span className={css.statsChipV}>{formatTokens(usage.inputTokens)}</span>
+              </Row>
+              <Row pad label="输出 Token" desc="模型输出词元合计">
+                <span className={css.statsChipV}>{formatTokens(usage.outputTokens)}</span>
+              </Row>
+              <Row pad label="缓存读 Token" desc="命中提示缓存的读取词元合计">
+                <span className={css.statsChipV}>{formatTokens(usage.cacheReadTokens)}</span>
+              </Row>
+              <Row pad label="模型请求次数" desc="一次 = 一次模型请求（含工具调用轮次）">
+                <span className={css.statsChipV}>{formatCount(usage.modelRequests)}</span>
+              </Row>
+              <Row pad label="时间范围" desc="最早 / 最新的用户提示时间" last>
+                <span className={css.statsChipV}>
+                  {`${formatTime(usage.firstPromptAt)} ~ ${formatTime(usage.lastPromptAt)}`}
+                </span>
+              </Row>
+            </Card>
+          )}
+        <FootNote>只统计本机；数据来自会话投影（词元用量 / 轮次 / 时间点），不含分类明细与费用。</FootNote>
       </Sec>
       <FootNote>本页只陈述事实，不展示任何未经服务确认的数字。</FootNote>
     </>

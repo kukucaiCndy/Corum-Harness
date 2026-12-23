@@ -54,7 +54,7 @@ import {
 import { PanelContainer } from './PanelContainer.tsx'
 import { ResizeHandle } from './ResizeHandle.tsx'
 import { CelerBrandHead, CelerSidebar, DESIGN_SIDEBAR_DATA } from './CelerSidebar.tsx'
-import type { SidebarActions, SidebarData } from './CelerSidebar.tsx'
+import type { CelerUpdateState, SidebarActions, SidebarData } from './CelerSidebar.tsx'
 import { CelerMark } from './CelerMark.tsx'
 import type { PanelId, PanelRegistryState } from './panel-registry.ts'
 import { bgGradientCss } from './tokens.ts'
@@ -116,6 +116,17 @@ export interface CelerFrameProps {
   /** 侧栏工作区动作面（展开/收起、新建/重命名/移除工作区、排序）。 */
   readonly sidebarActions?: SidebarActions | undefined
   /**
+   * 打开设置中心并直接落到指定 section（用户菜单「账户与用量」/「升级 PRO」）。
+   * 与 `onOpenSettings`（无参，落到默认页）并列。
+   */
+  readonly onOpenSettingsSection?: ((section: string) => void) | undefined
+  /** 读 updateChecker 快照（`updateChecker/getUpdateState`；缺席/失败返回 undefined）。 */
+  readonly getUpdateState?: (() => Promise<CelerUpdateState | undefined>) | undefined
+  /** 触发一次更新检查（`updateChecker/check`）。 */
+  readonly checkForUpdates?: (() => Promise<CelerUpdateState | undefined>) | undefined
+  /** 重启安装已下载的更新（桌面桥 IPC）。 */
+  readonly installUpdate?: ((path: string) => Promise<{ ok: boolean; error?: string }>) | undefined
+  /**
    * 会话栏内容（`conversation` 槽的渲染结果）。
    *
    * 缺省时渲染设计稿的居中 slot-hint（框架阶段形态）。接上 conversation fork 后
@@ -133,6 +144,7 @@ export function CelerFrame({
   platform, panels, onOpenPanel, onClosePanel, renderPanel, titlebarLeft,
   unread = DESIGN_SIDEBAR_DATA.foot.unread,
   sidebarData = DESIGN_SIDEBAR_DATA, onNewSession, onSelectSession, sidebarActions, conversation,
+  onOpenSettingsSection, getUpdateState, checkForUpdates, installUpdate,
 }: CelerFrameProps): ReactElement {
   const [drawer, setDrawer] = useState<DrawerState>(INITIAL_DRAWER_STATE)
   const [tabs, setTabs] = useState<PanelTabsState>(INITIAL_PANEL_TABS_STATE)
@@ -303,6 +315,10 @@ export function CelerFrame({
         headButtons={winFrame ? 'visible' : 'hidden'}
         onCollapse={() => { setDrawer(prev => togglePin(prev)) }}
         onOpenSettings={() => { onOpenPanel('settings') }}
+        onOpenSettingsSection={onOpenSettingsSection}
+        getUpdateState={getUpdateState}
+        checkForUpdates={checkForUpdates}
+        installUpdate={installUpdate}
         data={sidebarData}
         onNewSession={onNewSession}
         onSelectSession={onSelectSession}

@@ -27,9 +27,9 @@ import type {
 } from 'react'
 import {
   Bell, Blocks, Briefcase, ChartColumn, Check, ChevronDown, ChevronRight, ChevronUp,
-  CircleCheck, CirclePlus, Ellipsis, Folder, FolderKanban, FolderOpen, FolderPlus,
+  CircleCheck, CirclePlus, Download, Ellipsis, Folder, FolderKanban, FolderOpen, FolderPlus,
   GripVertical, History,
-  Lock, MessageSquare, PanelLeftClose, PanelLeftOpen, Pencil, Plus, RefreshCw,
+  Lock, MessageSquare, PanelLeftClose, PanelLeftOpen, Pencil, Plus, RefreshCw, RotateCw,
   Search, Settings, SquarePen, Star, Store, Trash2, User,
 } from 'lucide-react'
 import { CelerMark } from './CelerMark.tsx'
@@ -965,6 +965,18 @@ export function CelerBrandHead({ brand, pinned, onCollapse }: {
 }
 
 /**
+ * 更新检查状态（本地窄化面；与 `@corum/corum-update-checker` 的 `UpdateState` 同构）。
+ *
+ * 红线 3：不 import 实现包 —— 只声明侧栏真的用到的字段。
+ */
+export interface CelerUpdateState {
+  readonly phase: 'idle' | 'checking' | 'up-to-date' | 'update-available' | 'downloading' | 'downloaded-ready' | 'check-failed' | 'download-failed'
+  readonly currentVersion: string
+  readonly latestVersion: string | null
+  readonly downloadedFile: { readonly path: string; readonly filename: string; readonly size: number } | null
+}
+
+/**
  * 侧栏组件需要的动作面（由 CelerFrame 从 sidebarSessions face 传入）。
  */
 export interface SidebarActions {
@@ -991,6 +1003,7 @@ export interface SidebarActions {
  */
 export function CelerSidebar({
   data = DESIGN_SIDEBAR_DATA, pinned, headButtons = 'visible', onCollapse, onOpenSettings,
+  onOpenSettingsSection, getUpdateState, checkForUpdates, installUpdate,
   onNewSession, onSelectSession, actions,
 }: {
   data?: SidebarData
@@ -998,6 +1011,19 @@ export function CelerSidebar({
   headButtons?: 'visible' | 'hidden'
   onCollapse?: () => void
   onOpenSettings?: (() => void) | undefined
+  /** 打开设置中心并直接落到指定 section（用户菜单「账户与用量」/「升级 PRO」用）。 */
+  onOpenSettingsSection?: ((section: string) => void) | undefined
+  /**
+   * 读 updateChecker 快照（`updateChecker/getUpdateState`，服务缺席/调用失败时返回 undefined）。
+   *
+   * ⚠️ 侧栏**不碰 cordis ctx**（与 `actions` 同一模式）：能力面由 `client/index.tsx`
+   * 构造后经 props 传下来。updateChecker 没有 subscribe ⇒ 这里自己 5s 轮询。
+   */
+  getUpdateState?: (() => Promise<CelerUpdateState | undefined>) | undefined
+  /** 触发一次检查（`updateChecker/check`）；失败时返回 undefined（按「无更新」渲染）。 */
+  checkForUpdates?: (() => Promise<CelerUpdateState | undefined>) | undefined
+  /** 重启安装已下载的更新（`window.corumDesktop.installUpdate` 的窄化；Windows 走退出时安装）。 */
+  installUpdate?: ((path: string) => Promise<{ ok: boolean; error?: string }>) | undefined
   onNewSession?: (() => void) | undefined
   onSelectSession?: ((id: string) => void) | undefined
   /** 工作区动作面。 */
@@ -1007,6 +1033,40 @@ export function CelerSidebar({
   const [menuOpen, setMenuOpen] = useState(false)
   const menuRef = useRef<HTMLDivElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
+  // 更新状态（三态：无更新 / 有更新未下载 / 已下载待重启）。
+  const [updateState, setUpdateState] = useState<CelerUpdateState | undefined>(undefined)
+  useEffect(() => {
+    if (getUpdateState === undefined) return undefined
+    let cancelled = false
+    const tick = (): void => {
+      void getUpdateState().then((next) => {
+        if (!cancelled) setUpdateState(next)
+      })
+    }
+    tick()
+    // updateChecker 服务面没有 subscribe ⇒ 轮询（IDE 壳同款 5s 节奏）。
+    const timer = window.setInterval(tick, 5000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [getUpdateState])
+  // 三态归类（设计稿 xiAsi 三实例）：无更新 / 有更新·未下载 / 已下载·待重启。
+  const updatePending = updateState !== undefined
+    && (updateState.phase === 'update-available' || updateState.phase === 'downloading' || updateState.phase === 'download-failed')
+  const updateReady = updateState?.phase === 'downloaded-ready'
+  const updateVersion = updateState?.latestVersion ?? null
+  const updateLabel = updateVersion !== null && updateVersion !== '' ? `v${updateVersion}` : null
+  const onCheckUpdate = (): void => {
+    if (checkForUpdates === undefined) return
+    // 菜单**不关闭**（设计稿未要求关闭）；拉完刷新状态。
+    void checkForUpdates().then((next) => { if (next !== undefined) setUpdateState(next) })
+  }
+  const onInstallUpdate = (): void => {
+    const path = updateState?.downloadedFile?.path
+    if (path === undefined || installUpdate === undefined) { onCheckUpdate(); return }
+    void installUpdate(path)
+  }
   useEffect(() => {
     if (!menuOpen) return undefined
     const onKey = (e: KeyboardEvent): void => { if (e.key === 'Escape') setMenuOpen(false) }
@@ -1396,24 +1456,58 @@ export function CelerSidebar({
             </span>
           </div>
           <div className={css.menuDivider} />
-          <button type="button" role="menuitem" className={css.menuItem} data-menu-item="账户与用量">
+          <button type="button" role="menuitem" className={css.menuItem} data-menu-item="账户与用量"
+                  onClick={() => { setMenuOpen(false); onOpenSettingsSection?.('account') }}>
             <User size={14} strokeWidth={2} color="var(--celer-label-secondary)" />
             <span className={css.menuItemText}>账户与用量</span>
           </button>
-          <button type="button" role="menuitem" className={css.menuItem} data-menu-item="用量统计">
+          <button type="button" role="menuitem" className={css.menuItem} data-menu-item="用量统计"
+                  disabled aria-disabled="true" title="用量统计功能开发中"
+                  style={{ opacity: 0.45, cursor: 'not-allowed' }}>
             <ChartColumn size={14} strokeWidth={2} color="var(--celer-label-secondary)" />
             <span className={css.menuItemText}>用量统计</span>
           </button>
-          <button type="button" role="menuitem" className={css.menuItem} data-menu-item="升级 PRO">
+          <button type="button" role="menuitem" className={css.menuItem} data-menu-item="升级 PRO"
+                  onClick={() => { setMenuOpen(false); onOpenSettingsSection?.('account') }}>
             <Star size={14} strokeWidth={2} color="var(--celer-brand-text)" />
             <span className={css.menuItemText} data-primary="true">升级 PRO</span>
           </button>
-          <button type="button" role="menuitem" className={css.menuItem} data-menu-item="检查更新">
-            <RefreshCw size={14} strokeWidth={2} color="var(--celer-label-secondary)" />
-            <span className={css.menuItemText}>检查更新</span>
-            <span className={css.menuItemSpacer} />
-            <span className={css.menuUpdateDot} aria-hidden="true" />
-            <span className={css.menuUpdateVer}>v0.2.0 可用</span>
+          {/* 三态（设计稿 xiAsi 三实例）：无更新 / 有更新·未下载 / 已下载·待重启。
+              版本与红点**只来自真实 updateChecker 状态**，服务缺席/调用失败按「无更新」渲染。 */}
+          <button
+            type="button"
+            role="menuitem"
+            className={css.menuItem}
+            data-menu-item="检查更新"
+            data-update-state={updateReady ? 'ready' : updatePending ? 'pending' : 'none'}
+            onClick={updateReady ? onInstallUpdate : onCheckUpdate}
+          >
+            {updateReady
+              ? <RotateCw size={14} strokeWidth={2} color="var(--celer-brand-text)" />
+              : updatePending
+                ? <Download size={14} strokeWidth={2} color="var(--celer-label-secondary)" />
+                : <RefreshCw size={14} strokeWidth={2} color="var(--celer-label-secondary)" />}
+            <span
+              className={css.menuItemText}
+              style={updateReady ? { fontWeight: 600, color: 'var(--celer-brand-text)' } : undefined}
+            >
+              {updateReady
+                ? (updateLabel === null ? '重启安装' : `重启安装 ${updateLabel}`)
+                : '检查更新'}
+            </span>
+            {updatePending && (
+              <>
+                <span className={css.menuItemSpacer} />
+                <span className={css.menuUpdateDot} aria-hidden="true" />
+                <span className={css.menuUpdateVer}>{updateLabel === null ? '有新版本' : `${updateLabel} 可用`}</span>
+              </>
+            )}
+            {updateReady && (
+              <>
+                <span className={css.menuItemSpacer} />
+                <span className={css.menuUpdateDot} aria-hidden="true" style={{ background: 'var(--celer-brand-primary)' }} />
+              </>
+            )}
           </button>
           <button type="button" role="menuitem" className={css.menuItem} data-menu-item="设置" onClick={() => { setMenuOpen(false); onOpenSettings?.() }}>
             <Settings size={14} strokeWidth={2} color="var(--celer-label-secondary)" />

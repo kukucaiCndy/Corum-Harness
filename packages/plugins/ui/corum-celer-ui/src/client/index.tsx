@@ -21,11 +21,11 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 // Type-only: pulls the `ctx.theme` Context merge + the `theme/change` event.
 import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
 import { type Context as ClientContext } from '@deepseek-ai/cordis'
-import { useCallback, useRef, useSyncExternalStore } from 'react'
+import { useCallback, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 import { CelerFrame } from './CelerFrame.tsx'
 import type { CelerFrameProps } from './CelerFrame.tsx'
-import type { SidebarData } from './CelerSidebar.tsx'
+import type { CelerUpdateState, SidebarData } from './CelerSidebar.tsx'
 import { MessagesPanel } from './MessagesPanel.tsx'
 import { WorkspacePanel } from './WorkspacePanel.tsx'
 import { SettingsCenter } from './SettingsCenter.tsx'
@@ -41,7 +41,7 @@ import { applyTokens, isDarkTheme } from './tokens.ts'
 import { applyAppearanceVars, loadAppearancePrefs } from './appearance-prefs.ts'
 import type { DrawerPlatform } from './sidebar-drawer.ts'
 import type { ArchivedRow, SessionsFace } from './settings-pages-d.tsx'
-import type { SettingsFace, SettingsOp, SettingsSnapshot } from './settings-face.ts'
+import type { SettingsFace, SettingsOp, SettingsSectionId, SettingsSnapshot } from './settings-face.ts'
 import {
   WORKSPACE_PANEL_ID, createPanelRegistryCore,
   type PanelDescriptor, type PanelRegistryFace, type PanelRegistryState,
@@ -164,17 +164,34 @@ const BUILTIN_PANELS: readonly PanelDescriptor[] = [
 /**
  * 面板内容渲染（设计稿 ⑦ 各面板的 slot 内容）。
  * @param id - 面板 id。
+ * @param settingsFace - 设置数据面。
+ * @param sessionsFace - 归档会话读面。
+ * @param settingsNav - 设置中心的落页状态（section + 重挂载 nonce）。
  * @returns 面板内容。
  */
-function renderPanelContent(id: string, settingsFace: SettingsFace, sessionsFace: SessionsFace | undefined): ReactNode {
+function renderPanelContent(
+  id: string,
+  settingsFace: SettingsFace,
+  sessionsFace: SessionsFace | undefined,
+  settingsNav: SettingsNavState,
+): ReactNode {
   switch (id) {
     case WORKSPACE_PANEL_ID:
       return <WorkspacePanel />
     case 'messages':
       return <MessagesPanel />
     // 设置 = 内建面板（设计稿 ⑦ 面板清单表）：渲染完整设置中心（826×960 面板）。
+    // ⚠️ `PanelContainer` 以 `panel.id` 为 key 且关掉面板不卸载 ⇒ 单改 prop 不生效；
+    // 用 nonce key 强制重挂载，否则「账户与用量」点完仍停在上一次的 section。
     case 'settings':
-      return <SettingsCenter face={settingsFace} sessions={sessionsFace} />
+      return (
+        <SettingsCenter
+          key={`settings-${String(settingsNav.nonce)}`}
+          face={settingsFace}
+          sessions={sessionsFace}
+          initialSection={settingsNav.section}
+        />
+      )
     default:
       return (
         <div style={{
@@ -187,6 +204,53 @@ function renderPanelContent(id: string, settingsFace: SettingsFace, sessionsFace
       )
   }
   void sessionsFace
+}
+
+/** 设置中心的落页状态（`openSettingsSection` 写、`renderPanelContent` 读）。 */
+interface SettingsNavState {
+  section: SettingsSectionId | undefined
+  nonce: number
+}
+
+/**
+ * 构造更新检查能力面（`updateChecker` RPC + 桌面桥的安装 IPC）。
+ *
+ * 红线 3：窄化为侧栏只需的四个方法，不 import 实现包；服务缺席 / 调用失败一律
+ * **返回 undefined**（侧栏按「无更新」渲染，不抛错、不造版本号）。
+ * @param rpc - 宿主 RPC 调用（`connection.rpc.call` 的窄化）。
+ * @param install - 桌面桥的 `installUpdate`（缺席即无）。
+ * @returns 更新能力面。
+ */
+function createUpdateApi(rpc: CorumRpc | undefined, install: ((path: string) => Promise<{ ok: boolean; error?: string }>) | undefined): UpdateApi {
+  const call = async <T,>(method: string): Promise<T | undefined> => {
+    if (rpc === undefined) return undefined
+    try {
+      const res = await rpc.call('/api', `updateChecker/${method}`, { args: {} })
+      if (!res.ok) return undefined
+      return res.value as T
+    } catch {
+      return undefined
+    }
+  }
+  return {
+    getUpdateState: async () => await call<CelerUpdateState>('getUpdateState'),
+    checkForUpdates: async () => await call<CelerUpdateState>('check'),
+    installUpdate: install,
+  }
+}
+
+/** `connection.rpc.call` 的窄化信封。 */
+interface CorumRpc {
+  call(channel: string, endpoint: string, payload: { args: Record<string, unknown> }): Promise<
+    { ok: true; value: unknown } | { ok: false; error: { code: string; message: string } }
+  >
+}
+
+/** 侧栏更新能力面。 */
+interface UpdateApi {
+  readonly getUpdateState: () => Promise<CelerUpdateState | undefined>
+  readonly checkForUpdates: () => Promise<CelerUpdateState | undefined>
+  readonly installUpdate?: ((path: string) => Promise<{ ok: boolean; error?: string }>) | undefined
 }
 
 /**
@@ -211,13 +275,33 @@ function renderPanelContent(id: string, settingsFace: SettingsFace, sessionsFace
  * @returns 骨架元素树。
  */
 function CelerFrameSubscribed({
-  registry, sidebarSessions, renderSlot, ...rest
+  registry, sidebarSessions, renderSlot, settingsNav, updateApi, ...rest
 }: Omit<CelerFrameProps, 'panels' | 'onOpenPanel' | 'onClosePanel' | 'sidebarData' | 'onNewSession' | 'onSelectSession'> & {
   registry: PanelRegistryFace
   sidebarSessions?: SidebarSessionsFace | undefined
+  /** 设置中心落页的共享持有形（注入闭包 `renderPanel` 也读同一份）。 */
+  settingsNav: SettingsNavState
+  updateApi: UpdateApi
   /** 官方机制：子槽渲染面由注册表按声明的 children 传下来（`PropsRenderSlots`）。 */
   renderSlot: CelerSlotRenderShare['renderSlot']
 }): ReactElement {
+  const [navVersion, setNavVersion] = useState(0)
+  /**
+   * 打开设置中心并按 section 落页。
+   *
+   * ⚠️ `PanelContainer` 以 `panel.id` 为 key 且关掉面板不卸载 ⇒ 只改 prop 不会
+   * 重挂载（用户点了「账户与用量」仍停在上一次的 section）。故这里写共享的
+   * `settingsNav` 并推 nonce（`renderPanelContent` 拿它当 `SettingsCenter` 的
+   * `key`），同时 `setNavVersion` 触发本组件重渲染（否则注入闭包建的旧元素树
+   * 不会重渲染）。
+   */
+  const openSettingsSection = useCallback((section: string) => {
+    settingsNav.section = section as SettingsSectionId
+    settingsNav.nonce += 1
+    setNavVersion(v => v + 1)
+    registry.open('settings')
+  }, [registry, settingsNav])
+  void navVersion
   const panels = useSyncExternalStore(
     useCallback((listener: () => void) => registry.subscribe(() => { listener() }), [registry]),
     () => registry.getState(),
@@ -292,6 +376,10 @@ function CelerFrameSubscribed({
       onNewSession={sidebarSessions === undefined ? undefined : () => { void sidebarSessions.createSession() }}
       onSelectSession={sidebarSessions === undefined ? undefined : (id: string) => { void sidebarSessions.selectSession(id) }}
       sidebarActions={sidebarActions}
+      onOpenSettingsSection={openSettingsSection}
+      getUpdateState={updateApi.getUpdateState}
+      checkForUpdates={updateApi.checkForUpdates}
+      installUpdate={updateApi.installUpdate}
       conversation={renderSlot('conversation', {})}
     />
   )
@@ -354,6 +442,25 @@ export function apply(ctx: ClientContext): void {
     console.error('[celer-shell] sidebar sessions face assembly failed', error)
     sidebarSessions = undefined
   }
+
+  // 设置中心的落页状态（`openSettingsSection` 写、`renderPanelContent` 读）。
+  // 用普通对象（不是 React state）：注入闭包 `renderPanel` 与 CelerFrameSubscribed
+  // 必须共享同一份引用。
+  const settingsNav: SettingsNavState = { section: undefined, nonce: 0 }
+
+  // 侧栏「检查更新」的能力面：`connection.rpc.call` 的 updateChecker RPC（服务缺席
+  // / 调用失败一律 undefined ⇒ 按「无更新」渲染）+ 桌面桥的安装 IPC。
+  const connection = ctx.get('connection', false) as { rpc?: CorumRpc } | undefined
+  const installUpdate = typeof window === 'undefined'
+    ? undefined
+    : (window as unknown as {
+      corumDesktop?: { installUpdate?: (path: string) => Promise<{ ok: boolean; error?: string }> }
+    }).corumDesktop?.installUpdate
+  const updateApi: UpdateApi = createUpdateApi(
+    connection?.rpc,
+    // 包一层箭头：`corumDesktop` 的成员被解构后丢失 `this`，与其它桥接调用同法。
+    installUpdate === undefined ? undefined : (path: string) => installUpdate(path),
+  )
 
   ctx.effect(() => {
     // 设计 token 写入根元素（--celer-*）。
@@ -442,7 +549,9 @@ export function apply(ctx: ClientContext): void {
           platform,
           registry,
           sidebarSessions,
-          renderPanel: (id: string) => renderPanelContent(id, settingsFace, sessionsFace),
+          settingsNav,
+          updateApi,
+          renderPanel: (id: string) => renderPanelContent(id, settingsFace, sessionsFace, settingsNav),
         }),
       },
       CelerFrameSubscribed,
