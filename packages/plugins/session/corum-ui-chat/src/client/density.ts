@@ -56,10 +56,25 @@ export function effectiveTierOf(
   return pins.find(pin => pin.turn === turn)?.tier ?? current
 }
 
+/**
+ * 连点合并窗口（设计源 `AI 会话.pen` → `T6gd1` R5「合并避让」：快速连点切档**只重排
+ * 一次**，不重复整表重排）。窗口内的多次点击只落最后一次：段控立即高亮（`desired`），
+ * 但「对外发布 + 落盘」等窗口静下来再做一次 ⇒ ChatView 只收到一次档位变化、只重排
+ * 一次、Host 也只收到一次写入。
+ */
+export const DENSITY_MERGE_MS = 120
+
 /** Live density preference consumed by the topbar seg control and Chat transcript. */
 export class DensityPolicy {
   /** Reactive current tier; defaults to 标准（设计稿 B 板）before Host settings arrive. */
   readonly mode: SnapshotStore<DensityTier> = createSnapshotStore(DEFAULT_DENSITY)
+  /**
+   * 段控读的「意图档」：点下去立刻变（不等合并窗口），这样连点时按钮高亮跟手，
+   * 而会话流的整表重排被合并成一次。
+   */
+  readonly desired: SnapshotStore<DensityTier> = createSnapshotStore(DEFAULT_DENSITY)
+  /** 合并窗口定时器（undefined = 没有待发布的点击）。 */
+  #mergeTimer: ReturnType<typeof setTimeout> | undefined
 
   /**
    * @param host - durable Chat settings scope.
@@ -74,9 +89,28 @@ export class DensityPolicy {
    * @param tier - 紧凑 / 标准 / 完整。
    */
   setMode(tier: DensityTier): void {
-    if (this.mode.getSnapshot() === tier) return
-    this.mode.set(tier)
+    if (this.desired.getSnapshot() === tier) return
+    this.desired.set(tier)
+    if (this.#mergeTimer !== undefined) clearTimeout(this.#mergeTimer)
+    this.#mergeTimer = setTimeout(() => {
+      this.#mergeTimer = undefined
+      this.#publish()
+    }, DENSITY_MERGE_MS)
+  }
+
+  /** 发布 + 落盘一次（合并窗口到点后的落点）。 */
+  #publish(): void {
+    const tier = this.desired.getSnapshot()
+    if (this.mode.getSnapshot() !== tier) this.mode.set(tier)
     void this.host.set(DENSITY_FIELD, tier)
+  }
+
+  /** 立即发布（卸载/测试收口用）：把窗口里待发布的那一档落下去。 */
+  flush(): void {
+    if (this.#mergeTimer === undefined) return
+    clearTimeout(this.#mergeTimer)
+    this.#mergeTimer = undefined
+    this.#publish()
   }
 
   /** Adopt the latest accepted Host section without writing it back. */
@@ -85,5 +119,7 @@ export class DensityPolicy {
     const tier = section?.density
     if (tier === undefined || this.mode.getSnapshot() === tier) return
     this.mode.set(tier)
+    // Host 侧值才是权威：没有待发布的点击时，把段控的意图也跟上。
+    if (this.#mergeTimer === undefined) this.desired.set(tier)
   }
 }

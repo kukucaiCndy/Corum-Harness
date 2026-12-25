@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_DENSITY, DENSITY_MODES } from '../src/chat-settings.ts'
-import { effectiveTierOf, foldProcessForDensity } from '../src/client/density.ts'
+import { DensityPolicy, effectiveTierOf, foldProcessForDensity } from '../src/client/density.ts'
 import { toolCategoryOf } from '../src/client/conversation-nodes/turn-process.ts'
 
 describe('密度三档', () => {
@@ -68,5 +68,42 @@ describe('折叠摘要的工具分类口径（read / edit / run / other）', () 
   it('未知名字一律 other（不假装归类）', () => {
     expect(toolCategoryOf('todo_write')).toBe('other')
     expect(toolCategoryOf('some_future_tool')).toBe('other')
+  })
+})
+
+describe('R5 合并避让（T6gd1：连点切档只重排一次）', () => {
+  /** 假 Host 设置面：只记 writes，够 R5 用。 */
+  function fakeHost() {
+    const writes: unknown[] = []
+    return {
+      writes,
+      subscribe: () => () => {},
+      getSnapshot: () => ({ value: undefined }),
+      set: (_field: string, value: unknown) => { writes.push(value) },
+    }
+  }
+
+  it('段控意图立即变，发布要等合并窗口（连点合一次）', () => {
+    const host = fakeHost()
+    const policy = new DensityPolicy(host as never)
+    policy.setMode('compact')
+    policy.setMode('full')
+    // 意图已经是最新点击
+    expect(policy.desired.getSnapshot()).toBe('full')
+    // 还窗口里：对外发布的档位没动（流不重排）
+    expect(policy.mode.getSnapshot()).toBe('standard')
+    expect(host.writes).toHaveLength(0)
+    policy.flush()
+    expect(policy.mode.getSnapshot()).toBe('full')
+    expect(host.writes).toEqual(['full'])
+  })
+
+  it('点回当前档 ⇒ 空操作（不产生写入）', () => {
+    const host = fakeHost()
+    const policy = new DensityPolicy(host as never)
+    policy.setMode('standard')
+    policy.flush()
+    expect(host.writes).toHaveLength(0)
+    expect(policy.mode.getSnapshot()).toBe('standard')
   })
 })

@@ -437,7 +437,8 @@ export function apply(ctx: Context): void {
     order: -1,
     locale: NS,
     inject: (): DensitySegInjected => ({
-      hooks: { density: density.mode },
+      // 段控读「意图档」（点下去立刻高亮）；连点合并成一次发布（R5 合并避让）。
+      hooks: { density: density.desired },
       setDensity: (tier) => { density.setMode(tier) },
     }),
   }, DensitySeg))
@@ -621,7 +622,11 @@ export function apply(ctx: Context): void {
         }
       },
     }, ChatView)
-    return disposeView
+    return () => {
+      // 卸载时把还在合并窗口里的密度选择落下去（R5：别把用户最后一次点击丢掉）。
+      density.flush()
+      disposeView()
+    }
   })
 
   // 底部状态行（conversation.composer.dock 的 StatsLine）已退役（2026-09-02 用户
