@@ -481,6 +481,21 @@
   /* 输入卡 = 内容列（设计稿两者同 860，不 +32） */
   --dsh-composer-card-max-width: var(--dsh-chat-content-width);
 }
+/* 主栏宽度三档（设计稿 `Ey88X` D 板：720 / 620 / 520 精简）。档位由壳按主栏实测
+   宽度算好写在 `<main data-composer-tier>` 上（见 `composerTierOf`）；这里把内容列与
+   输入卡钉成离散三档，不再随列宽连续变化。 */
+.conversation[data-composer-tier='720'] :global([data-conversation-scroll]) {
+  --dsh-chat-content-width: 720px;
+  --dsh-composer-card-max-width: 720px;
+}
+.conversation[data-composer-tier='620'] :global([data-conversation-scroll]) {
+  --dsh-chat-content-width: 620px;
+  --dsh-composer-card-max-width: 620px;
+}
+.conversation[data-composer-tier='520'] :global([data-conversation-scroll]) {
+  --dsh-chat-content-width: 520px;
+  --dsh-composer-card-max-width: 520px;
+}
 /* 设计稿 `AI 会话.pen` 会话区没有「内容列宽度手柄」（grep widthHandle = 0 命中）——
    fork 那对左右拖宽条在 celer 下隐藏（宽度由会话块宽度按设计稿公式推导，不再手工拖）。 */
 .conversation :global([data-width-handle]) {

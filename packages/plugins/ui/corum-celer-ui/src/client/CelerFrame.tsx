@@ -61,7 +61,7 @@ import { bgGradientCss } from './tokens.ts'
 import css from './CelerFrame.module.css'
 import { SplitSecondaryPane } from './SplitSecondaryPane.tsx'
 import {
-  SPLIT_CLOSED, SPLIT_DIVIDER, SPLIT_SECONDARY_DEFAULT, clampSplitSecondary,
+  SPLIT_CLOSED, SPLIT_DIVIDER, SPLIT_SECONDARY_DEFAULT, clampSplitSecondary, composerTierOf,
   type SplitPaneStore,
 } from './split-pane.ts'
 
@@ -263,6 +263,12 @@ export function CelerFrame({
   const clampedSecondary = blockWidth === 0
     ? SPLIT_SECONDARY_DEFAULT
     : clampedSplitOf(blockWidth, secondaryWidth)
+  /**
+   * 主栏宽度 → 输入卡档位（设计稿 `Ey88X` D 板 + `uu2qo`：主栏被拖窄时 720 → 620 →
+   * 520 精简三档）。分栏时主栏 = 块宽 − 分隔 − 副栏。
+   */
+  const mainPaneWidth = splitOpen ? blockWidth - SPLIT_DIVIDER - clampedSecondary : blockWidth
+  const composerTier = composerTierOf(mainPaneWidth)
   // Esc 合栏（设计稿 P6.9 快捷键：Esc 合栏）。
   useEffect(() => {
     if (!splitOpen) return undefined
@@ -775,6 +781,7 @@ export function CelerFrame({
             className={css.conversation}
             style={rightOpen ? { width: conversationWidth } : undefined}
             data-split-open={splitOpen || undefined}
+            data-composer-tier={composerTier}
           >
             {splitOpen
               ? (

@@ -97,3 +97,20 @@ export function clampSplitSecondary(total: number, want: number): number {
   const upper = Math.max(lower, Math.min(SPLIT_SECONDARY_MAX, byMainMin))
   return Math.round(Math.max(lower, Math.min(upper, want)))
 }
+
+/** 输入卡 / 会话内容列的三档宽度（设计稿 `Ey88X` D 板：720 / 620 / 520 精简）。 */
+export const COMPOSER_TIERS = [720, 620, 520] as const
+
+/** 主栏宽度 → 输入卡档位（`Ey88X`：≥700 用 720；620–699 用 620；<620 用 520）。 */
+export type ComposerTier = typeof COMPOSER_TIERS[number]
+
+/**
+ * 主栏宽度 → 输入卡档位。
+ * @param mainWidth - 主栏实测宽度（px）。
+ * @returns 720 / 620 / 520。
+ */
+export function composerTierOf(mainWidth: number): ComposerTier {
+  if (mainWidth >= 700) return 720
+  if (mainWidth >= 620) return 620
+  return 520
+}

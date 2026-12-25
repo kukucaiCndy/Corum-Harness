@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   SPLIT_DIVIDER, SPLIT_MAIN_MAX, SPLIT_MAIN_MIN, SPLIT_SECONDARY_DEFAULT, SPLIT_SECONDARY_MAX,
-  clampSplitSecondary, createSplitPaneStore,
+  clampSplitSecondary, composerTierOf, createSplitPaneStore,
 } from '../src/client/split-pane.ts'
 
 describe('会话分栏几何（Ey88X / uu2qo 参数表）', () => {
@@ -61,5 +61,16 @@ describe('分栏状态源', () => {
     store.subscribe(() => { calls += 1 })
     store.close()
     expect(calls).toBe(0)
+  })
+})
+
+describe('主栏降档三档（Ey88X D 板 / uu2qo）', () => {
+  it('≥700 用 720 全量；620–699 用 620；<620 用 520 精简', () => {
+    expect(composerTierOf(888)).toBe(720)
+    expect(composerTierOf(700)).toBe(720)
+    expect(composerTierOf(699)).toBe(620)
+    expect(composerTierOf(620)).toBe(620)
+    expect(composerTierOf(619)).toBe(520)
+    expect(composerTierOf(560)).toBe(520)
   })
 })
