@@ -458,6 +458,34 @@
   background: var(--celer-glass-1);
   backdrop-filter: blur(20px) saturate(140%);
 }
+/* ── 宽度轴（设计稿 `AI 会话.pen` J0yqo / LnRWd / Ey88X）────────────────────
+   会话块 1335 → 内容列 860（J0yqo `content · 860`；LnRWd `flow pad[16,238]`
+   = 1335−476 = 860）、Chat Input 也是 860（`dock pad[0,238]` → 860 宽卡片）。
+   分栏主栏 760 → 输入卡 720；660 → 620；560 → 520（Ey88X 参数表「主栏输入框」：
+   宽度不小于 700 用 720 全量工具行；620–699 用 620；小于 620 用 520 精简）。
+
+   ⚠️ 与 conversation fork 默认轴的差别（**celer 专属覆盖**，不改 fork）：
+   fork 的公式是 `clamp(680, 列宽*64%, 920)` + 卡片 = 内容 + 32（给 IDE 宽栏用，
+   1335 列会算出 920 + 952）。设计稿要的是**固定 860**（内容列与输入卡等宽，
+   没有 +32 那档差额），窄到 720/620/520 三档降档。
+   公式：`content = clamp(520px, 列宽 − 40px, 860px)` → 1335:860 · 760:720 ·
+   660:620 · 560:520 ✓（−40 那档让分栏 760 落 720；860 封顶；520 兜底）。
+
+   ⚠️ 必须写在后代（`[data-conversation-scroll]`）而不是 `.conversation`：
+   ConversationRoot 的 `.root` **自己声明**了 `--dsh-chat-content-width`
+   （`ConversationRoot.module.css:29`）⇒ 祖先上的同名自定义属性被子声明覆盖。
+   消息流与 composer 都在 `.scrollBody`（= `[data-conversation-scroll]`）里，
+   故在它上面重定义两个 token 即可覆盖 `.root` 的声明。 */
+.conversation :global([data-conversation-scroll]) {
+  --dsh-chat-content-width: clamp(520px, calc(var(--dsh-conversation-column-width, 860px) - 40px), 860px);
+  /* 输入卡 = 内容列（设计稿两者同 860，不 +32） */
+  --dsh-composer-card-max-width: var(--dsh-chat-content-width);
+}
+/* 设计稿 `AI 会话.pen` 会话区没有「内容列宽度手柄」（grep widthHandle = 0 命中）——
+   fork 那对左右拖宽条在 celer 下隐藏（宽度由会话块宽度按设计稿公式推导，不再手工拖）。 */
+.conversation :global([data-width-handle]) {
+  display: none;
+}
 /* 右区关闭：会话栏吃满剩余宽（② / ⑩）。右区那条分隔线此时不渲染。 */
 .frame[data-right-open='false'] .conversation {
   flex: 1 1 auto;
