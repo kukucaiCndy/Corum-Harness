@@ -34,6 +34,7 @@ import type { Translate } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ComposerBarProps } from '../contract/slots.ts'
 import { contextOccupancy } from '../context-occupancy.ts'
 import { Seal } from './Seal.tsx'
+import { SealCard, type SealCardSegment } from './SealCard.tsx'
 import { ComposerContentEditable } from '../input/editor/ComposerContentEditable.tsx'
 import { DecoratorPortals } from '../input/editor/DecoratorPortals.tsx'
 import { registerComposerKeymap } from '../input/editor/keymap.ts'
@@ -181,6 +182,47 @@ export const InputBar = memo(function InputBar({
   const sealRounds = sessionStats === undefined
     ? undefined
     : { turns: sessionStats.turns, steps: sessionStats.steps }
+  /**
+   * 卡 1 展开态（设计源 `AI 会话.pen` → `pg00400` 态 1）：点角封开合。
+   *
+   * 环的四段只画数据面真有的三段（对话/工具/系统，来自 `contextBreakdown`），余量并入
+   * 「未用」凑成 100%（设计稿第四段「检索」无投影 ⇒ 不画、不编）。压缩行与费用预估
+   * 同样无投影 ⇒ 那两块整段不渲染（见 `SealCard` 头注释的降级表）。
+   */
+  const [sealOpen, setSealOpen] = useState(false)
+  const contextBreakdown = useProjection('contextBreakdown')
+  const tokenUsage = useProjection('tokenUsage')
+  const subagentCatalog = useProjection('subagentCatalog')
+  const sealSegments = useMemo<readonly SealCardSegment[] | undefined>(() => {
+    const used = contextOccupancy(contextPressure)?.usedTokens
+    if (used === undefined || used <= 0 || contextBreakdown === undefined) return undefined
+    const parts = [
+      { key: 'dialog', label: '对话', tokens: contextBreakdown.messageTokens ?? 0, color: '#A9ACFF' },
+      { key: 'tools', label: '工具', tokens: contextBreakdown.toolsTokens ?? 0, color: '#5FD3A6' },
+      { key: 'system', label: '系统', tokens: contextBreakdown.systemTokens ?? 0, color: '#F0B25C' },
+    ]
+    const known = parts.reduce((sum, part) => sum + part.tokens, 0)
+    const rest = Math.max(0, used - known)
+    return [
+      ...parts.map(part => ({ ...part, percent: (part.tokens / used) * 100 })),
+      { key: 'free', label: '未用', tokens: rest, color: '#6E6960', percent: (rest / used) * 100 },
+    ]
+  }, [contextBreakdown, contextPressure])
+  /** 缓存命中率 = cacheRead / (cacheRead + cacheWrite + uncachedInput)（缺数据则不渲染该格）。 */
+  const sealCacheHit = useMemo<number | undefined>(() => {
+    if (tokenUsage === undefined) return undefined
+    const read = tokenUsage.cacheReadTokens ?? 0
+    const write = tokenUsage.cacheWriteTokens ?? 0
+    const fresh = tokenUsage.uncachedInputTokens ?? 0
+    const total = read + write + fresh
+    if (total <= 0) return undefined
+    return (read / total) * 100
+  }, [tokenUsage])
+  /** 子 Agent 列表（投影只给 id + label ⇒ 只渲染名字，状态行不渲染）。 */
+  const sealSubagents = useMemo<readonly { id: string; name: string }[] | undefined>(() => {
+    if (subagentCatalog === undefined || subagentCatalog.length === 0) return undefined
+    return subagentCatalog.map(entry => ({ id: entry.id, name: entry.label ?? entry.id }))
+  }, [subagentCatalog])
   /**
    * 访问模式胶囊的可切换档位（rc3：`permissions` 投影只带 currentValue，
    * 档位表在进程级 `corumAgent/listPermissionPresets`）。拉取失败 ⇒ 保持
@@ -651,7 +693,21 @@ export const InputBar = memo(function InputBar({
             绝对定位在卡左上角（coin 圆心 = 卡左上角）。有会话且输入区在 dock
             态（变体非 hero）时才渲染——空态/hero 不画（设计稿 `nes6F` 是另一套）。 */}
         {sessionId !== undefined && variant !== 'hero' && (
-          <Seal percent={sealPercent} rounds={sealRounds} />
+          <>
+            <Seal
+              percent={sealPercent}
+              rounds={sealOpen ? undefined : sealRounds}
+              onToggle={() => { setSealOpen(open => !open) }}
+            />
+            {sealOpen && (
+              <SealCard
+                occupancyPercent={sealPercent}
+                segments={sealSegments}
+                cacheHitPercent={sealCacheHit}
+                subagents={sealSubagents}
+              />
+            )}
+          </>
         )}
         {accessory !== undefined && <div className={css.accessory}>{accessory}</div>}
         {renderSlot('conversation.input.attachments', {
