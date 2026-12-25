@@ -135,6 +135,15 @@ export interface CelerFrameProps {
    * 由壳层传真实对话视图进来。
    */
   readonly conversation?: ReactNode
+  /**
+   * 会话顶栏段（`corum.titlebar.session` 槽 occupant，高 44）。
+   *
+   * 设计源 `AI 会话.pen` → `pg00524`「会话顶栏」裁决：顶栏**只留会话标题 + 右侧
+   * 轨迹按钮**（胶囊 / chevron / 下拉浮层整套移除），子 Agent 走面包屑。
+   * occupant 由 `@corum/corum-ui-conversation` 的 `ConversationSessionHeader` 提供。
+   * 缺省不渲染该带子（无会话时不占位）。
+   */
+  readonly sessionHeader?: ReactNode
 }
 
 /**
@@ -146,11 +155,17 @@ export function CelerFrame({
   platform, panels, onOpenPanel, onClosePanel, renderPanel, titlebarLeft,
   unread = DESIGN_SIDEBAR_DATA.foot.unread,
   sidebarData = DESIGN_SIDEBAR_DATA, onNewSession, onSelectSession, sidebarActions, conversation,
+  sessionHeader,
   onOpenSettingsSection, getUpdateState, checkForUpdates, installUpdate, loadUsageRows,
 }: CelerFrameProps): ReactElement {
   const [drawer, setDrawer] = useState<DrawerState>(INITIAL_DRAWER_STATE)
   const [tabs, setTabs] = useState<PanelTabsState>(INITIAL_PANEL_TABS_STATE)
-  const [rightOpen, setRightOpen] = useState(true)
+  // 右区默认**不展开** —— 用户 2026-12-25 拍板（AI 会话 1:1 复刻开发计划 §5 决策 1）：
+  // 「骨架是右侧展开形态，开发时**默认右侧不展开时是当前设计稿的宽度**（会话块 1335 =
+  // 508 + 1 + 826），展开后是骨架给出的宽度（508 + 右区 826）」。`AI 会话.pen` 的
+  // 会话交互整页（J0yqo / lCH25）全是 1335 会话块 —— 不展开才是设计稿的主形态。
+  // 展开仍可点标题栏右端的「展开面板」按钮（.panelToggle）。
+  const [rightOpen, setRightOpen] = useState(false)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [maximized, setMaximized] = useState(false)
   const hoverTimer = useRef<number | null>(null)
@@ -618,6 +633,14 @@ export function CelerFrame({
             className={css.conversation}
             style={rightOpen ? { width: conversationWidth } : undefined}
           >
+            {/* 会话顶栏 44（设计稿 `AI 会话.pen` → `pg00524`：会话标题 + 右侧轨迹按钮；
+                子 Agent 走面包屑）。occupant = ConversationSessionHeader（conversation fork
+                注册在 `corum.titlebar.session` 槽）。无会话时它自己 `display:none` 不占位。 */}
+            {sessionHeader !== undefined && (
+              <div className={css.sessionTopbar} data-celer-session-topbar="true">
+                {sessionHeader}
+              </div>
+            )}
             {/* 接上 conversation fork 后渲染真实对话视图；未接时保留设计稿的居中
                 slot-hint（fs10 · $label-tertiary · opacity .6），文案按状态取设计稿原文：
                 ① 已钉住 / ② 右关闭 / ③ 消息中心。 */}

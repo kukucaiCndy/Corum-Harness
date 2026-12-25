@@ -23,7 +23,9 @@
 - id: ui-workspace
   disabled: true
 
-# 官方对话区 / Chat 视图：本阶段只做框架层，业务区是 slot-hint 占位。
+# 官方对话区 / Chat 视图：由 fork 接管（见文件下方 insert：corum-conversation +
+# corum-chat）。官方两行必须禁用，否则与 fork 抢同一批槽 / 同一个 `uiConversation`
+# 服务名（红线 5：disabled 行是「抑制官方包 + 让 fork 独占服务名」的双重职责）。
 - id: ui-conversation
   disabled: true
 
@@ -42,18 +44,18 @@
 - id: ui-deliverables
   disabled: true
 
-# ── 其余会永久 pending 的官方行（硬依赖上面已禁用的服务）─────────────────
+# ── 其余会永久 pending 的官方行（硬依赖上面已禁用的服务 / 由 fork 接管）────
 #
-# ⚠️ 与 cordis.ide.patch.yml 的差别：ide 里 `ui-approval` / `ui-user-questions` /
-# `session-query-sqlite` 三行是「禁官方 + 挂 fork」配套的（只禁不挂会让审批 /
-# 提问 / 中文检索 fail-closed）。Celer 阶段**不做业务**，这三行同样禁用即可 ——
-# 它们自身不阻塞 boot（pending 不计入 boot 失败），本阶段也没有对应功能要保。
+# ⚠️ 与 cordis.ide.patch.yml 同款配对：`ui-approval` / `ui-user-questions` 禁官方，
+# 由下方 insert 的 `corum-approval` / `corum-questions` fork 接管（2026-12-25 用户
+# 拍板「全挂」）。只禁不挂会让审批 / 提问 fail-closed —— 那是 2026-12-22 MVP 阶段
+# 的形态（当时 celer 不做业务），现在不是。
 #
 # 下面这些行**必须**禁用，否则 web boot 因「entries did not activate」失败、
 # 壳根本挂不上（2026-12-19 实测：celer combo 首启 `主界面加载超时`）。
 
-# 官方轨迹视图：原形态是 conversation.view 的「对话/轨迹」选项卡，依赖已禁用的
-# ui-conversation。
+# 官方轨迹视图：fork #12（@corum/corum-ui-trajectory）接管 ctx 级注册；fork 行见
+# 文件下方（当前**未挂**，待 celer 壳声明 `corum.trajectory` 槽 + 顶栏轨迹按钮，P4）。
 - id: ui-trajectory
   disabled: true
 
@@ -65,7 +67,8 @@
 - id: corum-directory-picker-surface
   disabled: true
 
-# 官方审批 / 提问：依赖 ui-conversation / conversation（已禁用）⇒ pending。
+# 官方审批 / 提问：由 fork 接管（下方 insert corum-approval / corum-questions）。
+# 官方两行必须禁用（同槽已由 fork 占用）。
 - id: ui-approval
   disabled: true
 
@@ -133,30 +136,44 @@
 - id: ui-plan
   disabled: true
 
-# corum-memory（corum 行，来自 cordis.patch.yml）：inject layout + corumNavigation，
-# 两者 Celer 壳都不提供。
-- id: corum-memory
-  disabled: true
+# corum-memory（corum 行，来自 cordis.patch.yml）：2026-12-25 **解禁**。
+#
+# 为什么必须解禁（用户决策 4「挂 agent 插件集」的连锁依赖）：`@corum/corum-agent`
+# 的模块级 inject 硬声明 `memory`（`corum-agent/src/index.ts:103`）—— 那个服务由
+# `corum-memory` 的 host 半 provide。corum-memory 被禁用 ⇒ corum-agent 永久
+# `pending (waiting for service: memory)`（2026-12-25 实机实测）⇒ 子 Agent 卡 /
+# 编排卡 / 「提炼经验」全不亮。
+#
+# 原先注释写的两条依赖现在都在：① `layout` —— celer 壳已 provide 极简能力面
+# （`corum-celer-ui/src/client/celer-layout.ts`，chat 的同一份）；② `corumNavigation`
+# —— celer patch 已 insert `@corum/corum-ui-navigation`。
+#
+# 它的 client 半还注册 `corum.distill` 槽 occupant —— celer 壳暂未声明该槽，
+# `slots.inject` 会一直等待声明（不报错，注册不生效）。记忆归档 UI 的落地在 P8。
 
 # ── 旧 IDE 壳行：Celer 模式必须禁用（两个壳不能同时挂 root）──────────────
 
 - id: ide-shell
   disabled: true
 
-# ── 会话 / 对话（2026-12-22 MVP）────────────────────────────────────────
+# ── 会话 / 对话（2026-12-22 MVP → 2026-12-25 会话区渲染层全量接管）────────
 #
-# 三个 fork 行按 ide overlay 的同款顺序插入（`corum-navigation` →
+# fork 行按 ide overlay 的同款顺序插入（`corum-navigation` →
 # `corum-conversation` → `corum-chat`），上方的官方对应行已全部 disabled。
 # 激活时序由 cordis inject 保证：navigation 只 inject `sessions`（最先激活并提供
 # `corumNavigation`）→ conversation inject `corumNavigation`（提供 `uiConversation` /
 # `conversationEmbed`）→ chat inject `uiConversation` + `corumNavigation`。
 #
-# ⚠️ 与 ide overlay 的唯一实质差别：ide 壳提供 `layout`，Celer 壳**不提供**。
-# `corum-ui-chat` 的模块级 inject 硬声明 `layout`（`apply.ts:196-217`），
-# 但它只把 layout 当**能力面**用 —— `openDetails` / `closeDetails` /
-# `openSplitPane` 三个可选调用（`apply.ts:120-165` 的能力接口），缺面时全部
-# no-op。故本阶段先不 insert `corum-chat`（否则渲染端「零 pending」硬门禁会
-# 直接让壳挂不上），等 Celer 壳提供 `layout` 能力面后再补这一行。
+# ⚠️ `layout`：ide 壳（`corum-ide-ui`）的 LayoutController 是二维网格权重模型，
+# celer 是固定块骨架、没有网格；但 `corum-ui-chat` 的模块级 inject 硬声明
+# `layout`（`apply.ts:196-217`）⇒ 没人 provide 就整包 pending ⇒ 渲染端
+# 「零 pending」硬门禁拒 boot。故 **celer 壳自己 provide 一个极简 `layout`
+# 能力面**（`corum-celer-ui/src/client/celer-layout.ts`：只有 `openDetails` /
+# `closeDetails` 两个 no-op —— chat 的三处消费全是 optional-call）。本行起 chat
+# 可在 celer 下激活。
+#
+# 用户 2026-12-25 拍板（开发计划 §5 决策 4 / 5）：celer 要真会话 ⇒ 会话区的
+# 渲染层 / 工具视图 / 审批 / 提问 / 提交卡 / 轨迹 / 沉淀卡 **全挂**。
 
 - insert:
     - id: corum-navigation
@@ -168,6 +185,42 @@
     # `conversation` 根槽（`apply.ts:359` 注册、`apply.ts:982` inject）。
     - id: corum-conversation
       name: '@corum/corum-ui-conversation'
+
+    # 会话渲染层（fork）：conversation.view 的 chat occupant + 工具卡（文件卡六态 /
+    # 终端卡 / 提问行）+ ReviewDock + SubagentCard + orchestrate 卡。这是会话区
+    # **消息流**的渲染者 —— 缺它只剩 composer（2026-12-25 实测）。
+    - id: corum-chat
+      name: '@corum/corum-ui-chat'
+
+    # 审批呈现层（fork）：ApprovalPanel 挂 conversation.approval.stream（流内审批卡，
+    # 设计源 AI 会话.pen pg00400 定稿三选项）。inject 无 layout，celer 可直接挂。
+    - id: corum-approval
+      name: '@corum/corum-ui-approval'
+
+    # 提问卡片（fork）：conversation.input.dock 卡（不遮盖 composer）。
+    # inject 含 `conversation`（composer blocks 登记面）—— 由 corum-ui-conversation
+    # 的 ConversationController `super(ctx, 'conversation')` 提供。
+    - id: corum-questions
+      name: '@corum/corum-ui-questions'
+
+    # 模型不可用的决定面板（走 host 侧 corum/model-ask/request waterfall）。
+    - id: corum-model-ask
+      name: '@corum/corum-ui-model-ask'
+
+    # 提交卡片（git 面板文案 + 输入框工具栏 git 按钮），挂 conversation.input.dock。
+    - id: corum-commit-card
+      name: '@corum/corum-ui-commit-card'
+
+    # 经验沉淀完成卡 + 提炼过程视图（conversation.view id 'distill'）。
+    # inject 含 layout（能力探测 openDistillArchive / openSettingsSection）——
+    # celer 的极简 layout 没有这两个方法 ⇒ 卡片按「不具备」降级（按钮 disabled）。
+    - id: corum-distill-card
+      name: '@corum/corum-ui-distill-card'
+
+    # 轨迹视图 fork：官方 ui-trajectory 已在上方 disabled（fork #12）。
+    # 它不注册 conversation.view，只注册 ctx 级定义 + `corum.trajectory` 槽 occupant
+    # （celer 壳将在 P4 声明并渲染该槽；当前未声明 ⇒ 注册会失败，故**先不挂**）。
+    # 激活条件（P4）：celer 壳声明 `corum.trajectory` 槽 + 顶栏轨迹按钮 + 开发者模式门禁。
 
 # ── Celer 壳 ────────────────────────────────────────────────────────────
 

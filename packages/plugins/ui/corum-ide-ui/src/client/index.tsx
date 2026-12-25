@@ -62,8 +62,7 @@ import {
   type PanelDescriptor, type PanelRegistryFace, type PanelRegistryState,
 } from './panel-registry.ts'
 import { Blocks, FolderKanban, Lock, MessageSquare, Search } from 'lucide-react'
-import { ThemePresenter } from '@corum/corum-ui-base/client'
-import { GLASS_TOKENS } from './theme-layer.ts'
+import { ThemePresenter, GLASS_TOKENS, applyCorumVars } from '@corum/corum-ui-base/client'
 import { applyUiFontScale, subscribeUiFontBase } from './ui-font-scale.ts'
 import { applyUiDensity, subscribeUiDensity } from './ui-density.ts'
 import { applyUiFontFamily, subscribeUiFontFamily } from './ui-font-family.ts'
@@ -1031,8 +1030,17 @@ export function apply(ctx: ClientContext): void {
   // Theme presentation: pure DOM writes from resolved snapshots.
   ctx.effect(() => {
     const presenter = new ThemePresenter()
-    presenter.apply(ctx.theme.getTheme())
-    const off = ctx.on('theme/change', (snapshot) => { presenter.apply(snapshot) })
+    const apply = (snapshot: ReturnType<typeof ctx.theme.getTheme>): void => {
+      presenter.apply(snapshot)
+      // corum 自有变量（`--corum-*`）：与 GLASS_TOKENS 同源，投影到根元素。
+      // 会话渲染层（corum-ui-chat / corum-ui-conversation）消费的是这一批，
+      // 原先只在 theme.css 的 `body` 里静态定义 —— 深/浅翻转靠 body 属性，
+      // 但若主题由其它来源驱动（celer 壳 / 运行时切换），静态值与快照会脱节。
+      // 统一由快照投影一份（同为同一色板，见 ui-base/corum-tokens.ts）。
+      applyCorumVars(document.documentElement, snapshot.active.colorScheme === 'dark')
+    }
+    apply(ctx.theme.getTheme())
+    const off = ctx.on('theme/change', apply)
     return () => {
       off()
       presenter.dispose()

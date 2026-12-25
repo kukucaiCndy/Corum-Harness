@@ -463,6 +463,20 @@
   flex: 1 1 auto;
   width: auto;
 }
+/* 会话顶栏带子（高 44，设计稿 `AI 会话.pen` pg00524：会话标题 + 右侧轨迹按钮，
+   子 Agent 走面包屑）。occupant（ConversationSessionHeader）自带 44 高与单行内容，
+   本块只负责占位与「不压住下面滚动区」（flex:none + min-height:0）。
+   无会话时 occupant 自己 display:none ⇒ 本块高 0 不占位（它 .headerHidden 是
+   `display:none`，父块随之塌缩）。 */
+.sessionTopbar {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  min-height: 0;
+  /* 设计稿 `pg00524` 顶栏 44：`session-topbar` 高 44（pad [0,14,0,18] 在 occupant 里）。 */
+  height: 44px;
+  box-sizing: border-box;
+}
 /* 三个 slot（顶栏 36 / 消息流 / Chat Input 96）：设计稿 stroke #00000000 = 无描边 */
 /* 设计稿：会话栏是一整格居中提示（不再是 顶栏 36 / 消息流 / Chat Input 96 三段占位） */
 .conversationSlot {

@@ -38,6 +38,8 @@ import type {
 import type { SidebarActions } from './CelerSidebar.tsx'
 import type { SortMode, SortTarget } from './sidebar-sessions.ts'
 import { applyTokens, isDarkTheme } from './tokens.ts'
+import { GLASS_TOKENS, applyCorumVars } from '@corum/corum-ui-base/client'
+import { createCelerLayout } from './celer-layout.ts'
 import { applyAppearanceVars, loadAppearancePrefs } from './appearance-prefs.ts'
 import type { DrawerPlatform } from './sidebar-drawer.ts'
 import type { ArchivedRow, SessionsFace } from './settings-pages-d.tsx'
@@ -75,6 +77,27 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 }
 
 /**
+ * `layout` 在 celer 下的 Context 合并（**极简能力面**，见 `celer-layout.ts`）。
+ *
+ * 为什么 celer 必须 provide 它：会话渲染层 `@corum/corum-ui-chat` 的模块级 `inject`
+ * 硬声明 `'layout'`（`apply.ts:196-217`）；celer 里官方 `ui-layout` 与 `corum-ide-ui`
+ * 都被禁用 ⇒ 没人 provide ⇒ chat 的 fiber 永久 pending ⇒ 渲染端「零 pending」硬门禁
+ * 拒 boot（`cordis.celer.patch.yml:155-160`）。chat 对 layout 的三处消费全是
+ * optional-call（缺面 no-op），故一个只有空方法的能力面即足以激活。
+ *
+ * ⚠️ 与官方 `ILayout`（`@deepseek-ai/dsh-client-ui-layout/client` 声明了 `layout:
+ * ILayout`）**不是同一个面**：官方 `ILayout` 有 panelInfo / selectPanel / toggleSidebar
+ * / openRightbar / closeRightbar。这里用 `unknown` 的窄声明，避免与官方接口合并冲突
+ * —— celer 壳自身不消费 `ctx.layout`，只有 chat 通过能力探测读它。
+ */
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    /** 极简 layout 能力面（见 celer-layout.ts 头注释）。 */
+    layout: import('./celer-layout.ts').CelerLayoutCapability
+  }
+}
+
+/**
  * 本插件的 inject 声明（红线 4）。
  *
  * 设置中心的数据面要读 `remote.settings`（写设置）与 `configForms`（读镜像）——
@@ -100,14 +123,38 @@ export const inject = ['slots', 'theme', 'remote', 'remote.settings', 'remote.cr
  * 这里按红线 3 收窄成「本壳只用到的那一个键」，不 import 官方 slots 类型。
  */
 export interface CelerSlotRenderShare {
-  /** 渲染一个已声明的子槽（`conversation`）。 */
-  readonly renderSlot: (key: 'conversation', owner: Record<string, never>) => ReactNode
+  /**
+   * 渲染一个已声明的子槽（`conversation` 对话区 / `corum.titlebar.session`
+   * 会话顶栏段）。官方 `renderSlot` 按 SlotMap 静态收窄到本条目声明的 children。
+   */
+  readonly renderSlot: (
+    key: 'conversation' | 'corum.titlebar.session',
+    owner: Record<string, never>,
+  ) => ReactNode
+  /**
+   * 渲染会话顶栏段（`corum.titlebar.session` occupant，设计源 `AI 会话.pen`
+   * `pg00524` 裁决：顶栏只留会话标题 + 右侧轨迹按钮，子 Agent 走面包屑）。
+   *
+   * 该槽的 occupant 由 `@corum/corum-ui-conversation` 的 `ConversationSessionHeader`
+   * 在 apply 期注册（`apply.ts:786`）；celer 壳声明该槽（见 SlotMap）并**在此渲染** ——
+   * 2026-12-25 之前只声明不渲染，顶栏 occupant 挂上了却看不见（无标题 / 无面包屑）。
+   */
+  readonly renderSessionHeader?: (owner: Record<string, never>) => ReactNode
   /** `session-maybe` 域子槽的会话作用域 Provider。 */
   readonly SessionProvider?: (props: { sessionId: string; children: ReactNode }) => ReactNode
 }
 
 /** 面板注册表的服务名。 */
 export const PANEL_REGISTRY_SERVICE = 'panelRegistry'
+
+/**
+ * 会话域绑定源（`uiSession.adapter.current` 的窄化）：`getSnapshot().key !== undefined`
+ * 表示槽机制当前绑定了主视图会话 ⇒ strict `session` 槽可安全渲染。
+ */
+export interface SessionBandSource {
+  getSnapshot(): { key?: string } | undefined
+  subscribe(listener: () => void): () => void
+}
 
 /**
  * 运行期平台（⑨-⑧ 收起入口按平台二选一）。
@@ -356,13 +403,15 @@ interface UpdateApi {
  * @returns 骨架元素树。
  */
 function CelerFrameSubscribed({
-  registry, sidebarSessions, renderSlot, settingsNav, updateApi, ...rest
+  registry, sidebarSessions, renderSlot, settingsNav, updateApi, sessionBand, ...rest
 }: Omit<CelerFrameProps, 'panels' | 'onOpenPanel' | 'onClosePanel' | 'sidebarData' | 'onNewSession' | 'onSelectSession'> & {
   registry: PanelRegistryFace
   sidebarSessions?: SidebarSessionsFace | undefined
   /** 设置中心落页的共享持有形（注入闭包 `renderPanel` 也读同一份）。 */
   settingsNav: SettingsNavState
   updateApi: UpdateApi
+  /** 会话域绑定源（`uiSession.adapter.current`）：决定 strict `session` 槽能否渲染。 */
+  sessionBand?: SessionBandSource | undefined
   /** 官方机制：子槽渲染面由注册表按声明的 children 传下来（`PropsRenderSlots`）。 */
   renderSlot: CelerSlotRenderShare['renderSlot']
 }): ReactElement {
@@ -460,6 +509,15 @@ function CelerFrameSubscribed({
     },
   }
 
+  // 是否有主视图会话（`uiSession.adapter.current.key !== undefined`）。
+  // 只有它有值时才能渲染 strict `session` 槽 `corum.titlebar.session`，
+  // 否则渲染器直接抛 `SlotAssemblyError` 整页白屏（2026-12-25 实测）。
+  // uSES 契约：getSnapshot 必须返回稳定引用 —— 这里返回的是**布尔原始值**，天然稳定。
+  const hasSession = useSyncExternalStore(
+    useCallback((listener: () => void) => sessionBand?.subscribe(listener) ?? (() => {}), [sessionBand]),
+    () => (sessionBand?.getSnapshot()?.key !== undefined),
+  )
+
   return (
     <CelerFrame
       {...rest}
@@ -475,6 +533,7 @@ function CelerFrameSubscribed({
       checkForUpdates={updateApi.checkForUpdates}
       installUpdate={updateApi.installUpdate}
       conversation={renderSlot('conversation', {})}
+      sessionHeader={hasSession ? renderSlot('corum.titlebar.session', {}) : undefined}
     />
   )
 }
@@ -545,6 +604,28 @@ export function apply(ctx: ClientContext): void {
   // 必须共享同一份引用。
   const settingsNav: SettingsNavState = { section: undefined, nonce: 0 }
 
+  /**
+   * 会话域绑定源（`uiSession.adapter.current`）：`key !== undefined` = 有主视图会话。
+   *
+   * 用途：`corum.titlebar.session` 是 **strict `session` 槽** —— 无绑定时渲染会抛
+   * `SlotAssemblyError: strict session slot 'corum.titlebar.session' rendered without a
+   * scope binding` 整页白屏（2026-12-25 实测）。判据必须取**槽机制自己那份绑定**
+   * （`uiSession.adapter.current`），不是列表选择态（见 `corum-ui-titlebar/TitleBar.tsx:66`）。
+   */
+  let sessionBand: SessionBandSource | undefined
+  try {
+    const uiSession = ctx.get('uiSession', false) as UiSessionServiceFace | undefined
+    const current = uiSession?.adapter?.current
+    if (current !== undefined && typeof current.getSnapshot === 'function') {
+      sessionBand = {
+        getSnapshot: () => current.getSnapshot(),
+        subscribe: listener => current.subscribe?.(listener) ?? (() => {}),
+      }
+    }
+  } catch {
+    sessionBand = undefined
+  }
+
   // 侧栏「检查更新」的能力面：`connection.rpc.call` 的 updateChecker RPC（服务缺席
   // / 调用失败一律 undefined ⇒ 按「无更新」渲染）+ 桌面桥的安装 IPC。
   const connection = ctx.get('connection', false) as { rpc?: CorumRpc } | undefined
@@ -601,25 +682,64 @@ export function apply(ctx: ClientContext): void {
      * 用 `applying` 标志 + 「值没变就不写」双保险。
      */
     let applying = false
+    /** 上一次写进 body 的 token 名（撤回集，照 ThemePresenter 的 appliedTokens 语义）。 */
+    let appliedTokens: string[] = []
     const applyFromTheme = (): void => {
       if (applying) return
       applying = true
       try {
-        const theme = ctx.get('theme') as { getTheme?: () => { active?: { colorScheme?: string } } } | undefined
-        const scheme = theme?.getTheme?.()?.active?.colorScheme
+        const theme = ctx.get('theme') as {
+          getTheme?: () => {
+            active?: { colorScheme?: string; tokens?: Record<string, string> }
+            fontSizes?: { text?: number }
+          }
+        } | undefined
+        const snapshot = theme?.getTheme?.()
+        const scheme = snapshot?.active?.colorScheme
         const dark = scheme === 'dark' ? true : scheme === 'light' ? false : undefined
         applyTokens(document.documentElement, dark)
+        // 会话渲染层（corum-ui-chat / corum-ui-conversation）读的是 `--corum-*` 一批
+        // 变量：celer 禁了 ide-shell ⇒ 它们的唯一写入者不在场（实测 `--corum-glass-1`
+        // 为空 ⇒ 卡片全透明）。从共享设计盘（ui-base/corum-tokens）投影同一份值。
+        applyCorumVars(document.documentElement, dark ?? isDarkTheme())
+        // 官方 `--dsw-alias-*` 盘：由 theme 服务组合（含 `overrideTokens('corum-glass')`
+        // 层）后**放进 snapshot.active.tokens**，但把它写进 DOM 是官方 ThemePresenter /
+        // corum-ui-base ThemePresenter 的职责 —— celer 禁了 ide-shell、又没挂 base 的
+        // 那个 presenter ⇒ `--dsw-alias-*` 一个都没写（实测 `--dsw-alias-label-primary`
+        // 还是官方蓝灰 `#f9fafb`）。这里照 ThemePresenter 的同一语义补写：
+        // 清掉上一轮写入 → 写本轮全部 → 记撤回集。
+        const body = typeof document === 'undefined' ? null : document.body
+        if (body !== null && snapshot?.active?.tokens !== undefined) {
+          for (const name of appliedTokens) body.style.removeProperty(name)
+          appliedTokens = []
+          for (const [name, value] of Object.entries(snapshot.active.tokens)) {
+            body.style.setProperty(name, value)
+            appliedTokens.push(name)
+          }
+        }
+        // color-scheme（原生 UA chrome）+ 正文字号轴（`--dsh-content-font-size`）：
+        // 同 ThemePresenter 的活；celer 下无人写，补上（会话区 CSS 消费它）。
+        if (typeof document !== 'undefined') {
+          document.documentElement.style.colorScheme = scheme ?? ''
+          const textPx = snapshot?.fontSizes?.text
+          if (textPx !== undefined) body?.style.setProperty('--dsh-content-font-size', `${textPx}px`)
+        }
         // 官方组件（`--dsw-*` 盘）读 body[data-ds-dark-theme]；celer 禁了 ide-shell，
         // 那个 ThemePresenter 没人挂 ⇒ 自己按同一语义维护它（存在=深色，值是空串）。
-        if (typeof document !== 'undefined' && document.body !== null) {
-          const has = document.body.hasAttribute('data-ds-dark-theme')
-          if (dark === true && !has) document.body.setAttribute('data-ds-dark-theme', '')
-          else if (dark === false && has) document.body.removeAttribute('data-ds-dark-theme')
+        if (body !== null) {
+          const has = body.hasAttribute('data-ds-dark-theme')
+          if (dark === true && !has) body.setAttribute('data-ds-dark-theme', '')
+          else if (dark === false && has) body.removeAttribute('data-ds-dark-theme')
         }
       } finally {
         applying = false
       }
     }
+    // 设计盘 · 官方 alias 覆盖层（`--dsw-alias-*`，深浅双值随主题自动组合）：
+    // 与 ide-shell 同一个 source 名（`corum-glass`）+ 同一份 GLASS_TOKENS ——
+    // 两个壳的官方组件配色因此逐字一致。overrideTokens 内部会 publish（emit
+    // theme/change）⇒ 下面的 offTheme 订阅到后会重跑 applyFromTheme。
+    const disposeTokens = ctx.theme.overrideTokens('corum-glass', GLASS_TOKENS)
     applyFromTheme()
     const offTheme = ctx.on('theme/change', () => { applyFromTheme() })
     const media = typeof window.matchMedia === 'function'
@@ -632,6 +752,12 @@ export function apply(ctx: ClientContext): void {
     themeObserver.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
 
     const disposeRegistry = ctx.reflect.provide(PANEL_REGISTRY_SERVICE, registry)
+
+    // `layout` 极简能力面：仅为让 `@corum/corum-ui-chat` 过 inject 门禁（它的
+    // `inject` 硬声明 `layout`，而 celer 里官方 ui-layout + corum-ide-ui 都被禁）。
+    // 必须在 root 的**同步 apply 体**里 provide（放嵌套 inject 块会被兄弟 bundle 看不见）。
+    // 见 celer-layout.ts 头注释：三处 chat 消费都是 optional-call，缺面即降级。
+    const disposeLayout = ctx.reflect.provide('layout', createCelerLayout())
 
     const disposes: Array<() => void> = []
     for (const panel of BUILTIN_PANELS) disposes.push(registry.register(panel))
@@ -664,6 +790,7 @@ export function apply(ctx: ClientContext): void {
           settingsNav,
           updateApi,
           loadUsageRows,
+          sessionBand,
           renderPanel: (id: string) => renderPanelContent(id, settingsFace, sessionsFace, settingsNav),
         }),
       },
@@ -676,6 +803,8 @@ export function apply(ctx: ClientContext): void {
       media?.removeEventListener('change', onScheme)
       themeObserver.disconnect()
       offTheme()
+      disposeTokens()
+      void disposeLayout()
       void disposeRegistry()
     }
   }, 'celer-shell: tokens + panel registry + root frame')

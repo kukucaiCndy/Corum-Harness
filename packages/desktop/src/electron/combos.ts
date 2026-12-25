@@ -98,9 +98,11 @@ export const BUILTIN_COMBOS: Combo[] = [
     name: 'Celer',
     description: '新框架骨架（design.lib C 段 ①–⑨）：固定块 + 抽屉侧栏 + TAB 面板容器',
     agentPreset: 'standard',
-    // 本阶段只做框架层（用户 2026-12-19 裁决）：业务区是 slot-hint 占位，
-    // 不挂 agent / skill / mcp —— 框架跑通后再逐个往里填。
-    plugins: [],
+    // 2026-12-25 用户拍板（会话区 1:1 复刻开发计划 §5 决策 4）：**挂 agent 插件集**。
+    // 不挂 ⇒ `corumAgent` 不可达 ⇒ 子 Agent 卡（delegation 进度经 host 推）/
+    // oracle 编排卡 / 会话行右键「提炼经验」全部不亮（能力探测返回 false）。
+    // 与 ide combo 同一套（corum-agent + skill/mcp manager）。
+    plugins: ['@corum/corum-agent', '@corum/corum-skill-manager', '@corum/corum-mcp-manager'],
     env: { CORUM_DESKTOP_MODE: 'celer' },
     cwd: '',
     patches: [],

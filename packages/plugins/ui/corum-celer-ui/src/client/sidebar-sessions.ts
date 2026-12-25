@@ -307,6 +307,22 @@ export interface UiSessionServiceFace {
     getSnapshot(): ReadonlyMap<string, SessionStatusEntry>
     subscribe?: (listener: () => void) => () => void
   }
+  /**
+   * 槽机制的 session scope 绑定来源（`uiSession.adapter.current`）：
+   * `key !== undefined` = 当前有主视图会话（可以渲染 `scope: 'session'` 的严格子槽）。
+   *
+   * ⚠️ 与 `navigation.selection.sessionId`（列表选择态）不是同一个量 —— 见
+   * `corum-ui-titlebar/TitleBar.tsx:66-70` 的注释：选中的会话与主视图保留的会话
+   * 在「选了会话但主视图保留的不是它」时不等，拿列表选择态当守卫会放行渲染并炸掉
+   * 整条带子。故 `corum.titlebar.session`（strict session 槽）的渲染守卫必须用
+   * **这一份**（就是槽机制自己用的那份绑定）。
+   */
+  readonly adapter?: {
+    readonly current?: {
+      getSnapshot(): { key?: string } | undefined
+      subscribe?: (listener: () => void) => () => void
+    }
+  }
 }
 
 /**
