@@ -243,3 +243,52 @@
 .modalAction {
   min-width: 72px;
 }
+
+/* ── 切密度「只影响后续轮次」的提示条（`T6gd1` D1=A）──────────────────────
+   设计稿只给规则、未画图：密度切了但历史还停在旧档时，在流转区顶部给一行提示
+   + 一个「应用到全部 N 轮」入口；点了走二次确认才重排历史（不自动跳位）。
+   配色全部取既有变量，不写死色值。 */
+.densityHint {
+  /* 吸顶：密度 seg 在顶栏，用户刚点完就切档，提示条必须留在视野内
+     （放流转区顶部时滚到底就看不见 —— 实测）。 */
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  min-width: 0;
+  padding: calc(4px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 8px;
+  /* 吸顶条必须是**实底**：`--corum-glass-2` 是半透明玻璃，吸顶后下面的正文会
+     透出来（实测）。用设计稿 bg-base（`#0E0E1C` 暗 / `#F2EFE5` 亮）打底。 */
+  background: var(--dsw-alias-bg-base);
+}
+
+.densityHintText {
+  min-width: 0;
+  overflow: hidden;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.densityHintAction {
+  flex: none;
+  margin-left: auto;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--corum-brand-accent, var(--dsw-alias-brand-accent));
+  font: inherit;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.densityHintAction:hover {
+  text-decoration: underline;
+}

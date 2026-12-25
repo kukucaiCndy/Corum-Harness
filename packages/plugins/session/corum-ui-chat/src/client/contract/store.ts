@@ -1,4 +1,9 @@
-/** Chat-owned selection state shared by the transcript and details panel. */
+/**
+ * Chat-owned selection state shared by the transcript and details panel.
+ *
+ * @module @corum/corum-ui-chat/client/contract/store
+ */
+import type { DensityTier } from '../../chat-settings.ts'
 
 /** Tool call identity as carried by Chat nodes. */
 export type ToolCallId = string
@@ -17,8 +22,22 @@ export interface TurnProcessViewEntry {
   readonly answerStep: number
 }
 
+/** 一个 Turn 被「钉住」的密度档（`T6gd1` D1=A：切密度只影响后续轮次）。 */
+export interface DensityPinEntry {
+  readonly turn: number
+  readonly tier: DensityTier
+}
+
 /** Per-Session state shared only by the Chat view and details surface. */
 export interface ChatStoreState {
   selection: SelectionTarget | null
   turnProcesses: TurnProcessViewEntry[]
+  /**
+   * 切密度时被钉在旧档上的轮次（设计源 `AI 会话.pen` → `T6gd1` 决定 D1=A
+   * 「只影响后续轮次 —— 不动历史，不跳位」）。
+   *
+   * 语义：`densityPins` 里出现的 turn 用**钉住的档**渲染，其余 turn 用当前密度档。
+   * 切档那一刻把「当时已存在的轮次」逐轮钉住；「应用到全部 N 轮」清空它。
+   */
+  densityPins: DensityPinEntry[]
 }

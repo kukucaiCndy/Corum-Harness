@@ -40,6 +40,22 @@ export function foldProcessForDensity(tier: DensityTier): boolean {
   return tier === 'compact'
 }
 
+/**
+ * 某一轮实际用哪一档渲染：钉住优先于当前档（`T6gd1` D1=A「只影响后续轮次」）。
+ * @param pins - 被钉住的历史轮次。
+ * @param turn - 轮次号（`undefined` = 用当前档）。
+ * @param current - 当前密度档。
+ * @returns 该轮实际渲染档。
+ */
+export function effectiveTierOf(
+  pins: readonly { readonly turn: number; readonly tier: DensityTier }[],
+  turn: number | undefined,
+  current: DensityTier,
+): DensityTier {
+  if (turn === undefined) return current
+  return pins.find(pin => pin.turn === turn)?.tier ?? current
+}
+
 /** Live density preference consumed by the topbar seg control and Chat transcript. */
 export class DensityPolicy {
   /** Reactive current tier; defaults to 标准（设计稿 B 板）before Host settings arrive. */

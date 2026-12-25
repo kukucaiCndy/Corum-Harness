@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_DENSITY, DENSITY_MODES } from '../src/chat-settings.ts'
-import { foldProcessForDensity } from '../src/client/density.ts'
+import { effectiveTierOf, foldProcessForDensity } from '../src/client/density.ts'
 import { toolCategoryOf } from '../src/client/conversation-nodes/turn-process.ts'
 
 describe('密度三档', () => {
@@ -22,6 +22,29 @@ describe('密度三档', () => {
     expect(foldProcessForDensity('compact')).toBe(true)
     expect(foldProcessForDensity('standard')).toBe(false)
     expect(foldProcessForDensity('full')).toBe(false)
+  })
+})
+
+describe('切密度只影响后续轮次（T6gd1 D1=A 判决）', () => {
+  it('没有被钉住的轮次用当前档', () => {
+    expect(effectiveTierOf([], 3, 'compact')).toBe('compact')
+  })
+
+  it('被钉住的轮次还用旧档（历史不重排）', () => {
+    const pins = [{ turn: 1, tier: 'standard' as const }, { turn: 2, tier: 'standard' as const }]
+    expect(effectiveTierOf(pins, 1, 'compact')).toBe('standard')
+    expect(effectiveTierOf(pins, 2, 'compact')).toBe('standard')
+    // 切档之后新产生的轮次没有钉住 ⇒ 用新档
+    expect(effectiveTierOf(pins, 3, 'compact')).toBe('compact')
+  })
+
+  it('清空钉住（应用到全部之后）⇒ 全部回到当前档', () => {
+    expect(effectiveTierOf([], 1, 'full')).toBe('full')
+  })
+
+  it('无轮次号时用当前档（非会话节点的兜底）', () => {
+    const pins = [{ turn: 1, tier: 'standard' as const }]
+    expect(effectiveTierOf(pins, undefined, 'full')).toBe('full')
   })
 })
 
