@@ -36,6 +36,7 @@ import { TranscriptViewRow, type TranscriptViewRowInjected } from './settings/Tr
 import { createChatStore } from './stores.ts'
 import { TranscriptViewPolicy } from './transcript-view.ts'
 import { DensityPolicy } from './density.ts'
+import { bindOpenSplitChild, type SplitSessionCapability } from './chat/open-split-child.ts'
 import { DensitySeg, type DensitySegInjected } from './settings/DensitySeg.tsx'
 import { patchUpdateQueueWire } from './update-queue-wire.ts'
 import { createChatRuntime, primeSubagentChildCache, primeSubagentProgressChannel, type ChatRuntimeService } from './chat-runtime.ts'
@@ -157,6 +158,17 @@ function detailsLayout(ctx: Context): DetailsCapableLayout {
  */
 interface SplitPaneCapableLayout {
   openSplitPane(payload: { key: string; title: string; props?: Record<string, unknown> }): void
+}
+
+/**
+ * 取 ctx.layout 的「**读**分栏当前子会话」能力面（设计稿 `Ey88X` A 板 ③ 态）。
+ * 与 `splitPaneLayout` 同款运行时探测；缺面返回 undefined。
+ */
+function splitSessionCapabilityOf(layout: unknown): SplitSessionCapability | undefined {
+  if (layout === null || typeof layout !== 'object') return undefined
+  const candidate = layout as { getSplitSessionId?: unknown; onSplitSessionChange?: unknown }
+  if (typeof candidate.getSplitSessionId !== 'function' || typeof candidate.onSplitSessionChange !== 'function') return undefined
+  return layout as unknown as SplitSessionCapability
 }
 
 /** 取 ctx.layout 的分栏能力面（运行时探测）。不具备 openSplitPane 时返回 undefined。 */
@@ -463,6 +475,9 @@ export function apply(ctx: Context): void {
         // 能力探测调 layout.openSplitPane({key:'session', title:'子 Agent 查看',
         // props:{sessionId, mode:'view'}})；不具备 openSplitPane 时 setOpenChildInSplit
         // 传 undefined ⇒ openChildInSplit 自动回落 openSession。
+        // 副栏当前子会话（设计稿 Ey88X A 板 ③ 态要卡片显「已开栏」）——按壳的
+        // layout 能力面探测；没有这个面（旧壳）就恒 undefined，卡片按静息态渲染。
+        bindOpenSplitChild(splitSessionCapabilityOf(ctx.layout))
         chatRuntime.setOpenChildInSplit(splitPaneLayout(ctx.layout) === undefined
           ? undefined
           : (id: string) => {

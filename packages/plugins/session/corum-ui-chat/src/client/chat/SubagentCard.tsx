@@ -16,7 +16,7 @@
 // 跨 bundle 句柄（当前会话 id + RPC connection + 跳子会话桥）经 chatRuntime
 // cordis 服务消费（统一事件中心二期 window 全局迁移；同 bundle 模块级
 // chatRuntimeRef 拿服务实例，见 ../chat-runtime.ts）。
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { AlertTriangle, ArrowRight, Ban, Bot, Check, ChevronDown, ChevronUp, Cpu, FileText, GitBranch, GitFork, Loader, Search, Wrench, X } from 'lucide-react'
 import { subagentProgressStateOf, subagentStateChipTone } from '@corum/corum-api-remotes/corum-events'
 import type { SubagentChangeSummary, SubagentDelegationRole, SubagentStopReason, SubagentTodoItem } from '@corum/corum-api-remotes/corum-events'
@@ -57,6 +57,7 @@ export const SUBAGENT_ROLE_TITLE_KEY: Readonly<Record<SubagentDelegationRole, 's
 }
 import type { SubagentProgressSnapshot } from '../contract/subagent.ts'
 import { chatRuntimeRef, subagentChildOf, subagentChildSubscribe, subagentProgressSubscribe } from '../chat-runtime.ts'
+import { useOpenSplitChild } from './open-split-child.ts'
 import { SubagentPlan } from './SubagentPlan.tsx'
 import css from './SubagentCard.module.css'
 import { SubagentChanges } from './SubagentChanges.tsx'
@@ -397,17 +398,38 @@ function SubagentRow({
   const running = state === 'running'
   const chipTone = subagentStateChipTone(state)
 
+  /** 本卡对应的子会话此刻是否就在副栏里（设计稿 `Ey88X` A 板 ③ 态）。 */
+  const openSplitChild = useOpenSplitChild()
+  const inSplitPane = childSessionId !== undefined && openSplitChild === childSessionId
   const openChild = () => {
     if (childSessionId === undefined) return
     // 子会话查看改分栏，不顶替主视图；能力缺失回落 openSession。
     chatRuntimeRef.current?.openChildInSplit(childSessionId)
+  }
+  /**
+   * 点卡片**主体** = 在副栏打开子会话（设计稿 `Ey88X` A 板 ① 态）；已开栏时再点
+   * = 聚焦副栏（不重复开 —— `openSplitPane` 同一 sessionId 是幂等的，只是把焦点
+   * 交给副栏）。点在卡内按钮上不触发（那三颗各有自己的动作）。
+   */
+  const onCardClick = (event: ReactMouseEvent<HTMLDivElement>): void => {
+    if (childSessionId === undefined) return
+    const target = event.target as HTMLElement | null
+    if (target !== null && target.closest('button, a, [role="button"]') !== null) return
+    openChild()
+    if (inSplitPane) {
+      document.querySelector<HTMLElement>('[data-celer-split-pane]')?.focus({ preventScroll: true })
+    }
   }
 
   return (
     <div
       className={css.card}
       data-child-session-id={childSessionId || undefined}
+      data-openable={childSessionId === undefined ? undefined : 'true'}
+      data-in-split-pane={inSplitPane ? 'true' : undefined}
+      onClick={onCardClick}
     >
+      {inSplitPane && <span className={css.openBadge} data-subagent-open-badge="true">{t('subagent.inPane')}</span>}
       <div className={css.head}>
         <span
           className={css.avatar}
@@ -486,8 +508,8 @@ function SubagentRow({
         <button
           type="button"
           className={css.actBtn}
-          title={t('subagent.goto')}
-          aria-label={t('subagent.goto')}
+          title={inSplitPane ? t('subagent.focusPane') : t('subagent.goto')}
+          aria-label={inSplitPane ? t('subagent.focusPane') : t('subagent.goto')}
           disabled={childSessionId === undefined}
           onClick={openChild}
         >

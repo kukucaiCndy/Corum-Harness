@@ -54,6 +54,9 @@ export const zh = {
   'subagent.expand': '展开任务详情',
   'subagent.collapse': '收起任务详情',
   'subagent.goto': '查看子会话',
+  /* 已开栏（设计稿 Ey88X A 板 ③ 态）：角标 + 再点聚焦副栏的 tooltip。 */
+  'subagent.inPane': '已开栏',
+  'subagent.focusPane': '聚焦副栏',
   // 委派角色（图标 title / 会话条小标）——只从委派工具名派生，不按 label 文案猜。
   'subagent.role.research': '调研子 Agent（只读调查）',
   'subagent.role.worker': '执行子 Agent（委派干活）',
@@ -493,6 +496,8 @@ export const en = {
   'subagent.expand': 'Expand task details',
   'subagent.collapse': 'Collapse task details',
   'subagent.goto': 'Open child session',
+  'subagent.inPane': 'In pane',
+  'subagent.focusPane': 'Focus pane',
   'subagent.role.research': 'Research subagent (read-only recon)',
   'subagent.role.worker': 'Worker subagent (delegated execution)',
   'subagent.role.fork': 'Fork subagent (inherited context)',

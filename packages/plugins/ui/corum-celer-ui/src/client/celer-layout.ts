@@ -58,6 +58,13 @@ export interface CelerLayoutCapability {
    * `corum-memory` 的 `DistillArchiveCapableLayout` 逐字一致）。调用方是
    * `corum-ui-distill-card`（卡片上的「查看归档」）与 `corum-memory`（occupant 订阅）。
    */
+  /**
+   * 读当前分栏里的子会话 id（设计源 `Ey88X` A 板 ③ 态：子 Agent 卡要显示
+   * 「已开栏」竖条 + 角标 ⇒ 需要知道「我这一栏现在开着吗」）。
+   */
+  getSplitSessionId(): string | undefined
+  /** 订阅分栏开合/换人（回调带新的子会话 id；合栏时 undefined）。 */
+  onSplitSessionChange(listener: (sessionId: string | undefined) => void): () => void
   openDistillArchive(payload: { jobId?: string; sessionId?: string }): void
   onOpenDistillArchive(listener: (payload: { jobId?: string; sessionId?: string }) => void): () => void
   consumePendingDistillArchive(): { jobId?: string; sessionId?: string } | null
@@ -82,6 +89,13 @@ export function createCelerLayout(
   return {
     openDetails: () => {},
     closeDetails: () => {},
+    getSplitSessionId: () => {
+      const snapshot = split.getSnapshot()
+      return snapshot.open ? snapshot.sessionId : undefined
+    },
+    onSplitSessionChange: (listener) => split.onChange((snapshot) => {
+      listener(snapshot.open ? snapshot.sessionId : undefined)
+    }),
     openSplitPane: (payload) => {
       // 只接 `key === 'session'`（子会话查看）；其它 key 是旧壳网格的面，celer 无网格。
       if (payload.key !== 'session') return

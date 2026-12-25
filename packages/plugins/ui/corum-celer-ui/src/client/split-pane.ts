@@ -33,6 +33,11 @@ export interface SplitPaneStore {
   getSnapshot: () => SplitPaneState
   /** 订阅变更。 */
   subscribe: (listener: () => void) => () => void
+  /**
+   * 订阅「开合/换人」事件（带状态载荷）。跨包读者（子 Agent 卡要显示「已开栏」
+   * 角标，见 `Ey88X` A 板 ③ 态）经 `layout` 能力面拿到这个源。
+   */
+  onChange: (listener: (state: SplitPaneState) => void) => () => void
   /** 打开（或换成另一个子会话）副栏。 */
   open: (sessionId: string, title?: string) => void
   /** 合栏。 */
@@ -61,16 +66,22 @@ export function createSplitPaneStore(): SplitPaneStore {
   /** 上一次开栏的子会话（合栏后仍记得，`toggle` 重开用）。 */
   let last: { sessionId: string; title: string } | undefined
   const listeners = new Set<() => void>()
+  const changeListeners = new Set<(state: SplitPaneState) => void>()
   const publish = (next: SplitPaneState): void => {
     if (next.open === state.open && next.sessionId === state.sessionId && next.title === state.title) return
     state = next
     for (const listener of listeners) listener()
+    for (const listener of changeListeners) listener(state)
   }
   return {
     getSnapshot: () => state,
     subscribe: (listener) => {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
+    },
+    onChange: (listener) => {
+      changeListeners.add(listener)
+      return () => { changeListeners.delete(listener) }
     },
     open: (sessionId, title = '') => {
       last = { sessionId, title }

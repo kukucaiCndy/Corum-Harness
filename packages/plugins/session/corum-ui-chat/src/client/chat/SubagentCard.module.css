@@ -355,3 +355,49 @@
   30% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--corum-brand-accent) 35%, transparent); }
   100% { box-shadow: 0 0 0 0 transparent; }
 }
+
+/* ── P6.1 卡片三态入口（设计源 `AI 会话.pen` → `Ey88X` A 板）────────────────
+   ① 静息：卡片主体可点（点 = 在副栏打开子会话）· 手型鼠标
+   ② 悬停：描边提亮 + 右侧箭头变实心
+   ③ 已开栏：左侧 3px 靛蓝竖条 + 右上角「已开栏」角标（`$brand-bg` pad[2,6]） */
+.card[data-openable='true'] {
+  cursor: pointer;
+}
+
+.card[data-openable='true']:hover {
+  border-color: var(--corum-glass-border-active, rgba(255, 255, 255, 0.16));
+}
+
+.card[data-openable='true']:hover .actIconBrand {
+  fill: currentColor;
+}
+
+/* ③ 已开栏：左侧 3px 靛蓝竖条（贴卡片左缘，满高）。 */
+.card[data-in-split-pane='true'] {
+  position: relative;
+}
+
+.card[data-in-split-pane='true']::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3px;
+  border-radius: 3px 0 0 3px;
+  background: #A9ACFF;
+}
+
+.openBadge {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: #A9ACFF24;
+  color: #A9ACFF;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 700;
+  white-space: nowrap;
+  pointer-events: none;
+}
