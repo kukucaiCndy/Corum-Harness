@@ -53,3 +53,39 @@ describe('卡 1（角封展开态）', () => {
     expect(html).not.toContain('data-seal-occupancy')
   })
 })
+
+describe('卡 2（同容器加宽到 720）', () => {
+  it('展开 + 有读数 ⇒ 出右列（data-seal-wide）与各读数格；未展开则不出', () => {
+    const readouts = { tokensIn: 86400, tokensOut: 12100, thinkMs: 252000, durationMs: 754000, turns: 7, steps: 5 }
+    const wide = renderToStaticMarkup(h(SealCard, { occupancyPercent: 19, segments: SEGMENTS, expanded: true, readouts }))
+    expect(wide).toContain('data-expanded="true"')
+    expect(wide).toContain('data-seal-wide="true"')
+    expect(wide).toContain('86.4k')
+    expect(wide).toContain('12.1k')
+    expect(wide).toContain('4m 12s')
+    expect(wide).toContain('7 轮 · 5 步')
+    // 左列（卡 1）原样保留
+    expect(wide).toContain('data-seal-occupancy="true"')
+    const narrow = renderToStaticMarkup(h(SealCard, { occupancyPercent: 19, segments: SEGMENTS, readouts }))
+    expect(narrow).not.toContain('data-seal-wide')
+  })
+
+  it('速度块：平均 TPS + 首词元', () => {
+    const html = renderToStaticMarkup(h(SealCard, {
+      expanded: true,
+      speed: { avgTps: 42.4, firstTokenMs: 1200 },
+    }))
+    expect(html).toContain('data-seal-speed="true"')
+    expect(html).toContain('42')
+    expect(html).toContain('首词元 1.2s')
+  })
+
+  it('展开条 16×64：给了回调才渲；aria-expanded 跟着态走', () => {
+    const collapsed = renderToStaticMarkup(h(SealCard, { onToggleExpanded: () => {} }))
+    expect(collapsed).toContain('data-seal-expand-strip="true"')
+    expect(collapsed).toContain('aria-expanded="false"')
+    const expanded = renderToStaticMarkup(h(SealCard, { expanded: true, readouts: { turns: 3 }, onToggleExpanded: () => {} }))
+    expect(expanded).toContain('aria-expanded="true"')
+    expect(renderToStaticMarkup(h(SealCard, {}))).not.toContain('data-seal-expand-strip')
+  })
+})

@@ -153,15 +153,17 @@ export interface SealProps {
   readonly rounds?: { readonly turns: number; readonly steps: number } | undefined
   /** 点角封（披露开关 —— 展开态后续轮次接）。 */
   readonly onToggle?: (() => void) | undefined
+  /** 展开态：封角旋转 180°（设计稿 `pg00400` p2：「点击角封 → 封角旋转 180°」）。 */
+  readonly rotated?: boolean | undefined
 }
 
 /**
  * Chat Input 角封（未展开态）。
  * @returns seal 元素树（绝对定位在输入卡左上角）。
  */
-export function Seal({ percent, rounds, onToggle }: SealProps): ReactElement {
+export function Seal({ percent, rounds, onToggle, rotated = false }: SealProps): ReactElement {
   return (
-    <div className={css.seal} data-celer-seal="true">
+    <div className={css.seal} data-celer-seal="true" data-rotated={rotated ? 'true' : undefined}>
       {rounds !== undefined && (
         <span className={css.rounds} data-seal-rounds="true">{`${rounds.turns} 轮 / ${rounds.steps} 步`}</span>
       )}

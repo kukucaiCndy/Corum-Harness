@@ -6,15 +6,30 @@
   left: 0;
   z-index: 6;
   display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  box-sizing: border-box;
+  width: 208px;
+  border: 1px solid var(--corum-glass-border, rgba(255, 255, 255, 0.08));
+  border-radius: 14px;
+  background: #1E1E2B;
+  box-shadow: 0 18px 44px #00000080;
+}
+
+/* 卡 2（设计稿 `pg00400` 态 2：**同容器加宽到 720** = 左列 208 原样 + 右列 512 增量）。 */
+.card[data-expanded='true'] {
+  width: 720px;
+}
+
+/* 左列（卡 1 的 208 列；展开后原样保留 —— 「卡 2 不是替换卡 1，而是卡 1 的延伸」）。 */
+.left {
+  display: flex;
+  flex: none;
   flex-direction: column;
   gap: 12px;
   box-sizing: border-box;
   width: 208px;
   padding: 16px 16px 28px;
-  border: 1px solid var(--corum-glass-border, rgba(255, 255, 255, 0.08));
-  border-radius: 14px;
-  background: #1E1E2B;
-  box-shadow: 0 18px 44px #00000080;
 }
 
 .ctx {
@@ -168,4 +183,109 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* ── 卡 2 右列（设计稿 `pg00400` 态 2：512 增量 · pad[16,20] · gap 16）───────── */
+.right {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 16px;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 16px 20px;
+  border-left: 1px solid #F2EFE524;
+}
+
+.rightBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.rightTitle {
+  color: #969188;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 700;
+}
+
+.readoutGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.readout {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.readoutKey {
+  color: #969188;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+}
+
+.readoutValue {
+  color: #F2EFE5;
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-weight: 700;
+}
+
+.speedRow {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.speedValue {
+  color: #F2EFE5;
+  font-size: calc(20px * var(--corum-ui-font-scale, 1));
+  font-weight: 700;
+}
+
+.speedUnit {
+  color: #A7A299;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+}
+
+.speedNote {
+  color: #969188;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+}
+
+/* 展开入口（设计稿：吸附在卡片右缘外侧的 16×64 竖长条 · 只有右侧圆角 8 ·
+   静息 1.8s 呼吸式外移 2px；展开后同位置翻成 chevrons-left）。 */
+.strip {
+  position: absolute;
+  top: 50%;
+  left: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 64px;
+  padding: 0;
+  border: 1px solid var(--corum-glass-border, rgba(255, 255, 255, 0.08));
+  border-left: none;
+  border-radius: 0 8px 8px 0;
+  background: #1E1E2B;
+  color: #A9ACFF;
+  cursor: pointer;
+  transform: translateY(-50%);
+  animation: sealStripBreath 1.8s ease-in-out infinite;
+}
+
+.stripChevrons {
+  font-size: 10px;
+  line-height: 1;
+}
+
+@keyframes sealStripBreath {
+  0%, 100% { transform: translate(0, -50%); }
+  50% { transform: translate(2px, -50%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .strip { animation: none; }
 }

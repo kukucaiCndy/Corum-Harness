@@ -77,3 +77,19 @@
   white-space: nowrap;
   pointer-events: none;
 }
+
+/* 展开态：封角旋转 180°（设计稿 `pg00400` p2；三态共用同一颗角封，占用弧与品牌
+   标识在三个态里位置/尺寸完全一致 —— 只转币本身，徽轨不动）。 */
+.seal[data-rotated='true'] .coin {
+  transform: rotate(180deg);
+}
+
+.coin {
+  transition: transform 220ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .coin {
+    transition: none;
+  }
+}

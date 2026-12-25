@@ -190,6 +190,8 @@ export const InputBar = memo(function InputBar({
    * 同样无投影 ⇒ 那两块整段不渲染（见 `SealCard` 头注释的降级表）。
    */
   const [sealOpen, setSealOpen] = useState(false)
+  /** 卡 1 → 卡 2（同容器加宽到 720；设计稿 `pg00400` 态 2）。 */
+  const [sealExpanded, setSealExpanded] = useState(false)
   const contextBreakdown = useProjection('contextBreakdown')
   const tokenUsage = useProjection('tokenUsage')
   const subagentCatalog = useProjection('subagentCatalog')
@@ -218,6 +220,37 @@ export const InputBar = memo(function InputBar({
     if (total <= 0) return undefined
     return (read / total) * 100
   }, [tokenUsage])
+  /**
+   * 卡 2 右列 · 会话读数：全部来自 `tokenUsage` + `sessionStats`（缺项不渲染）。
+   * 「工具调用 N 次」设计稿有，但 `sessionStats.steps` 是步数不是工具调用次数
+   * （轮次那一格已经用掉了 steps）⇒ 该格不渲染，不拿 steps 顶替。
+   */
+  const sealReadouts = useMemo(() => {
+    if (tokenUsage === undefined && sessionStats === undefined) return undefined
+    const tokensIn = tokenUsage === undefined
+      ? undefined
+      : (tokenUsage.uncachedInputTokens ?? 0) + (tokenUsage.cacheReadTokens ?? 0) + (tokenUsage.cacheWriteTokens ?? 0)
+    return {
+      tokensIn,
+      tokensOut: tokenUsage?.outputTokens,
+      thinkMs: sessionStats?.llmMs,
+      durationMs: sessionStats === undefined ? undefined : (sessionStats.llmMs ?? 0) + (sessionStats.toolMs ?? 0),
+      turns: sessionStats?.turns,
+      steps: sessionStats?.steps,
+    }
+  }, [sessionStats, tokenUsage])
+  /** 卡 2 右列 · 生成速度（平均 = decodeTokens/decodeMs；首词元 = ttftMs/ttftSteps）。 */
+  const sealSpeed = useMemo(() => {
+    if (sessionStats === undefined) return undefined
+    const decodeMs = sessionStats.decodeMs ?? 0
+    const decodeTokens = sessionStats.decodeTokens ?? 0
+    if (decodeMs <= 0 || decodeTokens <= 0) return undefined
+    const ttftSteps = sessionStats.ttftSteps ?? 0
+    return {
+      avgTps: decodeTokens / (decodeMs / 1000),
+      firstTokenMs: ttftSteps > 0 ? (sessionStats.ttftMs ?? 0) / ttftSteps : undefined,
+    }
+  }, [sessionStats])
   /** 子 Agent 列表（投影只给 id + label ⇒ 只渲染名字，状态行不渲染）。 */
   const sealSubagents = useMemo<readonly { id: string; name: string }[] | undefined>(() => {
     if (subagentCatalog === undefined || subagentCatalog.length === 0) return undefined
@@ -697,7 +730,11 @@ export const InputBar = memo(function InputBar({
             <Seal
               percent={sealPercent}
               rounds={sealOpen ? undefined : sealRounds}
-              onToggle={() => { setSealOpen(open => !open) }}
+              rotated={sealOpen}
+              onToggle={() => {
+                // 关掉时把「加宽」也一并收回（下次打开回到卡 1）。
+                setSealOpen((open) => { if (open) setSealExpanded(false); return !open })
+              }}
             />
             {sealOpen && (
               <SealCard
@@ -705,6 +742,10 @@ export const InputBar = memo(function InputBar({
                 segments={sealSegments}
                 cacheHitPercent={sealCacheHit}
                 subagents={sealSubagents}
+                expanded={sealExpanded}
+                readouts={sealReadouts}
+                speed={sealSpeed}
+                onToggleExpanded={() => { setSealExpanded(open => !open) }}
               />
             )}
           </>
