@@ -32,7 +32,7 @@
  *
  * @module @corum/corum-celer-ui/client/CelerFrame
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 import { Minus, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, Search, Square, X } from 'lucide-react'
 import {
@@ -59,6 +59,19 @@ import { CelerMark } from './CelerMark.tsx'
 import type { PanelId, PanelRegistryState } from './panel-registry.ts'
 import { bgGradientCss } from './tokens.ts'
 import css from './CelerFrame.module.css'
+import { SplitSecondaryPane } from './SplitSecondaryPane.tsx'
+import {
+  SPLIT_CLOSED, SPLIT_DIVIDER, SPLIT_SECONDARY_DEFAULT, clampSplitSecondary,
+  type SplitPaneStore,
+} from './split-pane.ts'
+
+/** 关栏快照（稳定引用；uSES 的 getSnapshot 必须稳定）。 */
+const SPLIT_CLOSED_STATE = SPLIT_CLOSED
+
+/** 副栏宽夹取（把「会话块 + 分隔条」当总量算，见 `clampSplitSecondary`）。 */
+function clampedSplitOf(blockWidth: number, want: number): number {
+  return clampSplitSecondary(blockWidth, want)
+}
 
 /**
  * 桌面桥的窗口控制面（红线 3：局部窄化，不 declare global）。
@@ -93,6 +106,10 @@ export interface CelerFrameProps {
   readonly onClosePanel: (id: PanelId) => void
   /** 渲染面板内容（工作区 / 消息中心 / 测试中心 / 浏览器）。 */
   readonly renderPanel: (id: PanelId) => ReactNode
+  /** 会话分栏状态源（红线 1：跨 bundle 共享面 = cordis 服务面提供的同一实例）。 */
+  readonly splitPane?: SplitPaneStore | undefined
+  /** 跨 bundle 槽渲染面（`SessionScopeOverride` + `SlotView`，来自 `uiRenderer` 服务）。 */
+  readonly scopedSlots?: { SessionScopeOverride?: unknown; SlotView?: unknown } | undefined
   /**
    * 标题栏左块（macOS：264 侧栏宽内，系统红绿灯自己画在上面；Win/Linux：不渲染，
    * 那块区域被 264 侧栏整列占据）。
@@ -152,7 +169,7 @@ export interface CelerFrameProps {
  * @returns 骨架元素树。
  */
 export function CelerFrame({
-  platform, panels, onOpenPanel, onClosePanel, renderPanel, titlebarLeft,
+  platform, panels, onOpenPanel, onClosePanel, renderPanel, titlebarLeft, splitPane, scopedSlots,
   unread = DESIGN_SIDEBAR_DATA.foot.unread,
   sidebarData = DESIGN_SIDEBAR_DATA, onNewSession, onSelectSession, sidebarActions, conversation,
   sessionHeader,
@@ -166,6 +183,8 @@ export function CelerFrame({
   // 会话交互整页（J0yqo / lCH25）全是 1335 会话块 —— 不展开才是设计稿的主形态。
   // 展开仍可点标题栏右端的「展开面板」按钮（.panelToggle）。
   const [rightOpen, setRightOpen] = useState(false)
+
+
   const [pickerOpen, setPickerOpen] = useState(false)
   const [maximized, setMaximized] = useState(false)
   const hoverTimer = useRef<number | null>(null)
@@ -217,6 +236,57 @@ export function CelerFrame({
     prevOpenRef.current = panels.open
     if (grew && panels.open.length > 0) setRightOpen(true)
   }, [panels.open])
+
+  /* ── 会话分栏（设计源 `AI 会话.pen` → Ey88X）──────────────────────────── */
+  const splitState = useSyncExternalStore(
+    useCallback((listener: () => void) => splitPane?.subscribe(listener) ?? (() => {}), [splitPane]),
+    () => splitPane?.getSnapshot() ?? SPLIT_CLOSED_STATE,
+  )
+  const [secondaryWidth, setSecondaryWidth] = useState(SPLIT_SECONDARY_DEFAULT)
+  /**
+   * 会话块**实测**宽度（不是 `sizes.conversation` 的规划值）：
+   * 右区关闭时 `<main>` 是 flex 吃余宽（无显式 width），规划值 ≠ 实际宽度 ——
+   * 用规划值夹取会把副栏夹成 0（:9333 实测副栏 1px）。用 ResizeObserver 读实际宽。
+   */
+  const conversationRef = useRef<HTMLElement>(null)
+  const [blockWidth, setBlockWidth] = useState(0)
+  useEffect(() => {
+    const el = conversationRef.current
+    if (el === null) return undefined
+    const publish = (): void => { setBlockWidth(Math.round(el.getBoundingClientRect().width)) }
+    publish()
+    const observer = new ResizeObserver(publish)
+    observer.observe(el)
+    return () => { observer.disconnect() }
+  }, [])
+  const splitOpen = splitState.open && splitState.sessionId !== undefined
+  const clampedSecondary = blockWidth === 0
+    ? SPLIT_SECONDARY_DEFAULT
+    : clampedSplitOf(blockWidth, secondaryWidth)
+  // Esc 合栏（设计稿 P6.9 快捷键：Esc 合栏）。
+  useEffect(() => {
+    if (!splitOpen) return undefined
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') splitPane?.close()
+    }
+    document.addEventListener('keydown', onKey)
+    return () => { document.removeEventListener('keydown', onKey) }
+  }, [splitOpen, splitPane])
+  const onSplitDragStart = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    const startX = event.clientX
+    const startWidth = clampedSecondary
+    const onMove = (move: PointerEvent): void => {
+      // 分隔条左移 ⇒ 副栏变宽（副栏在右）。
+      setSecondaryWidth(startWidth - (move.clientX - startX))
+    }
+    const onUp = (): void => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+  }, [clampedSecondary])
 
   const occupies = sidebarOccupiesWidth(drawer)
   const visible = sidebarVisible(drawer)
@@ -376,6 +446,45 @@ export function CelerFrame({
       />
     </aside>
   )
+
+  /**
+   * 主栏内容（会话顶栏 + 对话视图）。分栏/不分栏都用它 —— 分栏时它进主栏，
+   * 不重复一份 JSX（避免两处渲染不同步）。
+   */
+  const sessionChrome = (
+    <>
+      {/* 会话顶栏 44（设计稿 `AI 会话.pen` → `pg00524`：会话标题 + 右侧轨迹按钮；
+          子 Agent 走面包屑）。occupant = ConversationSessionHeader（conversation fork
+          注册在 `corum.titlebar.session` 槽）。无会话时它自己 `display:none` 不占位。 */}
+      {sessionHeader !== undefined && (
+        <div className={css.sessionTopbar} data-celer-session-topbar="true">
+          {sessionHeader}
+        </div>
+      )}
+      {/* 接上 conversation fork 后渲染真实对话视图；未接时保留设计稿的居中
+          slot-hint（fs10 · $label-tertiary · opacity .6），文案按状态取设计稿原文：
+          ① 已钉住 / ② 右关闭 / ③ 消息中心。 */}
+      {conversation ?? (
+        <div className={css.conversationSlot}>
+          <span className={css.slotHint}>
+            {panels.active === 'messages'
+              ? '会话栏（消息中心打开时不变）'
+              : (rightOpen
+                ? '会话栏（消息流 + Chat Input）'
+                : '会话栏（消息流 + Chat Input）· 右区域关闭后整列 1335')}
+          </span>
+        </div>
+      )}
+    </>
+  )
+
+  /** 副栏只读提示（设计稿 Ey88X B 板副栏流首行原文）。 */
+  const SPLIT_READONLY_NOTE = '只读 · 子 Agent 独立上下文，无需人工干预；要调整请在主栏继续。'
+
+  /** `uiRenderer` 服务面收窄成副栏需要的那两个组件（缺失时副栏只渲染壳）。 */
+  const scopedRenderer = scopedSlots?.SessionScopeOverride !== undefined && scopedSlots.SlotView !== undefined
+    ? scopedSlots as unknown as Parameters<typeof SplitSecondaryPane>[0]['renderer']
+    : undefined
 
   return (
     <div
@@ -662,31 +771,48 @@ export function CelerFrame({
           {/* 会话栏 508（设计稿 fVubt：会话顶栏 36 + 消息流 + Chat Input 96）。
               右区关闭 → 吃满剩余宽（② / ⑩：1335 为 1600 窗下的值；窗口更宽时同样吃满）。 */}
           <main
+            ref={conversationRef}
             className={css.conversation}
             style={rightOpen ? { width: conversationWidth } : undefined}
+            data-split-open={splitOpen || undefined}
           >
-            {/* 会话顶栏 44（设计稿 `AI 会话.pen` → `pg00524`：会话标题 + 右侧轨迹按钮；
-                子 Agent 走面包屑）。occupant = ConversationSessionHeader（conversation fork
-                注册在 `corum.titlebar.session` 槽）。无会话时它自己 `display:none` 不占位。 */}
-            {sessionHeader !== undefined && (
-              <div className={css.sessionTopbar} data-celer-session-topbar="true">
-                {sessionHeader}
-              </div>
-            )}
-            {/* 接上 conversation fork 后渲染真实对话视图；未接时保留设计稿的居中
-                slot-hint（fs10 · $label-tertiary · opacity .6），文案按状态取设计稿原文：
-                ① 已钉住 / ② 右关闭 / ③ 消息中心。 */}
-            {conversation ?? (
-              <div className={css.conversationSlot}>
-                <span className={css.slotHint}>
-                  {panels.active === 'messages'
-                    ? '会话栏（消息中心打开时不变）'
-                    : (rightOpen
-                      ? '会话栏（消息流 + Chat Input）'
-                      : '会话栏（消息流 + Chat Input）· 右区域关闭后整列 1335')}
-                </span>
-              </div>
-            )}
+            {splitOpen
+              ? (
+                /* 会话分栏（设计源 `AI 会话.pen` → Ey88X B 板）：主栏（顶栏 + 对话）
+                   | 分隔 9 | 副栏 566 只读。只有主栏保留输入框。 */
+                <div className={css.splitBody} data-celer-split="true">
+                  <div className={css.splitMain} data-celer-split-main="true">
+                    {sessionChrome}
+                  </div>
+                  <div
+                    className={css.splitDivider}
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label="调整分栏宽度"
+                    data-celer-split-divider="true"
+                    onPointerDown={onSplitDragStart}
+                    onDoubleClick={() => {
+                      // 双击分隔条回 50/50（设计稿 P6.2）。
+                      setSecondaryWidth(Math.floor(blockWidth / 2))
+                    }}
+                  />
+                  <div
+                    className={css.splitSecondary}
+                    style={{ width: clampedSecondary }}
+                    data-celer-split-secondary="true"
+                  >
+                    <SplitSecondaryPane
+                      sessionId={splitState.sessionId ?? ''}
+                      title={splitState.title}
+                      onClose={() => { splitPane?.close() }}
+                      renderer={scopedRenderer}
+                      readonlyNote={SPLIT_READONLY_NOTE}
+                      closeLabel="合栏"
+                    />
+                  </div>
+                </div>
+              )
+              : sessionChrome}
           </main>
 
           {rightOpen && (

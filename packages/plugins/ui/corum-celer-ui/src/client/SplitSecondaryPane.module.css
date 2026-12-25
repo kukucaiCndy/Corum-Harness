@@ -1,0 +1,101 @@
+/* 只读副栏（设计源 `AI 会话.pen` → `Ey88X` B 板「副栏 566 · 只读」）。
+ *
+ * 设计稿实测：栏头 44（gap 8 · pad [0,14] · 状态点 6×6 绿 `#5FD3A6` ·
+ * 名称 fs12.5/700 `#F2EFE5` · 元信息 fs11 `#969188` · 关闭 20×20）×
+ * 流（pad 16 · gap 12 · 首行只读提示 fs11 `#7C776E`）。无输入框。 */
+
+.root {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-width: 0;
+  height: 100%;
+  background: var(--celer-bg-base, var(--dsw-alias-bg-base));
+}
+
+.head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  height: 44px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--corum-glass-border, rgba(255, 255, 255, 0.08));
+}
+
+.dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #5FD3A6;
+}
+
+.name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 700;
+  color: var(--celer-label-primary, var(--dsw-alias-label-primary));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.spacer {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--celer-label-tertiary, var(--dsw-alias-label-tertiary));
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.close:hover {
+  background: var(--celer-glass-2, rgba(255, 255, 255, 0.06));
+  color: var(--celer-label-primary, var(--dsw-alias-label-primary));
+}
+
+.body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: calc(12px * var(--corum-density-scale, 1));
+  min-height: 0;
+  padding: 16px;
+}
+
+/* 只读提示（设计稿首行）：fs11 `$orch-hint`。 */
+.readonly {
+  flex: none;
+  margin: 0;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  color: #7C776E;
+}
+
+/* 子会话视图（`conversation.view` 槽 occupant = ChatView）自己带滚动容器，
+   这里只负责把它撑满剩余高度。 */
+.flow {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.flow > * {
+  flex: 1 1 auto;
+  min-height: 0;
+}

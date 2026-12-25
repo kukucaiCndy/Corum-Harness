@@ -1,0 +1,99 @@
+/**
+ * 会话分栏状态（设计源 `AI 会话.pen` → `Ey88X`「会话分栏 · 父 ↔ 子 Agent · 只读副栏」）。
+ *
+ * ## 语义（Ey88X B 板 + P6.2 几何）
+ *
+ * 点子 Agent 卡的主体 ⇒ **副栏**打开子会话（只读观察），主栏仍是父会话并保留唯一的
+ * 输入框。两栏几何取设计稿：`会话块 1335 = 主 760 + 分隔 9 + 副 566`，拖拽范围
+ * 主栏 560–980、副栏上限 760、双击分隔条回 50/50（`Ey88X`/`uu2qo` 参数表）。
+ *
+ * ## 为什么放在壳里、且是 cordis 服务（红线 1）
+ *
+ * 「打开子会话分栏」的调用方是 `@corum/corum-ui-chat`（子 Agent 卡 / 编排卡，跨
+ * bundle），渲染方是 celer 壳的 `CelerFrame`。跨 bundle 共享 ⇒ 必须是 cordis 服务
+ * 实例（这里是 `layout` 能力面的扩展方法 `openSplitPane`，见 `celer-layout.ts`）：
+ * 同一个 store 实例被 inject 进 `layout` 面（chat 调）与 root 槽注入（壳渲染）。
+ *
+ * @module @corum/corum-celer-ui/client/split-pane
+ */
+
+/** 分栏状态快照（uSES 契约：getSnapshot 必须返回稳定引用）。 */
+export interface SplitPaneState {
+  /** 是否已开栏。 */
+  readonly open: boolean
+  /** 副栏显示的子会话 id（未开栏时 undefined）。 */
+  readonly sessionId: string | undefined
+  /** 副栏栏头标题（子 Agent 名；缺省时用会话默认名）。 */
+  readonly title: string
+}
+
+/** 分栏状态源 + 动作。 */
+export interface SplitPaneStore {
+  /** 稳定引用快照（uSES）。 */
+  getSnapshot: () => SplitPaneState
+  /** 订阅变更。 */
+  subscribe: (listener: () => void) => () => void
+  /** 打开（或换成另一个子会话）副栏。 */
+  open: (sessionId: string, title?: string) => void
+  /** 合栏。 */
+  close: () => void
+}
+
+/** 初始（关栏）快照。 */
+export const SPLIT_CLOSED: SplitPaneState = { open: false, sessionId: undefined, title: '' }
+
+/**
+ * 建一个分栏状态源。
+ *
+ * 每次调用新实例（**不要**缓存成模块级单例 —— 红线 1；唯一性由 cordis 根上下文
+ * 保证）。
+ * @returns 状态源。
+ */
+export function createSplitPaneStore(): SplitPaneStore {
+  let state: SplitPaneState = SPLIT_CLOSED
+  const listeners = new Set<() => void>()
+  const publish = (next: SplitPaneState): void => {
+    if (next.open === state.open && next.sessionId === state.sessionId && next.title === state.title) return
+    state = next
+    for (const listener of listeners) listener()
+  }
+  return {
+    getSnapshot: () => state,
+    subscribe: (listener) => {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    open: (sessionId, title = '') => {
+      publish({ open: true, sessionId, title })
+    },
+    close: () => { publish(SPLIT_CLOSED) },
+  }
+}
+
+/** 分隔条宽度（设计稿 `Ey88X` B 板：`divider · 可拖 9px`）。 */
+export const SPLIT_DIVIDER = 9
+/** 副栏默认宽（设计稿：主 760 + 分隔 9 + 副 566 = 1335）。 */
+export const SPLIT_SECONDARY_DEFAULT = 566
+/** 主栏最小宽（`uu2qo` 参数表：拖拽范围主 560–980）。 */
+export const SPLIT_MAIN_MIN = 560
+/** 主栏最大宽（同上）。 */
+export const SPLIT_MAIN_MAX = 980
+/** 副栏上限（`Ey88X`：副栏上限 760）。 */
+export const SPLIT_SECONDARY_MAX = 760
+
+/**
+ * 把「想要的副栏宽」夹进设计稿允许的区间。
+ *
+ * 约束来自 `uu2qo` 参数表与 `Ey88X` B 板：主栏 560–980、副栏 ≤ 760；
+ * 副栏 = 块宽 − 主栏 − 分隔条。
+ * @param total - 会话块总宽。
+ * @param want - 拖拽/默认给出的副栏宽。
+ * @returns 夹取后的副栏宽（px）。
+ */
+export function clampSplitSecondary(total: number, want: number): number {
+  const byMainMin = total - SPLIT_DIVIDER - SPLIT_MAIN_MIN
+  const byMainMax = total - SPLIT_DIVIDER - SPLIT_MAIN_MAX
+  const lower = Math.max(0, Math.min(byMainMax, byMainMin))
+  const upper = Math.max(lower, Math.min(SPLIT_SECONDARY_MAX, byMainMin))
+  return Math.round(Math.max(lower, Math.min(upper, want)))
+}

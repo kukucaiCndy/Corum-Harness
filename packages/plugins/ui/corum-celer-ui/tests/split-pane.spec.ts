@@ -1,0 +1,65 @@
+/**
+ * 会话分栏的几何与状态（设计源 `AI 会话.pen` → `Ey88X` B 板 + `uu2qo` 参数表）。
+ *
+ * 钉住：默认 1335 = 主 760 + 分隔 9 + 副 566；拖拽范围主 560–980；副栏上限 760。
+ */
+import { describe, expect, it } from 'vitest'
+import {
+  SPLIT_DIVIDER, SPLIT_MAIN_MAX, SPLIT_MAIN_MIN, SPLIT_SECONDARY_DEFAULT, SPLIT_SECONDARY_MAX,
+  clampSplitSecondary, createSplitPaneStore,
+} from '../src/client/split-pane.ts'
+
+describe('会话分栏几何（Ey88X / uu2qo 参数表）', () => {
+  it('设计稿基准：1335 = 主 760 + 分隔 9 + 副 566', () => {
+    expect(SPLIT_DIVIDER).toBe(9)
+    expect(SPLIT_SECONDARY_DEFAULT).toBe(566)
+    expect(SPLIT_MAIN_MIN).toBe(560)
+    expect(SPLIT_MAIN_MAX).toBe(980)
+    expect(SPLIT_SECONDARY_MAX).toBe(760)
+    // 基准块宽 = 副栏 + 分隔 + 主栏 = 566 + 9 + 760
+    const block = SPLIT_SECONDARY_DEFAULT + SPLIT_DIVIDER + 760
+    expect(block).toBe(1335)
+  })
+
+  it('默认副栏 566 在 1335 块宽下不被夹（主栏 = 760）', () => {
+    expect(clampSplitSecondary(1335, 566)).toBe(566)
+  })
+
+  it('拖宽到把主栏压到 560 以下 ⇒ 夹住在主栏 560', () => {
+    // 想给副栏 800，但 1335 − 9 − 800 = 526 < 560 ⇒ 副栏最多 1335−9−560 = 766 → 上限 760
+    expect(clampSplitSecondary(1335, 800)).toBe(760)
+  })
+
+  it('副栏被拖到很小时主栏不超过 980', () => {
+    // 1335 − 9 − 980 = 346 ⇒ 副栏最小 346
+    expect(clampSplitSecondary(1335, 100)).toBe(346)
+  })
+
+  it('块宽更窄时同样守住主栏 560', () => {
+    // 1100 − 9 − 560 = 531
+    expect(clampSplitSecondary(1100, 566)).toBe(531)
+  })
+})
+
+describe('分栏状态源', () => {
+  it('初始关栏；open/close 往返', () => {
+    const store = createSplitPaneStore()
+    expect(store.getSnapshot().open).toBe(false)
+    let calls = 0
+    const off = store.subscribe(() => { calls += 1 })
+    store.open('child-1', '子 Agent')
+    expect(store.getSnapshot()).toMatchObject({ open: true, sessionId: 'child-1', title: '子 Agent' })
+    store.close()
+    expect(store.getSnapshot().open).toBe(false)
+    off()
+    expect(calls).toBe(2)
+  })
+
+  it('同一状态不重复广播', () => {
+    const store = createSplitPaneStore()
+    let calls = 0
+    store.subscribe(() => { calls += 1 })
+    store.close()
+    expect(calls).toBe(0)
+  })
+})

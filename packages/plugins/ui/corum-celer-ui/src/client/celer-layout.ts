@@ -43,22 +43,40 @@ export interface CelerLayoutCapability {
   openDetails(): void
   /** 关详情抽屉：同上，no-op。 */
   closeDetails(): void
+  /**
+   * 在**副栏**打开一个子会话（设计源 `AI 会话.pen` → `Ey88X`「会话分栏 ·
+   * 父 ↔ 子 Agent · 只读副栏」）。
+   *
+   * 形状与 chat 侧 `SplitPaneCapableLayout`（`corum-ui-chat/src/client/apply.ts:159`）
+   * 逐字一致：`{ key: 'session', title, props: { sessionId, mode: 'view' } }`。
+   * chat 在能力具备时走分栏、不具备时回落 `openSession`（顶替主视图）——
+   * 2026-12-25 之前 celer 有意不实现它，所以子会话查看一直顶替主视图。
+   */
+  openSplitPane(payload: { key: string; title: string; props?: Record<string, unknown> }): void
 }
 
 /**
- * 建一个极简 `layout` 服务面。
+ * 建一个 `layout` 服务面。
  *
- * 故意**不**实现 `openSplitPane` / `openDistillArchive` / `toggleRegion`：
- * 那些是旧壳的网格能力，celer 没有网格；实现半吊子的同名方法会让 chat 的
- * 能力探测（`typeof layout.openSplitPane === 'function'`）误判「具备」而走进
- * 一条不存在的路径。缺面 ⇒ 探测为 false ⇒ chat 自己回落 `openSession`。
+ * `openSplitPane` 只接 `key === 'session'`（子 Agent 子会话查看 → 980 P6 副栏）；
+ * `openDistillArchive` / `toggleRegion` 等仍是旧壳网格能力，celer 没有网格 ⇒
+ * **不实现**（缺面让能力探测如实判 false）。
  *
  * @returns 能力面实例（每次调用新对象——**不要**缓存成模块级单例，红线 1；
  *   服务唯一性由 cordis 根上下文 `reflect.store` 保证，不靠模块变量）。
  */
-export function createCelerLayout(): CelerLayoutCapability {
+export function createCelerLayout(
+  split: import('./split-pane.ts').SplitPaneStore,
+): CelerLayoutCapability {
   return {
     openDetails: () => {},
     closeDetails: () => {},
+    openSplitPane: (payload) => {
+      // 只接 `key === 'session'`（子会话查看）；其它 key 是旧壳网格的面，celer 无网格。
+      if (payload.key !== 'session') return
+      const sessionId = payload.props?.sessionId
+      if (typeof sessionId !== 'string' || sessionId === '') return
+      split.open(sessionId, payload.title)
+    },
   }
 }

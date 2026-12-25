@@ -40,6 +40,7 @@ import type { SortMode, SortTarget } from './sidebar-sessions.ts'
 import { applyTokens, isDarkTheme } from './tokens.ts'
 import { GLASS_TOKENS, applyCorumVars } from '@corum/corum-ui-base/client'
 import { createCelerLayout } from './celer-layout.ts'
+import { createSplitPaneStore } from './split-pane.ts'
 import { TrajectoryButton } from './TrajectoryButton.tsx'
 import { useDeveloperMode } from './developer-mode.ts'
 import { applyAppearanceVars, loadAppearancePrefs } from './appearance-prefs.ts'
@@ -132,7 +133,7 @@ declare module '@deepseek-ai/cordis' {
  * （`notifications` / `fontPrefs` / `editorDisplayPrefs` / `shortcuts` /
  * `sessions`）仍走 `ctx.get(..., false)`，缺席时各页按事实说明降级。
  */
-export const inject = ['slots', 'theme', 'remote', 'remote.settings', 'remote.credentials', 'configForms', 'connection', 'workspaces']
+export const inject = ['slots', 'theme', 'remote', 'remote.settings', 'remote.credentials', 'configForms', 'connection', 'workspaces', 'uiRenderer']
 
 /**
  * 槽组件从注册表拿到的子槽渲染面（官方机制：`props.renderSlot` 直接传下来，
@@ -794,7 +795,10 @@ export function apply(ctx: ClientContext): void {
     // `inject` 硬声明 `layout`，而 celer 里官方 ui-layout + corum-ide-ui 都被禁）。
     // 必须在 root 的**同步 apply 体**里 provide（放嵌套 inject 块会被兄弟 bundle 看不见）。
     // 见 celer-layout.ts 头注释：三处 chat 消费都是 optional-call，缺面即降级。
-    const disposeLayout = ctx.reflect.provide('layout', createCelerLayout())
+    // 会话分栏状态（红线 1：跨 bundle 共享面走 cordis 服务；本实例同时喂给
+    // `layout.openSplitPane`（chat 调）与 root 槽注入（壳渲染））。
+    const splitPane = createSplitPaneStore()
+    const disposeLayout = ctx.reflect.provide('layout', createCelerLayout(splitPane))
 
     const disposes: Array<() => void> = []
     for (const panel of BUILTIN_PANELS) disposes.push(registry.register(panel))
@@ -832,6 +836,8 @@ export function apply(ctx: ClientContext): void {
           updateApi,
           loadUsageRows,
           sessionBand,
+          splitPane,
+          scopedSlots: (ctx.get('uiRenderer') as { SessionScopeOverride?: unknown; SlotView?: unknown } | undefined),
           renderPanelBase: (id: string, trajectorySlot: ReactNode) => renderPanelContent(id, settingsFace, sessionsFace, settingsNav, trajectorySlot),
         }),
       },

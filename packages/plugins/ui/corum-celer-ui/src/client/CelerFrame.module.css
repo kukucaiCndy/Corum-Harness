@@ -705,3 +705,46 @@
 /* Win/Linux 的 .winSidebarCol 同样是 flex 行（aside 在流里 width=sizes.sidebar），
    列宽 = sidebar + 1 分隔线 —— handle 是行内流里的最后一个子项（5px 宽 -2px margin = 1px），
    正好占那 1px。*/
+
+/* ── 会话分栏（设计源 `AI 会话.pen` → `Ey88X` B 板）────────────────────────
+   会话块内横排：主栏（顶栏 + 对话）| 分隔条 9px | 副栏（只读 566）。
+   主栏 flex 吃余量，副栏固定宽（由 `clampSplitSecondary` 夹在 560–980 的主栏区间内）。 */
+.splitBody {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: stretch;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+.splitMain {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* 分隔条 9px、可拖（设计稿 `divider · 可拖 9px`，fill #FFFFFF0A；悬停/拖拽时提亮）。 */
+.splitDivider {
+  flex: none;
+  width: 9px;
+  cursor: col-resize;
+  background: #FFFFFF0A;
+  transition: background 120ms ease;
+}
+
+.splitDivider:hover {
+  background: #FFFFFF1A;
+}
+
+.splitSecondary {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  border-left: 1px solid var(--corum-glass-border, rgba(255, 255, 255, 0.08));
+}
