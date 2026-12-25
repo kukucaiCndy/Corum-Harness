@@ -61,7 +61,8 @@ import { bgGradientCss } from './tokens.ts'
 import css from './CelerFrame.module.css'
 import { SplitSecondaryPane } from './SplitSecondaryPane.tsx'
 import {
-  SPLIT_CLOSED, SPLIT_DIVIDER, SPLIT_SECONDARY_DEFAULT, clampSplitSecondary, composerTierOf, isNarrowSplit,
+  SPLIT_CLOSED, SPLIT_DIVIDER, SPLIT_SECONDARY_DEFAULT, SPLIT_SNAP_CLOSE,
+  clampSplitSecondary, composerTierOf, isNarrowSplit,
   type SplitPaneStore,
 } from './split-pane.ts'
 
@@ -316,6 +317,11 @@ export function CelerFrame({
     document.addEventListener('keydown', onKey)
     return () => { document.removeEventListener('keydown', onKey) }
   }, [splitOpen, splitPane])
+  /**
+   * 吸附合栏预览（设计稿 `Ey88X` E 板）：拖到「副栏宽 < 380」时进入预览 ——
+   * 分隔条转靛蓝、副栏压到 45% 透明、浮出「松手即合栏」；**松手才真合**。
+   */
+  const snapPreview = splitOpen && clampedSecondary < SPLIT_SNAP_CLOSE
   const onSplitDragStart = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     event.preventDefault()
     const startX = event.clientX
@@ -324,13 +330,16 @@ export function CelerFrame({
       // 分隔条左移 ⇒ 副栏变宽（副栏在右）。
       setSecondaryWidth(startWidth - (move.clientX - startX))
     }
-    const onUp = (): void => {
+    const onUp = (move: PointerEvent): void => {
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
+      // 松手时副栏仍在吸附区内 ⇒ 合栏（合栏后主栏复原满宽）。
+      const released = startWidth - (move.clientX - startX)
+      if (released < SPLIT_SNAP_CLOSE) splitPane?.close()
     }
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
-  }, [clampedSecondary])
+  }, [clampedSecondary, splitPane])
 
   const occupies = sidebarOccupiesWidth(drawer)
   const visible = sidebarVisible(drawer)
@@ -864,6 +873,7 @@ export function CelerFrame({
                     aria-orientation="vertical"
                     aria-label="调整分栏宽度"
                     data-celer-split-divider="true"
+                    data-snap={snapPreview ? 'true' : undefined}
                     onPointerDown={onSplitDragStart}
                     onDoubleClick={() => {
                       // 双击分隔条回 50/50（设计稿 P6.2）。
@@ -874,7 +884,11 @@ export function CelerFrame({
                     className={css.splitSecondary}
                     style={{ width: clampedSecondary }}
                     data-celer-split-secondary="true"
+                    data-snap={snapPreview ? 'true' : undefined}
                   >
+                    {snapPreview && (
+                      <span className={css.snapTip} data-celer-split-snap-tip="true">松手即合栏</span>
+                    )}
                     <SplitSecondaryPane
                       sessionId={splitState.sessionId ?? ''}
                       title={splitState.title}

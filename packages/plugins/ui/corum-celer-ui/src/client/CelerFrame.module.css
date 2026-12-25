@@ -755,6 +755,7 @@
 }
 
 .splitSecondary {
+  position: relative; /* 吸附提示「松手即合栏」的定位基准 */
   display: flex;
   flex: none;
   flex-direction: column;
@@ -804,5 +805,30 @@
   width: 0;
   height: 0;
   overflow: hidden;
+  pointer-events: none;
+}
+
+/* 吸附合栏预览（设计稿 `Ey88X` E 板）：副栏 < 380 时 —— 分隔条转靛蓝、副栏压到
+   45% 透明、浮出「松手即合栏」；松手才真合。 */
+.splitDivider[data-snap='true'] {
+  background: #A9ACFF33;
+}
+
+.splitSecondary[data-snap='true'] {
+  opacity: 0.45;
+}
+
+.snapTip {
+  position: absolute;
+  z-index: 2;
+  top: 50%;
+  right: 12px;
+  transform: translateY(-50%);
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: #A9ACFF;
+  color: #0E0E1C;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  white-space: nowrap;
   pointer-events: none;
 }

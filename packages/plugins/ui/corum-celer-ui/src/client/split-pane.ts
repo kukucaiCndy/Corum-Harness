@@ -80,6 +80,11 @@ export const SPLIT_MAIN_MIN = 560
 export const SPLIT_MAIN_MAX = 980
 /** 副栏上限（`Ey88X`：副栏上限 760）。 */
 export const SPLIT_SECONDARY_MAX = 760
+/**
+ * 吸附合栏阈值（设计稿 `Ey88X` E 板：「拖到阈值（副栏小于 380）→ 分隔条变靛蓝、
+ * 副栏压到 45% 透明并提示「松手即合栏」，松手才真合」）。
+ */
+export const SPLIT_SNAP_CLOSE = 380
 
 /**
  * 把「想要的副栏宽」夹进设计稿允许的区间。
@@ -93,6 +98,15 @@ export const SPLIT_SECONDARY_MAX = 760
 export function clampSplitSecondary(total: number, want: number): number {
   const byMainMin = total - SPLIT_DIVIDER - SPLIT_MAIN_MIN
   const byMainMax = total - SPLIT_DIVIDER - SPLIT_MAIN_MAX
+  // 副栏一旦拖到 **380 以下**就进入「松手即合栏」的吸附预览（`Ey88X` E 板）——
+  // 预览区不再受「主栏 ≤ 980」约束（那是**并排态**的参数表；预览态本来就是
+  // 合栏前一瞬间，主栏要涨到接近满宽）。所以下界取 0，让吸附区在任意块宽下都够得着
+  // （1463 块宽下若不放开，副栏最小只能到 474 ⇒ 吸附区永远到不了）。
+  if (want < SPLIT_SNAP_CLOSE) {
+    const snapLower = 0
+    const snapUpper = Math.min(byMainMin, SPLIT_SNAP_CLOSE - 1)
+    return Math.round(Math.max(snapLower, Math.min(snapUpper, want)))
+  }
   const lower = Math.max(0, Math.min(byMainMax, byMainMin))
   const upper = Math.max(lower, Math.min(SPLIT_SECONDARY_MAX, byMainMin))
   return Math.round(Math.max(lower, Math.min(upper, want)))

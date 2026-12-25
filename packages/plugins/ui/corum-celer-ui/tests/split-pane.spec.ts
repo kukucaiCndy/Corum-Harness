@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   SPLIT_DIVIDER, SPLIT_MAIN_MAX, SPLIT_MAIN_MIN, SPLIT_SECONDARY_DEFAULT, SPLIT_SECONDARY_MAX,
-  clampSplitSecondary, composerTierOf, createSplitPaneStore, isNarrowSplit,
+  SPLIT_SNAP_CLOSE, clampSplitSecondary, composerTierOf, createSplitPaneStore, isNarrowSplit,
 } from '../src/client/split-pane.ts'
 
 describe('会话分栏几何（Ey88X / uu2qo 参数表）', () => {
@@ -30,9 +30,10 @@ describe('会话分栏几何（Ey88X / uu2qo 参数表）', () => {
     expect(clampSplitSecondary(1335, 800)).toBe(760)
   })
 
-  it('副栏被拖到很小时主栏不超过 980', () => {
-    // 1335 − 9 − 980 = 346 ⇒ 副栏最小 346
-    expect(clampSplitSecondary(1335, 100)).toBe(346)
+  it('并排区里主栏不超过 980（副栏 ≥ 380 的那一段）', () => {
+    // 并排区：1335 块宽下副栏 400 ⇒ 主栏 926 ≤ 980 ✓
+    expect(clampSplitSecondary(1335, 400)).toBe(400)
+    // 副栏 < 380 已不属并排区（进入吸附预览），左边界由吸附规则接管 —— 见下一条 describe。
   })
 
   it('块宽更窄时同样守住主栏 560', () => {
@@ -104,5 +105,26 @@ describe('副栏切换器（Ey88X C 板：最多两栏，并行靠换人）', ()
       { id: 'a', title: '研究 · 索引对账', running: true },
       { id: 'b', title: '回归', running: false },
     ])
+  })
+})
+
+describe('吸附合栏（Ey88X E 板：副栏 <380 松手即合栏）', () => {
+  it('阈值 380 是设计稿常量', () => {
+    expect(SPLIT_SNAP_CLOSE).toBe(380)
+  })
+
+  it('并排态仍守 主栏 560–980（副栏 ≥ 380 时受下限约束）', () => {
+    // 1463 块宽：副栏正好 380（还在吸附区外）→ 被并排下限夹回 474（主栏 ≤ 980）
+    expect(clampSplitSecondary(1463, 380)).toBe(474)
+    expect(clampSplitSecondary(1335, 400)).toBe(400)
+  })
+
+  it('进入吸附区（<380）后不再受主栏 ≤980 约束，吸附区在任何块宽下都够得着', () => {
+    // 1463 块宽：副栏 320 → 原被夹到 474（吸附区不可达）；现在直落 320
+    expect(clampSplitSecondary(1463, 320)).toBe(320)
+    expect(clampSplitSecondary(1463, 200)).toBe(200)
+    expect(clampSplitSecondary(1335, 379)).toBe(379)
+    // 下界 0（可一路拖到底）
+    expect(clampSplitSecondary(1463, 0)).toBe(0)
   })
 })
