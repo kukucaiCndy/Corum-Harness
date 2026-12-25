@@ -306,6 +306,26 @@ export function CelerFrame({
    */
   const narrowSplit = splitOpen && isNarrowSplit(blockWidth)
   const sideBySide = splitOpen && !narrowSplit
+  /**
+   * 合栏 180ms 向右滑出（设计稿 `Ey88X` P6.8）：副栏宽 > 0 时记下最后一刻的宽度，
+   * 合栏后 180ms 内渲一块**只做视觉的滑出壳**（不含子会话内容 —— 内容本来就在
+   * 淡出，重挂一次会话视图会白拉一遍数据）。滑完即摘。
+   */
+  const [closingWidth, setClosingWidth] = useState<number | undefined>(undefined)
+  const lastSideBySideWidth = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    if (sideBySide) {
+      lastSideBySideWidth.current = clampedSecondary
+      setClosingWidth(undefined)
+      return undefined
+    }
+    const width = lastSideBySideWidth.current
+    if (width === undefined) return undefined
+    lastSideBySideWidth.current = undefined
+    setClosingWidth(width)
+    const timer = window.setTimeout(() => { setClosingWidth(undefined) }, 180)
+    return () => { window.clearTimeout(timer) }
+  }, [sideBySide, clampedSecondary])
   const mainPaneWidth = sideBySide ? blockWidth - SPLIT_DIVIDER - clampedSecondary : blockWidth
   const composerTier = composerTierOf(mainPaneWidth)
   /**
@@ -964,6 +984,15 @@ export function CelerFrame({
           <div className={css.distillHost} data-celer-distill-host="true">
             {distillArchive}
           </div>
+
+          {closingWidth !== undefined && !sideBySide && (
+            <div
+              className={css.splitClosing}
+              style={{ width: closingWidth }}
+              data-celer-split-closing="true"
+              aria-hidden
+            />
+          )}
 
           {rightOpen && (
             <section className={css.right}>

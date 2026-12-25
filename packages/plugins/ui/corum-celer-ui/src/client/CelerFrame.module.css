@@ -860,3 +860,35 @@
     animation: none;
   }
 }
+
+/* 合栏动效（设计稿 `Ey88X` P6.8：合栏 180ms 向右滑出）。只做视觉的滑出壳：
+   宽度取下最后一刻的副栏宽，向右平移并淡出，滑完即摘（不含子会话内容）。 */
+@keyframes celerSplitOut {
+  from {
+    transform: none;
+    opacity: 1;
+  }
+  to {
+    transform: translateX(100%);
+    opacity: 0;
+  }
+}
+
+.splitClosing {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
+  background: var(--celer-bg-elevated, var(--dsw-alias-bg-base));
+  border-left: 1px solid var(--corum-glass-border, rgba(255, 255, 255, 0.08));
+  pointer-events: none;
+  animation: celerSplitOut 180ms ease-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .splitClosing {
+    animation: none;
+    display: none;
+  }
+}
