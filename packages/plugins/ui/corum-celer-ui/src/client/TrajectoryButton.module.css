@@ -1,0 +1,29 @@
+/* 会话顶栏轨迹按钮（设计源 `AI 会话.pen` → vfglL「A · 入口」）：
+   lucide activity 18px，按钮 28×28 直角；静息 = 无底、图标 $label-secondary；
+   展开态（激活）= 底 $brand-accent 20%（= --celer-brand-bg）+ 图标转强调色。 */
+
+.btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 0; /* 直角（设计稿：「按钮 28×28 直角」） */
+  background: transparent;
+  color: var(--celer-label-secondary);
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.btn:hover {
+  background: var(--celer-glass-2);
+  color: var(--celer-label-primary);
+}
+
+.btn[data-active='true'] {
+  background: var(--celer-brand-bg);
+  color: var(--celer-brand-accent);
+}

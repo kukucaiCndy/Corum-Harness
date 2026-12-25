@@ -217,10 +217,14 @@
     - id: corum-distill-card
       name: '@corum/corum-ui-distill-card'
 
-    # 轨迹视图 fork：官方 ui-trajectory 已在上方 disabled（fork #12）。
-    # 它不注册 conversation.view，只注册 ctx 级定义 + `corum.trajectory` 槽 occupant
-    # （celer 壳将在 P4 声明并渲染该槽；当前未声明 ⇒ 注册会失败，故**先不挂**）。
-    # 激活条件（P4）：celer 壳声明 `corum.trajectory` 槽 + 顶栏轨迹按钮 + 开发者模式门禁。
+    # 轨迹视图 fork（2026-12-25 P4.1 挂上）：官方 ui-trajectory 已在上方 disabled
+    # （fork #12）。它不注册 conversation.view，只注册 ctx 级轨迹定义（view builder /
+    # 字典 / uiSession trajectory hook）+ `corum.trajectory` 槽 occupant。
+    # 前置条件已全部就位：celer 壳**声明**了 `corum.trajectory` 槽（本仓
+    # corum-celer-ui/src/client/index.tsx 的 SlotMap）并由右区面板容器渲染
+    # （面板 id `trajectory`）；顶栏轨迹按钮 + 开发者模式门禁在 celer 壳里实现。
+    - id: corum-ui-trajectory
+      name: '@corum/corum-ui-trajectory'
 
 # ── Celer 壳 ────────────────────────────────────────────────────────────
 

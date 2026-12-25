@@ -44,7 +44,13 @@ import css from './SettingsCenter.module.css'
 
 /** 权限 ns。 */
 const PERMISSION_NS = 'permission'
-/** 开发者模式 localStorage 键（与旧壳同键）。 */
+/**
+ * 开发者模式 localStorage 键（与旧壳同键）。
+ *
+ * ⚠️ 2026-12-25 统一：旧壳（corum-ide-ui）写 `'1'`/`'0'`，这里曾写 `'true'`/`'false'`
+ * ⇒ 同一 key 两套口径，跨壳读不到。现在统一走 `developer-mode.ts`
+ * （读兼容 `'1'` 与 `'true'`，写 `'1'`/`'0'` 与旧壳同口径）。
+ */
 const DEVELOPER_MODE_KEY = 'corum.settings.developerMode'
 
 /** host RPC 调用包装（rpc 缺席时抛错，由调用方 catch 成 ErrorLine）。 */
@@ -269,9 +275,12 @@ export function HooksPage(_props: SettingsPageProps): ReactElement {
 
 /* ── 诊断（jEj99）────────────────────────────────────────────────── */
 
-/** 读开发者模式偏好。 */
+/** 读开发者模式偏好（兼容旧壳 `'1'` 与本页历史 `'true'` 两套口径）。 */
 function readDeveloperMode(): boolean {
-  try { return localStorage.getItem(DEVELOPER_MODE_KEY) === 'true' } catch { return false }
+  try {
+    const v = localStorage.getItem(DEVELOPER_MODE_KEY)
+    return v === '1' || v === 'true'
+  } catch { return false }
 }
 
 /**
@@ -294,7 +303,8 @@ export function DiagnosticsPage({ face }: SettingsPageProps): ReactElement {
 
   const toggleDeveloper = useCallback((next: boolean) => {
     setDeveloper(next)
-    try { localStorage.setItem(DEVELOPER_MODE_KEY, String(next)) } catch { /* 仅偏好 */ }
+    // 写 `'1'`/`'0'`（与旧壳同口径，双壳互认；读兼容 `'true'` 已在 readDeveloperMode）。
+    try { localStorage.setItem(DEVELOPER_MODE_KEY, next ? '1' : '0') } catch { /* 仅偏好 */ }
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('corum:developer-mode-change', { detail: next }))
     }

@@ -199,6 +199,25 @@ export function CelerFrame({
     setTabs(prev => onPanelSwitch(prev, activePanelId))
   }, [activePanelId])
 
+  /**
+   * 面板注册表「新增打开」⇒ 右区自动展开。
+   *
+   * 设计稿的轨迹按钮（vfglL「动作 = 点击 toggle 右侧区域显隐」）与侧栏「设置」入口
+   * 都是**先在注册表里 open 面板**、再由 CelerFrame 的本地 `rightOpen` 决定右区是否
+   * 占位。右区收起时点轨迹按钮：tab 进了 open、active 也变了，但 rightOpen 还是 false
+   * ⇒ 面板看不见（2026-12-25 实测：btnActive=true、rightOpen=false、panel 无 DOM）。
+   *
+   * 判据只认 **open 列表变长**（新增一个面板）：用户手动点「收起面板」只置
+   * rightOpen=false，不改 open 列表 ⇒ 不会被这条 effect 重新弹开（不打架）。
+   */
+  const prevOpenRef = useRef<readonly PanelId[]>(panels.open)
+  useEffect(() => {
+    const prev = prevOpenRef.current
+    const grew = panels.open.length > prev.length
+    prevOpenRef.current = panels.open
+    if (grew && panels.open.length > 0) setRightOpen(true)
+  }, [panels.open])
+
   const occupies = sidebarOccupiesWidth(drawer)
   const visible = sidebarVisible(drawer)
   const entryKind = collapseEntryKind(drawer, platform)
@@ -234,6 +253,19 @@ export function CelerFrame({
 
   // ⑦-⑥：只有工作区不是满高 —— 它 = 上部 fill + 1px + 底部面板 150。
   const showBottomPanel = !tabs.suspended && rightOpen
+
+  /**
+   * 打开一个面板并确保右区展开。
+   *
+   * 为什么包一层：面板注册表 `registry.open(id)` 只改 tab 清单与 active，
+   * 不改右区开合（`rightOpen` 是 CelerFrame 本地状态）。设计稿的轨迹按钮
+   * 「点击 = 切换右侧区域显隐」—— 右区收起时点它必须把右区打开，否则 tab
+   * 有了、面板却看不见（2026-12-25 实测：btnActive=true 但 rightOpen=false）。
+   */
+  const openPanel = useCallback((id: PanelId): void => {
+    onOpenPanel(id)
+    setRightOpen(true)
+  }, [onOpenPanel])
   // 底部面板高：尺寸拖拽（sizes.bottomPanel）与 tab 组状态（tabs.height）合并到一处
   // —— tabs.height 由旧的 range 控件写入，尺寸拖拽写 sizes.bottomPanel（见 sync 下面）。
   const bottomHeight = sizes.bottomPanel
@@ -331,7 +363,7 @@ export function CelerFrame({
            就会透出两套按钮（2026-12-21 用户报「很不合理」）。 */
         headButtons={winFrame ? 'visible' : 'hidden'}
         onCollapse={() => { setDrawer(prev => togglePin(prev)) }}
-        onOpenSettings={() => { onOpenPanel('settings') }}
+        onOpenSettings={() => { openPanel('settings') }}
         onOpenSettingsSection={onOpenSettingsSection}
         getUpdateState={getUpdateState}
         checkForUpdates={checkForUpdates}
@@ -493,7 +525,7 @@ export function CelerFrame({
                       <button
                         type="button"
                         className={css.panelTabName}
-                        onClick={() => { onOpenPanel(id) }}
+                        onClick={() => { openPanel(id) }}
                       >
                         {panel.title}
                       </button>
@@ -675,7 +707,7 @@ export function CelerFrame({
                 <PanelContainer
                   state={panels}
                   renderPanel={renderPanel}
-                  onOpen={onOpenPanel}
+                  onOpen={openPanel}
                   pickerOpen={pickerOpen}
                   onClosePicker={() => { setPickerOpen(false) }}
                   onOpenPicker={() => { setPickerOpen(true) }}

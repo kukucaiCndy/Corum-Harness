@@ -21,7 +21,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 // Type-only: pulls the `ctx.theme` Context merge + the `theme/change` event.
 import type {} from '@deepseek-ai/dsh-client-ui-theme/client'
 import { type Context as ClientContext } from '@deepseek-ai/cordis'
-import { useCallback, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 import { CelerFrame } from './CelerFrame.tsx'
 import type { CelerFrameProps } from './CelerFrame.tsx'
@@ -40,6 +40,8 @@ import type { SortMode, SortTarget } from './sidebar-sessions.ts'
 import { applyTokens, isDarkTheme } from './tokens.ts'
 import { GLASS_TOKENS, applyCorumVars } from '@corum/corum-ui-base/client'
 import { createCelerLayout } from './celer-layout.ts'
+import { TrajectoryButton } from './TrajectoryButton.tsx'
+import { useDeveloperMode } from './developer-mode.ts'
 import { applyAppearanceVars, loadAppearancePrefs } from './appearance-prefs.ts'
 import type { DrawerPlatform } from './sidebar-drawer.ts'
 import type { ArchivedRow, SessionsFace } from './settings-pages-d.tsx'
@@ -73,6 +75,23 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
     conversation: { kind: 'single'; scope: 'session-maybe'; owner: Record<string, never> }
     'corum.titlebar.session': { kind: 'single'; scope: 'session' }
+    /**
+     * 轨迹区域（设计源 `AI 会话.pen` → vfglL「形态 = 壳网格右列区域 corum.trajectory，
+     * 与编辑器 / 终端同列同构：minWidth 320、默认宽 471、默认隐藏」）。
+     *
+     * celer 无网格 ⇒ 落在右区 TAB 面板容器的 `trajectory` 面板（面板内容 = 本槽）；
+     * occupant 由 `@corum/corum-ui-trajectory` 注册（apply 期 `slots.inject('corum.trajectory')`）。
+     * scope 与 ide 壳逐字一致：`{ kind: 'single'; scope: 'session-maybe' }`
+     * —— 无会话时 occupant 渲染空态「打开一个会话后查看轨迹」。
+     */
+    'corum.trajectory': { kind: 'single'; scope: 'session-maybe' }
+    /**
+     * 会话顶栏右侧工具位（list 槽）。声明权归 `@corum/corum-ui-conversation`
+     * 的 `corum.titlebar.session` 条目（`apply.ts:790`）；这里补一条**逐字一致**
+     * 的 SlotMap 行，只是为了让本包的类型闭包能注册 occupant（轨迹按钮，
+     * 见 `TrajectoryButton.tsx`）—— 与上方 `corum.titlebar.session` 同款手法。
+     */
+    'conversation.session.header.utilities': { kind: 'list'; scope: 'session' }
   }
 }
 
@@ -128,7 +147,7 @@ export interface CelerSlotRenderShare {
    * 会话顶栏段）。官方 `renderSlot` 按 SlotMap 静态收窄到本条目声明的 children。
    */
   readonly renderSlot: (
-    key: 'conversation' | 'corum.titlebar.session',
+    key: 'conversation' | 'corum.titlebar.session' | 'corum.trajectory',
     owner: Record<string, never>,
   ) => ReactNode
   /**
@@ -285,6 +304,9 @@ const BUILTIN_PANELS: readonly PanelDescriptor[] = [
   // 设计稿 ⑦ 面板清单表：设置 = 内建面板（用户菜单「设置」/ Cmd+, → 打开为右区 tab）。
   { id: 'settings', title: '设置', kind: 'builtin', order: 15 },
   { id: 'messages', title: '消息中心', kind: 'builtin', order: 20 },
+  // 轨迹面板（设计源 AI 会话.pen → vfglL）：默认**不打开**（设计稿「默认隐藏」），
+  // 由会话顶栏的轨迹按钮（开发者模式门禁）toggle 打开/收起。
+  { id: 'trajectory', title: '轨迹', kind: 'builtin', order: 25 },
   { id: 'testsuite', title: '测试中心', kind: 'extension', order: 30 },
   { id: 'browser', title: '浏览器', kind: 'extension', order: 40 },
 ]
@@ -302,12 +324,24 @@ function renderPanelContent(
   settingsFace: SettingsFace,
   sessionsFace: SessionsFace | undefined,
   settingsNav: SettingsNavState,
+  trajectorySlot: ReactNode,
 ): ReactNode {
   switch (id) {
     case WORKSPACE_PANEL_ID:
       return <WorkspacePanel />
     case 'messages':
       return <MessagesPanel />
+    // 轨迹面板（设计源 AI 会话.pen → vfglL「形态 = 壳网格右列区域 corum.trajectory」）：
+    // celer 无网格 ⇒ 落在右区 TAB 面板的 `trajectory` 面板，面板内容 = `corum.trajectory` 槽。
+    case 'trajectory':
+      return (
+        <div
+          style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}
+          data-celer-trajectory-panel="true"
+        >
+          {trajectorySlot}
+        </div>
+      )
     // 设置 = 内建面板（设计稿 ⑦ 面板清单表）：渲染完整设置中心（826×960 面板）。
     // ⚠️ `PanelContainer` 以 `panel.id` 为 key 且关掉面板不卸载 ⇒ 单改 prop 不生效；
     // 用 nonce key 强制重挂载，否则「账户与用量」点完仍停在上一次的 section。
@@ -403,8 +437,8 @@ interface UpdateApi {
  * @returns 骨架元素树。
  */
 function CelerFrameSubscribed({
-  registry, sidebarSessions, renderSlot, settingsNav, updateApi, sessionBand, ...rest
-}: Omit<CelerFrameProps, 'panels' | 'onOpenPanel' | 'onClosePanel' | 'sidebarData' | 'onNewSession' | 'onSelectSession'> & {
+  registry, sidebarSessions, renderSlot, settingsNav, updateApi, sessionBand, renderPanelBase, ...rest
+}: Omit<CelerFrameProps, 'panels' | 'onOpenPanel' | 'onClosePanel' | 'sidebarData' | 'onNewSession' | 'onSelectSession' | 'renderPanel'> & {
   registry: PanelRegistryFace
   sidebarSessions?: SidebarSessionsFace | undefined
   /** 设置中心落页的共享持有形（注入闭包 `renderPanel` 也读同一份）。 */
@@ -412,6 +446,8 @@ function CelerFrameSubscribed({
   updateApi: UpdateApi
   /** 会话域绑定源（`uiSession.adapter.current`）：决定 strict `session` 槽能否渲染。 */
   sessionBand?: SessionBandSource | undefined
+  /** 面板内容渲染（注入面提供：`(id, trajectorySlot) => ReactNode`）。 */
+  renderPanelBase: (id: string, trajectorySlot: ReactNode) => ReactNode
   /** 官方机制：子槽渲染面由注册表按声明的 children 传下来（`PropsRenderSlots`）。 */
   renderSlot: CelerSlotRenderShare['renderSlot']
 }): ReactElement {
@@ -521,6 +557,7 @@ function CelerFrameSubscribed({
   return (
     <CelerFrame
       {...rest}
+      renderPanel={id => renderPanelBase(id, renderSlot('corum.trajectory', {}))}
       panels={panels}
       onOpenPanel={id => { registry.open(id) }}
       onClosePanel={id => { registry.close(id) }}
@@ -782,6 +819,10 @@ export function apply(ctx: ClientContext): void {
           // celer 不挂 titlebar 包，故声明权收归本壳；本壳不渲染它（会话栏有自己
           // 的顶栏位），声明只为让 occupant 挂得上。
           'corum.titlebar.session': { kind: 'single', scope: 'session' },
+          // 轨迹区域（设计源 AI 会话.pen → vfglL）：occupant 由 corum-ui-trajectory 注册
+          // （apply 期 slots.inject('corum.trajectory')）。celer 无网格 ⇒ 渲染在右区
+          // TAB 面板的 `trajectory` 面板里（renderPanelContent 的 case）。
+          'corum.trajectory': { kind: 'single', scope: 'session-maybe' },
         },
         inject: () => ({
           platform,
@@ -791,14 +832,52 @@ export function apply(ctx: ClientContext): void {
           updateApi,
           loadUsageRows,
           sessionBand,
-          renderPanel: (id: string) => renderPanelContent(id, settingsFace, sessionsFace, settingsNav),
+          renderPanelBase: (id: string, trajectorySlot: ReactNode) => renderPanelContent(id, settingsFace, sessionsFace, settingsNav, trajectorySlot),
         }),
       },
       CelerFrameSubscribed,
     )
 
+    // 会话顶栏轨迹按钮（设计源 AI 会话.pen → vfglL）：
+    // occupant 挂在 `conversation.session.header.utilities`（list 槽，id 'trajectory-button'）。
+    // 按钮的 active = 面板注册表里 `trajectory` 是否打开；toggle = registry.open/close。
+    // 槽是本壳声明的 `corum.titlebar.session` 条目的 children（conversation fork 注册）。
+    const TrajectoryButtonOccupant = (): ReactElement => {
+      const state = useSyncExternalStore(
+        useCallback((listener: () => void) => registry.subscribe(() => { listener() }), [registry]),
+        () => registry.getState(),
+      )
+      // 门禁关闭 ⇒ 已展开的轨迹区域**自动收起**（设计稿 vfglL「门禁」原文：
+      // 「关闭时按钮消失，已展开的区域同时自动收起」）。本 effect 挂在 occupant 上
+      // （它在会话顶栏常驻）—— 开发者模式一关就先收面板，再让 TrajectoryButton
+      // 自己 render null（按钮消失）。
+      const developerMode = useDeveloperMode()
+      useEffect(() => {
+        if (!developerMode && registry.getState().open.includes('trajectory')) {
+          registry.close('trajectory')
+        }
+      }, [developerMode])
+      const active = state.active === 'trajectory' && state.open.includes('trajectory')
+      return (
+        <TrajectoryButton
+          active={active}
+          onToggle={() => {
+            if (state.open.includes('trajectory')) registry.close('trajectory')
+            else registry.open('trajectory')
+          }}
+        />
+      )
+    }
+    const disposeTrajectoryBtn = ctx.slots.inject('conversation.session.header.utilities', () =>
+      ctx.slots.register({
+        name: 'conversation.session.header.utilities',
+        id: 'trajectory-button',
+        order: 0,
+      }, TrajectoryButtonOccupant))
+
     return () => {
       disposeRoot()
+      void disposeTrajectoryBtn()
       for (const d of disposes) d()
       media?.removeEventListener('change', onScheme)
       themeObserver.disconnect()
