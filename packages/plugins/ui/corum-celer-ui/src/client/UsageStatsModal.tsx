@@ -460,7 +460,11 @@ export function UsageStatsModal({ onClose, loadRows, onOpenSession }: UsageStats
       label: '本月总用量',
       value: available ? formatInt(month.steps) : dash,
       unit: available ? '次' : undefined,
-      sub: available && prevSteps > 0 ? `较上月 ${signedPercent(month.steps, prevSteps)}` : undefined,
+      // 「较上月」只在两个月都有数据时才有意义：本月 0 或上月无数据都不渲染
+      // （否则会显示语义误导的 -100%）。
+      sub: available && month.steps > 0 && prevSteps > 0
+        ? `较上月 ${signedPercent(month.steps, prevSteps)}`
+        : undefined,
     },
     {
       label: '输入 Token',

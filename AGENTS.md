@@ -113,18 +113,26 @@
   UI/CSS, sessions, subagents/orchestration, event bus, models, debugging
   recipes, collaboration). Rules do **not** go here; they graduate into
   `dev-conventions.md`.
-- `docs/HANDOFF-2026-12-22-celer-mvp-sidebar-and-conversation.md` — **最新交接（本文件是起点）**
-  （2026-12-22 场：**celer 壳 MVP** —— 用户定调「把核心 MVP 跑起来：侧栏会话/工作区 + 会话对话 +
-  Agent 能力」。**已打通**：对话视图（conversation fiber ACTIVE，空态卡 + Agent + 模型选择器）·
-  321 个真实会话列表 + 切会话（`corumNavigation.openSession` 真指针验）· 侧栏 15 态静态几何全符合
-  设计稿。**两个关键解封**：① conversation 激活失败根因 = `slot "corum.titlebar.session" is not
-  declared`（渲染端门禁只报 `failed`，真因要从 **fiber 的 `_error`** 读；celer 壳补槽声明后 ACTIVE）
-  ② 会话列表恒 0 根因 = 订阅口错（`sessions`/`workspaces` 服务**本身没有 `subscribe`**，必须订
-  `list.subscribe`）。**卡住**：工作区分组恒显示 0（服务 30 项 ready，侧栏渲染空态）—— 已排除 7 条假设，
-  最强未追线索 = 52 个 fiber 的 `ctx.get('workspaces')` 都返回 30 项但 `sameAsRoot: false`。
-  **§2 = 卡点与已排除清单（别重复）**；§3 = 已验部分（别重验）；§4 = 待办；§5 = **本场最贵教训：
-  又没读设计稿就拍了 6 条语义全错**（纪律：走 `corum-pencil-to-ide` 六步、提取表等用户确认、
-  **禁止读 `.pen` JSON**）；§6 = 快速命令 + 关键不变量。**下个 session 从这里开始。**）
+- `docs/HANDOFF-2026-12-24-celer-sidebar-sort-context-menu-pin.md` — **最新交接（本文件是起点）**
+  （2026-12-23 夜 → 2026-12-24 场：用户边用边报障，7 轮改动 **全部实机验穿**、**未提交**。
+  按用户澄清定型：①**排序两份独立**（`SortTarget = 'loose'|'workspaces'`，任务 ⋯ 只切散会话、
+  工作区 ⋯ 只切**工作区列表本身**——手动排序=工作区行可拖拽重排，工作区内会话固定 recency 无手柄）
+  ②**工作区置顶**（⋯ 菜单置顶/取消置顶、可多置顶、最新置顶最上；落盘 `workspaceListPrefs`）
+  ③**会话行右键菜单**（`SessionMenu`：重命名/归档/分叉/提炼，能力缺席不渲染；设计稿没有 → 需求单
+  `doc/UXDesign/设计需求-2026-12-23-…md`）④**菜单定位**：`onContextMenu` 传行顶 + `createPortal`
+  到 body（`.sidebar` 的 `backdrop-filter` 是 fixed 的包含块 ⇒ 菜单偏低 40px）⑤任务头 chevron 常显 +
+  只点 chevron 切换、⋯ 悬停才显；**三处箭头统一**（展开 `chevron-up` / 收起 `chevron-down`）；
+  **删「手动排序」chip** ⑥拖拽健壮性：`setPointerCapture` 抛 `NotFoundError` 要 try/catch + window 级
+  pointermove/pointerup 兜底 + 用事件坐标重算落点。
+  **§3 = 下个 session 第一件事（删 4 处 `[drag-probe]` 探针 → 提交 → 重启 :9222 → 真鼠标验）；
+  §5 = 三个坑；§6 = 不变量；§9 = 遗留。下个 session 从这里开始。**）
+- `docs/HANDOFF-2026-12-23-celer-sidebar-full-fidelity.md` — 上一份交接
+  （2026-12-23 场：celer 左侧栏 + 用户菜单 + 用量统计弹窗按 `design.lib.pen` 全量复刻，CDP 验穿。
+  关键：① 工作区恒 0 根因 = `workspaces` 不在 `inject` 声明里；② `getSnapshot` 必须返回稳定引用
+  （uSES / React error #185）；③ 两个槽声明不能删（`conversation` + `corum.titlebar.session`）。）
+- `docs/HANDOFF-2026-12-22-celer-mvp-sidebar-and-conversation.md` — 上一份交接
+  （2026-12-22 场：**celer 壳 MVP** —— 对话视图 ACTIVE、会话列表、切会话；
+  §5 = 设计稿纪律。**已被 2026-12-24 交接超越，留档。**）
 - `docs/HANDOFF-2026-12-20-celer-settings-center.md` — 上一份交接
   （2026-12-20 场起：**celer 设置中心按 `设置中心.pen` v4 全量实现** —— 面板 826×960 =
   nav 176 + content 650，6 组 19 项导航，23 页；新建 12 个文件约 4900 行；

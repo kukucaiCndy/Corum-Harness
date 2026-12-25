@@ -22,20 +22,21 @@
  * @module @corum/corum-celer-ui/client/CelerSidebar
  */
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type {
   KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactElement, RefObject,
 } from 'react'
 import {
-  Bell, Blocks, Briefcase, ChartColumn, Check, ChevronDown, ChevronRight, ChevronUp,
+  Archive, Bell, Blocks, Briefcase, ChartColumn, Check, ChevronDown, ChevronRight, ChevronUp,
   CircleCheck, CirclePlus, Download, Ellipsis, Folder, FolderKanban, FolderOpen, FolderPlus,
-  GripVertical, History,
-  Lock, MessageSquare, PanelLeftClose, PanelLeftOpen, Pencil, Plus, RefreshCw, RotateCw,
-  Search, Settings, SquarePen, Star, Store, Trash2, User,
+  GitFork, GripVertical, History,
+  Lock, MessageSquare, PanelLeftClose, PanelLeftOpen, Pencil, Pin, Plus, RefreshCw, RotateCw,
+  Search, Settings, Sparkles, SquarePen, Star, Store, Trash2, User,
 } from 'lucide-react'
 import { CelerMark } from './CelerMark.tsx'
 import { UsageStatsModal } from './UsageStatsModal.tsx'
-import { computeDropOrder, keyboardMoveOrder } from './sidebar-sessions.ts'
-import type { SortMode } from './sidebar-sessions.ts'
+import { computeDropOrder, keyboardMoveOrder, LOOSE_ORDER_KEY, WORKSPACES_LIST_KEY } from './sidebar-sessions.ts'
+import type { SortMode, SortTarget } from './sidebar-sessions.ts'
 import css from './CelerSidebar.module.css'
 
 /** 集成中心的四个子项。 */
@@ -72,6 +73,8 @@ export interface WorkspaceGroup {
   readonly name: string
   /** 工作区目录路径（⋯ 菜单「打开文件夹」用，不常驻显示）。 */
   readonly path?: string | undefined
+  /** 是否置顶（最新置顶的排在最前）。 */
+  readonly pinned?: boolean | undefined
   readonly sessions: readonly SessionRow[]
   readonly expanded?: boolean | undefined
 }
@@ -83,6 +86,8 @@ export interface SidebarData {
   readonly newSessionLabel: string
   /** 散会话区：平铺的未归入任何工作区的会话（按 updatedAt 倒序，无二级分组）。 */
   readonly looseSessions: readonly SessionRow[]
+  /** 「任务」分组自己的排序模式（与工作区各自独立，设计稿 eNE2a 只画了工作区的）。 */
+  readonly looseSortMode: SortMode
   readonly workspaces: {
     readonly label: string
     readonly count: number
@@ -123,6 +128,7 @@ export const DESIGN_SIDEBAR_DATA: SidebarData = {
     { id: 's1', title: '侧栏工作区改造', time: '刚刚', dot: 'success', active: true },
     { id: 's2', title: 'IDE 壳 GridView', time: '12m', dot: 'brand' },
   ],
+  looseSortMode: 'recency',
   workspaces: {
     label: '工作区', count: 1, sortMode: 'recency', hasWorkspaces: true,
     groups: [
@@ -192,6 +198,43 @@ interface DragState {
 interface DropGeometry {
   readonly index: number
   readonly top: number
+}
+
+/**
+ * 计算**工作区列表**的落点几何（工作区行拖拽）。
+ *
+ * 与 {@link computeDropGeometry} 同一套口径，只是量的是 `[data-workspace-id]`。
+ * 落点线绝对定位在 `.workspaceList`（滚动容器）内 ⇒ top 用「行顶 − 容器顶 +
+ * 容器 scrollTop」换算到内容坐标（abs-child 相对 padding box 原点，原点随滚动移动）。
+ * @param rows - 工作区行 id 序列（按显示顺序）。
+ * @param dragId - 被拖工作区 id。
+ * @param clientY - 光标 y（视口坐标）。
+ * @param container - `.workspaceList` 元素（滚动容器）。
+ * @returns 落点几何；列表为空返回 null。
+ */
+function computeWorkspaceDropGeometry(
+  rows: readonly string[],
+  dragId: string,
+  clientY: number,
+  container: HTMLElement | null,
+): DropGeometry | null {
+  if (container === null) return null
+  const contRect = container.getBoundingClientRect()
+  const rects: { rect: DOMRect; top: number }[] = []
+  for (const id of rows) {
+    if (id === dragId) continue
+    const el = document.querySelector(`[data-workspace-id="${id}"]`)
+    if (el === null) continue
+    const r = el.getBoundingClientRect()
+    rects.push({ rect: r, top: r.top - contRect.top + container.scrollTop })
+  }
+  if (rects.length === 0) return null
+  for (let i = 0; i < rects.length; i++) {
+    const { rect, top } = rects[i]!
+    if (clientY <= rect.top + rect.height / 2) return { index: i, top }
+  }
+  const last = rects[rects.length - 1]!
+  return { index: rects.length, top: last.top + last.rect.height }
 }
 
 /** 拖拽 hook 的入参（由 CelerSidebar 传下来）。 */
@@ -265,32 +308,47 @@ function useManualSortDrag({
   dragRow: SessionRow | null
   savedTip: boolean
   listRef: (el: HTMLDivElement | null) => void
+  /** 散会话滚动容器（`.sessionSlotViewport`）的 ref 回调。 */
+  slotListRef: (el: HTMLDivElement | null) => void
   dragOptionsFor: (ws: WorkspaceGroup) => RowDragOptions
+  /** 散会话（「任务」分组）的拖拽面：`workspaceId` 固定为 {@link LOOSE_ORDER_KEY}。 */
+  looseDragOptions: RowDragOptions
+  /** 工作区行的拖拽面（手动排序时工作区行可拖拽重排）。 */
+  workspaceDragOptions: RowDragOptions
 } {
   const [drag, setDrag] = useState<DragState | null>(null)
   const [savedTip, setSavedTip] = useState(false)
   const tipTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const scrollElRef = useRef<HTMLDivElement | null>(null)
+  /** 散会话（「任务」分组）的滚动容器 `.sessionSlotViewport`（自动滚动的另一个目标）。 */
+  const slotElRef = useRef<HTMLDivElement | null>(null)
   const autoScrollRef = useRef<number | null>(null)
   const dragRef = useRef<DragState | null>(null)
   dragRef.current = drag
   /** 拖拽是否处于活动态（`drag !== null` 的布尔，用作 effect 依赖）。 */
   const dragging = drag !== null
-  /** groups 的最新引用（自动滚动 rAF 回调里要读最新数据）。 */
-  const groupsRef = useRef(data.workspaces.groups)
-  groupsRef.current = data.workspaces.groups
+  /** 按列表 id 取成员行的 latest-context 缓存（rAF 回调里要读最新数据）。 */
+  const rowsRef = useRef<(id: string) => readonly SessionRow[]>(() => [])
+  rowsRef.current = (id: string): readonly SessionRow[] => {
+    if (id === LOOSE_ORDER_KEY) return data.looseSessions
+    return data.workspaces.groups.find(g => g.id === id)?.sessions ?? []
+  }
+  /** 工作区列表的显示顺序（拖拽排序用；`rowsRef` 只覆盖会话行）。 */
+  const wsIdsRef = useRef<readonly string[]>([])
+  wsIdsRef.current = data.workspaces.groups.map(g => g.id)
 
   /**
    * 用光标 y 重算落点几何（行矩形直接量 DOM；线 top 相对滚屏元素内容）。
-   * @param wsId - 工作区 id。
+   * @param wsId - 列表 id（工作区 id / 散会话的 `LOOSE_ORDER_KEY` / `WORKSPACES_LIST_KEY`）。
    * @param rowId - 被拖行 id。
    * @param pointerY - 光标 y（视口坐标）。
-   * @returns 落点几何；查不到工作区返回 null。
+   * @returns 落点几何；列表为空返回 null。
    */
   const geometryFor = (wsId: string, rowId: string, pointerY: number): DropGeometry | null => {
-    const ws = groupsRef.current.find(g => g.id === wsId)
-    if (ws === undefined) return null
-    return computeDropGeometry(ws.sessions, rowId, pointerY)
+    if (wsId === WORKSPACES_LIST_KEY) {
+      return computeWorkspaceDropGeometry(wsIdsRef.current, rowId, pointerY, scrollElRef.current)
+    }
+    return computeDropGeometry(rowsRef.current(wsId), rowId, pointerY)
   }
 
   // 自动滚动：拖到列表上下边缘 24px 内滚动，**速度随靠近加深**（线性：距边缘 24px → 0px，贴边 / 越界 → max）。
@@ -298,9 +356,13 @@ function useManualSortDrag({
     if (!dragging) return undefined
     const tick = (): void => {
       autoScrollRef.current = null
-      const el = scrollElRef.current
       const current = dragRef.current
-      if (el === null || current === null) return
+      if (current === null) return
+      // 按被拖列表选滚动容器：散会话（「任务」分组）滚 .sessionSlotViewport，
+      // 工作区会话滚 .workspaceList。以前恒定用 .workspaceList ⇒ 拖散会话时读的是
+      // 工作区列表的矩形，命中边缘就误触滚动并覆盖 dropIndex。
+      const el = current.workspaceId === LOOSE_ORDER_KEY ? slotElRef.current : scrollElRef.current
+      if (el === null) return
       const rect = el.getBoundingClientRect()
       const distTop = current.pointerY - rect.top
       const distBottom = rect.bottom - current.pointerY
@@ -342,8 +404,34 @@ function useManualSortDrag({
       dragRef.current = null
       setDrag(null)
     }
+    // pointerup 兜底（window 级，capture 阶段）：若 setPointerCapture 失败（无活动
+    // 指针 / 合成事件 / 某些环境），pointerup 不会派发到 grip 上 ⇒ 拖拽永远停在
+    // 「dragging」态、ghost 不消失（实测：CDP drag 后 dragging=1 卡住）。
+    // capture 成功后 pointerup 会先到 grip（onPointerUp → dragRef 清空），
+    // 本兜底再进来时 dragRef 已是 null ⇒ 幂等，不会重复提交。
+    const onUp = (e: PointerEvent): void => {
+      if (dragRef.current === null) return
+      onDragEnd(false, e.clientX, e.clientY)
+    }
+    const onMove = (e: PointerEvent): void => {
+      if (dragRef.current === null) return
+      onDragMove(e.clientX, e.clientY)
+    }
+    const onCancel = (): void => {
+      if (dragRef.current === null) return
+      onDragEnd(true)
+    }
     window.addEventListener('keydown', onKey, true)
-    return () => { window.removeEventListener('keydown', onKey, true) }
+    window.addEventListener('pointermove', onMove, true)
+    window.addEventListener('pointerup', onUp, true)
+    window.addEventListener('pointercancel', onCancel, true)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('pointermove', onMove, true)
+      window.removeEventListener('pointerup', onUp, true)
+      window.removeEventListener('pointercancel', onCancel, true)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- onDragEnd 每次渲染重建，仅依赖 dragging
   }, [dragging])
 
   useEffect(() => () => {
@@ -357,8 +445,19 @@ function useManualSortDrag({
   }
 
   const commit = (wsId: string, nextOrder: readonly string[]): void => {
-    actions?.onSaveManualOrder?.(wsId, [...nextOrder])
+    if (wsId === WORKSPACES_LIST_KEY) {
+      actions?.onSaveWorkspaceListOrder?.([...nextOrder])
+    } else {
+      actions?.onSaveManualOrder?.(wsId, [...nextOrder])
+    }
     showSavedTip()
+  }
+
+  /** 当前被拖列表的完整 id 序（会话行取自 rowsRef；工作区列表取自 wsIdsRef）。 */
+  const orderOf = (listId: string): readonly string[] => {
+    if (listId === WORKSPACES_LIST_KEY) return wsIdsRef.current
+    const rows = rowsRef.current(listId)
+    return rows.map(r => r.id)
   }
 
   const onDragStart = (workspaceId: string, rowId: string, pointerX: number, pointerY: number): void => {
@@ -389,18 +488,21 @@ function useManualSortDrag({
     }))
   }
 
-  const onDragEnd = (cancelled: boolean): void => {
+  const onDragEnd = (cancelled: boolean, pointerX?: number, pointerY?: number): void => {
     const current = dragRef.current
     if (current === null) return
     // 先清 ref 再 setState：Esc 已取消时 ref 是 null ⇒ 这里不会重复提交。
     dragRef.current = null
     setDrag(null)
     if (cancelled) return
-    const ws = groupsRef.current.find(g => g.id === current.workspaceId)
-    if (ws === undefined) return
-    const currentOrder = ws.sessions.map(r => r.id)
+    const currentOrder = orderOf(current.workspaceId)
+    if (currentOrder.length === 0) return
     // ⌥ 的落点在松手那一刻重算一次（drag 态里的 dropIndex 可能是上一帧的）。
-    const geo = geometryFor(current.workspaceId, current.rowId, current.pointerY)
+    // 落点必须用**松手那一刻**的光标 y：pointer capture 失败时 grip 上的 onPointerMove
+    // 收不到后续移动（实测 CDP 下 pointermove 目标变 DIV）⇒ dragRef 里的 pointerY 是
+    // 陈旧的，落点会算回原位导致「拖不动」。用事件里带的坐标兜底。
+    const endY = pointerY ?? current.pointerY
+    const geo = geometryFor(current.workspaceId, current.rowId, endY)
     const drop = geo?.index ?? current.dropIndex
     if (drop === null) return
     // 拖回原位 ⇒ 不保存、不弹回执（设计稿 note）：新顺序与现顺序一致即返回。
@@ -410,9 +512,8 @@ function useManualSortDrag({
   }
 
   const onKeyMove = (wsId: string, rowId: string, direction: -1 | 1): void => {
-    const ws = groupsRef.current.find(g => g.id === wsId)
-    if (ws === undefined) return
-    const currentOrder = ws.sessions.map(r => r.id)
+    const currentOrder = orderOf(wsId)
+    if (currentOrder.length === 0) return
     const next = keyboardMoveOrder(currentOrder, rowId, direction)
     // 已是顶 / 底：纯函数返回原数组引用 ⇒ 不白存一次。
     if (next === currentOrder) return
@@ -421,8 +522,13 @@ function useManualSortDrag({
 
   const dragRow = ((): SessionRow | null => {
     if (drag === null) return null
-    const ws = groupsRef.current.find(g => g.id === drag.workspaceId)
-    return ws?.sessions.find(s => s.id === drag.rowId) ?? null
+    if (drag.workspaceId === WORKSPACES_LIST_KEY) {
+      // 工作区行被拖：ghost 复用上一行的数据形状（标题=工作区名）。
+      const ws = data.workspaces.groups.find(g => g.id === drag.rowId)
+      if (ws === undefined) return null
+      return { id: ws.id, title: ws.name, time: '', dot: 'idle' }
+    }
+    return rowsRef.current(drag.workspaceId).find(s => s.id === drag.rowId) ?? null
   })()
 
   const dropLine = ((): { top: number; wsId: string } | null => {
@@ -436,8 +542,11 @@ function useManualSortDrag({
     dragRow,
     savedTip,
     listRef: (el) => { scrollElRef.current = el },
+    slotListRef: (el) => { slotElRef.current = el },
     dragOptionsFor: (ws) => ({
-      manual: data.workspaces.sortMode === 'manual',
+      // 2026-12-24 用户澄清：工作区排序 = 工作区**列表**排序，工作区内的会话不再有
+      // 手动排序（固定按最近更新倒序）⇒ manual 恒 false（不渲染手柄）。
+      manual: false,
       workspaceId: ws.id,
       drag,
       onDragStart,
@@ -445,6 +554,25 @@ function useManualSortDrag({
       onDragEnd,
       onKeyMove,
     }),
+    looseDragOptions: {
+      manual: data.looseSortMode === 'manual',
+      workspaceId: LOOSE_ORDER_KEY,
+      drag,
+      onDragStart,
+      onDragMove,
+      onDragEnd,
+      onKeyMove,
+    },
+    /** 工作区行的拖拽面（手动排序时工作区行可拖拽重排）。 */
+    workspaceDragOptions: {
+      manual: data.workspaces.sortMode === 'manual',
+      workspaceId: WORKSPACES_LIST_KEY,
+      drag,
+      onDragStart,
+      onDragMove,
+      onDragEnd,
+      onKeyMove,
+    },
   }
 }
 
@@ -480,12 +608,18 @@ function SavedTip(): ReactElement {
 }
 
 /** 一条会话行（设计稿 sr：散会话 248×30 / 集合内 248×26）。 */
-function SessionRowView({ row, compact, onSelect, drag: dragOptions }: {
+function SessionRowView({ row, compact, onSelect, drag: dragOptions, onContextMenu, renaming, onSubmitRename, onCancelRename }: {
   row: SessionRow
   compact?: boolean
   onSelect?: ((id: string) => void) | undefined
   /** 手动排序拖拽面（仅工作区内会话传入；散会话不传 ⇒ 无手柄、无拖拽）。 */
   drag?: RowDragOptions | undefined
+  /** 右键 → 打开会话菜单（坐标由调用方按鼠标点记）。 */
+  onContextMenu?: ((id: string, x: number, y: number) => void) | undefined
+  /** 行内重命名态。 */
+  renaming?: boolean | undefined
+  onSubmitRename?: ((title: string) => void) | undefined
+  onCancelRename?: (() => void) | undefined
 }): ReactElement {
   const interactive = onSelect !== undefined
   const manual = dragOptions?.manual === true
@@ -497,7 +631,9 @@ function SessionRowView({ row, compact, onSelect, drag: dragOptions }: {
     if (e.button !== 0) return
     // 阻止行本身的选择行为，并捕获指针（拖出元素后仍能收到事件）。
     e.preventDefault()
-    e.currentTarget.setPointerCapture(e.pointerId)
+    // 非真实活动指针（合成事件 / CDP 派发）下 setPointerCapture 会抛 NotFoundError，
+    // 不包 try/catch 会中断拖拽启动（与会话行同款，2026-12-24 修）。
+    try { e.currentTarget.setPointerCapture(e.pointerId) } catch { /* 无活动指针 */ }
     dragOptions.onDragStart(dragOptions.workspaceId, row.id, e.clientX, e.clientY)
   }
 
@@ -530,10 +666,35 @@ function SessionRowView({ row, compact, onSelect, drag: dragOptions }: {
             onKeyDown: handleKeyDown,
           }
         : {})}
+      onContextMenu={onContextMenu === undefined ? undefined : (e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        // 菜单锚定在**被右键行的顶部**（用户 2026-12-24：菜单顶 = 行顶，而非鼠标点）。
+        // 鼠标点在行下半区时 / 鼠标 y 在行底附近，菜单会看起来「跟着下一行走」，
+        // 用户会误以为菜单属于下一行。取行矩形 top 最稳。
+        const rect = e.currentTarget.getBoundingClientRect()
+        onContextMenu(row.id, e.clientX, rect.top)
+      }}
     >
       {compact === true && <span className={css.rail} />}
       <Dot kind={row.dot} compact={compact} />
-      <span className={css.sessionTitle}>{row.title}</span>
+      {renaming === true
+        ? (
+          <input
+            className={css.sessionRenameInput}
+            autoFocus
+            defaultValue={row.title}
+            data-session-rename-input="true"
+            onClick={e => { e.stopPropagation() }}
+            onContextMenu={e => { e.stopPropagation() }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') { e.preventDefault(); onSubmitRename?.(e.currentTarget.value) }
+              else if (e.key === 'Escape') { e.preventDefault(); onCancelRename?.() }
+            }}
+            onBlur={e => { onSubmitRename?.(e.currentTarget.value) }}
+          />
+        )
+        : <span className={css.sessionTitle}>{row.title}</span>}
       <span className={css.sessionTime}>{row.time}</span>
       {/* 拖拽手柄（仅手动排序模式 + 仅工作区内会话；recency 不渲染） */}
       {manual && (
@@ -545,16 +706,17 @@ function SessionRowView({ row, compact, onSelect, drag: dragOptions }: {
           onPointerDown={handlePointerDown}
           onPointerMove={e => { dragOptions?.onDragMove(e.clientX, e.clientY) }}
           onPointerUp={e => {
-            if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId)
+            // ⚠️ 顺序要紧：先提交「非取消」的 onDragEnd，再 releasePointerCapture。
+            // releasePointerCapture 会**同步**派发 lostpointercapture；若丢失捕获被当成取消，
+            // 它先到 ⇒ `onDragEnd(true)` 清空 dragRef，随后真正的 onDragEnd(false) 被幂等门
+            // 挡掉 ⇒ 永不落盘、ghost 消失（真鼠标报障「拖不动」的根因）。
             dragOptions?.onDragEnd(false)
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId)
           }}
           onPointerCancel={e => {
+            // 真取消（系统打断 / 手势被接管）：先取消再释放捕获，理由同上。
+            dragOptions?.onDragEnd(true)
             if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId)
-            dragOptions?.onDragEnd(true)
-          }}
-          onLostPointerCapture={() => {
-            // 窗口失焦 / 捕获丢失也算取消（设计稿：Esc / 拖回原位不改变顺序）。
-            dragOptions?.onDragEnd(true)
           }}
         >
           <GripVertical size={12} strokeWidth={2} color="currentColor" />
@@ -568,6 +730,74 @@ function SessionRowView({ row, compact, onSelect, drag: dragOptions }: {
 const WS_MENU_ITEMS = ['打开文件夹', '重命名', '从列表中移除'] as const
 
 /**
+ * 会话行右键菜单（2026-12-23 用户要求；设计稿 `design.lib.pen` 侧栏区域**没有**
+ * 这个菜单的设计 —— 已按设计稿同一套菜单语言补规格，见
+ * `docs/DESIGN-REQUEST-session-context-menu.md`）。
+ *
+ * 尺寸/配色沿用工作区 ⋯ 菜单 `tOVXu`（168 宽 / pad 7 / gap 2 / 每项 26 高 pad [0,7]
+ * gap 8 / fs 12 / 图标 13 `$label-secondary` / 浮层 `$overlay-bg` + 1px `$glass-border`
+ * + 阴影 0 8 24 `#08080FCC`）—— 同一套菜单，不另创风格。
+ *
+ * 能力缺席的项**不渲染**（`capabilities` 为 false）—— 不留「点了没反应」的死按钮。
+ */
+function SessionMenu({ x, y, capabilities, onAction, onClose }: {
+  x: number
+  y: number
+  capabilities: { readonly rename: boolean; readonly archive: boolean; readonly fork: boolean; readonly distill: boolean }
+  onAction: (action: 'rename' | 'archive' | 'fork' | 'distill') => void
+  onClose: () => void
+}): ReactElement {
+  const ref = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => { if (e.key === 'Escape') onClose() }
+    const onDown = (e: PointerEvent): void => {
+      if (ref.current?.contains(e.target as Node) !== true) onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('pointerdown', onDown, true)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('pointerdown', onDown, true)
+    }
+  }, [onClose])
+  const entries: readonly { key: 'rename' | 'archive' | 'fork' | 'distill'; label: string; icon: ReactElement }[] = [
+    { key: 'rename', label: '重命名', icon: <Pencil size={13} strokeWidth={2} color="var(--celer-label-secondary)" /> },
+    { key: 'archive', label: '归档', icon: <Archive size={13} strokeWidth={2} color="var(--celer-label-secondary)" /> },
+    { key: 'fork', label: '分叉会话', icon: <GitFork size={13} strokeWidth={2} color="var(--celer-label-secondary)" /> },
+    { key: 'distill', label: '提炼经验', icon: <Sparkles size={13} strokeWidth={2} color="var(--celer-label-secondary)" /> },
+  ]
+  const visible = entries.filter(e => capabilities[e.key])
+  if (visible.length === 0) return <></>
+  // ⚠️ 用 portal 挂到 body：`.sidebar` 有 `backdrop-filter` ⇒ 它成为 position:fixed 的
+  // **包含块**，fixed 的 top 会相对侧栏（y=40 起）而不是视口 ⇒ 实测 style.top=385px 的
+  // 菜单画在 425px（差 40 = 标题栏高度）。portal 到 body 后 top 就是视口坐标。
+  return createPortal(
+    <div
+      className={css.sessionMenu}
+      ref={ref}
+      role="menu"
+      data-session-menu="true"
+      style={{ left: x, top: y }}
+    >
+      {visible.map(entry => (
+        <button
+          key={entry.key}
+          type="button"
+          role="menuitem"
+          className={css.sessionMenuItem}
+          data-session-menu-item={entry.key}
+          onClick={() => { onAction(entry.key); onClose() }}
+        >
+          {entry.icon}
+          <span className={css.sessionMenuItemText}>{entry.label}</span>
+        </button>
+      ))}
+    </div>,
+    document.body,
+  )
+}
+
+/**
  * 会话 slot 的可见行数（设计稿：24 分组头 + 8×30 行 + 7×1 gap = 272 视口高）。
  *
  * 默认态只露 8 行 + 底部「更多 N 条」；点「更多」后展开（按钮收起 + 视口可滚）。
@@ -576,10 +806,15 @@ const VISIBLE_ROWS = 8
 
 /**
  * 工作区行的 ⋯ 菜单（设计稿 tOVXu：168×96，三项 154×26）。
+ *
+ * 2026-12-24 增补：加「置顶 / 取消置顶」一项（用户要求，可置顶多个、最新置顶在最前）。
+ * 置顶项放最前（最重要的显性动作），其余三项保持设计稿原序。
  */
-function WorkspaceMenu({ workspaceId, onAction, onClose }: {
+function WorkspaceMenu({ workspaceId, pinned, onAction, onTogglePin, onClose }: {
   workspaceId: string
+  pinned: boolean
   onAction: (action: 'open-folder' | 'rename' | 'remove', workspaceId: string) => void
+  onTogglePin: (workspaceId: string) => void
   onClose: () => void
 }): ReactElement {
   const ref = useRef<HTMLDivElement | null>(null)
@@ -602,6 +837,19 @@ function WorkspaceMenu({ workspaceId, onAction, onClose }: {
   ]
   return (
     <div className={css.wsMenu} ref={ref} role="menu">
+      {/* 置顶 / 取消置顶（可置顶多个；最新置顶的排最上） */}
+      <button
+        type="button"
+        role="menuitem"
+        className={css.wsMenuItem}
+        data-workspace-menu-item="pin"
+        onClick={() => { onTogglePin(workspaceId) }}
+      >
+        <Pin size={13} strokeWidth={2} color={pinned ? 'var(--celer-brand-accent)' : 'var(--celer-label-secondary)'} />
+        <span className={css.wsMenuItemText} style={pinned ? { color: 'var(--celer-label-primary)' } : undefined}>
+          {pinned ? '取消置顶' : '置顶'}
+        </span>
+      </button>
       {WS_MENU_ITEMS.map((label, i) => {
         const action = i === 0 ? 'open-folder' : i === 1 ? 'rename' : 'remove'
         return (
@@ -610,6 +858,7 @@ function WorkspaceMenu({ workspaceId, onAction, onClose }: {
             type="button"
             role="menuitem"
             className={css.wsMenuItem}
+            data-workspace-menu-item={action}
             data-danger={action === 'remove' ? 'true' : undefined}
             onClick={() => { onAction(action, workspaceId); onClose() }}
           >
@@ -826,18 +1075,29 @@ function CompactWorkspaceFloat({ groups, onSelect, onClose }: {
 
 /**
  * 工作区行（设计稿 Qg01h：248×30，folder tile + 名 + chevron + 悬停露 ⊕ ⋯）。
+ *
+ * 2026-12-24 增补（用户要求）：
+ * - 置顶：右键菜单「置顶 / 取消置顶」，可置顶多个，**最新置顶的在最上**（数据层排好）；
+ *   置顶态行首带 pin 标记。
+ * - 手动排序（工作区列表「手动排序」模式下）：行右侧有拖拽手柄，可拖拽重排工作区本身。
  */
-function WorkspaceRowView({ ws, onSelect, onMenuAction, onPlus, onRename }: {
+function WorkspaceRowView({ ws, onSelect, onMenuAction, onPlus, onRename, onTogglePin, drag }: {
   ws: WorkspaceGroup
   onSelect: (id: string) => void
   onMenuAction: (action: 'open-folder' | 'rename' | 'remove', workspaceId: string) => void
   onPlus: (workspaceId: string) => void
   onRename: (workspaceId: string, title: string) => void
+  /** 置顶 / 取消置顶（右键菜单）。 */
+  onTogglePin?: ((workspaceId: string) => void) | undefined
+  /** 工作区行的拖拽面（手动排序模式下传入）。 */
+  drag?: RowDragOptions | undefined
 }): ReactElement {
   const [hovered, setHovered] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const expanded = ws.expanded === true
+  const manual = drag?.manual === true
+  const dragging = drag?.drag !== null && drag?.drag !== undefined && drag.drag.rowId === ws.id
 
   if (renaming) {
     return (
@@ -863,6 +1123,9 @@ function WorkspaceRowView({ ws, onSelect, onMenuAction, onPlus, onRename }: {
       data-workspace-id={ws.id}
       data-expanded={expanded ? 'true' : 'false'}
       data-hovered={hovered ? 'true' : undefined}
+      data-pinned={ws.pinned === true ? 'true' : undefined}
+      data-manual={manual ? 'true' : undefined}
+      data-dragging={dragging ? 'true' : undefined}
       onMouseEnter={() => { setHovered(true) }}
       onMouseLeave={() => { setHovered(false); setMenuOpen(false) }}
     >
@@ -886,6 +1149,12 @@ function WorkspaceRowView({ ws, onSelect, onMenuAction, onPlus, onRename }: {
       >
         {ws.name}
       </span>
+      {/* 置顶标记（pin 12 $brand-accent；置顶态常显，悬停时也在） */}
+      {ws.pinned === true && (
+        <span className={css.wsPinMark} data-ws-pinned="true" aria-label="已置顶">
+          <Pin size={11} strokeWidth={2} color="var(--celer-brand-accent)" />
+        </span>
+      )}
       {/* 悬停时露 ⊕ ⋯（在 chevron 左侧） */}
       {hovered && !menuOpen && (
         <>
@@ -910,19 +1179,50 @@ function WorkspaceRowView({ ws, onSelect, onMenuAction, onPlus, onRename }: {
       {menuOpen && (
         <WorkspaceMenu
           workspaceId={ws.id}
+          pinned={ws.pinned === true}
           onAction={(action, id) => {
             if (action === 'rename') setRenaming(true)
             else onMenuAction(action, id)
           }}
+          onTogglePin={(id) => { onTogglePin?.(id); setMenuOpen(false) }}
           onClose={() => { setMenuOpen(false) }}
         />
       )}
-      <ChevronDown
-        size={12}
-        strokeWidth={2}
-        color="var(--celer-label-tertiary)"
-        style={{ transform: expanded ? undefined : 'rotate(-90deg)' }}
-      />
+      {/* 拖拽手柄（仅「手动排序」模式；与设计稿 eNE2a 的 grip 同口径 12×12） */}
+      {manual && drag !== undefined && (
+        <span
+          className={css.grip}
+          data-grip="true"
+          data-ws-grip="true"
+          aria-label="拖拽排序工作区"
+          onClick={e => { e.stopPropagation() }}
+          onPointerDown={(e) => {
+            if (e.button !== 0) return
+            e.preventDefault()
+            // ⚠️ setPointerCapture 在「非真实活动指针」下会抛 NotFoundError（合成事件 /
+            // CDP 派发的 pointerdown 均如此）。不包 try/catch 会让这里中断、拖拽永远
+            // 起不来（实测：CDP drag 后 pointerup 目标不是 grip、dragging 卡住）。
+            try { e.currentTarget.setPointerCapture(e.pointerId) } catch { /* 无活动指针 */ }
+            drag.onDragStart(drag.workspaceId, ws.id, e.clientX, e.clientY)
+          }}
+          onPointerMove={e => { drag.onDragMove(e.clientX, e.clientY) }}
+          onPointerUp={(e) => {
+            drag.onDragEnd(false)
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId)
+          }}
+          onPointerCancel={(e) => {
+            drag.onDragEnd(true)
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId)
+          }}
+        >
+          <GripVertical size={12} strokeWidth={2} color="currentColor" />
+        </span>
+      )}
+      {/* 方向与「集成中心」/ 任务分组头统一（2026-12-24 用户）：展开=chevron-up，收起=chevron-down。
+          设计稿 LghkV 的 chev 在展开态也是 chevron-up。 */}
+      {expanded
+        ? <ChevronUp size={12} strokeWidth={2} color="var(--celer-label-tertiary)" />
+        : <ChevronDown size={12} strokeWidth={2} color="var(--celer-label-tertiary)" />}
     </div>
   )
 }
@@ -993,10 +1293,29 @@ export interface SidebarActions {
   onOpenWorkspaceFolder?: (workspaceId: string, path: string) => void
   /** 在工作区内新建会话。 */
   onCreateSessionInWorkspace?: (workspaceId: string) => void
-  /** 切排序模式。 */
-  onSetSortMode?: (mode: SortMode) => void
+  /** 切排序模式（`target` 决定是「任务」还是「工作区」那份排序）。 */
+  onSetSortMode?: (mode: SortMode, target: SortTarget) => void
   /** 保存某工作区的手动顺序（落 `desktop-settings.json`）。 */
   onSaveManualOrder?: (workspaceId: string, order: string[]) => void
+  /** 保存工作区列表的手动顺序（工作区行拖拽后落盘）。 */
+  onSaveWorkspaceListOrder?: (order: string[]) => void
+  /** 置顶 / 取消置顶一个工作区（置顶时放到最前）。 */
+  onTogglePinWorkspace?: (workspaceId: string) => void
+  /** 会话行右键：重命名。失败返回错误文案（null = 成功）。 */
+  onRenameSession?: (sessionId: string, title: string) => Promise<string | null>
+  /** 会话行右键：归档。 */
+  onArchiveSession?: (sessionId: string) => Promise<string | null>
+  /** 会话行右键：分叉会话。 */
+  onForkSession?: (sessionId: string) => Promise<string | null>
+  /** 会话行右键：经验提炼。 */
+  onDistillSession?: (sessionId: string) => Promise<string | null>
+  /** 会话行右键能力位（缺席即该菜单项不渲染，不留死按钮）。 */
+  sessionMenuCapabilities?: {
+    readonly rename: boolean
+    readonly archive: boolean
+    readonly fork: boolean
+    readonly distill: boolean
+  } | undefined
 }
 
 /**
@@ -1129,8 +1448,14 @@ export function CelerSidebar({
   const [integrationsExpanded, setIntegrationsExpanded] = useState(true)
   // 8 行视口展开态（点「更多 N 条」后：按钮收起 + 视口可滚）。
   const [sessionsExpanded, setSessionsExpanded] = useState(false)
-  // 排序方式子菜单。
+  // 排序方式子菜单（工作区标题 ⋯ 用；任务标题 ⋯ 用同一个组件、各自 state）。
   const [sortMenuOpen, setSortMenuOpen] = useState(false)
+  const [looseSortMenuOpen, setLooseSortMenuOpen] = useState(false)
+  // 任务分组头悬停（露 ⋯ 排序钮）—— 与工作区标题的 ⋯ 同一个交互模式。
+  const [slotHeadHovered, setSlotHeadHovered] = useState(false)
+  // 会话行右键菜单（坐标 = 鼠标点，fixed 定位）+ 重命名中的会话 id。
+  const [sessionMenu, setSessionMenu] = useState<{ id: string; x: number; y: number } | null>(null)
+  const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null)
   // 手动排序拖拽（设计稿 eNE2a / qMkj2：手柄 + 浮起行 + 落点线 + 自动滚动 + 保存回执）。
   const rootRef = useRef<HTMLDivElement | null>(null)
   const manualSort = useManualSortDrag({ data, actions, rootRef })
@@ -1226,37 +1551,82 @@ export function CelerSidebar({
         <div className={css.scroll}>
           {/* slot · 会话（未归入工作区）· 固定 300 / 8 行 + 更多 */}
           <div className={css.sessionSlot} data-collapsed={sessionsCollapsed ? 'true' : 'false'}>
-            <div className={css.sessionSlotViewport} data-expanded={viewportExpanded ? 'true' : 'false'}>
+            <div className={css.sessionSlotViewport} data-expanded={viewportExpanded ? 'true' : 'false'} ref={manualSort.slotListRef}>
+              {/* 「任务」分组头：chevron 常显（与「集成中心」的展开/收起箭头同一套：展开=chevron-up、
+                  收起=chevron-down），点它切换展开/收起；⋯ 排序入口仍悬停才显示。
+                  （2026-12-24 用户：「还是改回来」+「箭头方向和集成中心收起展开时用的统一」。）
+                  用户要求「手动排序不需要写那四个字，仅在菜单看选中项」⇒ 分组头**不渲染 sortChip**。
+                  ⋯ 在左、chevron 在右（2026-12-23 要求互换）。 */}
               <div
                 className={css.groupHead}
                 data-collapsed={sessionsCollapsed ? 'true' : 'false'}
                 data-session-group="true"
-                role="button"
-                tabIndex={0}
-                aria-expanded={!sessionsCollapsed}
-                aria-label="展开/收起「任务」"
-                onClick={() => { setSessionsCollapsed(v => !v) }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault()
-                    setSessionsCollapsed(v => !v)
-                  }
-                }}
+                data-hovered={slotHeadHovered ? 'true' : undefined}
+                onMouseEnter={() => { setSlotHeadHovered(true) }}
+                onMouseLeave={() => { setSlotHeadHovered(false) }}
               >
                 <span className={css.groupLabel}>任务</span>
                 <span className={css.groupSpacer} />
-                <span className={css.groupToggle}>
-                  <ChevronDown
-                    size={11}
-                    strokeWidth={2}
-                    color="var(--celer-label-tertiary)"
-                    style={{ transform: sessionsCollapsed ? 'rotate(-90deg)' : undefined }}
+                {/* ⋯ 排序入口（悬停露出） */}
+                {slotHeadHovered && (
+                  <button
+                    type="button"
+                    className={css.wsHeadBtn}
+                    data-session-group-menu-btn="true"
+                    aria-label="任务排序方式"
+                    onClick={e => { e.stopPropagation(); setLooseSortMenuOpen(v => !v) }}
+                  >
+                    <Ellipsis size={12} strokeWidth={2} color="var(--celer-label-secondary)" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={css.groupToggle}
+                  data-session-group-toggle="true"
+                  aria-expanded={!sessionsCollapsed}
+                  aria-label="展开/收起「任务」"
+                  onClick={() => { setSessionsCollapsed(v => !v) }}
+                >
+                  {/* 方向与「集成中心」（nav 项）完全一致：展开=chevron-up，收起=chevron-down */}
+                  {sessionsCollapsed
+                    ? <ChevronDown size={11} strokeWidth={2} color="var(--celer-label-tertiary)" />
+                    : <ChevronUp size={11} strokeWidth={2} color="var(--celer-label-tertiary)" />}
+                </button>
+                {/* 排序菜单挂在组头内（与工作区标题同构）：`.sessionSlotViewport` 是
+                    overflow:hidden 的滚动容器，菜单放那里会被裁掉、点不到。 */}
+                {looseSortMenuOpen && (
+                  <SortMenu
+                    mode={data.looseSortMode}
+                    onPick={(mode) => { actions?.onSetSortMode?.(mode, 'loose') }}
+                    onClose={() => { setLooseSortMenuOpen(false) }}
                   />
-                </span>
+                )}
               </div>
               {visibleSessions.map(row => (
-                <SessionRowView key={row.id} row={row} onSelect={onSelectSession} />
+                <SessionRowView
+                  key={row.id}
+                  row={row}
+                  onSelect={onSelectSession}
+                  drag={manualSort.looseDragOptions}
+                  onContextMenu={(id, x, y) => { setSessionMenu({ id, x, y }) }}
+                  renaming={renamingSessionId === row.id}
+                  onSubmitRename={(title) => {
+                    setRenamingSessionId(null)
+                    const trimmed = title.trim()
+                    if (trimmed !== '' && trimmed !== row.title) {
+                      void actions?.onRenameSession?.(row.id, trimmed).then((error) => {
+                        if (error !== null && error !== undefined) showToast(`重命名失败：${error}`)
+                      })
+                    }
+                  }}
+                  onCancelRename={() => { setRenamingSessionId(null) }}
+                />
               ))}
+              {/* 落点线：绝对定位在 .sessionSlotViewport 里（该容器已 position: relative） */}
+              {sessionsCollapsed !== true
+                && manualSort.dropLine !== null
+                && manualSort.dropLine.wsId === LOOSE_ORDER_KEY
+                && <DropLine top={manualSort.dropLine.top} />}
             </div>
             {showMoreButton && (
               <button
@@ -1279,15 +1649,13 @@ export function CelerSidebar({
               data-ws-head="true"
               data-hovered={wsHeadHovered ? 'true' : undefined}
               onMouseEnter={() => { setWsHeadHovered(true) }}
-              onMouseLeave={() => { setWsHeadHovered(false); setPlusMenuOpen(false); setSortMenuOpen(false) }}
+              onMouseLeave={() => { setWsHeadHovered(false) }}
             >
               <Briefcase size={12} strokeWidth={2} color="var(--celer-label-tertiary)" />
               <span className={css.groupLabel}>{data.workspaces.label}</span>
               <span className={css.groupCount}>{data.workspaces.count}</span>
               <span className={css.groupSpacer} />
-              {data.workspaces.sortMode === 'manual' && (
-                <span className={css.sortChip}>手动排序</span>
-              )}
+              {/* 2026-12-24 用户：手动排序不写「手动排序」四个字 —— 只在 ⋯ 菜单里看选中项 */}
               {/* 悬停时露 ⋯（排序方式）与 ＋（新建工作区）—— 18×18 纯图标钮 */}
               {wsHeadHovered && (
                 <>
@@ -1299,13 +1667,6 @@ export function CelerSidebar({
                   >
                     <Ellipsis size={12} strokeWidth={2} color="var(--celer-label-secondary)" />
                   </button>
-                  {sortMenuOpen && (
-                    <SortMenu
-                      mode={data.workspaces.sortMode}
-                      onPick={(mode) => { actions?.onSetSortMode?.(mode) }}
-                      onClose={() => { setSortMenuOpen(false) }}
-                    />
-                  )}
                   <button
                     type="button"
                     className={css.wsHeadBtn}
@@ -1314,13 +1675,23 @@ export function CelerSidebar({
                   >
                     <Plus size={11} strokeWidth={2} color="var(--celer-label-primary)" />
                   </button>
-                  {plusMenuOpen && (
-                    <PlusMenu
-                      onAction={() => { setNewWorkspaceInput(true) }}
-                      onClose={() => { setPlusMenuOpen(false) }}
-                    />
-                  )}
                 </>
+              )}
+              {/* 两个菜单挂在悬停分支之外：它们是 position: absolute 且几何上在 groupHead
+                  之外，若随 `wsHeadHovered` 一起卸载，鼠标一下移进菜单就整块消失。
+                  关闭由各自组件的外部 pointerdown + Esc 负责（与 WorkspaceRowView 同构）。 */}
+              {sortMenuOpen && (
+                <SortMenu
+                  mode={data.workspaces.sortMode}
+                  onPick={(mode) => { actions?.onSetSortMode?.(mode, 'workspaces') }}
+                  onClose={() => { setSortMenuOpen(false) }}
+                />
+              )}
+              {plusMenuOpen && (
+                <PlusMenu
+                  onAction={() => { setNewWorkspaceInput(true) }}
+                  onClose={() => { setPlusMenuOpen(false) }}
+                />
               )}
             </div>
 
@@ -1360,6 +1731,8 @@ export function CelerSidebar({
                         onMenuAction={handleMenuAction}
                         onPlus={handlePlusInWorkspace}
                         onRename={(workspaceId, title) => { actions?.onRenameWorkspace?.(workspaceId, title) }}
+                        onTogglePin={(id) => { actions?.onTogglePinWorkspace?.(id) }}
+                        drag={manualSort.workspaceDragOptions}
                       />
                       {ws.expanded === true && (
                         <div className={css.workspaceKids}>
@@ -1376,6 +1749,18 @@ export function CelerSidebar({
                                 compact
                                 onSelect={onSelectSession}
                                 drag={manualSort.dragOptionsFor(ws)}
+                                onContextMenu={(id, x, y) => { setSessionMenu({ id, x, y }) }}
+                                renaming={renamingSessionId === row.id}
+                                onSubmitRename={(title) => {
+                                  setRenamingSessionId(null)
+                                  const trimmed = title.trim()
+                                  if (trimmed !== '' && trimmed !== row.title) {
+                                    void actions?.onRenameSession?.(row.id, trimmed).then((error) => {
+                                      if (error !== null && error !== undefined) showToast(`重命名失败：${error}`)
+                                    })
+                                  }
+                                }}
+                                onCancelRename={() => { setRenamingSessionId(null) }}
                               />
                             ))
                           )}
@@ -1404,6 +1789,10 @@ export function CelerSidebar({
                     onCancel={() => { setNewWorkspaceInput(false) }}
                   />
                 )}
+                {/* 工作区列表的落点线（手动排序拖工作区行时；绝对定位在 .workspaceList 里） */}
+                {manualSort.dropLine !== null
+                  && manualSort.dropLine.wsId === WORKSPACES_LIST_KEY
+                  && <DropLine top={manualSort.dropLine.top} />}
               </>
             )}
             </div>
@@ -1527,6 +1916,26 @@ export function CelerSidebar({
             <span className={css.menuItemText}>设置</span>
           </button>
         </div>
+      )}
+
+      {/* 会话行右键菜单（fixed 定位在鼠标点；点外部 / Esc 关闭）。 */}
+      {sessionMenu !== null && actions?.sessionMenuCapabilities !== undefined && (
+        <SessionMenu
+          x={sessionMenu.x}
+          y={sessionMenu.y}
+          capabilities={actions.sessionMenuCapabilities}
+          onAction={(action) => {
+            const id = sessionMenu.id
+            const fail = (error: string | null): void => {
+              if (error !== null) showToast(`操作失败：${error}`)
+            }
+            if (action === 'rename') setRenamingSessionId(id)
+            else if (action === 'archive') void actions.onArchiveSession?.(id).then(fail)
+            else if (action === 'fork') void actions.onForkSession?.(id).then(fail)
+            else if (action === 'distill') void actions.onDistillSession?.(id).then(fail)
+          }}
+          onClose={() => { setSessionMenu(null) }}
+        />
       )}
 
       {/* 用量统计弹窗（设计稿 e9oWVn）：居中弹窗 + 遮罩，Esc / 点遮罩关闭。 */}

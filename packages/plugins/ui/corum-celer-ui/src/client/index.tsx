@@ -32,11 +32,11 @@ import { SettingsCenter } from './SettingsCenter.tsx'
 import { assembleSessionsFace, assembleSettingsFace } from './settings-face-assemble.ts'
 import { createSidebarSessionsFace } from './sidebar-sessions.ts'
 import type {
-  NavigationServiceFace, SessionsServiceFace, SidebarSessionsFace, UiSessionServiceFace,
+  NavigationServiceFace, SessionOps, SessionsServiceFace, SidebarSessionsFace, UiSessionServiceFace,
   WorkspaceOrderBridge, WorkspacesServiceFace,
 } from './sidebar-sessions.ts'
 import type { SidebarActions } from './CelerSidebar.tsx'
-import type { SortMode } from './sidebar-sessions.ts'
+import type { SortMode, SortTarget } from './sidebar-sessions.ts'
 import { applyTokens, isDarkTheme } from './tokens.ts'
 import { applyAppearanceVars, loadAppearancePrefs } from './appearance-prefs.ts'
 import type { DrawerPlatform } from './sidebar-drawer.ts'
@@ -141,12 +141,93 @@ function createWorkspaceOrderBridge(): WorkspaceOrderBridge | undefined {
     corumDesktop?: {
       getWorkspaceManualOrders?: () => Promise<Record<string, string[]>>
       setWorkspaceManualOrder?: (workspaceId: string, order: string[]) => Promise<void>
+      getWorkspaceListPrefs?: () => Promise<{ sortMode: 'recency' | 'manual'; manualOrder: string[]; pinned: string[] }>
+      setWorkspaceListPrefs?: (prefs: Partial<{ sortMode: 'recency' | 'manual'; manualOrder: string[]; pinned: string[] }>) => Promise<unknown>
     }
   }).corumDesktop
   if (b === undefined) return undefined
   return {
     getWorkspaceManualOrders: typeof b.getWorkspaceManualOrders === 'function' ? b.getWorkspaceManualOrders.bind(b) : undefined,
     setWorkspaceManualOrder: typeof b.setWorkspaceManualOrder === 'function' ? b.setWorkspaceManualOrder.bind(b) : undefined,
+    getWorkspaceListPrefs: typeof b.getWorkspaceListPrefs === 'function' ? b.getWorkspaceListPrefs.bind(b) : undefined,
+    setWorkspaceListPrefs: typeof b.setWorkspaceListPrefs === 'function' ? b.setWorkspaceListPrefs.bind(b) : undefined,
+  }
+}
+
+/**
+ * 会话行动作面（右键菜单用）。
+ *
+ * 能力按**事实**检测，缺席即 `undefined` ⇒ 菜单项不渲染（不留死按钮）：
+ * - 重命名：`ctx.sessions.binding(id).session.rename(title)`（官方对象层，恒定提供）；
+ * - 归档：`ctx.workspaces.archiveSession(id)`（官方对象层，恒定提供）；
+ * - 分叉：双通道 —— 优先 `corumAgent/forkTaskAgent`（corum 泳道会话的自有实现，
+ *   绕开官方 preset 解析）；该插件缺席（celer 内置 combo `plugins: []` ⇒ host 没挂，
+ *   实测 404）时回退官方 `session/fork`（对官方 preset 会话仍可用）；
+ * - 提炼经验：仅 `corumAgent/distillStart` 可达时提供（celer 未挂 `corum-agent`
+ *   / `corum-memory` ⇒ **该项不渲染**，不留点了 404 的死按钮）。
+ *
+ * 能力探测走 `window.__DSH_BOOT__.entries`（渲染端已知的启动条目清单）——
+ * 插件不在就**不发那一次必然 404 的请求**（浏览器 network 层会记一条 console error）。
+ *
+ * 全部包成 Promise；失败抛错由 face 折成文案。
+ * @param ctx - client 根 context。
+ * @returns 会话行动作面（可能为空对象）。
+ */
+function createSessionOps(ctx: ClientContext): SessionOps {
+  const sessions = ctx.get('sessions', false) as {
+    binding?: (id: string) => { session: { rename(title: string): Promise<{ ok: boolean; error?: { message: string } }> } } | undefined
+  } | undefined
+  const workspaces = ctx.get('workspaces', false) as {
+    archiveSession?: (sessionId: string) => Promise<void>
+  } | undefined
+  const connection = ctx.get('connection', false) as { rpc?: CorumRpc } | undefined
+  const rpc = connection?.rpc
+  const hasPlugin = (packageName: string): boolean => {
+    if (typeof window === 'undefined') return false
+    const boot = (window as unknown as { __DSH_BOOT__?: { entries?: { id?: string; name?: string }[] } }).__DSH_BOOT__
+    const entries = boot?.entries
+    if (!Array.isArray(entries)) return false
+    return entries.some(e => e.id === packageName || e.name === packageName)
+  }
+  const agentPlugin = hasPlugin('@corum/corum-agent')
+  return {
+    renameSession: typeof sessions?.binding === 'function'
+      ? async (id: string, title: string) => {
+        const binding = sessions.binding?.(id)
+        if (binding === undefined) throw new Error(`未知会话 "${id}"`)
+        const result = await binding.session.rename(title)
+        if (!result.ok) throw new Error(result.error?.message ?? '重命名失败')
+      }
+      : undefined,
+    archiveSession: typeof workspaces?.archiveSession === 'function'
+      ? async (id: string) => { await workspaces.archiveSession?.(id) }
+      : undefined,
+    // 分叉：corum 端点优先（泳道会话绕开官方 preset 解析）；插件缺席 ⇒ 回退官方。
+    forkSession: rpc === undefined
+      ? undefined
+      : async (id: string) => {
+        if (agentPlugin) {
+          const result = await rpc.call('/api', 'corumAgent/forkTaskAgent', { args: { sessionId: id } })
+          if (result.ok) {
+            const value = result.value as { sessionId?: string } | undefined
+            return value?.sessionId
+          }
+          // 404 / 未注册 ⇒ 退回官方 fork（不是致命错误）。
+          if (result.error?.code !== 'gateway/not-found' && result.error?.code !== 'gateway/unknown-route') {
+            throw new Error(`${result.error.code}: ${result.error.message}`)
+          }
+        }
+        const result = await rpc.call('/api', 'session/fork', { args: { request: { sessionId: id } } })
+        if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
+        const value = result.value as { sessionId?: string } | undefined
+        return value?.sessionId
+      },
+    distillSession: agentPlugin && rpc !== undefined
+      ? async (id: string) => {
+        const result = await rpc.call('/api', 'corumAgent/distillStart', { args: { input: { sessionId: id } } })
+        if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
+      }
+      : undefined,
   }
 }
 
@@ -362,8 +443,21 @@ function CelerFrameSubscribed({
       // 实际打开行为由父 Agent 在实机验收时决定是否接 window.corumDesktop 的文件系统桥）。
     },
     onCreateSessionInWorkspace: (workspaceId: string) => { void sidebarSessions.createSession(workspaceId) },
-    onSetSortMode: (mode: SortMode) => { sidebarSessions.setSortMode(mode) },
+    onSetSortMode: (mode: SortMode, target: SortTarget) => { sidebarSessions.setSortMode(mode, target) },
     onSaveManualOrder: (workspaceId: string, order: string[]) => { sidebarSessions.saveManualOrder(workspaceId, order) },
+    onSaveWorkspaceListOrder: (order: string[]) => { sidebarSessions.saveWorkspaceListOrder(order) },
+    onTogglePinWorkspace: (workspaceId: string) => { sidebarSessions.togglePinnedWorkspace(workspaceId) },
+    // 会话行右键菜单（2026-12-23）：能力位来自 face.capabilities2，缺席即菜单项不渲染。
+    onRenameSession: (sessionId: string, title: string) => sidebarSessions.renameSession(sessionId, title),
+    onArchiveSession: (sessionId: string) => sidebarSessions.archiveSession(sessionId),
+    onForkSession: (sessionId: string) => sidebarSessions.forkSession(sessionId),
+    onDistillSession: (sessionId: string) => sidebarSessions.distillSession(sessionId),
+    sessionMenuCapabilities: {
+      rename: sidebarSessions.capabilities2.renameSession,
+      archive: sidebarSessions.capabilities2.archiveSession,
+      fork: sidebarSessions.capabilities2.forkSession,
+      distill: sidebarSessions.capabilities2.distillSession,
+    },
   }
 
   return (
@@ -436,7 +530,10 @@ export function apply(ctx: ClientContext): void {
     const uiSession = ctx.get('uiSession', false) as UiSessionServiceFace | undefined
     const orderBridge = createWorkspaceOrderBridge()
     if (sessions !== undefined) {
-      sidebarSessions = createSidebarSessionsFace(sessions, workspaces, navigation, uiSession, orderBridge)
+      sidebarSessions = createSidebarSessionsFace(
+        sessions, workspaces, navigation, uiSession, orderBridge, Date.now(),
+        createSessionOps(ctx),
+      )
     }
   } catch (error) {
     console.error('[celer-shell] sidebar sessions face assembly failed', error)

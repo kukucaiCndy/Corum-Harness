@@ -126,18 +126,30 @@ export const STATIC_COLORS: Readonly<Record<string, string>> = {
 /**
  * 整窗背景渐变（设计稿 `bg · 渐变（主题色 + 辅助色）`，组件 `tjGl7`）。
  *
- * 设计稿「背景 · 默认渐变」①：**linear 225°（左上 → 右下），四段 stop** —— pen 的
- * rotation 是「从左上顺时针」，换到 CSS 的角度是 **135deg**（左上 = 起点 = bg-grad-1，
- * 右下 = 终点 = bg-grad-4；实测设计稿左上 #0A0A12、右下 #0B0B13）。 ——
+ * 设计稿「背景 · 默认渐变」①：**linear 225°（左上 → 右下），四段 stop** ——
  * bg-grad-1（底 0%）→ bg-grad-2（暖 tint 42%）→ bg-grad-3（冷 tint 72%）→ bg-grad-4（回底 100%）。
  * ④：7 个整窗骨架的 bg 都是这个组件的实例（ref `vq1yt` 等，absolute 铺满整窗，压在 app-frame
  * 自身的 fill 之上 —— 所以**渲染出来看到的是这四段**；早先按 app-frame 自己的 135°/3 停
  * 写死颜色是错的，实测设计稿像素：左上 #0A0A12、中段 #2C2C33、右下 #0B0B13）。
  *
+ * ## pen → CSS 的 t 映射（像素对账实测，2026-12-22）
+ *
+ * pen 的 rotation 225 是**按 1.4×（= √2 倍）归一化盒投影**：
+ * `t_pen = 0.5 + (1/√2)·[(x/W − 0.5) + (y/H − 0.5)]`（x 与 y 权重相等 ⇒ 方向是对角，
+ * 与 CSS `to bottom right` 同向；旧实现写 `135deg` 是「角到角」1× 盒投影，峰值位置偏 ~350px）。
+ * CSS 的角到角关键字/角度给的是 `t_css = 0.5 + 0.5·(x/W − 0.5) + 0.5·(y/H − 0.5)` —— 权重
+ * 相等、但跨度只有 pen 的 1/√2（CSS 的 t 在 t_pen ∈ [0.5±0.5/√2] 之外就被截断）。
+ * 因此：**方向用 `to bottom right`**（随盒宽高比自适应，任意窗口比例 x/y 权重恒相等），
+ * **stop 位置按 `p_css = 0.5 + (p_pen − 0.5)/√2` 重映射到 CSS 的 t 轴**（{@link cssStopPosition}）。
+ * 归一化误差：pen 系数按 1/√2 取值时 0/通道；按实测拟合 0.7 取值时最坏 0.40/通道。
+ * {@link BG_GRADIENT} 里保留设计稿原文 `position`（0 / 0.42 / 0.72 / 1）—— 设计值是事实源，
+ * 重映射只发生在生成 CSS 时。
+ *
  * 值走 `--celer-bg-grad-*`（THEMED_COLORS 里带浅/深两套），换主题自动跟随。
  */
 export const BG_GRADIENT = {
-  rotation: 135,
+  /** CSS 方向关键字（等价 pen 的归一化盒投影：x/y 权重相等，随盒宽高比自适应）。 */
+  direction: 'to bottom right',
   stops: [
     { color: 'var(--celer-bg-grad-1)', position: 0 },
     { color: 'var(--celer-bg-grad-2)', position: 0.42 },
@@ -145,6 +157,18 @@ export const BG_GRADIENT = {
     { color: 'var(--celer-bg-grad-4)', position: 1 },
   ],
 } as const
+
+/**
+ * pen 的 t 轴 → CSS 的 t 轴（线性缩放：`p_css = 0.5 + (p_pen − 0.5)·(1/√2)`）。
+ *
+ * 推导：`t_css = 0.5 + 0.5·(u − 0.5) + 0.5·(v − 0.5)`，`t_pen = 0.5 + (1/√2)·[(u − 0.5) + (v − 0.5)]`
+ * ⇒ `t_pen = 0.5 + √2·(t_css − 0.5)` ⇒ 与 `t_pen = p` 等价的 CSS 位置是 `0.5 + (p − 0.5)/√2`。
+ * @param position - 设计稿的 stop 位置（0..1，pen 的 t 轴）。
+ * @returns CSS 侧的 stop 位置（0..1，CSS 的 t 轴）。
+ */
+export function cssStopPosition(position: number): number {
+  return 0.5 + (position - 0.5) / Math.SQRT2
+}
 
 /** CSS 变量名（token 名 → `--celer-<name>`）。 */
 export function cssVarName(token: string): string {
@@ -198,11 +222,14 @@ export function applyTokens(root?: HTMLElement, dark?: boolean): void {
 
 /**
  * 背景渐变的 CSS 值。
- * @returns `linear-gradient(135deg, var(--celer-bg-grad-1) 0%, ... )` 字符串。
+ *
+ * 方向用 `to bottom right`（归一化盒对角，x/y 权重相等、随盒宽高比自适应），stop 位置经
+ * {@link cssStopPosition} 从 pen 的 t 轴重映射到 CSS 的 t 轴 —— 见 {@link BG_GRADIENT} 注释。
+ * @returns `linear-gradient(to bottom right, var(--celer-bg-grad-1) 14.64%, ... )` 字符串。
  */
 export function bgGradientCss(): string {
   const stops = BG_GRADIENT.stops
-    .map(s => `${s.color} ${String(s.position * 100)}%`)
+    .map(s => `${s.color} ${String(cssStopPosition(s.position) * 100)}%`)
     .join(', ')
-  return `linear-gradient(${BG_GRADIENT.rotation}deg, ${stops})`
+  return `linear-gradient(${BG_GRADIENT.direction}, ${stops})`
 }

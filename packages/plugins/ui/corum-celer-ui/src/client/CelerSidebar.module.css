@@ -136,6 +136,8 @@
 }
 .navItem[data-locked='true'] {
   cursor: default;
+  /* 设计稿 X9DxN「nav · 项目」整行 opacity: 0.5（不是子元素各自降透明）。 */
+  opacity: 0.5;
 }
 .navIndicator {
   flex: none;
@@ -241,6 +243,10 @@
   position: relative;
   overflow: hidden;
 }
+/* 折叠态：只剩分组头 24，工作区列表自动上移填补。 */
+.sessionSlot[data-collapsed='true'] {
+  flex-basis: calc(24px * var(--corum-density-scale, 1));
+}
 
 /* 8 行视口（设计稿：24 分组头 + 8×30 行 + 7×1 gap = 272 = 视口高）。
    默认态 overflow: hidden 只露 8 行；展开态（点「更多」后）可滚。 */
@@ -251,6 +257,8 @@
   min-height: 0;
   gap: calc(1px * var(--corum-density-scale, 1));
   overflow: hidden;
+  /* 散会话拖拽落点线的定位父容器（.dropLine 是 position: absolute）。 */
+  position: relative;
 }
 .sessionSlotViewport[data-expanded='true'] {
   overflow-y: auto;
@@ -311,6 +319,8 @@
   background: transparent;
   cursor: pointer;
 }
+/* 「任务」分组头（2026-12-24 用户「还是改回来」）：chevron 常显、不再悬停才显；
+   整行不再可点（只有 chevron 按钮切换展开/收起）。⋯ 仍由 JSX 的 slotHeadHovered 控制悬停挂载。 */
 .groupLabel {
   flex: none;
   font-size: calc(10px * var(--corum-ui-font-scale, 1));
@@ -503,6 +513,8 @@
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--celer-label-dimmed) var(--celer-glass-2);
+  /* 工作区行拖拽的落点线（.dropLine 绝对定位）的定位父容器。 */
+  position: relative;
 }
 .workspaceList::-webkit-scrollbar {
   width: 3px;
@@ -513,20 +525,8 @@
 .workspaceList::-webkit-scrollbar-thumb {
   background: var(--celer-label-dimmed);
 }
-/* 手动排序 chip（设计稿：51×18，$glass-2 底，pad [0,6]，fs 9.5/600 $brand-accent） */
-.sortChip {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  height: calc(18px * var(--corum-density-scale, 1));
-  padding: 0 calc(6px * var(--corum-density-scale, 1));
-  box-sizing: border-box;
-  background: var(--celer-glass-2);
-  font-size: calc(9.5px * var(--corum-ui-font-scale, 1));
-  font-weight: 600;
-  color: var(--celer-brand-accent);
-  white-space: nowrap;
-}
+/* 2026-12-24 用户：「手动排序不需要写手动排序四个字，仅在菜单看选中项」
+   ⇒ 原 `.sortChip`（手动排序 chip）已废弃删除，分组头不再渲染它。 */
 /* 排序方式子菜单（设计稿 eNE2a：210 宽，pad 7 gap 2，r=0，阴影 0 8 24） */
 .sortMenu {
   position: absolute;
@@ -570,6 +570,10 @@
 .groupHead[data-ws-head='true'][data-hovered='true'] .wsHeadBtn {
   opacity: 1;
 }
+/* 「任务」分组头悬停时同样露出 ⋯ 排序钮（2026-12-23：任务与工作区各有排序入口）。 */
+.groupHead[data-session-group='true'][data-hovered='true'] .wsHeadBtn {
+  opacity: 1;
+}
 .wsHeadBtn {
   flex: none;
   display: inline-flex;
@@ -607,6 +611,20 @@
   font-weight: 600;
   color: var(--celer-label-primary);
 }
+/* 置顶的工作区（2026-12-24）：pin 标记在名字后、悬停前常显。 */
+.wsPinMark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+}
+/* 工作区行拖拽中：原位留 30% 占位（与设计稿会话行拖拽同口径）。 */
+.workspaceRow[data-dragging='true'] {
+  opacity: 0.3;
+}
+/* 手动排序（工作区列表）时行内手柄在 chevron 左侧（见 JSX 顺序）。 */
 /* folder tile（设计稿 rg47q：20×20 @6,5） */
 .folderTile {
   display: inline-flex;
@@ -688,6 +706,60 @@
 }
 .wsMenuItem[data-danger='true']:hover svg {
   color: var(--celer-state-error);
+}
+
+/* 会话行右键菜单（2026-12-23 新增；沿用 work区 ⋯ 菜单 tOVXu 的同一套语言：
+   168 宽 / pad 7 / gap 2 / 每项 26 高 pad [0,7] gap 8 / fs 12 / 图标 13）；
+   位置由 JS 按鼠标点算（fixed 坐标系），故左右上都不写死。 */
+.sessionMenu {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--corum-density-scale, 1));
+  width: 168px;
+  padding: calc(7px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  background: var(--celer-overlay-bg);
+  border: 1px solid var(--celer-glass-border);
+  box-shadow: 0 8px 24px var(--celer-bg-deep);
+}
+.sessionMenuItem {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  width: 100%;
+  height: calc(26px * var(--corum-density-scale, 1));
+  padding: 0 calc(7px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+.sessionMenuItem:hover {
+  background: var(--celer-glass-3);
+}
+.sessionMenuItemText {
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-secondary);
+}
+.sessionMenuItem:hover .sessionMenuItemText {
+  color: var(--celer-label-primary);
+}
+/* 重命名输入态（行内输入框；与工作区重命名 CH4B3 同形：玻璃底+边框+光标） */
+.sessionRenameInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: calc(22px * var(--corum-density-scale, 1));
+  padding: 0 calc(6px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  border: 1px solid var(--celer-glass-border);
+  outline: none;
+  background: var(--celer-glass-3);
+  color: var(--celer-label-primary);
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-family: inherit;
 }
 
 /* ＋ 菜单（设计稿 ZFmWu：210×40，一项） */

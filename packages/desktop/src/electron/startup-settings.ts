@@ -183,3 +183,82 @@ export function writeWorkspaceManualOrder(
   writePreference('workspaceManualOrders', next, home)
   return next
 }
+
+/* ── 工作区列表的排序与置顶（2026-12-24 用户要求）──────────────────────── */
+
+/**
+ * 工作区列表的排序模式与置顶顺序（`desktop-settings.json`）。
+ *
+ * - `sortMode`：工作区**列表本身**的排序（`recency` = host 顺序 / `manual` =
+ *   用户拖拽后的 `manualOrder`）。
+ * - `pinned`：置顶的工作区 id，**最新置顶的在最前**（置顶时 unshift）。
+ *
+ * 与 `workspaceManualOrders`（工作区**内**会话顺序）分开存，互不干扰。
+ */
+export interface WorkspaceListPrefs {
+  readonly sortMode: 'recency' | 'manual'
+  /** 工作区列表的手动顺序（workspaceId 数组）。 */
+  readonly manualOrder: readonly string[]
+  /** 置顶的工作区 id（最新置顶在最前）。 */
+  readonly pinned: readonly string[]
+}
+
+/** 工作区列表偏好的缺省值。 */
+export const DEFAULT_WORKSPACE_LIST_PREFS: WorkspaceListPrefs = {
+  sortMode: 'recency', manualOrder: [], pinned: [],
+}
+
+/**
+ * 字符串数组规范化（只留非空字符串、去重、保序）。
+ * @param value - 待规范化的值。
+ * @returns 规范化后的数组。
+ */
+function normalizeStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const out: string[] = []
+  for (const item of value) {
+    if (typeof item === 'string' && item !== '' && !out.includes(item)) out.push(item)
+  }
+  return out
+}
+
+/**
+ * 规范化工作区列表偏好（坏数据逐项回落默认，绝不抛错）。
+ * @param value - 待规范化的对象（可来自磁盘 / 渲染层）。
+ * @returns 规范化后的偏好。
+ */
+export function normalizeWorkspaceListPrefs(value: unknown): WorkspaceListPrefs {
+  const src = (typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value
+    : {}) as Record<string, unknown>
+  return {
+    sortMode: src.sortMode === 'manual' ? 'manual' : 'recency',
+    manualOrder: normalizeStringList(src.manualOrder),
+    pinned: normalizeStringList(src.pinned),
+  }
+}
+
+/** 读工作区列表偏好（缺失/损坏给默认值）。 */
+export function readWorkspaceListPrefs(home = settingsHome()): WorkspaceListPrefs {
+  try {
+    return normalizeWorkspaceListPrefs(readPreferences(home).workspaceListPrefs)
+  } catch { return normalizeWorkspaceListPrefs(null) }
+}
+
+/**
+ * 写工作区列表偏好（部分字段也接受：未给的字段保留当前值）。
+ * @param value - 要改的字段（`sortMode` / `manualOrder` / `pinned`）。
+ * @param home - CORUM_HOME。
+ * @returns 规范化后的完整偏好。
+ */
+export function writeWorkspaceListPrefs(
+  value: unknown, home = settingsHome(),
+): WorkspaceListPrefs {
+  const current = readWorkspaceListPrefs(home)
+  const src = (typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value
+    : {}) as Record<string, unknown>
+  const next = normalizeWorkspaceListPrefs({ ...current, ...src })
+  writePreference('workspaceListPrefs', next, home)
+  return next
+}

@@ -20,7 +20,7 @@ import { createInputHal, type InputHal } from './input-hal.ts'
 import { getPlatformModule } from './platform/index.ts'
 import { takeTrayResidentHint, type CorumTray } from './tray.ts'
 import type { CorumDock } from './dock.ts'
-import { readStartupAnimationEnabled, writeStartupAnimationEnabled, readEditorDisplayPrefs, writeEditorDisplayPrefs, readAppearancePrefs, writeAppearancePrefs, readWorkspaceManualOrders, writeWorkspaceManualOrder, settingsHome } from './startup-settings.ts'
+import { readStartupAnimationEnabled, writeStartupAnimationEnabled, readEditorDisplayPrefs, writeEditorDisplayPrefs, readAppearancePrefs, writeAppearancePrefs, readWorkspaceManualOrders, writeWorkspaceManualOrder, readWorkspaceListPrefs, writeWorkspaceListPrefs, settingsHome } from './startup-settings.ts'
 import { readLastSession, writeLastSession } from './last-session.ts'
 import type { createStartupScreen } from './startup-screen.ts'
 import { listStartupThemes, importStartupTheme, selectStartupTheme, deleteStartupTheme, resolveStartupTheme } from './startup-themes.ts'
@@ -378,6 +378,22 @@ export function registerIpc(
   ipcMain.handle('corum:workspace-order-set', (event, workspaceId: unknown, order: unknown) => {
     if (!isOwnShellFrame(event) || typeof workspaceId !== 'string' || !Array.isArray(order)) throw new Error('无效的工作区排序请求')
     return writeWorkspaceManualOrder(workspaceId, order.filter((id): id is string => typeof id === 'string'))
+  })
+
+  // ── 工作区列表的排序（手动拖拽顺序）与置顶（2026-12-24 用户要求）──────────
+  //
+  // 与上面 `workspaceManualOrders`（工作区**内**会话顺序）分开存：
+  // `workspaceListPrefs = { sortMode, manualOrder, pinned }`。
+  // 置顶可多个，**最新置顶的在最前**（渲染层的 pin 动作做 unshift，这里只存取）。
+  ipcMain.handle('corum:workspace-list-prefs-get', event => {
+    if (!isOwnShellFrame(event)) throw new Error('无效的工作区列表设置请求')
+    return readWorkspaceListPrefs()
+  })
+  ipcMain.handle('corum:workspace-list-prefs-set', (event, prefs: unknown) => {
+    if (!isOwnShellFrame(event) || typeof prefs !== 'object' || prefs === null || Array.isArray(prefs)) {
+      throw new Error('无效的工作区列表设置请求')
+    }
+    return writeWorkspaceListPrefs(prefs)
   })
 
   // ── 上次选中的会话（#258：host 重启后整页重载，把用户带回原会话）──────────

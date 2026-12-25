@@ -13,9 +13,9 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
-  applyManualOrder, computeDropOrder, formatRelativeTime,
-  keyboardMoveOrder, partitionSessions, readSessions, sessionDot,
-  type RawSession, type SessionStatusEntry,
+  applyManualOrder, computeDropOrder, createSidebarSessionsFace, formatRelativeTime,
+  keyboardMoveOrder, LOOSE_ORDER_KEY, partitionSessions, readSessions, sessionDot,
+  type RawSession, type SessionOps, type SessionStatusEntry,
 } from '../src/client/sidebar-sessions.ts'
 
 /* ── 时间文案 ────────────────────────────────────────────────────────── */
@@ -226,5 +226,211 @@ describe('keyboardMoveOrder', () => {
   it('id 不在列表里 → 返回原引用', () => {
     const order = ['a', 'b']
     expect(keyboardMoveOrder(order, 'nonexistent', 1)).toBe(order)
+  })
+})
+
+/* ── 排序按列表各自独立（2026-12-23：任务 / 工作区各有 ⋯ 菜单）──────────── */
+
+describe('排序模式按目标独立', () => {
+  const makeFace = (ops?: SessionOps) => createSidebarSessionsFace(
+    {
+      list: {
+        getSnapshot: () => ({
+          byId: {
+            s1: { displayTitle: 'A', updatedAt: 1000 },
+            s2: { displayTitle: 'B', updatedAt: 2000 },
+          },
+          phase: 'ready',
+        }),
+        subscribe: () => () => {},
+      },
+    },
+    {
+      list: {
+        getSnapshot: () => ({ items: [], archivedSessionIds: [], phase: 'ready' }),
+        subscribe: () => () => {},
+      },
+    },
+    undefined, undefined, undefined, 5000, ops,
+  )
+
+  it('默认两份都是 recency', () => {
+    const face = makeFace()
+    expect(face.sortMode('loose')).toBe('recency')
+    expect(face.sortMode('workspaces')).toBe('recency')
+  })
+
+  it('切 loose → 只有 loose 变 manual（工作区不受影响）', () => {
+    const face = makeFace()
+    face.setSortMode('manual', 'loose')
+    expect(face.sortMode('loose')).toBe('manual')
+    expect(face.sortMode('workspaces')).toBe('recency')
+    expect(face.getSnapshot().looseSortMode).toBe('manual')
+    expect(face.getSnapshot().workspaces.sortMode).toBe('recency')
+  })
+
+  it('切 workspaces → 只有 workspaces 变 manual（任务不受影响）', () => {
+    const face = makeFace()
+    face.setSortMode('manual', 'workspaces')
+    expect(face.sortMode('workspaces')).toBe('manual')
+    expect(face.sortMode('loose')).toBe('recency')
+    expect(face.getSnapshot().workspaces.sortMode).toBe('manual')
+    expect(face.getSnapshot().looseSortMode).toBe('recency')
+  })
+})
+
+/* ── 归档会话不出现在侧栏列表（右键菜单「归档」的可见效果）──────────────── */
+
+describe('归档过滤', () => {
+  const makeFace = (archived: readonly string[]) => createSidebarSessionsFace(
+    {
+      list: {
+        getSnapshot: () => ({
+          byId: {
+            s1: { displayTitle: 'A', updatedAt: 1000 },
+            s2: { displayTitle: 'B', updatedAt: 2000 },
+          },
+          phase: 'ready',
+        }),
+        subscribe: () => () => {},
+      },
+    },
+    {
+      list: {
+        getSnapshot: () => ({ items: [], archivedSessionIds: archived, phase: 'ready' }),
+        subscribe: () => () => {},
+      },
+    },
+    undefined, undefined, undefined, 5000,
+  )
+
+  it('归档的会话从列表消失', () => {
+    const face = makeFace(['s1'])
+    expect(face.getSnapshot().looseSessions.map(r => r.id)).toEqual(['s2'])
+  })
+
+  it('未归档的照常显示（倒序：最近更新时间在前）', () => {
+    const face = makeFace([])
+    expect(face.getSnapshot().looseSessions.map(r => r.id)).toEqual(['s2', 's1'])
+  })
+})
+
+/* ── 会话右键菜单能力位（缺席的能力不渲染菜单项，不留死按钮）───────────── */
+
+describe('会话行动作能力位', () => {
+  it('sessionOps 缺席 → 四能力全 false 且动作返回事实说明', async () => {
+    const face = createSidebarSessionsFace(
+      { list: { getSnapshot: () => ({ byId: {}, phase: 'ready' }), subscribe: () => () => {} } },
+      undefined, undefined, undefined, undefined, 0, undefined,
+    )
+    expect(face.capabilities2).toEqual({ renameSession: false, archiveSession: false, forkSession: false, distillSession: false })
+    expect(await face.renameSession('s1', 'x')).toContain('未提供')
+    expect(await face.archiveSession('s1')).toContain('未提供')
+    expect(await face.forkSession('s1')).toContain('未提供')
+    expect(await face.distillSession('s1')).toContain('未提供')
+  })
+
+  it('只提供 fork（celer 下 corumAgent 缺席时的形态）→ 只有该能力为 true', () => {
+    const ops: SessionOps = { forkSession: async () => 'child' }
+    const face = createSidebarSessionsFace(
+      { list: { getSnapshot: () => ({ byId: {}, phase: 'ready' }), subscribe: () => () => {} } },
+      undefined, undefined, undefined, undefined, 0, ops,
+    )
+    expect(face.capabilities2).toEqual({ renameSession: false, archiveSession: false, forkSession: true, distillSession: false })
+  })
+
+  it('fork 成功时打开子会话', async () => {
+    let opened: string | undefined
+    const ops: SessionOps = { forkSession: async () => 'child-1' }
+    const face = createSidebarSessionsFace(
+      { list: { getSnapshot: () => ({ byId: {}, phase: 'ready' }), subscribe: () => () => {} } },
+      undefined,
+      { openSession: (id) => { opened = id } },
+      undefined, undefined, 0, ops,
+    )
+    expect(await face.forkSession('s1')).toBeNull()
+    expect(opened).toBe('child-1')
+  })
+})
+
+/* ── 工作区列表排序与置顶（2026-12-24 用户要求）───────────────────────── */
+
+describe('工作区列表排序与置顶', () => {
+  const mkItems = () => [
+    { workspaceId: 'w1', path: '/a', title: 'A' },
+    { workspaceId: 'w2', path: '/b', title: 'B' },
+    { workspaceId: 'w3', path: '/c', title: 'C' },
+  ]
+  const mkFace = (items = mkItems()) => createSidebarSessionsFace(
+    { list: { getSnapshot: () => ({ byId: {}, phase: 'ready' }), subscribe: () => () => {} } },
+    { list: { getSnapshot: () => ({ items, archivedSessionIds: [], phase: 'ready' }), subscribe: () => () => {} } },
+    undefined, undefined, undefined, 0,
+  )
+
+  it('默认 recency：工作区按 host 原顺序', () => {
+    const face = mkFace()
+    expect(face.getSnapshot().workspaces.groups.map(g => g.id)).toEqual(['w1', 'w2', 'w3'])
+  })
+
+  it('置顶多个：最新置顶的排最前（w3 → w1 → w2）', () => {
+    const face = mkFace()
+    face.togglePinnedWorkspace('w1')
+    expect(face.getSnapshot().workspaces.groups.map(g => g.id)).toEqual(['w1', 'w2', 'w3'])
+    face.togglePinnedWorkspace('w3')
+    // 最新置顶的 w3 在最前，其次 w1（早先置顶的），其余原序
+    expect(face.getSnapshot().workspaces.groups.map(g => g.id)).toEqual(['w3', 'w1', 'w2'])
+    expect(face.getSnapshot().workspaces.groups[0]?.pinned).toBe(true)
+    expect(face.getSnapshot().workspaces.groups[2]?.pinned).toBe(false)
+  })
+
+  it('取消置顶后回到非置顶区（原序）', () => {
+    const face = mkFace()
+    face.togglePinnedWorkspace('w1')
+    face.togglePinnedWorkspace('w3')
+    expect(face.getSnapshot().workspaces.groups.map(g => g.id)).toEqual(['w3', 'w1', 'w2'])
+    face.togglePinnedWorkspace('w3')
+    expect(face.getSnapshot().workspaces.groups.map(g => g.id)).toEqual(['w1', 'w2', 'w3'])
+  })
+
+  it('置顶区永远在手动排序的非置顶区之前', () => {
+    const face = mkFace()
+    face.setSortMode('manual', 'workspaces')
+    face.saveWorkspaceListOrder(['w3', 'w1', 'w2'])
+    face.togglePinnedWorkspace('w2')
+    // 置顶 w2 在顶；其余按手动顺序 w3 → w1
+    expect(face.getSnapshot().workspaces.groups.map(g => g.id)).toEqual(['w2', 'w3', 'w1'])
+  })
+
+  it('工作区列表手动顺序：手动排序模式按保存的顺序', () => {
+    const face = mkFace()
+    face.setSortMode('manual', 'workspaces')
+    face.saveWorkspaceListOrder(['w3', 'w1', 'w2'])
+    expect(face.getSnapshot().workspaces.groups.map(g => g.id)).toEqual(['w3', 'w1', 'w2'])
+    // 切回 recency 立即恢复 host 原序
+    face.setSortMode('recency', 'workspaces')
+    expect(face.getSnapshot().workspaces.groups.map(g => g.id)).toEqual(['w1', 'w2', 'w3'])
+  })
+
+  it('工作区内的会话行固定按最近更新倒序（不再受工作区排序开关影响）', () => {
+    const items = [{ workspaceId: 'w1', path: '/a', title: 'A', sessionIds: ['s1', 's2'] }]
+    const face = createSidebarSessionsFace(
+      {
+        list: {
+          getSnapshot: () => ({
+            byId: {
+              s1: { displayTitle: 'A-old', updatedAt: 1000 },
+              s2: { displayTitle: 'B-new', updatedAt: 2000 },
+            },
+            phase: 'ready',
+          }),
+          subscribe: () => () => {},
+        },
+      },
+      { list: { getSnapshot: () => ({ items, archivedSessionIds: [], phase: 'ready' }), subscribe: () => () => {} } },
+      undefined, undefined, undefined, 5000,
+    )
+    face.setSortMode('manual', 'workspaces')
+    // 手动排序模式下手动顺序对工作区内会话无效，仍按 updatedAt 倒序
+    expect(face.getSnapshot().workspaces.groups[0]?.sessions.map(s => s.id)).toEqual(['s2', 's1'])
   })
 })

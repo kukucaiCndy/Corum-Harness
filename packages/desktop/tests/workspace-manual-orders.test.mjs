@@ -91,3 +91,64 @@ test('preload 暴露了工作区排序的桥方法并绑定到对应 channel', (
   assert.match(preloadSource, /ipcRenderer\.invoke\('corum:workspace-orders-get'\)/)
   assert.match(preloadSource, /ipcRenderer\.invoke\('corum:workspace-order-set',\s*workspaceId,\s*order\)/)
 })
+
+/* ── 工作区列表的排序与置顶（workspaceListPrefs，2026-12-24 用户要求）────── */
+
+test('workspaceListPrefs 规范化：坏数据逐项回落默认', () => {
+  assert.deepEqual(desktopSettings.normalizeWorkspaceListPrefs(undefined), {
+    sortMode: 'recency', manualOrder: [], pinned: [],
+  })
+  assert.deepEqual(desktopSettings.normalizeWorkspaceListPrefs({ sortMode: 'nope' }), {
+    sortMode: 'recency', manualOrder: [], pinned: [],
+  })
+  assert.deepEqual(
+    desktopSettings.normalizeWorkspaceListPrefs({ sortMode: 'manual', manualOrder: ['w1', 2, 'w1', 'w2'], pinned: ['p1', null, 'p1'] }),
+    { sortMode: 'manual', manualOrder: ['w1', 'w2'], pinned: ['p1'] },
+  )
+})
+
+test('workspaceListPrefs 写读往返：与文件里其它键共存，且与 workspaceManualOrders 分开', () => {
+  const home = mkdtempSync(join(tmpdir(), 'corum-ws-list-prefs-'))
+  try {
+    writeFileSync(join(home, 'desktop-settings.json'), JSON.stringify({ startupAnimationEnabled: false }))
+    desktopSettings.writeWorkspaceManualOrder('w1', ['s1'], home)
+    desktopSettings.writeWorkspaceListPrefs({ sortMode: 'manual', manualOrder: ['w2', 'w1'], pinned: ['w1'] }, home)
+    const onDisk = JSON.parse(readFileSync(join(home, 'desktop-settings.json'), 'utf8'))
+    assert.deepEqual(onDisk.workspaceListPrefs, { sortMode: 'manual', manualOrder: ['w2', 'w1'], pinned: ['w1'] })
+    assert.deepEqual(onDisk.workspaceManualOrders, { w1: ['s1'] }, '两块偏好不得互相覆盖')
+    assert.equal(onDisk.startupAnimationEnabled, false)
+    assert.deepEqual(desktopSettings.readWorkspaceListPrefs(home), { sortMode: 'manual', manualOrder: ['w2', 'w1'], pinned: ['w1'] })
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('workspaceListPrefs 部分写入保留当前值', () => {
+  const home = mkdtempSync(join(tmpdir(), 'corum-ws-list-prefs-'))
+  try {
+    desktopSettings.writeWorkspaceListPrefs({ pinned: ['w1', 'w2'] }, home)
+    desktopSettings.writeWorkspaceListPrefs({ manualOrder: ['w2', 'w1'] }, home)
+    assert.deepEqual(desktopSettings.readWorkspaceListPrefs(home), {
+      sortMode: 'recency', manualOrder: ['w2', 'w1'], pinned: ['w1', 'w2'],
+    })
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('workspaceListPrefs 两个 IPC handler 走 isOwnShellFrame 守卫 + preload 暴露', () => {
+  const at = (channel) => ipcSource.indexOf(`ipcMain.handle('${channel}'`)
+  const getStart = at('corum:workspace-list-prefs-get')
+  const setStart = at('corum:workspace-list-prefs-set')
+  assert.ok(getStart > 0 && setStart > getStart, '未找到 workspace-list-prefs 的两个 handler')
+  const nextHandler = ipcSource.indexOf('ipcMain.handle(', setStart + 1)
+  const getBlock = ipcSource.slice(getStart, setStart)
+  const setBlock = ipcSource.slice(setStart, nextHandler === -1 ? undefined : nextHandler)
+  for (const [name, block] of Object.entries({ get: getBlock, set: setBlock })) {
+    assert.ok(block.includes('isOwnShellFrame(event)'), `corum:workspace-list-prefs-${name} 未走 isOwnShellFrame`)
+  }
+  assert.match(preloadSource, /getWorkspaceListPrefs:/)
+  assert.match(preloadSource, /setWorkspaceListPrefs:/)
+  assert.match(preloadSource, /ipcRenderer\.invoke\('corum:workspace-list-prefs-get'\)/)
+  assert.match(preloadSource, /ipcRenderer\.invoke\('corum:workspace-list-prefs-set',\s*prefs\)/)
+})

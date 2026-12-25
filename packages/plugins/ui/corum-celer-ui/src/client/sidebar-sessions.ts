@@ -170,8 +170,36 @@ export function partitionSessions(
 
 /* ── 手动排序 ────────────────────────────────────────────────────────── */
 
-/** 排序模式。 */
+/**
+ * 散会话（「任务」分组）手动顺序的保留键。
+ *
+ * 与真工作区 id 同权：主进程 `startup-settings` 的键是任意字符串、`ipc.ts`
+ * 只校验 `typeof workspaceId === 'string'`，故 `getManualOrder` /
+ * `saveManualOrder` 对任意字符串键都工作。真工作区 id 是 `randomUUID()`（v4，
+ * 36 字符带连字符），不可能等于 `__loose__`。
+ */
+export const LOOSE_ORDER_KEY = '__loose__'
+
+/**
+ * 工作区**列表**（工作区行拖拽排序）的保留键。
+ *
+ * 与 {@link LOOSE_ORDER_KEY} 同构：拖拽 hook 用它区分「拖的是工作区行」还是
+ * 「拖的是会话行」。不可能等于真 workspaceId（v4 UUID）。
+ */
+export const WORKSPACES_LIST_KEY = '__workspaces__'
+
+/**
+ * 排序模式（**按列表各自持有**：任务 / 工作区互不影响）。
+ *
+ * 设计稿 eNE2a 只画了「工作区」标题 ⋯ 的排序子菜单；2026-12-23 用户定调
+ * 「任务」与「工作区」各自一个 ⋯ 菜单、各自切自己的排序方式，故两个列表
+ * 各有一份 mode，不再共用一个全局 `sortMode`（共用会让入口看起来在 A 上、
+ * 效果落在 B 上 —— 用户报障的原始 BUG）。
+ */
 export type SortMode = 'recency' | 'manual'
+
+/** 两个可排序的列表。 */
+export type SortTarget = 'loose' | 'workspaces'
 
 /**
  * 按手动顺序重排工作区成员。
@@ -323,6 +351,26 @@ export interface WorkspacesServiceFace {
 export interface WorkspaceOrderBridge {
   getWorkspaceManualOrders?: (() => Promise<Record<string, string[]>>) | undefined
   setWorkspaceManualOrder?: ((workspaceId: string, order: string[]) => Promise<void>) | undefined
+  /** 工作区列表的排序模式 / 手动顺序 / 置顶顺序（`desktop-settings.json`）。 */
+  getWorkspaceListPrefs?: (() => Promise<{ sortMode: 'recency' | 'manual'; manualOrder: readonly string[]; pinned: readonly string[] }>) | undefined
+  setWorkspaceListPrefs?: ((prefs: Partial<{ sortMode: 'recency' | 'manual'; manualOrder: string[]; pinned: string[] }>) => Promise<unknown>) | undefined
+}
+
+/**
+ * 会话行的动作能力面（右键菜单用；红线 3 本地收窄）。
+ *
+ * 全部可缺席：**无能力 ⇒ 菜单项不渲染**（不留死按钮）。实现由 `index.tsx` 在
+ * apply 内用可用服务/RPC 组装后注入 —— 本模块不认识 cordis ctx。
+ */
+export interface SessionOps {
+  /** 重命名会话（`session/rename`）。 */
+  readonly renameSession?: ((id: string, title: string) => Promise<void> | void) | undefined
+  /** 归档会话（`workspaces.archiveSession`）。 */
+  readonly archiveSession?: ((id: string) => Promise<void> | void) | undefined
+  /** 分叉会话（`corumAgent/forkTaskAgent`），返回新会话 id（有则切过去）。 */
+  readonly forkSession?: ((id: string) => Promise<string | undefined> | string | undefined) | undefined
+  /** 经验提炼（`corumAgent/distillStart`）。 */
+  readonly distillSession?: ((id: string) => Promise<void> | void) | undefined
 }
 
 /* ── 侧栏数据面 ──────────────────────────────────────────────────────── */
@@ -364,14 +412,37 @@ export interface SidebarSessionsFace {
   readonly renameWorkspace: (workspaceId: string, title: string) => Promise<string | null>
   /** 从列表移除工作区（不删除会话）。失败返回错误文案，成功返回 null。 */
   readonly removeWorkspace: (workspaceId: string) => Promise<string | null>
-  /** 排序模式。 */
-  readonly sortMode: () => SortMode
-  /** 切排序模式（recency / manual）。 */
-  readonly setSortMode: (mode: SortMode) => void
+  /** 排序模式（按目标查：任务 / 工作区各一份，互不影响）。 */
+  readonly sortMode: (target: SortTarget) => SortMode
+  /** 切排序模式（recency / manual），只影响指定列表。 */
+  readonly setSortMode: (mode: SortMode, target: SortTarget) => void
   /** 读取某工作区的手动顺序。 */
   readonly getManualOrder: (workspaceId: string) => readonly string[]
   /** 保存某工作区的手动顺序（落主进程 desktop-settings.json）。 */
   readonly saveManualOrder: (workspaceId: string, order: string[]) => void
+  /** 工作区列表的手动顺序（工作区 id 数组，落盘）。 */
+  readonly getWorkspaceListOrder: () => readonly string[]
+  /** 保存工作区列表的手动顺序（拖拽后落盘）。 */
+  readonly saveWorkspaceListOrder: (order: string[]) => void
+  /** 置顶的工作区 id（最新置顶在最前；落盘）。 */
+  readonly getPinnedWorkspaces: () => readonly string[]
+  /** 置顶 / 取消置顶一个工作区（置顶时放到最前）。 */
+  readonly togglePinnedWorkspace: (workspaceId: string) => void
+  /** 会话行动作的能力面（缺席即对应菜单项不渲染 / 不禁用死按钮）。 */
+  readonly capabilities2: {
+    readonly renameSession: boolean
+    readonly archiveSession: boolean
+    readonly forkSession: boolean
+    readonly distillSession: boolean
+  }
+  /** 重命名会话（`session/rename` RPC）。失败返回错误文案，成功返回 null。 */
+  readonly renameSession: (id: string, title: string) => Promise<string | null>
+  /** 归档会话（隐藏出列表，日志保留）。失败返回错误文案，成功返回 null。 */
+  readonly archiveSession: (id: string) => Promise<string | null>
+  /** 分叉会话（`corumAgent/forkTaskAgent`）并切到子会话。失败返回错误文案，成功返回 null。 */
+  readonly forkSession: (id: string) => Promise<string | null>
+  /** 经验提炼会话（`corumAgent/distillStart`）。失败返回错误文案，成功返回 null。 */
+  readonly distillSession: (id: string) => Promise<string | null>
 }
 
 /**
@@ -418,6 +489,7 @@ export function workspaceDisplayName(item: { title?: string; path?: string }): s
  * @param uiSession - `uiSession` 服务（缺席传 undefined）。
  * @param orderBridge - 手动排序持久化桥（缺席传 undefined）。
  * @param now - 当前时间戳（默认 `Date.now()`；单测注入）。
+ * @param sessionOps - 会话行动作面（右键菜单用；缺席即对应菜单项不渲染）。
  * @returns 侧栏数据面。
  */
 export function createSidebarSessionsFace(
@@ -427,6 +499,7 @@ export function createSidebarSessionsFace(
   uiSession: UiSessionServiceFace | undefined,
   orderBridge: WorkspaceOrderBridge | undefined,
   now: number = Date.now(),
+  sessionOps: SessionOps | undefined = undefined,
 ): SidebarSessionsFace {
   const activeId = (): string | undefined => navigation?.selection?.getSnapshot()?.sessionId
   const capabilities = {
@@ -438,10 +511,15 @@ export function createSidebarSessionsFace(
 
   // 手风琴状态：一次只展开一个工作区（设计稿规则 5）。
   let expandedWs: string | undefined = undefined
-  // 排序模式（默认按最近更新）。
-  let sortMode: SortMode = 'recency'
-  // 手动顺序缓存：workspaceId → sessionId[]（启动时从桥异步加载）。
+  // 两个列表的排序模式（默认都是「最近更新」）。
+  // 任务（散会话）与工作区**列表本身**各自独立（2026-12-24 用户澄清：
+  // 「工作区排序」指工作区列表排序，不是工作区内的会话排序）。
+  const sortModes: Record<SortTarget, SortMode> = { loose: 'recency', workspaces: 'recency' }
+  // 手动顺序缓存：workspaceId → sessionId[]（工作区**内**会话顺序，启动时从桥异步加载）。
   const manualOrderCache = new Map<string, string[]>()
+  // 工作区列表的手动顺序（工作区 id 数组）+ 置顶顺序（最新置顶在最前）。
+  let wsListManualOrder: string[] = []
+  let pinnedWorkspaces: string[] = []
 
   // 启动时从主进程读一次手动顺序。
   if (orderBridge?.getWorkspaceManualOrders !== undefined) {
@@ -453,6 +531,17 @@ export function createSidebarSessionsFace(
         }
       }
     }).catch(() => { /* 排序只是观感，读失败不打断 */ })
+  }
+
+  // 启动时从主进程读一次工作区列表偏好（排序模式 / 手动顺序 / 置顶）。
+  if (orderBridge?.getWorkspaceListPrefs !== undefined) {
+    void orderBridge.getWorkspaceListPrefs().then(prefs => {
+      if (prefs === null || typeof prefs !== 'object') return
+      if (prefs.sortMode === 'manual' || prefs.sortMode === 'recency') sortModes.workspaces = prefs.sortMode
+      if (Array.isArray(prefs.manualOrder)) wsListManualOrder = prefs.manualOrder.filter(id => typeof id === 'string')
+      if (Array.isArray(prefs.pinned)) pinnedWorkspaces = prefs.pinned.filter(id => typeof id === 'string')
+      notify()
+    }).catch(() => { /* 读失败不打断 */ })
   }
 
   const projectRow = (
@@ -467,33 +556,58 @@ export function createSidebarSessionsFace(
     ...(raw.id === current ? { active: true } : {}),
   })
 
+  /**
+   * 工作区列表的顺序：置顶优先（**最新置顶在最前**）→ 其余按 sortMode
+   * （`recency` = host 原顺序 / `manual` = 用户拖拽后的 `wsListManualOrder`）。
+   * @param items - host 给的工作区列表（原顺序）。
+   * @returns 排好序的工作区列表。
+   */
+  const orderWorkspaceItems = <T extends { workspaceId?: string }>(items: readonly T[]): T[] => {
+    const byId = new Map<string, T>()
+    for (const it of items) if (it.workspaceId !== undefined) byId.set(it.workspaceId, it)
+    // 置顶区：pinnedWorkspaces 顺序即显示顺序（最新置顶在最前），不存在的跳过。
+    const pinnedOut: T[] = []
+    const taken = new Set<string>()
+    for (const wid of pinnedWorkspaces) {
+      const hit = byId.get(wid)
+      if (hit !== undefined && !taken.has(wid)) { pinnedOut.push(hit); taken.add(wid) }
+    }
+    // 非置顶区：manual 按 wsListManualOrder，否则保持 host 顺序。
+    const restBase = items.filter((it) => it.workspaceId === undefined || !taken.has(it.workspaceId))
+    let restOut: T[]
+    if (sortModes.workspaces === 'manual' && wsListManualOrder.length > 0) {
+      const orderIdx = new Map(wsListManualOrder.map((id, i) => [id, i]))
+      restOut = [...restBase].sort((a, b) => {
+        const ia = orderIdx.get(a.workspaceId ?? '') ?? Number.MAX_SAFE_INTEGER
+        const ib = orderIdx.get(b.workspaceId ?? '') ?? Number.MAX_SAFE_INTEGER
+        return ia - ib
+      })
+    } else {
+      restOut = restBase
+    }
+    return [...pinnedOut, ...restOut]
+  }
+
   const projectWorkspaceGroups = (
     all: readonly RawSession[],
     current: string | undefined,
     statusMap: ReadonlyMap<string, SessionStatusEntry> | undefined,
   ): WorkspaceGroup[] => {
-    const items = workspaces?.list?.getSnapshot()?.items ?? []
-    const { membersByWorkspace } = partitionSessions(all, items)
+    const rawItems = workspaces?.list?.getSnapshot()?.items ?? []
+    const items = orderWorkspaceItems(rawItems)
+    const { membersByWorkspace } = partitionSessions(all, rawItems)
     const groups: WorkspaceGroup[] = []
     for (const item of items) {
       const wid = item.workspaceId ?? ''
       const members = membersByWorkspace.get(wid) ?? []
-      // 排序：manual 模式按缓存顺序，recency 模式按 updatedAt 倒序。
-      let ordered: RawSession[]
-      if (sortMode === 'manual') {
-        const saved = manualOrderCache.get(wid)
-        ordered = saved !== undefined ? applyManualOrder(members, saved) : applyManualOrder(members, [])
-        // 若缓存里没有所有成员（新增会话），回写更新缓存。
-        if (ordered.length > (saved?.length ?? 0)) {
-          manualOrderCache.set(wid, ordered.map(m => m.id))
-        }
-      } else {
-        ordered = [...members].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
-      }
+      // 工作区**内**的会话行固定按最近更新倒序（2026-12-24 用户澄清：
+      // 「工作区排序」指工作区列表排序；工作区内会话不再有手动排序）。
+      const ordered = [...members].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
       groups.push({
         id: wid,
         name: workspaceDisplayName(item),
         path: item.path,
+        pinned: pinnedWorkspaces.includes(wid),
         sessions: ordered.map(raw => projectRow(raw, current, statusMap?.get(raw.id))),
         ...(wid === expandedWs ? { expanded: true } : {}),
       })
@@ -543,9 +657,12 @@ export function createSidebarSessionsFace(
       if (snapshotCache !== undefined) return snapshotCache
       const current = activeId()
       const sessionsSnap = sessions?.list?.getSnapshot()
-      const all = readSessions(sessionsSnap?.byId).sort(
-        (a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0),
-      )
+      // 归档会话**不出现在侧栏列表**（`workspaces.list.archivedSessionIds` 是归档集
+      // 的唯一口径；归档 = 隐藏出列表，日志保留。右键菜单「归档」的可见效果就靠这里）。
+      const archivedSet = new Set(workspaces?.list?.getSnapshot()?.archivedSessionIds ?? [])
+      const all = readSessions(sessionsSnap?.byId)
+        .filter(s => !archivedSet.has(s.id))
+        .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
       const statusMap = uiSession?.sessionStatus?.getSnapshot()
       const wsGroups = projectWorkspaceGroups(all, current, statusMap)
       // 散会话 = 全部会话 − 工作区成员。
@@ -554,6 +671,18 @@ export function createSidebarSessionsFace(
         for (const sid of ws.sessionIds ?? []) wsSessionIds.add(sid)
       }
       const loose = all.filter(s => !wsSessionIds.has(s.id))
+      // 散会话排序：manual 模式按 `LOOSE_ORDER_KEY` 下保存的顺序（**只看 loose 那份**），
+      // recency 模式保持 updatedAt 倒序（all 已排序）。
+      let looseOrdered: RawSession[]
+      if (sortModes.loose === 'manual') {
+        const savedLoose = manualOrderCache.get(LOOSE_ORDER_KEY)
+        looseOrdered = applyManualOrder(loose, savedLoose ?? [])
+        if (looseOrdered.length > (savedLoose?.length ?? 0)) {
+          manualOrderCache.set(LOOSE_ORDER_KEY, looseOrdered.map(m => m.id))
+        }
+      } else {
+        looseOrdered = loose
+      }
       const snapshot: SidebarData = {
         brand: { wordmark: 'eler', version: '0.2.0' },
         nav: [
@@ -574,12 +703,13 @@ export function createSidebarSessionsFace(
           },
         ],
         newSessionLabel: '新会话',
-        looseSessions: loose.map(raw => projectRow(raw, current, statusMap?.get(raw.id))),
+        looseSessions: looseOrdered.map(raw => projectRow(raw, current, statusMap?.get(raw.id))),
+        looseSortMode: sortModes.loose,
         workspaces: {
           label: '工作区',
           count: wsGroups.length,
           groups: wsGroups,
-          sortMode,
+          sortMode: sortModes.workspaces,
           hasWorkspaces: wsGroups.length > 0,
         },
         foot: { name: '本机使用', sub: '未登录', edition: '社区版', unread: 0 },
@@ -673,9 +803,13 @@ export function createSidebarSessionsFace(
         return error instanceof Error ? error.message : String(error)
       }
     },
-    sortMode: () => sortMode,
-    setSortMode: (mode) => {
-      sortMode = mode
+    sortMode: (target) => sortModes[target],
+    setSortMode: (mode, target) => {
+      sortModes[target] = mode
+      // 工作区列表的排序模式要落盘（重启后保持）；任务那份是纯观感、不落盘。
+      if (target === 'workspaces') {
+        orderBridge?.setWorkspaceListPrefs?.({ sortMode: mode }).catch(() => { /* 只是观感 */ })
+      }
       notify()
     },
     getManualOrder: (workspaceId) => manualOrderCache.get(workspaceId) ?? [],
@@ -683,6 +817,77 @@ export function createSidebarSessionsFace(
       manualOrderCache.set(workspaceId, order)
       orderBridge?.setWorkspaceManualOrder?.(workspaceId, order).catch(() => { /* 排序只是观感 */ })
       notify()
+    },
+    getWorkspaceListOrder: () => wsListManualOrder,
+    saveWorkspaceListOrder: (order) => {
+      wsListManualOrder = [...order]
+      orderBridge?.setWorkspaceListPrefs?.({ manualOrder: wsListManualOrder }).catch(() => { /* 排序只是观感 */ })
+      notify()
+    },
+    getPinnedWorkspaces: () => pinnedWorkspaces,
+    togglePinnedWorkspace: (workspaceId) => {
+      const idx = pinnedWorkspaces.indexOf(workspaceId)
+      if (idx === -1) {
+        // 新置顶**放到最前**（用户要求：最新置顶的在最上面）。
+        pinnedWorkspaces = [workspaceId, ...pinnedWorkspaces]
+      } else {
+        pinnedWorkspaces = pinnedWorkspaces.filter(id => id !== workspaceId)
+      }
+      orderBridge?.setWorkspaceListPrefs?.({ pinned: pinnedWorkspaces }).catch(() => { /* 只是观感 */ })
+      notify()
+    },
+    capabilities2: {
+      renameSession: typeof sessionOps?.renameSession === 'function',
+      archiveSession: typeof sessionOps?.archiveSession === 'function',
+      forkSession: typeof sessionOps?.forkSession === 'function',
+      distillSession: typeof sessionOps?.distillSession === 'function',
+    },
+    renameSession: async (id, title) => {
+      if (sessionOps?.renameSession === undefined) return '当前组合未提供重命名会话能力'
+      try {
+        await sessionOps.renameSession(id, title)
+        sessions?.refresh?.()
+        notify()
+        return null
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error)
+      }
+    },
+    archiveSession: async (id) => {
+      if (sessionOps?.archiveSession === undefined) return '当前组合未提供归档会话能力'
+      try {
+        await sessionOps.archiveSession(id)
+        sessions?.refresh?.()
+        notify()
+        return null
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error)
+      }
+    },
+    forkSession: async (id) => {
+      if (sessionOps?.forkSession === undefined) return '当前组合未提供分叉会话能力'
+      try {
+        const childId = await sessionOps.forkSession(id)
+        if (childId !== undefined && typeof navigation?.openSession === 'function') {
+          navigation.openSession(childId)
+        }
+        sessions?.refresh?.()
+        notify()
+        return null
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error)
+      }
+    },
+    distillSession: async (id) => {
+      if (sessionOps?.distillSession === undefined) return '当前组合未提供经验提炼能力'
+      try {
+        await sessionOps.distillSession(id)
+        sessions?.refresh?.()
+        notify()
+        return null
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error)
+      }
     },
   }
   return face
