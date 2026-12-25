@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   SPLIT_DIVIDER, SPLIT_MAIN_MAX, SPLIT_MAIN_MIN, SPLIT_SECONDARY_DEFAULT, SPLIT_SECONDARY_MAX,
-  SPLIT_SNAP_CLOSE, clampSplitSecondary, composerTierOf, createSplitPaneStore, isNarrowSplit,
+  SPLIT_SNAP_CLOSE, clampSplitSecondary, composerTierOf, createSplitPaneStore, isNarrowSplit, nextPeerOf,
 } from '../src/client/split-pane.ts'
 
 describe('会话分栏几何（Ey88X / uu2qo 参数表）', () => {
@@ -126,5 +126,48 @@ describe('吸附合栏（Ey88X E 板：副栏 <380 松手即合栏）', () => {
     expect(clampSplitSecondary(1335, 379)).toBe(379)
     // 下界 0（可一路拖到底）
     expect(clampSplitSecondary(1463, 0)).toBe(0)
+  })
+})
+
+describe('快捷键：Cmd+\\ 开合（Ey88X P6.9）', () => {
+  it('从未开过 + 无 fallback ⇒ toggle 是空操作（不编造名单）', () => {
+    const store = createSplitPaneStore()
+    store.toggle()
+    expect(store.getSnapshot().open).toBe(false)
+  })
+
+  it('从未开过 + 有 fallback ⇒ 开 fallback；再 toggle ⇒ 合栏；再 toggle ⇒ 重开上一次', () => {
+    const store = createSplitPaneStore()
+    store.toggle({ sessionId: 'peer-1', title: '研究' })
+    expect(store.getSnapshot()).toMatchObject({ open: true, sessionId: 'peer-1', title: '研究' })
+    store.toggle()
+    expect(store.getSnapshot().open).toBe(false)
+    // 合栏后仍记得上一次开的子会话 ⇒ 不需要 fallback 也能重开
+    store.toggle()
+    expect(store.getSnapshot()).toMatchObject({ open: true, sessionId: 'peer-1' })
+  })
+
+  it('开过 A 之后换成 B，合栏再 toggle 记得的是 B（last-write-wins）', () => {
+    const store = createSplitPaneStore()
+    store.open('A', '甲')
+    store.open('B', '乙')
+    store.close()
+    store.toggle()
+    expect(store.getSnapshot().sessionId).toBe('B')
+  })
+})
+
+describe('快捷键：Option+←/→ 切换并行子 Agent（Ey88X P6.9）', () => {
+  const peers = [{ id: 'a' }, { id: 'b' }, { id: 'c' }]
+  it('→ 下一个，← 上一个，到头回绕', () => {
+    expect(nextPeerOf(peers, 'a', 1)?.id).toBe('b')
+    expect(nextPeerOf(peers, 'a', -1)?.id).toBe('c')
+    expect(nextPeerOf(peers, 'c', 1)?.id).toBe('a')
+    expect(nextPeerOf(peers, 'b', -1)?.id).toBe('a')
+  })
+  it('名单不足 2 项或当前不在名单里 ⇒ 不切（不编造目标）', () => {
+    expect(nextPeerOf([{ id: 'a' }], 'a', 1)).toBeUndefined()
+    expect(nextPeerOf(peers, 'zzz', 1)).toBeUndefined()
+    expect(nextPeerOf(peers, undefined, 1)).toBeUndefined()
   })
 })

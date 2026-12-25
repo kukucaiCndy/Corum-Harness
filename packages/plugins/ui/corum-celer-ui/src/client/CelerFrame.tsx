@@ -62,7 +62,7 @@ import css from './CelerFrame.module.css'
 import { SplitSecondaryPane } from './SplitSecondaryPane.tsx'
 import {
   SPLIT_CLOSED, SPLIT_DIVIDER, SPLIT_SECONDARY_DEFAULT, SPLIT_SNAP_CLOSE,
-  clampSplitSecondary, composerTierOf, isNarrowSplit,
+  clampSplitSecondary, composerTierOf, isNarrowSplit, nextPeerOf,
   type SplitPaneStore,
 } from './split-pane.ts'
 
@@ -308,15 +308,50 @@ export function CelerFrame({
   const sideBySide = splitOpen && !narrowSplit
   const mainPaneWidth = sideBySide ? blockWidth - SPLIT_DIVIDER - clampedSecondary : blockWidth
   const composerTier = composerTierOf(mainPaneWidth)
-  // Esc 合栏（设计稿 P6.9 快捷键：Esc 合栏）。
+  /**
+   * 分栏快捷键（设计稿 `Ey88X` P6.9：Esc 合栏；`Cmd+\` 开合；`Option+←/→` 切换并行
+   * 子 Agent；`Cmd+1/2` 聚焦主/副栏）。
+   *
+   * 修饰键统一 `metaKey || ctrlKey`（macOS 是 Cmd、win/linux 是 Ctrl —— 三平台同一实现，
+   * 不做平台分支）；`Option` = `altKey`。
+   */
   useEffect(() => {
-    if (!splitOpen) return undefined
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') splitPane?.close()
+      const mod = event.metaKey || event.ctrlKey
+      // Cmd+\ 开合（闭合时优先重开上一次的子会话，否则用并行名单第一个）。
+      if (mod && !event.altKey && (event.code === 'Backslash' || event.key === '\\')) {
+        event.preventDefault()
+        splitPane?.toggle(subagentPeers[0] === undefined
+          ? undefined
+          : { sessionId: subagentPeers[0].id, title: subagentPeers[0].title })
+        return
+      }
+      if (!splitOpen) return
+      // Esc 合栏。
+      if (event.key === 'Escape') {
+        splitPane?.close()
+        return
+      }
+      // Cmd+1 / Cmd+2：聚焦主栏 / 副栏。
+      if (mod && !event.altKey && (event.key === '1' || event.key === '2')) {
+        event.preventDefault()
+        const selector = event.key === '1' ? '[data-celer-split-main]' : '[data-celer-split-pane]'
+        const target = document.querySelector<HTMLElement>(selector)
+        target?.focus({ preventScroll: true })
+        return
+      }
+      // Option+←/→：在并行子 Agent 之间切换（替换副栏内容，不开第三栏）。
+      if (event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+        if (subagentPeers.length < 2) return
+        const next = nextPeerOf(subagentPeers, splitState.sessionId, event.key === 'ArrowRight' ? 1 : -1)
+        if (next === undefined) return
+        event.preventDefault()
+        splitPane?.open(next.id, next.title)
+      }
     }
     document.addEventListener('keydown', onKey)
     return () => { document.removeEventListener('keydown', onKey) }
-  }, [splitOpen, splitPane])
+  }, [splitOpen, splitPane, splitState.sessionId, subagentPeers])
   /**
    * 吸附合栏预览（设计稿 `Ey88X` E 板）：拖到「副栏宽 < 380」时进入预览 ——
    * 分隔条转靛蓝、副栏压到 45% 透明、浮出「松手即合栏」；**松手才真合**。
@@ -864,7 +899,7 @@ export function CelerFrame({
                 /* 会话分栏（设计源 `AI 会话.pen` → Ey88X B 板）：主栏（顶栏 + 对话）
                    | 分隔 9 | 副栏 566 只读。只有主栏保留输入框。 */
                 <div className={css.splitBody} data-celer-split="true">
-                  <div className={css.splitMain} data-celer-split-main="true">
+                  <div className={css.splitMain} data-celer-split-main="true" tabIndex={-1}>
                     {sessionChrome}
                   </div>
                   <div

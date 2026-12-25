@@ -37,6 +37,13 @@ export interface SplitPaneStore {
   open: (sessionId: string, title?: string) => void
   /** 合栏。 */
   close: () => void
+  /**
+   * `Cmd+\` 开合（设计稿 `Ey88X` P6.9 快捷键）。
+   *
+   * 合栏时记住「上一次开的子会话」⇒ 再按一次优先重开它；从没开过时用
+   * `fallback`（调用方按并行子 Agent 名单给的第一个）。
+   */
+  toggle: (fallback?: { sessionId: string; title?: string } | undefined) => void
 }
 
 /** 初始（关栏）快照。 */
@@ -51,6 +58,8 @@ export const SPLIT_CLOSED: SplitPaneState = { open: false, sessionId: undefined,
  */
 export function createSplitPaneStore(): SplitPaneStore {
   let state: SplitPaneState = SPLIT_CLOSED
+  /** 上一次开栏的子会话（合栏后仍记得，`toggle` 重开用）。 */
+  let last: { sessionId: string; title: string } | undefined
   const listeners = new Set<() => void>()
   const publish = (next: SplitPaneState): void => {
     if (next.open === state.open && next.sessionId === state.sessionId && next.title === state.title) return
@@ -64,9 +73,22 @@ export function createSplitPaneStore(): SplitPaneStore {
       return () => { listeners.delete(listener) }
     },
     open: (sessionId, title = '') => {
+      last = { sessionId, title }
       publish({ open: true, sessionId, title })
     },
     close: () => { publish(SPLIT_CLOSED) },
+    toggle: (fallback) => {
+      if (state.open) {
+        publish(SPLIT_CLOSED)
+        return
+      }
+      const target = last ?? (fallback === undefined
+        ? undefined
+        : { sessionId: fallback.sessionId, title: fallback.title ?? '' })
+      if (target === undefined) return
+      last = target
+      publish({ open: true, sessionId: target.sessionId, title: target.title })
+    },
   }
 }
 
@@ -140,4 +162,23 @@ export const SPLIT_NARROW_WIDTH = 1200
  */
 export function isNarrowSplit(blockWidth: number): boolean {
   return blockWidth > 0 && blockWidth < SPLIT_NARROW_WIDTH
+}
+
+/**
+ * 在并行子 Agent 名单里按 `delta` 取下一个（设计稿 `Ey88X` P6.9：`Option+←/→`
+ * 切换并行子 Agent —— 替换副栏内容，不开第三栏；到头回绕）。
+ * @param peers - 并行子 Agent 名单。
+ * @param currentId - 当前在副栏里的子会话 id。
+ * @param delta - +1 下一个 / −1 上一个。
+ * @returns 下一个子会话；名单不足 2 项或当前不在名单里时返回 undefined。
+ */
+export function nextPeerOf<T extends { readonly id: string }>(
+  peers: readonly T[],
+  currentId: string | undefined,
+  delta: 1 | -1,
+): T | undefined {
+  if (peers.length < 2 || currentId === undefined) return undefined
+  const index = peers.findIndex(peer => peer.id === currentId)
+  if (index < 0) return undefined
+  return peers[(index + delta + peers.length) % peers.length]
 }

@@ -88,7 +88,7 @@ export function SplitSecondaryPane({
     )
   }
   return (
-    <aside className={css.root} data-celer-split-pane="true" aria-label={title}>
+    <aside className={css.root} data-celer-split-pane="true" aria-label={title} tabIndex={-1}>
       <header className={css.head} data-celer-split-head="true">
         <span className={css.dot} aria-hidden />
         <span className={css.name}>{title}</span>
