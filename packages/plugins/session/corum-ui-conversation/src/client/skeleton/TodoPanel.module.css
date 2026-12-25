@@ -30,8 +30,13 @@
     var(--dsh-composer-dock-inset) -
     var(--dsh-composer-dock-inset)
   );
-  /* 设计稿 task-widget：glass-1 底 + glass-border 1px + r14。 */
-  border: 1px solid var(--corum-glass-border);
+  /* 设计稿 task-widget（hJpKX A/B 板）：根高 40 / 96 是**含描边**的（pcoXq 516×40、
+     r28V9D 516×96，`stroke: $glass-border` 1px 是 pen 的内描边、不占布局）。
+     CSS 的 border 会占布局 ⇒ border-box 下 40+56 + 2px 边框 = 98（实测），
+     与设计稿的 96 差 2px。改用 **inset box-shadow 画同一条 1px 描边**（不占布局）
+     —— 高度才精确等于设计稿的 40 / 96。 */
+  border: none;
+  box-shadow: inset 0 0 0 1px var(--corum-glass-border);
   border-radius: 14px;
   background: var(--corum-glass-1);
   backdrop-filter: var(--corum-glass-blur, blur(20px) saturate(140%));
@@ -253,58 +258,283 @@
   visibility: visible;
 }
 
-/* ── 展开态任务列表（交互③）──────────────────────────────────────── */
-
-.list {
-  display: flex;
-  flex-direction: column;
-  gap: calc(6px * var(--corum-density-scale, 1));
-  margin: 0;
-  padding: calc(2px * var(--corum-density-scale, 1)) calc(16px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
-  list-style: none;
-  max-height: 180px;
-  overflow-y: auto;
-}
-
-.item {
+/* ── 展开态主体（设计源 `AI 会话.pen` → `hJpKX` B 板）───────────────────
+   定高 96 = 表头 40（trigger）+ 焦点行 56（body）。条目多少都不变（规格 1）。
+   内容 = 焦点：当前项（7×7 warn 点 + 13/500 primary）+ 下一项
+   （corner-down-right 10 + 11.5/400 tertiary）+ 「全部 N 项」chip（$glass-2
+   pad[5,10] r999 11 secondary + chevron-right 10）。 */
+.body {
   display: flex;
   align-items: center;
-  gap: calc(8px * var(--corum-density-scale, 1));
+  gap: calc(12px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  height: 56px;
+  padding: 0 calc(16px * var(--corum-density-scale, 1));
+}
+
+.focus {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
   min-width: 0;
-  font-size: calc(12px * var(--corum-ui-font-scale, 1));
-  line-height: 18px;
-  color: var(--dsw-alias-label-secondary);
+  gap: calc(4px * var(--corum-density-scale, 1));
 }
 
-/* 展开态的每一条左侧配一个小圆点，颜色与进度线上的同状态圆点一致 ——
-   让「线上第 N 个点」和「列表第 N 条」能对上。 */
-.itemGlyph {
+.now {
+  display: flex;
+  align-items: center;
+  gap: calc(7px * var(--corum-density-scale, 1));
+  min-width: 0;
+}
+
+.pulse {
   flex: none;
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-}
-
-.itemGlyph[data-tone='done'] {
-  background: var(--dsw-alias-state-success-primary);
-  opacity: 0.9;
-}
-
-.itemGlyph[data-tone='active'] {
   background: var(--dsw-alias-state-warn-primary);
-  animation: todo-dot-breathe 1.6s ease-in-out infinite;
 }
 
-.itemGlyph[data-tone='pending'] {
-  background: var(--dsw-alias-label-tertiary);
-  opacity: 0.6;
-}
-
-.itemText {
+.nowText {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.next {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--corum-density-scale, 1));
+  min-width: 0;
+}
+
+.nextIcon {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  line-height: 1;
+}
+
+.nextText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* 「全部 N 项」chip */
+.allChip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(3px * var(--corum-density-scale, 1));
+  padding: calc(5px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+  border: none;
+  border-radius: 999px;
+  background: var(--corum-glass-2);
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.allChip:hover { background: var(--corum-glass-3); }
+
+.allChev {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  line-height: 1;
+}
+
+/* ── 全量浮层（设计源 `AI 会话.pen` → `hJpKX` C 板）──────────────────────
+   484×285 · `#0E0E1CF7` · 1px glass-border · 阴影 0 14 36 #00000080 ·
+   absolute 贴胶囊上方 8px · 盖住会话但不推动它（规格 3）。 */
+.popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 484px;
+  height: 285px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 14px;
+  background: #0E0E1CF7;
+  box-shadow: 0 14px 36px #00000080;
+  overflow: hidden;
+  z-index: 3;
+}
+
+.popHead {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  height: 44px;
+  padding: 0 calc(16px * var(--corum-density-scale, 1));
+}
+
+.popLead {
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.popTitle {
+  flex: none;
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.popCount {
+  flex: none;
+  padding: calc(2px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
+  border-radius: 999px;
+  background: var(--corum-glass-2);
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.popSpacer { flex: 1 1 auto; }
+
+.popClose {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.popClose:hover { background: var(--corum-glass-2); }
+
+/* 内部滚动视口（高 204 = 285 − 44 header − 1 divider − 36 footer） */
+.popViewport {
+  flex: 1 1 204px;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: calc(24px * var(--corum-density-scale, 1));
+  scrollbar-width: thin;
+}
+
+.popGroup {
+  display: flex;
+  align-items: center;
+  height: 24px;
+  padding: calc(8px * var(--corum-density-scale, 1)) calc(16px * var(--corum-density-scale, 1)) 0;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.popItem {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  height: 22px;
+  padding: 0 calc(16px * var(--corum-density-scale, 1));
+}
+
+.popMark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.popMark[data-tone='done'] { color: var(--dsw-alias-state-success-primary); }
+
+.popMark[data-tone='active']::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--dsw-alias-state-warn-primary);
+}
+
+.popMark[data-tone='pending']::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1px solid var(--dsw-alias-label-tertiary);
+  box-sizing: border-box;
+}
+
+.popItemText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-secondary);
+}
+
+.popItem[data-tone='done'] .popItemText { color: var(--dsw-alias-label-tertiary); }
+
+.popItem[data-tone='active'] .popItemText {
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.popTag {
+  flex: none;
+  margin-left: auto;
+  padding: calc(2px * var(--corum-density-scale, 1)) calc(7px * var(--corum-density-scale, 1));
+  border-radius: 999px;
+  background: var(--corum-glass-2);
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+/* 底渐隐（484×40，linear 180° #0E0E1C00 → #0E0E1CF2） */
+.popFade {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 36px;
+  height: 40px;
+  background: linear-gradient(180deg, #0E0E1C00 0%, #0E0E1CF2 100%);
+  pointer-events: none;
+}
+
+.popDivider {
+  flex: none;
+  height: 1px;
+  background: var(--corum-glass-border);
+}
+
+.popFoot {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  height: 36px;
+  padding: 0 calc(16px * var(--corum-density-scale, 1));
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
 }
 
 /* 动效降级由 corum-ide-ui/theme.css 的 prefers-reduced-motion 全局块兜底；
@@ -312,8 +542,7 @@
 @media (prefers-reduced-motion: reduce) {
   .connector,
   .haloOuter,
-  .dot[data-tone='active'],
-  .itemGlyph[data-tone='active'] {
+  .dot[data-tone='active'] {
     animation: none;
   }
 }
