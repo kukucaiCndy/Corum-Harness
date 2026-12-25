@@ -11,15 +11,17 @@
  * ## 数据面现状（2026-12 调研）
  * - **S1 全局设置**：`corum-memory-settings` ns 在册可读写；但 celer 下 `corum-memory`
  *   服务缺席 ⇒ 参数可存不生效，顶部常驻事实说明。
- * - **S2 智能体记忆 / S4 项目经验**：`memory/listFacts` + `corumAgent/listProfiles` 缺席
- *   ⇒ 整页 `EmptyNote`（S4 还与 2026-09-22「移除项目记忆」裁决冲突）。
+ * - **S2 智能体记忆**：2026-12-25 实测 `corumAgent/listProfiles`（40 preset，带
+ *   `memoryEnabled`）与 `memory/listFacts` 在 celer 下**都可达** ⇒ 本页改列真数据
+ *   （每行一个开了记忆的 Agent；条数那一列仍缺按 Agent 的汇总，留 `—` 不编数字）。
+ * - **S4 项目经验**：与 2026-09-22「移除项目记忆」裁决冲突 ⇒ 页内事实陈述。
  *
  * ## `corum-memory-settings` 字段（schema 真源 `settings-registrar.ts:81-112`）
  * 设计稿「注入条数上限」schema 无此字段 ⇒ 不渲染假 select。
  *
  * @module @corum/corum-celer-ui/client/settings-pages-f
  */
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { ReactElement } from 'react'
 import { Card, EmptyNote, ErrorLine, FootNote, Sec } from './settings-controls.tsx'
 import { useAsyncAction, useNamespace } from './settings-hooks.ts'
@@ -139,6 +141,8 @@ export function MemorySettingsPage({ face }: SettingsPageProps): ReactElement {
 
   const v = ns.value
   const busy = running || !ns.ready
+  /** 记忆底座是否在本次 boot 里挂着（undefined = 读不到 ⇒ 保守按「已加载」不说假话）。 */
+  const memoryLoaded = face.hasPlugin === undefined ? true : face.hasPlugin('@corum/corum-memory')
 
   const write = useCallback(async (field: string, value: unknown) => {
     setError(null)
@@ -161,7 +165,14 @@ export function MemorySettingsPage({ face }: SettingsPageProps): ReactElement {
     <>
       {error !== null && <ErrorLine>{error}</ErrorLine>}
       {message !== null && <FootNote>{message}</FootNote>}
-      <FootNote>记忆服务在当前组合未加载：参数可保存，但保存后在本组合不生效；切回编码（IDE）组合后生效。</FootNote>
+      {/* 记忆底座是否加载按 boot 实况判（`hasPlugin`）：加载了就别再挂「参数不生效」的
+          常驻说明（2026-12-25 实测 celer 下 `@corum/corum-memory` 在册、
+          `memory/listFacts` 200 ⇒ 参数即时生效）。 */}
+      <FootNote>
+        {memoryLoaded
+          ? '记忆底座（corum-memory）已在本组合加载：这些参数即时生效。'
+          : '记忆服务在当前组合未加载：参数可保存，但保存后在本组合不生效；切回编码（IDE）组合后生效。'}
+      </FootNote>
       <Sec title="记忆机制">
         <Card pad="memory">
           <MemRow label="启用记忆" desc="总开关。关闭后不写入、不注入，但已有记忆保留（可在「记忆库」页修剪）">
@@ -385,25 +396,75 @@ function MemList({ rows, hint }: { rows: readonly MemListRowSpec[]; hint: string
 /**
  * 记忆 · 智能体记忆（设计稿 `K3x6l`）。
  *
- * 真源 `memory/listFacts` + `corumAgent/listProfiles` 在 celer 缺席 ⇒ 按设计稿骨架
- * 渲染但整组禁用 + 事实说明（不留可点入口）。
- * @param _props - 无数据面。
+ * 数据面：`corumAgent/listProfiles` 在 celer 下**可达**（2026-12-25 实测：返回 40 个
+ * preset，每行带 `memoryEnabled`；`memory/listFacts` 也 200）。本页据此列出
+ * 「开启了记忆的 Agent」——**每行都是真数据**（昵称 / 职责），不再渲设计稿的假名单。
+ * 每 Agent 的记忆条数设计稿有（「42 条」），但 `listFacts` 不按 Agent 汇总 ⇒ 该列
+ * 留 `—`，不编数字。
+ *
+ * @param props - 设置页外壳（用其 `rpc`）。
  * @returns 页面。
  */
-export function MemoryAgentsPage(_props: SettingsPageProps): ReactElement {
+export function MemoryAgentsPage({ face }: SettingsPageProps): ReactElement {
+  const [rows, setRows] = useState<readonly MemListRowSpec[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    const load = async (): Promise<void> => {
+      try {
+        if (face.rpc === undefined) throw new Error('宿主 RPC 不可用')
+        const res = await face.rpc<{ profiles?: readonly { id: string; nickname?: string; title?: string; memoryEnabled?: boolean }[] }>(
+          'corumAgent', 'listProfiles', {},
+        )
+        if (!alive) return
+        const enabled = (res?.profiles ?? []).filter(p => p.memoryEnabled === true)
+        setRows(enabled.map(p => ({
+          key: p.id,
+          initials: initialsOf(p.nickname ?? p.id),
+          role: [p.nickname ?? p.id, p.title].filter(part => part !== undefined && part !== '').join(' · '),
+          n: '—',
+          note: '记忆已开',
+        })))
+        setError(null)
+      } catch (cause) {
+        if (!alive) return
+        setError(cause instanceof Error ? cause.message : String(cause))
+        setRows(null)
+      }
+    }
+    void load()
+    return () => { alive = false }
+  }, [face])
+
   return (
     <>
       <Sec title="开启了记忆的 Agent">
-        <MemList rows={DESIGN_AGENT_ROWS} hint="每个 Agent 有自己的记忆空间（跨会话、跨项目的方法论）。项目内的经验去「项目经验」看。" />
+        {error !== null
+          ? <Card><ErrorLine>{`记忆列表读取失败：${error}`}</ErrorLine></Card>
+          : rows === null
+            ? <Card><EmptyNote>加载中…</EmptyNote></Card>
+            : rows.length === 0
+              ? <Card><EmptyNote>没有开启记忆的 Agent——到「Agent 预设」里给某个 Agent 打开记忆。</EmptyNote></Card>
+              : <MemList rows={rows} hint="每个 Agent 有自己的记忆空间（跨会话、跨项目的方法论）。项目内的经验去「项目经验」看。" />}
       </Sec>
       <Sec title="Agent 列表">
         <Card>
-          <EmptyNote>记忆服务未加载（当前组合未启用 corum-memory）——Agent 记忆列表不可用。</EmptyNote>
+          {rows === null
+            ? <EmptyNote>{error === null ? '加载中…' : 'Agent 列表不可用（宿主 RPC 未响应）。'}</EmptyNote>
+            : <EmptyNote>{rows.length === 0 ? '暂无开启了记忆的 Agent。' : `共 ${String(rows.length)} 个 Agent 开启了记忆（记忆条数未按 Agent 汇总，留 —）。`}</EmptyNote>}
         </Card>
       </Sec>
       <FootNote>记忆维度只归属 Agent：在编码（IDE）组合中可查看每个 Agent 的已沉淀记忆。</FootNote>
     </>
   )
+}
+
+/** 名称首字母缩写（头像用的 1-2 个大写字母）。 */
+function initialsOf(name: string): string {
+  const latin = name.replace(/[^A-Za-z]/g, '')
+  if (latin.length >= 2) return latin.slice(0, 2).toUpperCase()
+  return name.slice(0, 2).toUpperCase()
 }
 
 /**
