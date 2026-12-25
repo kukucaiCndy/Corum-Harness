@@ -592,6 +592,40 @@ export function ChatView({
     scheduleActiveTurn()
   }, [scheduleActiveTurn])
 
+  /**
+   * R6 切档不跳视野（设计源 `AI 会话.pen` → `T6gd1` R6：「切档后当前阅读位置保持
+   * —— 不回到顶部、不跳走」）。
+   *
+   * 折叠态一变，视口**上方**那些行的高度就变了：不锚定的话读者会看到内容突然
+   * 上窜/下坠。这里走和「切会话恢复」同一条锚定法：`chatScroll.read()` 里存的是
+   * **上一次滚动事件**留下的锚点（行 key + 行的视口偏移），切档本身不触滚动事件 ⇒
+   * 那就是切换前的位置；改完布局后量同一行现在的偏移、差多少补多少。
+   *
+   * 触发源有两处：切密度档（当前轮次重排）、以及「应用到全部 N 轮」（清钉住 ⇒
+   * 历史一并重排）。
+   */
+  const reflowAnchorRef = useRef<{ density: typeof density; pins: number }>({ density, pins: densityPins.length })
+  useLayoutEffect(() => {
+    const previous = reflowAnchorRef.current
+    const current = { density, pins: densityPins.length }
+    reflowAnchorRef.current = current
+    if (previous.density === current.density && previous.pins === current.pins) return
+    const local = listRef.current
+    if (local === null) return
+    const saved = chatScroll.read()
+    if (saved === null) return
+    const el = scrollerOf(local)
+    const row = anchorElement(local, saved.anchorKey)
+    if (row === null) return
+    const delta = flowTop(row, el) - saved.anchorTop
+    if (Math.abs(delta) < 0.5) return
+    el.scrollTop += delta
+    observedTopRef.current = el.scrollTop
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_THRESHOLD + 1
+    atBottomRef.current = atBottom
+    setAtBottom(atBottom)
+  }, [density, densityPins.length])
+
   const toBottom = (el: HTMLElement): void => {
     anchorRef.current = null
     // Returning to the live tail supersedes a jump still landing.
