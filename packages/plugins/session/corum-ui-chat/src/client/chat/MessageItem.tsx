@@ -15,6 +15,9 @@ import iconActionsCss from './MessageIconActions.module.css'
 import css from './MessageItem.module.css'
 import { TurnTriggerCard, triggerSourceOf } from './TurnTriggerCard.tsx'
 import { failureKind } from './failure-kind.ts'
+import {
+  errorCardActionKind, errorCardActionLabelKey, errorCardActionTitleKey,
+} from './error-card-action.ts'
 
 type UserImage = Extract<UserMessageNode['content'][number], { type: 'image' }>
 type UserFile = Extract<UserMessageNode['content'][number], { type: 'file' }>
@@ -142,10 +145,31 @@ function ModelRetryItem({ node, active, t }: {
   )
 }
 
-/** Persistent, turn-positioned feedback for a terminal failure. */
-function TurnErrorItem({ node, t }: {
+/**
+ * Persistent, turn-positioned feedback for a terminal failure.
+ *
+ * 设计源 `AI 会话.pen` → `pg00400` 错误卡定稿（UAewJ · 520 宽 · 两形态 重试 / 继续）：
+ * ```
+ * ● 本轮运行失败                                  E_GATEWAY_TIMEOUT
+ *   模型请求失败：网关 504（上游超时）。这条提问没有任何输出，可直接重试。
+ *   [重试]  [复制错误]                        0.8s 后失败 · 0 条输出
+ * ```
+ * - **本轮 0 条输出 → 「重试」**（原样重发这条提问；原错误行留档不删）；
+ * - **已有输出 / 工具结果 → 「继续」**（从断点续跑，不重跑已完成步骤）；
+ * - 机制侧 `SessionFace.prompt` 只有 queue / steer、**没有 resume** ⇒ 「继续」按
+ *   设计稿降级规则**降级成「重试」**，tooltip 说明原因
+ *   （`continuationAvailable` 由 apply 传 false）。
+ *
+ * 动作能力来自 `ChatNodeOwnerProps.retryLastTurn`（apply 注入的 `session.prompt` 桥）；
+ * 缺席（apply 失败 / 无 session 绑定）时动作行不渲染。
+ */
+function TurnErrorItem({ node, t, retryLastTurn, continuationAvailable, hasOutput }: {
   node: TurnErrorNode
   t: ChatViewSlotProps['t']
+  retryLastTurn?: (() => Promise<boolean>) | undefined
+  continuationAvailable?: boolean | undefined
+  /** 本轮是否已有输出（有 → 设计稿的「继续」形态；无 → 「重试」）。 */
+  hasOutput?: boolean | undefined
 }) {
   // fork（corum，issue #230）：配额/限流失败多为暂时性限流，裸 JSON 易被误读为「输入过长」——
   // 换成可操作提示；原始错误折叠保留（诊断信息不丢，分类码徽章照常显示）。
@@ -153,11 +177,31 @@ function TurnErrorItem({ node, t }: {
   const hint = kind === 'quota'
     ? t('message.failure.quota')
     : kind === 'rateLimit' ? t('message.failure.rateLimit') : undefined
+  const [busy, setBusy] = useState(false)
+  const [copied, setCopied] = useState(false)
+  // 设计稿判据：有输出 → 「继续」；但机制无 resume ⇒ 降级成「重试」+ tooltip 说明。
+  // 设计稿判据：0 条输出 → 重试；已有输出 → 继续；机制不支持续跑 → 「继续」降级（重发）。
+  const actionKind = errorCardActionKind(hasOutput === true, continuationAvailable === true)
+  const label = t(errorCardActionLabelKey(actionKind))
+  const title = ((): string | undefined => {
+    const key = errorCardActionTitleKey(actionKind)
+    return key === undefined ? undefined : t(key)
+  })()
+  const copyError = (): void => {
+    const text = [node.code ?? '', node.message].filter(s => s !== '').join(' ')
+    void navigator.clipboard?.writeText(text).then(() => {
+      setCopied(true)
+      window.setTimeout(() => { setCopied(false) }, 1500)
+    }).catch(() => { /* 剪贴板被拒：不改 UI */ })
+  }
   return (
-    <div className={css.turnErrorRow} role="status">
-      <StateDot state="error" className={css.turnErrorDot} />
-      <div className={css.turnErrorCopy}>
+    <div className={`${css.turnErrorRow} ${css.turnErrorCard}`} role="status" data-turn-error-card="true">
+      <div className={css.turnErrorHead}>
+        <StateDot state="error" className={css.turnErrorDot} />
         <span className={css.turnErrorTitle}>{t('message.turnError')}</span>
+        {node.code !== undefined && <code className={css.turnErrorCode}>{node.code}</code>}
+      </div>
+      <div className={css.turnErrorCopy}>
         <span className={css.turnErrorMessage}>{hint ?? failureMessage(node.message, node.code, t)}</span>
         {hint !== undefined && node.message !== '' && (
           <details className={css.turnErrorRaw}>
@@ -166,7 +210,25 @@ function TurnErrorItem({ node, t }: {
           </details>
         )}
       </div>
-      {node.code !== undefined && <code className={css.turnErrorCode}>{node.code}</code>}
+      {retryLastTurn !== undefined && (
+        <div className={css.turnErrorActions}>
+          <button
+            type="button"
+            className={css.turnErrorPrimary}
+            disabled={busy}
+            title={title}
+            onClick={() => {
+              setBusy(true)
+              void retryLastTurn().finally(() => { setBusy(false) })
+            }}
+          >
+            {label}
+          </button>
+          <button type="button" className={css.turnErrorSecondary} onClick={copyError}>
+            {copied ? t('message.turnError.copied') : t('message.turnError.copy')}
+          </button>
+        </div>
+      )}
     </div>
   )
 }
@@ -453,9 +515,33 @@ export const RetryNodeView = memo(function RetryNodeView({ node, t }: ChatNodeVi
   return <ModelRetryItem node={data.current} active={data.current.retryState === 'scheduled'} t={t} />
 })
 
-/** Terminal turn-error keyed Chat renderer. */
-export const TurnErrorNodeView = memo(function TurnErrorNodeView({ node, t }: ChatNodeViewProps<'turn-error'>) {
-  return <TurnErrorItem node={node.data} t={t} />
+/**
+ * Terminal turn-error keyed Chat renderer.
+ *
+ * `hasOutput` 判据（设计稿 UAewJ「重试 vs 继续」）：本轮是否已有 assistant 输出
+ * （`assistant-step` / `tool-call` 节点）。没有 → 「重试」；有 → 「继续」。
+ */
+export const TurnErrorNodeView = memo(function TurnErrorNodeView({
+  node, t, retryLastTurn, continuationAvailable, useChat,
+}: ChatNodeViewProps<'turn-error'>) {
+  const hasOutput = useChat((snapshot) => {
+    for (const n of snapshot.nodes.values()) {
+      if (n.kind === 'assistant-step' || n.kind === 'tool-call') {
+        const loc = (n as { location?: { kind?: string; turn?: { turn?: number } } }).location
+        if (loc !== undefined && (loc.kind === 'turn' || loc.kind === 'step') && loc.turn?.turn === node.data.turn) return true
+      }
+    }
+    return false
+  })
+  return (
+    <TurnErrorItem
+      node={node.data}
+      t={t}
+      retryLastTurn={retryLastTurn}
+      continuationAvailable={continuationAvailable}
+      hasOutput={hasOutput}
+    />
+  )
 })
 
 /** Max-tokens turn-end notice keyed Chat renderer. */

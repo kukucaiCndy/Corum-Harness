@@ -97,6 +97,21 @@ export interface ChatNodeOwnerProps {
   inspectCall: (callId: ToolCallId) => void
   forkAt: (seq: number) => void
   /**
+   * 重试上一轮（设计源 `AI 会话.pen` → `pg00400` 错误卡定稿 UAewJ）。
+   *
+   * 语义 = **原样重发**最后一条 user 提问（走 `session.prompt(queue)`），
+   * 原错误行留档不删（设计稿：「原错误行留档不删」）。
+   * 由 `ChatViewInjected.retryLastTurn` 经 ChatView → ChatNodeSeat 下传；
+   * 缺席（apply 失败 / 无 session 绑定）时错误卡不渲染「重试」按钮。
+   */
+  retryLastTurn?: (() => Promise<boolean>) | undefined
+  /**
+   * 从断点续跑（设计源同上）。当前机制（`SessionFace.prompt` 只有 queue/steer，
+   * 无 resume）**不具备** ⇒ 由 apply 传 undefined；错误卡按设计稿「降级规则」把
+   * 「继续」降级成「重试」，并在 tooltip 说明原因。
+   */
+  continuationAvailable?: boolean | undefined
+  /**
    * Session-authorized image loader, down-threaded from the Chat view so a
    * chat-node renderer can render the attachment presentation slot directly
    * with only the durable references plus this loader, instead of receiving a
@@ -183,6 +198,21 @@ export interface ChatViewInjected {
     read: () => ChatScrollPosition | null
   }
   forkAt: (seq: number) => void
+  /**
+   * 重试上一轮（设计源 `AI 会话.pen` → `pg00400` 错误卡定稿 UAewJ）。
+   *
+   * 语义 = **原样重发**最后一条 user 提问：读当前 Chat 快照里最后一条
+   * `user` 节点的文本，走 `session.prompt([{type:'text',text}], 'queue')`
+   * 重新投递；原错误行留档不删（设计稿原文）。失败时折成用户可读提示。
+   * @returns 成功 true / 失败 false（调用方决定是否提示）。
+   */
+  retryLastTurn?: (() => Promise<boolean>) | undefined
+  /**
+   * 是否支持「从断点续跑」（设计源 `AI 会话.pen` → `pg00400` 错误卡的「继续」形态）。
+   * 当前机制 `SessionFace.prompt` 只有 queue / steer、**没有 resume** ⇒ apply 传
+   * `false`；错误卡按设计稿「降级」规则把「继续」降级成「重试」并在 tooltip 说明。
+   */
+  continuationAvailable?: boolean | undefined
   /**
    * Withdraw one pre-claim steering occurrence back to the pending queue
    * (host updateQueue remove; the window closes at `agent/inbox/claimed`,

@@ -234,6 +234,7 @@ const ChatNodeList = memo(function ChatNodeList({ order, nodeStore, ...seatProps
 export function ChatView({
   useSession, useChat, useChatNode, useChatNodeProcess, useSessions, useStore, actions, renderSlot,
   sessionId, openFile, openExternalLink, loadOlder, loadThrough, loadImage, openView, chatScroll, forkAt, revertSteering, fileMentions,
+  retryLastTurn, continuationAvailable,
   useTranscriptView, useProjection, t, getAgentName,
 }: ChatViewSlotProps) {
   // 对话区 Agent 头昵称（2026-08-31 用户定调：显示 nickname 而非通用「Corum
@@ -929,6 +930,8 @@ export function ChatView({
             openFile={requestOpenFile}
             inspectCall={inspectCall}
             forkAt={forkAt}
+            retryLastTurn={retryLastTurn}
+            continuationAvailable={continuationAvailable}
             loadImage={loadImage}
             renderMessageImages={renderMessageImages}
             fileMentions={fileMentions}

@@ -509,6 +509,41 @@ export function apply(ctx: Context): void {
                 // Fork or child-title failure leaves the source view unchanged.
               })
           },
+          // 重试上一轮（设计源 `AI 会话.pen` → `pg00400` 错误卡定稿 UAewJ）：
+          // 原样重发最后一条 user 提问（session.prompt queue），原错误行留档不删。
+          // 机制侧没有 resume（SessionFace.prompt 只有 queue / steer）⇒ 「继续」
+          // 按设计稿降级成「重试」（`continuationAvailable` 恒 false）。
+          continuationAvailable: false,
+          retryLastTurn: async () => {
+            const snap = chat.getSnapshot()
+            const nodes = snap.nodes.values()
+            let lastUserText: string | undefined
+            for (let i = nodes.length - 1; i >= 0; i -= 1) {
+              const n = nodes[i]
+              if (n !== undefined && n.kind === 'user') {
+                const content = (n as { data?: { content?: readonly unknown[] } }).data?.content
+                if (Array.isArray(content)) {
+                  const texts: string[] = []
+                  for (const block of content) {
+                    const b = block as { type?: string; text?: string }
+                    if (b.type === 'text' && typeof b.text === 'string') texts.push(b.text)
+                  }
+                  lastUserText = texts.join('')
+                  if (lastUserText !== '') break
+                }
+              }
+            }
+            if (lastUserText === undefined || lastUserText === '') {
+              notifyUser('重试失败', '没有可重发的上一轮提问')
+              return false
+            }
+            const result = await session.prompt([{ type: 'text', text: lastUserText }], 'queue')
+            if (!result.ok) {
+              notifyUser('重试失败', `${result.error.code}: ${result.error.message}`)
+              return false
+            }
+            return true
+          },
           // 撤回插话（②）：仅在 next-step 待认领窗口内有效 —— Host 端由
           // @corum/corum-session-queue-revert 的 requeue 分支把消息原子移回
           // next-turn 队首（QueueDock 立即可编辑/删除/再插话）；已被 step
