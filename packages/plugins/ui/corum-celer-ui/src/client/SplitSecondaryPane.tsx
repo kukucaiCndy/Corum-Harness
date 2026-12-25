@@ -72,6 +72,10 @@ export interface SplitSecondaryPaneProps {
    * 未给该能力（renderer 缺面）时不渲染这颗按钮。
    */
   readonly canReplay?: boolean | undefined
+  /** 副栏二态（受控；缺省时用组件内部状态）。 */
+  readonly mode?: 'stream' | 'trajectory' | undefined
+  /** 切二态（栏头「回放」按钮）。 */
+  readonly onModeChange?: ((mode: 'stream' | 'trajectory') => void) | undefined
 }
 
 /**
@@ -81,10 +85,16 @@ export interface SplitSecondaryPaneProps {
  */
 export function SplitSecondaryPane({
   sessionId, title, onClose, renderer, readonlyNote, closeLabel, peers, currentId, onSwitch, canReplay,
+  mode, onModeChange,
 }: SplitSecondaryPaneProps): ReactElement {
   const [pickerOpen, setPickerOpen] = useState(false)
-  /** 副栏二态：实时流 / 轨迹回放（同容器切换）。 */
-  const [mode, setMode] = useState<'stream' | 'trajectory'>('stream')
+  /** 副栏二态：实时流 / 轨迹回放（同容器切换）。受控优先（壳给了 mode 就用壳的）。 */
+  const [localMode, setLocalMode] = useState<'stream' | 'trajectory'>('stream')
+  const activeMode = mode ?? localMode
+  const changeMode = (next: 'stream' | 'trajectory'): void => {
+    if (onModeChange !== undefined) onModeChange(next)
+    else setLocalMode(next)
+  }
   const switcher = peers !== undefined && peers.length > 1 && onSwitch !== undefined
   let flow: ReactNode = null
   if (renderer !== undefined) {
@@ -92,7 +102,7 @@ export function SplitSecondaryPane({
     const View = renderer.SlotView
     flow = (
       <Scope sessionId={sessionId}>
-        {mode === 'stream'
+        {activeMode === 'stream'
           ? <View slotKey="conversation.view" ownerProps={CONVERSATION_VIEW_OWNER} opts={{ only: 'chat' }} />
           : <View slotKey="corum.trajectory" ownerProps={{}} />}
       </Scope>
@@ -109,11 +119,11 @@ export function SplitSecondaryPane({
             type="button"
             className={css.replay}
             data-celer-split-replay="true"
-            data-mode={mode}
-            aria-pressed={mode === 'trajectory'}
-            aria-label={mode === 'trajectory' ? '回到实时流' : '回放'}
-            title={mode === 'trajectory' ? '回到实时流' : '回放'}
-            onClick={() => { setMode(prev => prev === 'stream' ? 'trajectory' : 'stream') }}
+            data-mode={activeMode}
+            aria-pressed={activeMode === 'trajectory'}
+            aria-label={activeMode === 'trajectory' ? '回到实时流' : '回放'}
+            title={activeMode === 'trajectory' ? '回到实时流' : '回放'}
+            onClick={() => { changeMode(activeMode === 'stream' ? 'trajectory' : 'stream') }}
           >
             <Activity size={14} strokeWidth={2} aria-hidden />
           </button>

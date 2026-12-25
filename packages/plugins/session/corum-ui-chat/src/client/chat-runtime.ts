@@ -165,7 +165,7 @@ export interface ChatRuntimeService {
    * @param id - 子会话 id。
    * @returns 分栏打开成功为 true；回落 openSession 或桥未注入为 false。
    */
-  openChildInSplit(id: string): boolean
+  openChildInSplit(id: string, mode?: 'stream' | 'trajectory'): boolean
   /**
    * 在**当前父会话瀑布**里把某个子 Agent 卡滚到视野中央并短暂高亮。
    *
@@ -260,7 +260,7 @@ class ChatRuntimeImpl implements ChatRuntimeService {
   #remote: ClientRemote | undefined
   #openSessionFn: (id: string) => void = () => {}
   // 子会话查看改分栏桥（apply 注入；能力缺失时为 undefined ⇒ openChildInSplit 回落 openSession）。
-  #openChildInSplitFn: ((id: string) => boolean) | undefined
+  #openChildInSplitFn: ((id: string, mode?: 'stream' | 'trajectory') => boolean) | undefined
   #revealSubagentCardFn: ((childSessionId: string) => Promise<RevealSubagentCardResult>) | undefined
   readonly #listeners = new Set<() => void>()
   /** 共享会话行缓存（并发去重用的 in-flight promise 与它配对）。 */
@@ -489,8 +489,9 @@ class ChatRuntimeImpl implements ChatRuntimeService {
   }
 
   // 子会话查看改分栏，不顶替主视图；能力缺失回落 openSession。
-  openChildInSplit(id: string): boolean {
-    if (this.#openChildInSplitFn?.(id)) return true
+  openChildInSplit(id: string, mode?: 'stream' | 'trajectory'): boolean {
+    // mode 透传给壳（`'trajectory'` = 卡片 head 回放入口直开轨迹态，设计稿 `Ey88X` B 板）。
+    if (this.#openChildInSplitFn?.(id, mode)) return true
     this.#openSessionFn(id)
     return false
   }
@@ -531,7 +532,7 @@ class ChatRuntimeImpl implements ChatRuntimeService {
   }
 
   /** apply 挂载时注入分栏查看桥（幂等）；传 undefined 撤销（回落 openSession）。 */
-  setOpenChildInSplit(fn: ((id: string) => boolean) | undefined): void {
+  setOpenChildInSplit(fn: ((id: string, mode?: 'stream' | 'trajectory') => boolean) | undefined): void {
     this.#openChildInSplitFn = fn
   }
 

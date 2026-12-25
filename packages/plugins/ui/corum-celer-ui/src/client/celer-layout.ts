@@ -101,7 +101,10 @@ export function createCelerLayout(
       if (payload.key !== 'session') return
       const sessionId = payload.props?.sessionId
       if (typeof sessionId !== 'string' || sessionId === '') return
-      split.open(sessionId, payload.title)
+      // `replay: true` ⇒ 副栏直接开在「轨迹回放」态（设计稿 `Ey88X` B 板：卡片 head 的
+      // activity 按钮与副栏栏头同一颗；点它 = 副栏切轨迹模式）。
+      const replay = payload.props?.replay === true
+      split.open(sessionId, payload.title, replay ? 'trajectory' : 'stream')
     },
     // 记忆归档（取片台）：打开信号 + pending 语义都压在 `distill-archive.ts` 的
     // 状态源里（与旧壳 AppFrame 的 openDistillArchiveSignal 同款）。

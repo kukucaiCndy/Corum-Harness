@@ -480,13 +480,15 @@ export function apply(ctx: Context): void {
         bindOpenSplitChild(splitSessionCapabilityOf(ctx.layout))
         chatRuntime.setOpenChildInSplit(splitPaneLayout(ctx.layout) === undefined
           ? undefined
-          : (id: string) => {
+          : (id: string, mode?: 'stream' | 'trajectory') => {
               const capable = splitPaneLayout(ctx.layout)
               if (capable === undefined) return false
               capable.openSplitPane({
                 key: 'session',
                 title: '子 Agent 查看',
-                props: { sessionId: id, mode: 'view' },
+                // mode 是**反应态**（stream = 实时流，trajectory = 轨迹回放）——
+                // 卡片 head 的 activity 按钮走 trajectory（设计稿 `Ey88X` B 板）。
+                props: { sessionId: id, mode: 'view', replay: mode === 'trajectory' },
               })
               return true
             })

@@ -17,7 +17,7 @@
 // cordis 服务消费（统一事件中心二期 window 全局迁移；同 bundle 模块级
 // chatRuntimeRef 拿服务实例，见 ../chat-runtime.ts）。
 import { memo, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
-import { AlertTriangle, ArrowRight, Ban, Bot, Check, ChevronDown, ChevronUp, Cpu, FileText, GitBranch, GitFork, Loader, Search, Wrench, X } from 'lucide-react'
+import { Activity, AlertTriangle, ArrowRight, Ban, Bot, Check, ChevronDown, ChevronUp, Cpu, FileText, GitBranch, GitFork, Loader, Search, Wrench, X } from 'lucide-react'
 import { subagentProgressStateOf, subagentStateChipTone } from '@corum/corum-api-remotes/corum-events'
 import type { SubagentChangeSummary, SubagentDelegationRole, SubagentStopReason, SubagentTodoItem } from '@corum/corum-api-remotes/corum-events'
 import type { ChatNodeViewProps } from '../contract/slots.ts'
@@ -401,10 +401,12 @@ function SubagentRow({
   /** 本卡对应的子会话此刻是否就在副栏里（设计稿 `Ey88X` A 板 ③ 态）。 */
   const openSplitChild = useOpenSplitChild()
   const inSplitPane = childSessionId !== undefined && openSplitChild === childSessionId
-  const openChild = () => {
+  const openChild = (mode?: 'stream' | 'trajectory') => {
     if (childSessionId === undefined) return
     // 子会话查看改分栏，不顶替主视图；能力缺失回落 openSession。
-    chatRuntimeRef.current?.openChildInSplit(childSessionId)
+    // `mode === 'trajectory'` = 卡片 head 的回放入口（设计稿 `Ey88X` B 板：
+    // 回放是该子 Agent 专属的，只覆盖它自己的步骤，与顶栏父会话轨迹互不影响）。
+    chatRuntimeRef.current?.openChildInSplit(childSessionId, mode)
   }
   /**
    * 点卡片**主体** = 在副栏打开子会话（设计稿 `Ey88X` A 板 ① 态）；已开栏时再点
@@ -508,10 +510,21 @@ function SubagentRow({
         <button
           type="button"
           className={css.actBtn}
+          title={t('subagent.replay')}
+          aria-label={t('subagent.replay')}
+          data-subagent-replay="true"
+          disabled={childSessionId === undefined}
+          onClick={() => { openChild('trajectory') }}
+        >
+          <Activity size={17} strokeWidth={2} className={css.actIconBrand} />
+        </button>
+        <button
+          type="button"
+          className={css.actBtn}
           title={inSplitPane ? t('subagent.focusPane') : t('subagent.goto')}
           aria-label={inSplitPane ? t('subagent.focusPane') : t('subagent.goto')}
           disabled={childSessionId === undefined}
-          onClick={openChild}
+          onClick={() => { openChild() }}
         >
           <ArrowRight size={17} strokeWidth={2} className={css.actIconBrand} />
         </button>

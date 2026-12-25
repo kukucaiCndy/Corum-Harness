@@ -892,6 +892,8 @@ export function CelerFrame({
                     currentId={splitState.sessionId}
                     onSwitch={(id, title) => { splitPane?.open(id, title) }}
                     canReplay={scopedRenderer !== undefined}
+                    mode={splitState.mode}
+                    onModeChange={(next) => { splitPane?.setMode(next) }}
                   />
                 </div>
               )
@@ -936,6 +938,8 @@ export function CelerFrame({
                       currentId={splitState.sessionId}
                       onSwitch={(id, title) => { splitPane?.open(id, title) }}
                       canReplay={scopedRenderer !== undefined}
+                      mode={splitState.mode}
+                      onModeChange={(next) => { splitPane?.setMode(next) }}
                     />
                   </div>
                 </div>

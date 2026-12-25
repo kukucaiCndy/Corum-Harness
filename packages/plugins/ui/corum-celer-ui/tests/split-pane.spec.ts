@@ -171,3 +171,31 @@ describe('快捷键：Option+←/→ 切换并行子 Agent（Ey88X P6.9）', () 
     expect(nextPeerOf(peers, undefined, 1)).toBeUndefined()
   })
 })
+
+describe('副栏二态（Ey88X B 板：卡片 head activity 直开轨迹）', () => {
+  it('open 带 mode=trajectory ⇒ 状态记下 trajectory；setMode 只切态', () => {
+    const store = createSplitPaneStore()
+    store.open('child-1', '研究', 'trajectory')
+    expect(store.getSnapshot()).toMatchObject({ open: true, mode: 'trajectory' })
+    store.setMode('stream')
+    expect(store.getSnapshot().mode).toBe('stream')
+    store.setMode('stream')
+    expect(store.getSnapshot().mode).toBe('stream')
+  })
+
+  it('toggle 重开时记得上次的态（轨迹态开过的，合栏后再开还是轨迹）', () => {
+    const store = createSplitPaneStore()
+    store.open('child-1', '研究', 'trajectory')
+    store.close()
+    store.toggle()
+    expect(store.getSnapshot()).toMatchObject({ open: true, sessionId: 'child-1', mode: 'trajectory' })
+  })
+
+  it('合栏后状态重置为 stream（下次开栏不会被旧态污染）', () => {
+    const store = createSplitPaneStore()
+    store.open('child-1', '研究', 'trajectory')
+    store.setMode('stream')
+    store.close()
+    expect(store.getSnapshot().mode).toBe('stream')
+  })
+})

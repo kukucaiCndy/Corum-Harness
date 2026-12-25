@@ -832,3 +832,31 @@
   white-space: nowrap;
   pointer-events: none;
 }
+
+/* 开栏动效（设计稿 `Ey88X` P6.8：开栏 220ms ease-out，副栏自右滑入 + 淡入；
+   主栏宽度随之压缩。只做**挂载时**的开栏 —— 合栏 180ms 向右滑出尚未实现）。 */
+@keyframes celerSplitIn {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+.splitSecondary {
+  animation: celerSplitIn 220ms ease-out;
+}
+
+.narrowPane {
+  animation: celerSplitIn 220ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .splitSecondary,
+  .narrowPane {
+    animation: none;
+  }
+}

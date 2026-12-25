@@ -25,6 +25,8 @@ export interface SplitPaneState {
   readonly sessionId: string | undefined
   /** 副栏栏头标题（子 Agent 名；缺省时用会话默认名）。 */
   readonly title: string
+  /** 副栏二态（设计稿 `Ey88X` B 板）：实时流 / 轨迹回放。 */
+  readonly mode: 'stream' | 'trajectory'
 }
 
 /** 分栏状态源 + 动作。 */
@@ -38,8 +40,10 @@ export interface SplitPaneStore {
    * 角标，见 `Ey88X` A 板 ③ 态）经 `layout` 能力面拿到这个源。
    */
   onChange: (listener: (state: SplitPaneState) => void) => () => void
-  /** 打开（或换成另一个子会话）副栏。 */
-  open: (sessionId: string, title?: string) => void
+  /** 打开（或换成另一个子会话）副栏；`mode` 缺省 stream（卡片 head 的 activity 走 trajectory）。 */
+  open: (sessionId: string, title?: string, mode?: 'stream' | 'trajectory') => void
+  /** 只切二态（栏头「回放」按钮用）。 */
+  setMode: (mode: 'stream' | 'trajectory') => void
   /** 合栏。 */
   close: () => void
   /**
@@ -48,11 +52,11 @@ export interface SplitPaneStore {
    * 合栏时记住「上一次开的子会话」⇒ 再按一次优先重开它；从没开过时用
    * `fallback`（调用方按并行子 Agent 名单给的第一个）。
    */
-  toggle: (fallback?: { sessionId: string; title?: string } | undefined) => void
+  toggle: (fallback?: { sessionId: string; title?: string; mode?: 'stream' | 'trajectory' } | undefined) => void
 }
 
 /** 初始（关栏）快照。 */
-export const SPLIT_CLOSED: SplitPaneState = { open: false, sessionId: undefined, title: '' }
+export const SPLIT_CLOSED: SplitPaneState = { open: false, sessionId: undefined, title: '', mode: 'stream' }
 
 /**
  * 建一个分栏状态源。
@@ -64,11 +68,12 @@ export const SPLIT_CLOSED: SplitPaneState = { open: false, sessionId: undefined,
 export function createSplitPaneStore(): SplitPaneStore {
   let state: SplitPaneState = SPLIT_CLOSED
   /** 上一次开栏的子会话（合栏后仍记得，`toggle` 重开用）。 */
-  let last: { sessionId: string; title: string } | undefined
+  let last: { sessionId: string; title: string; mode: 'stream' | 'trajectory' } | undefined
   const listeners = new Set<() => void>()
   const changeListeners = new Set<(state: SplitPaneState) => void>()
   const publish = (next: SplitPaneState): void => {
-    if (next.open === state.open && next.sessionId === state.sessionId && next.title === state.title) return
+    if (next.open === state.open && next.sessionId === state.sessionId
+      && next.title === state.title && next.mode === state.mode) return
     state = next
     for (const listener of listeners) listener()
     for (const listener of changeListeners) listener(state)
@@ -83,9 +88,14 @@ export function createSplitPaneStore(): SplitPaneStore {
       changeListeners.add(listener)
       return () => { changeListeners.delete(listener) }
     },
-    open: (sessionId, title = '') => {
-      last = { sessionId, title }
-      publish({ open: true, sessionId, title })
+    open: (sessionId, title = '', mode = 'stream') => {
+      last = { sessionId, title, mode }
+      publish({ open: true, sessionId, title, mode })
+    },
+    setMode: (mode) => {
+      if (!state.open || state.mode === mode) return
+      last = state.sessionId === undefined ? last : { sessionId: state.sessionId, title: state.title, mode }
+      publish({ ...state, mode })
     },
     close: () => { publish(SPLIT_CLOSED) },
     toggle: (fallback) => {
@@ -95,10 +105,10 @@ export function createSplitPaneStore(): SplitPaneStore {
       }
       const target = last ?? (fallback === undefined
         ? undefined
-        : { sessionId: fallback.sessionId, title: fallback.title ?? '' })
+        : { sessionId: fallback.sessionId, title: fallback.title ?? '', mode: fallback.mode ?? 'stream' as const })
       if (target === undefined) return
       last = target
-      publish({ open: true, sessionId: target.sessionId, title: target.title })
+      publish({ open: true, sessionId: target.sessionId, title: target.title, mode: target.mode })
     },
   }
 }
