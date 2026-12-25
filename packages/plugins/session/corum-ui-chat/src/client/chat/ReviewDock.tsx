@@ -16,7 +16,9 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
+import type { DensityTier } from '../../chat-settings.ts'
 import { useSyncExternalStore, useState, useRef, useEffect } from 'react'
 import { ConfirmDialog } from '@corum/corum-ui-base/client'
 import { History } from 'lucide-react'
@@ -35,6 +37,8 @@ interface EditorOpenCapable {
 export interface ReviewDockInjected {
   review: ReviewSource
   cwd: string | undefined
+  /** 信息流密度档（撞紧凑档时把改动摘要收成一行 —— `ndYun` 折叠策略 ④）。 */
+  hooks: { readonly density: SnapshotStore<DensityTier> }
   /**
    * 点击文件行：在编辑器打开「本轮改动前 ↔ 当前」的 diff。
    *
@@ -47,11 +51,12 @@ export interface ReviewDockInjected {
 export type ReviewDockProps =
   & PropsRuntime<'conversation.input.dock'>
   & PropsLocale<'chat'>
-  & ReviewDockInjected
+  & InjectFace<ReviewDockInjected>
 
 /** Review 卡与恢复入口：两份列表都为空时不占用槽位。 */
-export function ReviewDock({ review, cwd, openDiff, t }: ReviewDockProps) {
+export function ReviewDock({ review, cwd, openDiff, useDensity, t }: ReviewDockProps) {
   const changes = useSyncExternalStore(review.subscribe, review.getSnapshot)
+  const compact = useDensity(tier => tier === 'compact')
   const recoveries = useSyncExternalStore(review.recoveries.subscribe, review.recoveries.getSnapshot)
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
@@ -136,6 +141,7 @@ export function ReviewDock({ review, cwd, openDiff, t }: ReviewDockProps) {
         changes={changes}
         cwd={cwd}
         busy={busy}
+        compact={compact}
         onRevertAll={async () => { await requestRevert(); return { ok: true, reverted: 0, failed: 0 } }}
         onKeepAll={() => { review.keepAll() }}
         onOpenDiff={openDiff}

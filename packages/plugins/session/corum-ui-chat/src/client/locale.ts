@@ -21,6 +21,9 @@ export const zh = {
   'review.keepAll': '全部保留',
   'review.revert': '撤销',
   'review.keep': '保留',
+  /* 紧凑档改动摘要一行（设计稿 LnRWd A 板 change-summary）。 */
+  'review.compactSummary': '改动 {count} 个文件 · +{added} −{removed}',
+  'review.view': '查看',
   'review.reverting': '撤销中…',
   'review.revertFailed': '{count} 个文件撤销失败',
   'review.fromSubagent': '子 Agent',
@@ -458,6 +461,9 @@ export const en = {
   'review.keepAll': 'Keep all',
   'review.revert': 'Revert',
   'review.keep': 'Keep',
+  /* 紧凑档改动摘要一行（设计稿 LnRWd A 板 change-summary）。 */
+  'review.compactSummary': '{count} files changed · +{added} −{removed}',
+  'review.view': 'View',
   'review.reverting': 'Reverting…',
   'review.revertFailed': '{count} files failed to revert',
   'review.fromSubagent': 'Subagent',

@@ -6,6 +6,7 @@
 import { useState } from 'react'
 import clsx from 'clsx'
 import { IconChevronDownOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives'
+import { FileDiff } from 'lucide-react'
 import type { ReviewChanges } from './review-changes.ts'
 import css from './ReviewCard.module.css'
 
@@ -39,12 +40,19 @@ function displayPath(path: string, cwd: string | undefined): string {
 }
 
 export function ReviewCard({
-  changes, cwd, busy, onRevertAll, onKeepAll, onOpenDiff, onKeepFile, onRevertFile, t,
+  changes, cwd, busy, onRevertAll, onKeepAll, onOpenDiff, onKeepFile, onRevertFile, t, compact = false,
 }: {
   changes: ReviewChanges
   cwd: string | undefined
   busy: boolean
   t: Translate
+  /**
+   * 紧凑档（`density === 'compact'`）：二级白名单「改动摘要」收成**一行**
+   * （设计源 `AI 会话.pen` → `LnRWd` A 板 `change-summary` 38 高：图标 13 `$brand-accent`
+   * + 「改动 N 个文件 · +A −D」fs12.5 + sp +「查看」fs10.5/600 `$brand-accent`）。
+   * 点「查看」进原卡片 —— 入口与角标不丢（`ndYun` 折叠策略 ④ 二级白名单）。
+   */
+  compact?: boolean
 } & ReviewCardActions) {
   const [open, setOpen] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
@@ -59,6 +67,32 @@ export function ReviewCard({
       }
       setNotice(result.message ?? t('review.revertFailed', { count: result.failed }))
     })
+  }
+
+  // 紧凑档的「一行摘要」形态（设计稿 LnRWd A 板 change-summary）。
+  // 只收入口，不收能力：点「查看」回到原卡片（撤销 / 保留全在卡片里）。
+  if (compact && !open) {
+    return (
+      <div className={css.compactRoot} data-review-card="" data-review-compact="true">
+        <button
+          type="button"
+          className={css.compactRow}
+          aria-expanded={false}
+          onClick={() => { setOpen(true) }}
+        >
+          <FileDiff className={css.compactIcon} size={13} aria-hidden />
+          <span className={css.compactText}>
+            {t('review.compactSummary', {
+              count: changes.files.length,
+              added: changes.totalAdded,
+              removed: changes.totalRemoved,
+            })}
+          </span>
+          <span className={css.spacer} />
+          <span className={css.compactView}>{t('review.view')}</span>
+        </button>
+      </div>
+    )
   }
 
   return (

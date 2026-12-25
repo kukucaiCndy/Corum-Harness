@@ -369,6 +369,7 @@ export function apply(ctx: Context): void {
     return {
       review: source,
       cwd: ctx.sessions.list.getSnapshot().byId[sessionId]?.cwd,
+      hooks: { density: density.mode },
       // 点击文件行 → 「本轮改动前 ↔ 当前」diff tab。两步：
       //   ① source.fileBefore(path) 从影子 git 仓库取**精确**的改动前内容；
       //   ② corumEditor.openContentDiff 把原文交给编辑器开 diff tab。
