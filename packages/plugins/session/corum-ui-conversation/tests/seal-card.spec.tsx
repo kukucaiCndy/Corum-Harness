@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest'
 import { createElement as h } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { SealCard } from '../src/client/skeleton/SealCard.tsx'
+import { SealCard, SUBS_COLLAPSED_ROWS, SUBS_MAX_ROWS } from '../src/client/skeleton/SealCard.tsx'
 
 const SEGMENTS = [
   { key: 'dialog', label: '对话', percent: 52, color: '#A9ACFF' },
@@ -87,5 +87,29 @@ describe('卡 2（同容器加宽到 720）', () => {
     const expanded = renderToStaticMarkup(h(SealCard, { expanded: true, readouts: { turns: 3 }, onToggleExpanded: () => {} }))
     expect(expanded).toContain('aria-expanded="true"')
     expect(renderToStaticMarkup(h(SealCard, {}))).not.toContain('data-seal-expand-strip')
+  })
+})
+
+describe('子 Agent 列表分档（pg00400 态 1b）', () => {
+  const SUBS7 = Array.from({ length: 7 }, (_, i) => ({ id: `c${String(i + 1)}`, name: `子 ${String(i + 1)}` }))
+
+  it('≤3 条：全列且不出「查看全部」链接', () => {
+    const html = renderToStaticMarkup(h(SealCard, { subagents: SUBS7.slice(0, 3) }))
+    expect(html).toContain('子 1')
+    expect(html).toContain('子 3')
+    expect(html).not.toContain('data-seal-subs-toggle')
+  })
+
+  it('>3 条：默认只列前 3 条 + 链接写「查看全部 N 个 ›」', () => {
+    const html = renderToStaticMarkup(h(SealCard, { subagents: SUBS7.slice(0, 5) }))
+    expect(html).toContain('子 3')
+    expect(html).not.toContain('子 4')
+    expect(html).toContain('查看全部 5 个 ›')
+    expect(html).toContain('aria-expanded="false"')
+  })
+
+  it('上限常量与设计稿一致：默认 3 条、封顶 6 条', () => {
+    expect(SUBS_COLLAPSED_ROWS).toBe(3)
+    expect(SUBS_MAX_ROWS).toBe(6)
   })
 })

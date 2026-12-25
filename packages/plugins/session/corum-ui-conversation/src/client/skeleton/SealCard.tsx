@@ -21,7 +21,7 @@
  *
  * @module @corum/corum-ui-conversation/client/skeleton/SealCard
  */
-import type { ReactElement } from 'react'
+import { useState, type ReactElement } from 'react'
 import css from './SealCard.module.css'
 
 /** 环的一段（名字 + 占比 + 颜色）。 */
@@ -31,6 +31,14 @@ export interface SealCardSegment {
   readonly percent: number
   readonly color: string
 }
+
+/**
+ * 卡 1 子 Agent 列表的分档（设计源 `pg00400` 态 1b：「点『查看全部 5 个 ›』—— 不弹层、
+ * 不滚动：同一张卡向上长高 78px，列表从 3 条补齐到 5 条，链接翻成『收起 3 个 ‹』」；
+ * 「列表最高长到 6 条（再高会顶到顶栏）」）。
+ */
+export const SUBS_COLLAPSED_ROWS = 3
+export const SUBS_MAX_ROWS = 6
 
 /** 卡 2 右列 · 会话读数（全部来自 `tokenUsage` + `sessionStats`，缺的项不渲染）。 */
 export interface SealCardReadouts {
@@ -147,6 +155,13 @@ export function SealCard({
 }: SealCardProps): ReactElement {
   const hasRing = occupancyPercent !== undefined && segments !== undefined && segments.length > 0
   const hasSubs = subagents !== undefined && subagents.length > 0
+  /** 子 Agent 列表展开态（同一张卡长高，不弹层不滚动）。 */
+  const [subsOpen, setSubsOpen] = useState(false)
+  const subTotal = subagents?.length ?? 0
+  const visibleSubs = subagents === undefined
+    ? []
+    : subagents.slice(0, subsOpen ? SUBS_MAX_ROWS : SUBS_COLLAPSED_ROWS)
+  const canToggleSubs = subTotal > SUBS_COLLAPSED_ROWS
   const readoutRows = readouts === undefined ? [] : [
     readouts.tokensIn === undefined ? undefined : { key: 'tokensIn', label: '词元输入', value: formatTokens(readouts.tokensIn) },
     readouts.tokensOut === undefined ? undefined : { key: 'tokensOut', label: '词元输出', value: formatTokens(readouts.tokensOut) },
@@ -205,12 +220,25 @@ export function SealCard({
                 <span className={css.subsTitle}>子 AGENT</span>
                 <span className={css.subsTotal}>{`共 ${String(subagents.length)}`}</span>
               </div>
-              {subagents.map(sub => (
+              {visibleSubs.map(sub => (
                 <div key={sub.id} className={css.subRow}>
                   <span className={css.subDot} aria-hidden />
                   <span className={css.subName}>{sub.name}</span>
                 </div>
               ))}
+              {canToggleSubs && (
+                <button
+                  type="button"
+                  className={css.subsLink}
+                  data-seal-subs-toggle="true"
+                  aria-expanded={subsOpen}
+                  onClick={() => { setSubsOpen(open => !open) }}
+                >
+                  {subsOpen
+                    ? `收起 ${String(SUBS_COLLAPSED_ROWS)} 个 ‹`
+                    : `查看全部 ${String(subTotal)} 个 ›`}
+                </button>
+              )}
             </div>
           </>
         )}

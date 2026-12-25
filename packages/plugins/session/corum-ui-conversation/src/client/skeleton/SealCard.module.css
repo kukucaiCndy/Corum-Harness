@@ -289,3 +289,30 @@
 @media (prefers-reduced-motion: reduce) {
   .strip { animation: none; }
 }
+
+/* 子 Agent 列表的「查看全部 N 个 › / 收起 3 个 ‹」（设计稿 `pg00400`：链路本身是
+   按钮 · 整行可点 · 热区含 6px 内边距；默认/悬停/按下/抬起回弹）。 */
+.subsLink {
+  display: block;
+  width: 100%;
+  margin: 0 -6px;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #A9ACFF;
+  font: inherit;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+
+.subsLink:hover {
+  background: #A9ACFF14;
+}
+
+.subsLink:active {
+  background: #A9ACFF24;
+  color: #F2EFE5;
+}
