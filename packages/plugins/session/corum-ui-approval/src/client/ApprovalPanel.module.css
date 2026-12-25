@@ -1,229 +1,177 @@
-/* fork（corum 重设计）：审批卡 = warn 描边玻璃卡 + 轮头（avatar+名+等待审批）+
-   mono body + 拆分按钮「允许一次+▾浮层 menu」+ 拒绝。对齐 corum 审批卡设计稿。
+/* fork（corum 重设计）：审批卡 = 流内一条消息（设计源 `AI 会话.pen` → `pg00400`
+   定稿 vP9D1「会话区 · 审批卡（流内 · 三选项）」）。
 
-   卡片属于 conversation.approval.stream，会随会话正文滚动。
-   允许方式在卡片内展开，避免浮层被滚动边界裁掉；正文限高并在卡内滚动。
+   设计稿规格（逐条摘自 pg00400 定稿）：
+   - approval-card 720 宽，`$glass-1` pad12，**warn 描边 r14**（不是旧的 r18）；
+   - head = icon 14 `$state-warn` + 工具名 fs13/500 `$label-primary` +
+     `· 请求授权（越权写入工作区之外）` fs13 `$state-warn` + spacer +
+     chip「等待审批」`$state-warn-bg` pad[3,8] fs12/600；
+   - reason fs13 `$label-secondary`；
+   - code 块 `$bg-deep` pad[7,9] fs13（原文命令）；
+   - actions 三选一平铺：允许一次（`$brand-primary` + `$label-on-brand` fs13/600）/
+     允许这类（`$brand-bg` + `$brand-text` fs13/600）/ 拒绝（`$state-error` fs13/600）；
+   - 卡底一行 `Agent 在这里暂停，等你决定（不超时、不自动放行）` fs12 `$label-tertiary`
+     + 12×12 圆点图标。
 
-   字号口径：本仓既有口径是**随内容字号缩放、不写死**——`--dsh-content-font-delta`
-   由 `--dsh-content-font-size` 派生（家在官方 ui-theme
-   `gradient-shadow-text.css:55`：`calc(var(--dsh-content-font-size, 14px) - 14px)`，
-   用户「字号大小」设置 ∓ 时它跟着变，默认档为 0px）。故下列字号写成
-   `calc(<设计基准>px + var(--dsh-content-font-delta, 0px))`，默认档精确等于设计值，
-   改字号设置时与全局内容字号同步缩放（参考同仓 Usage：
-   `corum-ui-conversation/.../InputBar.module.css:57-58`）。 */
+   卡片属于 conversation.approval.stream，随会话正文滚动；宽度 = 内容列
+   （`--dsh-chat-content-width`，celer 下 860）。 */
 
 .root {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  padding: calc(8px * var(--corum-density-scale, 1)) calc(var(--dsh-composer-side-clearance) + 16px) calc(12px * var(--corum-density-scale, 1));
+  align-items: stretch;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  margin: 0 auto;
+  width: 100%;
+  max-width: var(--dsh-chat-content-width, 860px);
+  box-sizing: border-box;
 }
 
 .card {
   display: flex;
   flex-direction: column;
   gap: calc(8px * var(--corum-density-scale, 1));
-  width: 100%;
-  max-width: var(--dsh-chat-content-width);
-  padding: calc(14px * var(--corum-density-scale, 1));
+  padding: calc(12px * var(--corum-density-scale, 1));
   border: 1px solid var(--dsw-alias-state-warn-primary);
-  border-radius: 18px;
+  border-radius: 14px;
   background: var(--corum-glass-1);
   backdrop-filter: var(--corum-glass-blur, blur(20px) saturate(140%));
-  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
-  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
 }
 
-/* 轮头：avatar + 名 + 等待审批 tag（warn）。 */
+/* head：icon 14 warn + 工具名 + 「· 请求授权（…）」+ spacer + 等待审批 chip */
 .head {
   display: flex;
   align-items: center;
   gap: calc(8px * var(--corum-density-scale, 1));
+  min-width: 0;
 }
 
-.avatar {
+.headIcon {
   flex: none;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: var(--dsw-alias-brand-primary);
-}
-
-.who {
-  /* 设计稿 14。写法：设计基准 + 内容字号增量（见文件头「字号口径」）。 */
-  font-size: calc(14px + var(--dsh-content-font-delta, 0px));
-  font-weight: 600;
-  color: var(--dsw-alias-brand-text);
-}
-
-.tag {
-  /* 设计稿 13。 */
-  font-size: calc(13px + var(--dsh-content-font-delta, 0px));
   color: var(--dsw-alias-state-warn-primary);
 }
 
-.body {
-  display: flex;
-  flex-direction: column;
-  gap: calc(6px * var(--corum-density-scale, 1));
-  box-sizing: border-box;
+.tool {
+  flex: none;
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.why {
+  min-width: 0;
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-state-warn-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.spacer {
+  flex: 1 1 auto;
+  min-width: 8px;
+}
+
+.waitChip {
+  flex: none;
+  padding: calc(3px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
+  border-radius: 6px;
+  background: var(--dsw-alias-state-warn-tertiary);
+  color: var(--dsw-alias-state-warn-label);
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.reason {
+  margin: 0;
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  line-height: 1.5;
+  color: var(--dsw-alias-label-secondary);
+  word-break: break-word;
+}
+
+/* code 块：$bg-deep pad[7,9] fs13（命令原文）。 */
+.code {
+  padding: calc(7px * var(--corum-density-scale, 1)) calc(9px * var(--corum-density-scale, 1));
+  border-radius: 8px;
+  background: var(--corum-bg-deep, var(--dsw-alias-bg-base));
+  color: var(--dsw-alias-label-secondary);
+  font-family: var(--ds-font-family-code);
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  line-height: 1.5;
+  word-break: break-all;
   max-height: min(50vh, 336px);
   overflow-y: auto;
 }
 
-.headline {
-  margin: 0;
-  color: var(--dsw-alias-label-primary);
-  font-family: var(--ds-font-family-code);
-  /* 设计稿 14。 */
-  font-size: calc(14px + var(--dsh-content-font-delta, 0px));
-  line-height: 1.5;
-}
-
-.command {
-  color: var(--dsw-alias-label-tertiary);
-  font-family: var(--ds-font-family-code);
-  font-size: calc(13px * var(--corum-ui-font-scale, 1));
-  line-height: 20px;
-  word-break: break-all;
-}
-
-/* actions：靠右（拆分允许 + 拒绝），gap8。 */
-.actionRow {
+/* actions 三选一：允许一次（品牌实底）/ 允许这类（品牌浅底）/ 拒绝（幽灵红字）。 */
+.actions {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
   gap: calc(8px * var(--corum-density-scale, 1));
 }
 
-/* 拆分按钮 allow-split：brand-primary r10，btn-main + divider + btn-chev。 */
-.allowSplit {
-  display: inline-flex;
-  align-items: center;
-  border-radius: 10px;
-  background: var(--dsw-alias-brand-primary);
-}
-
-.allowSplit:hover {
-  opacity: 0.9;
-}
-
-.allowMain {
-  display: inline-flex;
-  align-items: center;
-  padding: calc(5px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
-  border: none;
-  background: transparent;
-  color: var(--corum-label-on-brand);
-  font: inherit;
-  /* 设计稿 15。 */
-  font-size: calc(15px + var(--dsh-content-font-delta, 0px));
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.allowMain:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-
-.allowDivider {
-  width: 1px;
-  height: 14px;
-  background: #FFFFFF40;
-}
-
-.allowChev {
+.allow,
+.allowClass,
+.deny {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: calc(5px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
-  border: none;
-  background: transparent;
-  color: var(--corum-label-on-brand);
-  cursor: pointer;
-}
-
-.allowChev:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-
-/* 拒绝：glass-2 r10 pad[5,10]。 */
-.reject {
-  display: inline-flex;
-  align-items: center;
-  padding: calc(5px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
-  border: 1px solid var(--corum-glass-border);
-  border-radius: 10px;
-  background: var(--corum-glass-2);
-  color: var(--dsw-alias-label-primary);
-  font: inherit;
-  /* 设计稿 15。 */
-  font-size: calc(15px + var(--dsh-content-font-delta, 0px));
-  cursor: pointer;
-  transition: background 0.12s ease;
-}
-
-.reject:hover:not(:disabled) {
-  background: var(--corum-glass-3);
-}
-
-.reject:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-
-/* 允许方式在会话流内展开，菜单尺寸参与布局，不覆盖输入框。 */
-.allowMenu {
-  align-self: flex-end;
-  display: flex;
-  flex-direction: column;
-  gap: calc(2px * var(--corum-density-scale, 1));
-  min-width: 129px;
-  max-width: 100%;
-  max-height: 336px;
-  overflow-y: auto;
-  padding: calc(6px * var(--corum-density-scale, 1));
-  background: var(--corum-popup-bg, var(--corum-glass-2));
-  border: 1px solid var(--corum-glass-border);
-  border-radius: 12px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
-}
-
-.allowMenuItem {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: calc(4px * var(--corum-density-scale, 1));
-  padding: calc(7px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
-  border: none;
+  height: calc(28px * var(--corum-density-scale, 1));
+  padding: 0 calc(12px * var(--corum-density-scale, 1));
   border-radius: 8px;
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
+  border: none;
   font: inherit;
-  font-size: calc(15px * var(--corum-ui-font-scale, 1));
-  cursor: pointer;
-  text-align: left;
-  transition: background 0.12s ease;
-}
-
-.allowMenuItem:hover:not(:disabled) {
-  background: var(--corum-glass-1);
-}
-
-.allowMenuItemActive {
-  background: var(--corum-glass-1);
-  color: var(--dsw-alias-label-primary);
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
   font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, opacity 0.12s ease;
 }
 
-.allowMenuItem:disabled {
-  opacity: 0.55;
+.allow {
+  background: var(--dsw-alias-brand-primary);
+  color: var(--corum-label-on-brand);
+}
+
+.allow:hover:not(:disabled) { opacity: 0.9; }
+
+.allowClass {
+  background: var(--corum-accent-tint, var(--dsw-alias-state-business-tertiary));
+  color: var(--corum-brand-accent, var(--dsw-alias-state-business-primary));
+}
+
+.allowClass:hover:not(:disabled) { opacity: 0.9; }
+
+.deny {
+  background: transparent;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.deny:hover:not(:disabled) { background: var(--corum-glass-2); }
+
+.allow:disabled,
+.allowClass:disabled,
+.deny:disabled {
+  opacity: 0.5;
   cursor: default;
 }
 
-.allowMenuHint {
-  font-size: calc(12px + var(--dsh-content-font-delta, 0px));
+/* 卡底一行：Agent 在这里暂停，等你决定（不超时、不自动放行） */
+.waitNote {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--corum-density-scale, 1));
   color: var(--dsw-alias-label-tertiary);
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+}
+
+.waitDot {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.5px solid var(--dsw-alias-label-tertiary);
+  box-sizing: border-box;
 }

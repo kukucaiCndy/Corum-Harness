@@ -8,9 +8,13 @@ export const zh = {
   reject: '拒绝',
   allowOnce: '允许一次',
   allowOptions: '允许方式',
-  allowSession: '本会话始终允许',
+  allowSession: '允许这类',
   allowSessionRequest: '仅相同工具和审批原因，断开连接后失效',
   allowSessionEscalation: '本会话内相同提权档位免问',
+  /** 卡头 `· 请求授权（越权写入工作区之外）`（设计稿 pg00400 定稿原文）。 */
+  'headline.why': '· 请求授权（越权写入工作区之外）',
+  /** 卡底一行提示（设计稿 pg00400 定稿原文）。 */
+  waitNote: 'Agent 在这里暂停，等你决定（不超时、不自动放行）',
 } satisfies Record<string, string>
 
 /** Approval dictionary key union. */
@@ -24,7 +28,9 @@ export const en = {
   reject: 'Reject',
   allowOnce: 'Allow once',
   allowOptions: 'Approval options',
-  allowSession: 'Always allow in this session',
+  allowSession: 'Allow this kind',
   allowSessionRequest: 'Same tool and reason only; cleared on disconnect',
   allowSessionEscalation: 'Same escalation mode in this session',
+  'headline.why': '· Requesting permission (writing outside the workspace)',
+  waitNote: 'The Agent is paused here waiting for your decision (no timeout, no auto-allow)',
 } satisfies Record<ApprovalKey, string>
