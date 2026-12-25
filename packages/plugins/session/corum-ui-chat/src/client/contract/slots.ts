@@ -130,6 +130,17 @@ export interface TurnProcessOwnerProps {
   readonly foldable: boolean
   readonly open: boolean
   setOpen(open: boolean): void
+  /**
+   * 标准档（默认档）的部分折叠摘要：折了多少步 + 分项（设计源 `AI 会话.pen` →
+   * `LnRWd` B 板「另有 N 个步骤已折叠（…）」）。紧凑档折全部时用节点自身的计数，
+   * 不用本字段。
+   */
+  readonly partial?: {
+    readonly foldedCount: number
+    /** 折叠组内的失败步骤数（`T6gd1` R1 角标只报折叠组内的失败）。 */
+    readonly foldedFailed: number
+    readonly parts: readonly { readonly part: string; readonly count: number }[]
+  } | undefined
 }
 
 /** Full props of one keyed Chat renderer. */

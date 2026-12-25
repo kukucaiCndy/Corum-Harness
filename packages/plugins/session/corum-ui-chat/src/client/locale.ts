@@ -165,6 +165,9 @@ export const zh = {
   /* R1 错误角标（交叉评审 T6gd1）与右侧动作（设计稿『展开全部』fs10.5/600）。 */
   'message.turnProcess.failed': '含 {count} 步失败',
   'message.turnProcess.expandAll': '展开全部',
+  /* 标准档（默认档）部分折叠组行（设计稿 LnRWd B 板：「另有 7 个步骤已折叠（…）」）。 */
+  'message.turnProcess.moreCollapsed': '另有 {count} 个步骤已折叠',
+  'message.turnProcess.moreCollapsedWithParts': '另有 {count} 个步骤已折叠（{parts}）',
   'message.turnProcess.collapse': '收起',
   /* 信息流密度三档（设计源 AI 会话.pen → LnRWd）：
      紧凑 / 标准 / 完整 + 顶栏 seg 的 aria-label。 */
@@ -584,6 +587,8 @@ export const en = {
   'message.turnProcess.part.tool': 'tool {count}',
   'message.turnProcess.failed': '{count} failed',
   'message.turnProcess.expandAll': 'Expand all',
+  'message.turnProcess.moreCollapsed': '{count} more steps collapsed',
+  'message.turnProcess.moreCollapsedWithParts': '{count} more steps collapsed ({parts})',
   'message.turnProcess.collapse': 'Collapse',
   'density.compact': 'Compact',
   'density.standard': 'Standard',

@@ -27,6 +27,7 @@ import css from './ChatView.module.css'
 import { anchorHrefForExternalOpen } from '../open-external.ts'
 import { imageSlotOf } from './image-slot.ts'
 import { foldProcessForDensity } from '../density.ts'
+import { buildStandardFolds, type StandardFold } from './standard-fold-build.ts'
 
 const FOLLOW_THRESHOLD = 24
 /** 定位子卡时最多向前翻几页（超出就如实报 not-loaded，由调用方退化处理）。 */
@@ -275,6 +276,22 @@ export function ChatView({
   // compact 档把整轮过程折成一行组行，standard / full 档保持展开。
   const density = useDensity(tier => tier)
   const foldProcess = foldProcessForDensity(density)
+
+  /**
+   * 标准档（默认档）的**部分折叠**判决：每轮保留哪些步骤、折叠多少（设计源
+   * `AI 会话.pen` → `ndYun`「完成后 · 标准」。规则收在 `standard-fold.ts` 的纯
+   * 函数里，本处只负责「取一轮的步骤清单」这一件事）。
+   *
+   * 依赖里带 `timeline`：一轮关闭（turn/end）时 `order` 不一定变（过程规格变了），
+   * 但 `timeline` 必换 ⇒ 判决跟着重算；否则「关闭那一刻的失败步骤」可能被判成
+   * 可折叠（`T6gd1` R1 不许静默吞错）。
+   */
+  const standardFold = useMemo<ReadonlyMap<number, StandardFold> | undefined>(
+    () => density === 'standard'
+      ? buildStandardFolds(order, nodeStore)
+      : undefined,
+    [density, order, nodeStore, timeline],
+  )
   const inspectCall = useCallback((callId: string) => {
     openView('trajectory', callId)
   }, [openView])
@@ -929,6 +946,7 @@ export function ChatView({
             historyIncomplete={hasMore}
             compactTranscript={compactTranscript}
             foldProcess={foldProcess}
+            standardFold={standardFold}
             useStore={useStore}
             actions={actions}
             selectedCallId={selectedCallId}

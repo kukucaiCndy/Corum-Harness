@@ -4,6 +4,7 @@ import type { ConversationLocationDataStore, ConversationTurnDataMap } from '@co
 import type { ChatNodeOwnerProps, ChatViewSlotProps } from '../contract/slots.ts'
 import type { ChatNode } from '../contract/chat-nodes.ts'
 import { TURN_PROCESS_INDEPENDENT_KINDS } from '../contract/turn-process.ts'
+import type { StandardFold } from './standard-fold.ts'
 import { storedTurnProcessEntry } from '../stores.ts'
 import { useSearchableHidden } from './searchable-hidden.ts'
 import css from './ChatView.module.css'
@@ -16,6 +17,11 @@ interface ChatNodeSeatProps extends ChatNodeOwnerProps {
   readonly compactTranscript: boolean
   /** 密度档是否把本轮过程折成一行（`foldProcessForDensity(density)`）。 */
   readonly foldProcess: boolean
+  /**
+   * 标准档（默认档）的部分折叠判决：turn → 「保留哪些关键步骤 + 折了多少」。
+   * 仅 `density === 'standard'` 时有值（其它档传 undefined）。
+   */
+  readonly standardFold?: ReadonlyMap<number, StandardFold> | undefined
   readonly useStore: ChatViewSlotProps['useStore']
   readonly actions: ChatViewSlotProps['actions']
   readonly renderSlot: ChatViewSlotProps['renderSlot']
@@ -38,7 +44,7 @@ function turnOf(node: ChatNode | undefined): number | undefined {
 
 /** Subscribe, apply Turn-process visibility, and dispatch one stable Context key. */
 export const ChatNodeSeat = memo(function ChatNodeSeat({
-  nodeKey, useChatNode, useChatNodeProcess, historyIncomplete, foldProcess,
+  nodeKey, useChatNode, useChatNodeProcess, historyIncomplete, foldProcess, standardFold,
   selectedCallId, cwd, openFile, inspectCall, forkAt, retryLastTurn, continuationAvailable,
   loadImage, renderMessageImages, fileMentions, useStore, actions, renderSlot, t,
 }: ChatNodeSeatProps) {
@@ -61,13 +67,16 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
       actions.setTurnProcessOpen(processSpec.turn, processSpec.answerStep, open)
     }
   }, [actions, processSpec])
-  // fork（corum）2026-12-25：闸门从官方 `transcriptView==='compact'` 换成密度档
-  // 的 `foldProcess`（决策 7：密度是独立字段，由它决定「过程折不折」）。
-  // 换成这个判据之前只改了 `foldable`，而 `processWindowReady` 仍看旧的
-  // `compactTranscript` ⇒ 组行画出来了、成员步骤却没被隐藏（实机抓到）。
+  // 标准档（默认档）的部分折叠判决：本轮的「保留哪些关键步骤 + 折了多少」。
+  // 必须在 `processWindowReady` 之前算 —— 下面的闸门要用它。
+  const standard = foldProcess ? undefined : standardFold?.get(turn ?? -1)
+
+  // fork（corum）2026-12-25：闸门从官方 `transcriptView==='compact'` 换成密度档。
+  // 两个档都要进这个闸门：compact 折全部、standard 折一部分（只看 `foldProcess`
+  // 会让标准档整档失效 —— 实机抓到）。
   const processWindowReady = processSpec !== undefined
     && processPresentation !== undefined
-    && foldProcess
+    && (foldProcess || standard !== undefined)
     && processSpec.answerAnchorSeq !== null
     && processPresentation.turn === processSpec.turn
     && processPresentation.turnClosed
@@ -83,30 +92,43 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
     && routedNode.data.step === processSpec.answerStep
   const ownsDisclosure = routedNode?.kind === 'turn-process' || processAnswer
   // fork（corum）：折叠开关由「信息流密度」档决定（设计源 AI 会话.pen → LnRWd +
-  // ndYun；用户 2026-12-25 拍板三档）。`foldProcess` 由 ChatView 按当前档算：
-  //   compact  → true  （整轮过程折成一行组行）
-  //   standard → false （本轮暂不折 —— 「保留关键步骤」的部分折叠是 P5.2 第二步）
-  //   full     → false （全展开）
+  // ndYun；用户 2026-12-25 拍板三档）。两个独立判据：
+  //   foldProcess（= compact）      → 整轮过程折成一行（折全部）
+  //   standardFold（= standard）    → 只折「非关键」步骤（读→改→跑的关键步骤留下）
+  //   full                          → 都不折（全展开）
   // 早先这里是恒 false（2026-08-29「工具调用不再折叠」的产品决定）；P5 把该决定
   // 收进密度档：full 档即旧行为的等价。
   const foldable = foldProcess
+  // 标准档（默认档）的部分折叠：只隐藏「非关键」成员，关键步骤（读 → 改 → 跑的首尾、
+  // 改动、交互、失败）留下（`ndYun` 策略表「完成后 · 标准」）。
+  const partialFold = standard !== undefined && processWindowReady
+  /** 组行是否出现（紧凑 = 折全部；标准 = 折部分且有东西可折）。 */
+  const groupRow = foldable || (partialFold && standard.foldedCount > 0)
+  /** 本座位是否被标准档折掉。 */
+  const partialHidden = partialFold && standard !== undefined
+    && processMember && !processOpen && !standard.keep.has(nodeKey)
   const turnProcess = useMemo(() => processSpec === undefined
     ? undefined
     : {
       spec: processSpec,
-      foldable,
+      foldable: groupRow,
       open: processOpen,
       setOpen,
+      ...partialFold && standard !== undefined
+        ? { partial: { foldedCount: standard.foldedCount, foldedFailed: standard.foldedFailed, parts: standard.parts } }
+        : {},
     }, [
-    foldable, processOpen, processSpec, setOpen,
+    foldable, groupRow, partialFold, processOpen, processSpec, setOpen, standard,
   ])
   const controllerInactive = routedNode?.kind === 'turn-process'
-    && !foldable
+    && !groupRow
   const compactAnswer = processAnswer
     && foldable
     && processPresentation.compactAnswer
     && !processOpen
-  const processHidden = controllerInactive || (foldable && processMember && !processOpen)
+  const processHidden = controllerInactive
+    || (foldable && processMember && !processOpen)
+    || partialHidden
 
   const revealProcess = useCallback(() => {
     if (processMember) setOpen(true)

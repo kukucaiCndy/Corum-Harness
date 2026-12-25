@@ -28,6 +28,18 @@ import { memo } from 'react'
 import { IconChevronDownOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ChatNodeViewProps } from '../contract/slots.ts'
 import css from './TurnProcessNodeView.module.css'
+import type { FoldPart } from './standard-fold.ts'
+import type { ChatKey } from '../locale.ts'
+
+/** 分项 → i18n 键（标准档部分折叠的分项文案与紧凑档同词表）。 */
+const PART_LABEL_KEY: Partial<Record<FoldPart, ChatKey>> = {
+  thinking: 'message.turnProcess.part.reasoning',
+  read: 'message.turnProcess.part.read',
+  edit: 'message.turnProcess.part.edit',
+  run: 'message.turnProcess.part.run',
+  tool: 'message.turnProcess.part.tool',
+  subagent: 'message.turnProcess.part.subagent',
+}
 
 /** Turn-level process disclosure controller（折叠组行）。 */
 export const TurnProcessNodeView = memo(function TurnProcessNodeView({
@@ -57,7 +69,28 @@ export const TurnProcessNodeView = memo(function TurnProcessNodeView({
       ? t('message.turnProcess.collapsed', { count: foldedTotal })
       : t('message.turnProcess.collapsedWithParts', { count: foldedTotal, parts: breakdown })
 
-  const failed = node.data.failedCount
+  // 标准档（默认档）：只折了「其余」步骤，文案按设计稿 B 板写「另有 N 个步骤已折叠（…）」。
+  const partial = turnProcess.partial
+  const partialParts = partial === undefined
+    ? ''
+    : partial.parts
+      .map((item) => {
+        const key = PART_LABEL_KEY[item.part as FoldPart]
+        return key === undefined
+          ? t('message.turnProcess.part.tool', { count: item.count })
+          : t(key, { count: item.count })
+      })
+      .join(t('message.turnProcess.separator'))
+  const partialLabel = partial === undefined
+    ? undefined
+    : partialParts === ''
+      ? t('message.turnProcess.moreCollapsed', { count: partial.foldedCount })
+      : t('message.turnProcess.moreCollapsedWithParts', { count: partial.foldedCount, parts: partialParts })
+  const shownLabel = partialLabel ?? label
+
+  // R1 角标：紧凑档 = 整轮（全部折进去了）；标准档 = **折叠组内**的失败数
+  // （失败步骤在标准档下是可见的，不该在组行上再报它）。
+  const failed = partial === undefined ? node.data.failedCount : partial.foldedFailed
   return (
     <button
       type="button"
@@ -69,14 +102,14 @@ export const TurnProcessNodeView = memo(function TurnProcessNodeView({
       data-turn-process-subagents={node.data.subagentCount}
       data-turn-process-failed={failed}
       aria-expanded={open}
-      aria-label={label}
+      aria-label={shownLabel}
       onClick={(event) => {
         event.currentTarget.focus()
         turnProcess.setOpen(!open)
       }}
     >
       <IconChevronDownOutlineMedium className={css.chevron} />
-      <span className={css.label}>{label}</span>
+      <span className={css.label}>{shownLabel}</span>
       {failed > 0 && (
         <span className={css.failBadge} data-turn-process-fail-badge="true">
           <span className={css.failDot} aria-hidden />
