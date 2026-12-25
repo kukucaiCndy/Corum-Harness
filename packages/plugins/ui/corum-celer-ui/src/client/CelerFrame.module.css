@@ -763,3 +763,36 @@
   height: 100%;
   border-left: 1px solid var(--corum-glass-border, rgba(255, 255, 255, 0.08));
 }
+
+/* 窄窗降级（设计稿 `Ey88X` P6.10：<1200 不并排）——单栏显示子会话，
+   顶部一条 44 高的「‹ 返回会话」面包屑（分隔条在窄窗里换成这一条）。 */
+.narrowPane {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+.narrowBack {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  height: 44px;
+  padding: 0 14px;
+  border: none;
+  border-bottom: 1px solid var(--corum-glass-border, rgba(255, 255, 255, 0.08));
+  background: transparent;
+  color: var(--celer-label-secondary, var(--dsw-alias-label-secondary));
+  font: inherit;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  cursor: pointer;
+  text-align: left;
+}
+
+.narrowBack:hover {
+  color: var(--celer-label-primary, var(--dsw-alias-label-primary));
+}

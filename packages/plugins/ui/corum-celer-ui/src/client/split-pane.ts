@@ -114,3 +114,16 @@ export function composerTierOf(mainWidth: number): ComposerTier {
   if (mainWidth >= 620) return 620
   return 520
 }
+
+/** 窄窗阈值：会话块窄于此值就不再并排（设计稿 `Ey88X` P6.10「<1200 不并排」）。 */
+export const SPLIT_NARROW_WIDTH = 1200
+
+/**
+ * 会话块是否窄到不能并排（`Ey88X` P6.10：<1200 ⇒ 单栏 + 面包屑「父 › 子」，
+ * 而不是硬挤两栏 —— 挤出来主栏below 560、副栏 0 宽，比不并排更糟）。
+ * @param blockWidth - 会话块实测宽度（0 = 还没量到）。
+ * @returns 是否需要降级为单栏。
+ */
+export function isNarrowSplit(blockWidth: number): boolean {
+  return blockWidth > 0 && blockWidth < SPLIT_NARROW_WIDTH
+}

@@ -61,7 +61,7 @@ import { bgGradientCss } from './tokens.ts'
 import css from './CelerFrame.module.css'
 import { SplitSecondaryPane } from './SplitSecondaryPane.tsx'
 import {
-  SPLIT_CLOSED, SPLIT_DIVIDER, SPLIT_SECONDARY_DEFAULT, clampSplitSecondary, composerTierOf,
+  SPLIT_CLOSED, SPLIT_DIVIDER, SPLIT_SECONDARY_DEFAULT, clampSplitSecondary, composerTierOf, isNarrowSplit,
   type SplitPaneStore,
 } from './split-pane.ts'
 
@@ -267,7 +267,14 @@ export function CelerFrame({
    * 主栏宽度 → 输入卡档位（设计稿 `Ey88X` D 板 + `uu2qo`：主栏被拖窄时 720 → 620 →
    * 520 精简三档）。分栏时主栏 = 块宽 − 分隔 − 副栏。
    */
-  const mainPaneWidth = splitOpen ? blockWidth - SPLIT_DIVIDER - clampedSecondary : blockWidth
+  /**
+   * 窄窗降级（设计稿 `Ey88X` P6.10：<1200 不并排）：会话块窄到放不下两栏时**不硬挤**
+   * —— 单栏显示子会话 + 一条「‹ 返回」面包屑；否则副栏会被夹成 0 宽（右区打开时
+   * 会话块 508，实测挤出来主栏 499 + 副栏 0）。
+   */
+  const narrowSplit = splitOpen && isNarrowSplit(blockWidth)
+  const sideBySide = splitOpen && !narrowSplit
+  const mainPaneWidth = sideBySide ? blockWidth - SPLIT_DIVIDER - clampedSecondary : blockWidth
   const composerTier = composerTierOf(mainPaneWidth)
   // Esc 合栏（设计稿 P6.9 快捷键：Esc 合栏）。
   useEffect(() => {
@@ -486,6 +493,9 @@ export function CelerFrame({
 
   /** 副栏只读提示（设计稿 Ey88X B 板副栏流首行原文）。 */
   const SPLIT_READONLY_NOTE = '只读 · 子 Agent 独立上下文，无需人工干预；要调整请在主栏继续。'
+
+  /** 窄窗单栏的返回面包屑文案（设计稿 P6.10「分隔条变「‹ 返回」」）。 */
+  const SPLIT_BACK_LABEL = '返回会话'
 
   /** `uiRenderer` 服务面收窄成副栏需要的那两个组件（缺失时副栏只渲染壳）。 */
   const scopedRenderer = scopedSlots?.SessionScopeOverride !== undefined && scopedSlots.SlotView !== undefined
@@ -783,7 +793,30 @@ export function CelerFrame({
             data-split-open={splitOpen || undefined}
             data-composer-tier={composerTier}
           >
-            {splitOpen
+            {narrowSplit
+              ? (
+                /* 窄窗降级（`Ey88X` P6.10：<1200 不并排）：单栏显示子会话 + 面包屑
+                   「‹ 返回 · 父会话」；不硬挤两栏。 */
+                <div className={css.narrowPane} data-celer-split-narrow="true">
+                  <button
+                    type="button"
+                    className={css.narrowBack}
+                    onClick={() => { splitPane?.close() }}
+                  >
+                    <span aria-hidden>‹</span>
+                    <span>{SPLIT_BACK_LABEL}</span>
+                  </button>
+                  <SplitSecondaryPane
+                    sessionId={splitState.sessionId ?? ''}
+                    title={splitState.title}
+                    onClose={() => { splitPane?.close() }}
+                    renderer={scopedRenderer}
+                    readonlyNote={SPLIT_READONLY_NOTE}
+                    closeLabel="合栏"
+                  />
+                </div>
+              )
+              : splitOpen
               ? (
                 /* 会话分栏（设计源 `AI 会话.pen` → Ey88X B 板）：主栏（顶栏 + 对话）
                    | 分隔 9 | 副栏 566 只读。只有主栏保留输入框。 */

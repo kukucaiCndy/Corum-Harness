@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   SPLIT_DIVIDER, SPLIT_MAIN_MAX, SPLIT_MAIN_MIN, SPLIT_SECONDARY_DEFAULT, SPLIT_SECONDARY_MAX,
-  clampSplitSecondary, composerTierOf, createSplitPaneStore,
+  clampSplitSecondary, composerTierOf, createSplitPaneStore, isNarrowSplit,
 } from '../src/client/split-pane.ts'
 
 describe('会话分栏几何（Ey88X / uu2qo 参数表）', () => {
@@ -72,5 +72,16 @@ describe('主栏降档三档（Ey88X D 板 / uu2qo）', () => {
     expect(composerTierOf(620)).toBe(620)
     expect(composerTierOf(619)).toBe(520)
     expect(composerTierOf(560)).toBe(520)
+  })
+})
+
+describe('窄窗降级（Ey88X P6.10：<1200 不并排）', () => {
+  it('块宽 ≥1200 才并排；<1200 降级单栏；未量到（0）不算窄', () => {
+    expect(isNarrowSplit(1463)).toBe(false)
+    expect(isNarrowSplit(1335)).toBe(false)
+    expect(isNarrowSplit(1200)).toBe(false)
+    expect(isNarrowSplit(1199)).toBe(true)
+    expect(isNarrowSplit(508)).toBe(true)
+    expect(isNarrowSplit(0)).toBe(false)
   })
 })
