@@ -213,6 +213,11 @@ export const CORUM_VAR_VALUES: Readonly<Record<string, CorumVarPair>> = {
   '--corum-state-running': { light: '#0E0E1C', dark: '#F2EFE5' },
   '--corum-state-idle': { light: '#9A948A', dark: '#6E6960' },
   '--corum-text-primary': { light: '#0E0E1C', dark: '#F2EFE5' },
+  // 品牌标识三色（不随主题变；设计稿 `design.lib.pen` A 段 STATIC——浅/深同值）。
+  // 角封（Chat Input seal）的币 / 标识 / 粉点用它。
+  '--corum-mark-cream': { light: '#F2EFE5', dark: '#F2EFE5' },
+  '--corum-mark-ink': { light: '#0E0E1C', dark: '#0E0E1C' },
+  '--corum-mark-pink': { light: '#F5276C', dark: '#F5276C' },
 }
 
 /**

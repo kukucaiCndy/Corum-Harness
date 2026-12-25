@@ -1,0 +1,79 @@
+/* Chat Input 角封（设计源 `AI 会话.pen` → `VVoDi` I0w5TJ + `i4SE5d` 未展开态）。
+   几何逐字取自设计稿：
+   - seal 框 150×60，**相对输入卡 (-22,-22)**（`I0w5TJ` x=-22 y=-22 absolute）
+     —— 于是 coin(34) 居中落在 (22,22) = 卡左上角；ring(44) 的圆心也恰是卡左上角。
+   - coin 34×34 @ (5,5)，r999，阴影 0 3 8 #00000040。
+   - mark 24×24 @ coin 内 (5,5)（三层环 + caret + 粉点）。
+   - ring track / arc 44×44 @ (0,0)，stroke 2.6 round。
+   - 轮步字 JetBrains Mono 11 @ (52,8)（输入框顶边之上）。 */
+
+.seal {
+  position: absolute;
+  /* 卡的绝对定位原点 = **padding box**（border 内缘）而设计稿的 (-22,-22) 相对
+     **border box**（卡外缘：`I0w5TJ` x=-22 y=-22，卡 `ei62g` 有 1px stroke）。
+     故这里补回 1px border（`left/top = -22 - 1 = -23`），币心才真正落在卡外缘左上角
+     （实测差 1px，2026-12-25）。 */
+  left: -23px;
+  top: -23px;
+  width: 150px;
+  height: 60px;
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* 1/4 徽轨：44×44 铺在 seal (0,0)（= 卡 -22,-22，圆心 = 卡左上角） */
+.ring {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  overflow: visible;
+}
+
+/* 币 34×34 @ (5,5)：可点（披露开关） */
+.coin {
+  position: absolute;
+  left: 5px;
+  top: 5px;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: var(--corum-mark-cream, #F2EFE5);
+  box-shadow: 0 3px 8px #00000040;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.coin:hover {
+  /* 设计稿未给 hover 态：轻微提亮，不改变几何 */
+  filter: brightness(1.04);
+}
+
+.markWrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+}
+
+/* 轮步字：JetBrains Mono 11，seal (52,8)（= 卡 (30,-14)，站在输入框顶边之上）。
+   只在未展开态出现（卡一展开该位置被卡占住）。 */
+.rounds {
+  position: absolute;
+  left: 52px;
+  top: 8px;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', 'Menlo', 'Consolas', monospace;
+  font-size: 11px;
+  font-weight: normal;
+  line-height: 1.15;
+  color: var(--dsw-alias-label-tertiary, #969188);
+  white-space: nowrap;
+  pointer-events: none;
+}

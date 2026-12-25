@@ -25,11 +25,15 @@ import {
 import type {} from '@deepseek-ai/dsh-plan-mode/client'
 // Type-only: the `goal` projection key merge (hint disambiguation).
 import type {} from '@deepseek-ai/dsh-goal/client'
+// Type-only: the `sessionStats` projection key merge（角封「7 轮 / 5 步」读数）。
+import type {} from '@deepseek-ai/dsh-session-stats/client'
 // The `imageLimits` projection key merge (intake pre-check) arrives with the
 // wire types: apiproxy's sessions contract declares it, and client-runtime's
 // api-remotes import already places it in every client program.
 import type { Translate } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ComposerBarProps } from '../contract/slots.ts'
+import { contextOccupancy } from '../context-occupancy.ts'
+import { Seal } from './Seal.tsx'
 import { ComposerContentEditable } from '../input/editor/ComposerContentEditable.tsx'
 import { DecoratorPortals } from '../input/editor/DecoratorPortals.tsx'
 import { registerComposerKeymap } from '../input/editor/keymap.ts'
@@ -167,6 +171,16 @@ export const InputBar = memo(function InputBar({
   // The Access seat's data: the host-computed permissions projection
   // (undefined = capability absent → the chip renders nothing).
   const permissions = useProjection('permissions')
+  // ── 角封（设计源 AI 会话.pen → VVoDi I0w5TJ + i4SE5d 未展开态）───────────────
+  // ① 上下文占用率（1/4 徽轨里的强调弧）：contextPressure → contextOccupancy；
+  // ② 轮步读数「7 轮 / 5 步」：sessionStats（turns / steps）。
+  // 两者缺失时回落（角度 18.6%，读数不渲染）——不编造数字。
+  const contextPressure = useProjection('contextPressure')
+  const sealPercent = contextOccupancy(contextPressure)?.percent ?? undefined
+  const sessionStats = useProjection('sessionStats')
+  const sealRounds = sessionStats === undefined
+    ? undefined
+    : { turns: sessionStats.turns, steps: sessionStats.steps }
   /**
    * 访问模式胶囊的可切换档位（rc3：`permissions` 投影只带 currentValue，
    * 档位表在进程级 `corumAgent/listPermissionPresets`）。拉取失败 ⇒ 保持
@@ -632,6 +646,12 @@ export const InputBar = memo(function InputBar({
       >
         {sessionId !== undefined && (
           <div className={css.overlayAnchor}>{renderSlot('conversation.input.overlay', {})}</div>
+        )}
+        {/* 角封（设计源 AI 会话.pen → VVoDi I0w5TJ + i4SE5d 未展开态）：
+            绝对定位在卡左上角（coin 圆心 = 卡左上角）。有会话且输入区在 dock
+            态（变体非 hero）时才渲染——空态/hero 不画（设计稿 `nes6F` 是另一套）。 */}
+        {sessionId !== undefined && variant !== 'hero' && (
+          <Seal percent={sealPercent} rounds={sealRounds} />
         )}
         {accessory !== undefined && <div className={css.accessory}>{accessory}</div>}
         {renderSlot('conversation.input.attachments', {
