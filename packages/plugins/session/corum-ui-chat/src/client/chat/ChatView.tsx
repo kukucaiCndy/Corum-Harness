@@ -26,6 +26,7 @@ import { formatRunDuration } from './message-chrome.ts'
 import css from './ChatView.module.css'
 import { anchorHrefForExternalOpen } from '../open-external.ts'
 import { imageSlotOf } from './image-slot.ts'
+import { foldProcessForDensity } from '../density.ts'
 
 const FOLLOW_THRESHOLD = 24
 /** 定位子卡时最多向前翻几页（超出就如实报 not-loaded，由调用方退化处理）。 */
@@ -235,7 +236,7 @@ export function ChatView({
   useSession, useChat, useChatNode, useChatNodeProcess, useSessions, useStore, actions, renderSlot,
   sessionId, openFile, openExternalLink, loadOlder, loadThrough, loadImage, openView, chatScroll, forkAt, revertSteering, fileMentions,
   retryLastTurn, continuationAvailable,
-  useTranscriptView, useProjection, t, getAgentName,
+  useTranscriptView, useDensity, useProjection, t, getAgentName,
 }: ChatViewSlotProps) {
   // 对话区 Agent 头昵称（2026-08-31 用户定调：显示 nickname 而非通用「Corum
   // Agent」）：ChatView 查一次放进 context，AssistantMarkdown 的 AgentHeader 消费。
@@ -270,6 +271,10 @@ export function ChatView({
   const loadingOlder = useSession(s => s.loadingOlder)
   const selectedCallId = useStore(s => s.selection?.callId)
   const compactTranscript = useTranscriptView(mode => mode === 'compact')
+  // 信息流密度三档（设计源 AI 会话.pen → LnRWd；决策 7 独立字段）：
+  // compact 档把整轮过程折成一行组行，standard / full 档保持展开。
+  const density = useDensity(tier => tier)
+  const foldProcess = foldProcessForDensity(density)
   const inspectCall = useCallback((callId: string) => {
     openView('trajectory', callId)
   }, [openView])
@@ -923,6 +928,7 @@ export function ChatView({
             useChatNodeProcess={useChatNodeProcess}
             historyIncomplete={hasMore}
             compactTranscript={compactTranscript}
+            foldProcess={foldProcess}
             useStore={useStore}
             actions={actions}
             selectedCallId={selectedCallId}

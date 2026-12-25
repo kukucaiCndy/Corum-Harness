@@ -38,6 +38,14 @@ interface TurnProcessState {
   readonly messageCount: number
   readonly toolCallCount: number
   readonly subagentCount: number
+  /** 折叠摘要的分项计数（设计源 AI 会话.pen → LnRWd 的「思考 X 步 · 读文件 Y 步 ·
+      改动 Z 步 · 运行 W 步」）。分类口径见 `toolCategoryOf`。 */
+  readonly reasoningCount: number
+  readonly readCount: number
+  readonly editCount: number
+  readonly runCount: number
+  /** 折叠组里失败的步骤数（`T6gd1` R1：组行红点 + 「含 N 步失败」）。 */
+  readonly failedCount: number
 }
 
 type ConversationEvent = Parameters<ConversationNodeDefinition['match']>[0]
@@ -107,6 +115,11 @@ function fallbackState(context: ConversationNodeContext<TurnProcessState>): Turn
     messageCount: 0,
     toolCallCount: 0,
     subagentCount: 0,
+    reasoningCount: 0,
+    readCount: 0,
+    editCount: 0,
+    runCount: 0,
+    failedCount: 0,
   }
   for (const match of context.matches) state = updateProcessState(state, match.event)
   return state
@@ -137,6 +150,11 @@ function processSpec(state: TurnProcessState, turn: TurnLocation): TurnProcessSp
         .reduce((total, [, count]) => total + count, 0),
     toolCallCount: state.toolCallCount,
     subagentCount: state.subagentCount,
+    reasoningCount: state.reasoningCount,
+    readCount: state.readCount,
+    editCount: state.editCount,
+    runCount: state.runCount,
+    failedCount: state.failedCount,
   }
   if (answer === null) {
     return {
@@ -171,6 +189,23 @@ function processSpec(state: TurnProcessState, turn: TurnLocation): TurnProcessSp
   }
 }
 
+/**
+ * 工具名 → 折叠摘要的分项类别（设计源 AI 会话.pen → ndYun「按步骤类型定策略」表的
+ * 四类：读文件 / 改动 / 运行；其余归 `other`）。
+ *
+ * 这是**实现口径**（按 shipped 工具名归类），不是设计稿数值；未知名字一律 `other`，
+ * 不会假装归类。`subagent*` 由 `isSubagentDelegationTool` 另计，不在此分类。
+ * @param name - durable Tool-call name.
+ * @returns 类别。
+ */
+export function toolCategoryOf(name: string): 'read' | 'edit' | 'run' | 'other' {
+  const lower = name.toLowerCase()
+  if (lower === 'read' || lower.startsWith('read_') || lower === 'glob' || lower === 'grep' || lower === 'list_files') return 'read'
+  if (lower === 'edit' || lower === 'write' || lower === 'multi_edit' || lower === 'create' || lower === 'apply_patch') return 'edit'
+  if (lower === 'bash' || lower === 'shell' || lower === 'exec' || lower === 'terminal_send' || lower === 'pwsh') return 'run'
+  return 'other'
+}
+
 function updateProcessState(state: TurnProcessState, event: ConversationEvent): TurnProcessState {
   let current = state
   if (event.type === 'assistant/message'
@@ -178,15 +213,30 @@ function updateProcessState(state: TurnProcessState, event: ConversationEvent): 
     && hasAssistantReplyContent(toAssistantBlocks(event.data.message.content))) {
     const messageCountByStep = new Map(current.messageCountByStep)
     messageCountByStep.set(event.data.step, (messageCountByStep.get(event.data.step) ?? 0) + 1)
-    current = { ...current, messageCountByStep, messageCount: current.messageCount + 1 }
+    const reasoning = toAssistantBlocks(event.data.message.content)
+      .some(block => block.kind === 'reasoning' && block.text.trim() !== '')
+    current = {
+      ...current,
+      messageCountByStep,
+      messageCount: current.messageCount + 1,
+      ...reasoning ? { reasoningCount: current.reasoningCount + 1 } : {},
+    }
   }
   if (event.type === 'tool/call') {
     const subagent = isSubagentDelegationTool(event.data.name)
+    const category = subagent ? 'other' : toolCategoryOf(event.data.name)
     current = {
       ...current,
       toolCallCount: current.toolCallCount + (subagent ? 0 : 1),
       subagentCount: current.subagentCount + (subagent ? 1 : 0),
+      ...category === 'read' ? { readCount: current.readCount + 1 } : {},
+      ...category === 'edit' ? { editCount: current.editCount + 1 } : {},
+      ...category === 'run' ? { runCount: current.runCount + 1 } : {},
     }
+  }
+  if (event.type === 'tool/result' && isAppendSurfaceEvent(event) && event.data.message.isError === true) {
+    // `T6gd1` R1：折叠组里的失败步骤必须可数（组行红点 + 「含 N 步失败」）。
+    current = { ...current, failedCount: current.failedCount + 1 }
   }
   const evidence = processEvidence(event)
   if (evidence === undefined) return current
@@ -239,6 +289,11 @@ export const turnProcessDefinition: ConversationNodeDefinition<TurnProcessState>
       messageCount: 0,
       toolCallCount: 0,
       subagentCount: 0,
+      reasoningCount: 0,
+      readCount: 0,
+      editCount: 0,
+      runCount: 0,
+      failedCount: 0,
     }
   },
   update: (context, match) => updateProcessState(context.state, match.event),
@@ -265,6 +320,11 @@ export const turnProcessDefinition: ConversationNodeDefinition<TurnProcessState>
       && current.data.messageCount === state.messageCount
       && current.data.toolCallCount === state.toolCallCount
       && current.data.subagentCount === state.subagentCount
+      && current.data.reasoningCount === state.reasoningCount
+      && current.data.readCount === state.readCount
+      && current.data.editCount === state.editCount
+      && current.data.runCount === state.runCount
+      && current.data.failedCount === state.failedCount
       && turn.status !== 'closed'
       && latestStep?.status !== 'closed') return previous
     const spec = processSpec(state, turn)
@@ -293,6 +353,11 @@ export const turnProcessDefinition: ConversationNodeDefinition<TurnProcessState>
       && current.data.messageCount === state.messageCount
       && current.data.toolCallCount === state.toolCallCount
       && current.data.subagentCount === state.subagentCount
+      && current.data.reasoningCount === state.reasoningCount
+      && current.data.readCount === state.readCount
+      && current.data.editCount === state.editCount
+      && current.data.runCount === state.runCount
+      && current.data.failedCount === state.failedCount
       && turn.status !== 'closed'
       && turn.steps.at(-1)?.status !== 'closed'
       && current.location === (context.start?.location ?? context.matches[0]?.location)) return current

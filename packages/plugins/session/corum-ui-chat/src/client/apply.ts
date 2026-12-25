@@ -35,6 +35,8 @@ import { en, NS, zh } from './locale.ts'
 import { TranscriptViewRow, type TranscriptViewRowInjected } from './settings/TranscriptViewRow.tsx'
 import { createChatStore } from './stores.ts'
 import { TranscriptViewPolicy } from './transcript-view.ts'
+import { DensityPolicy } from './density.ts'
+import { DensitySeg, type DensitySegInjected } from './settings/DensitySeg.tsx'
 import { patchUpdateQueueWire } from './update-queue-wire.ts'
 import { createChatRuntime, primeSubagentChildCache, primeSubagentProgressChannel, type ChatRuntimeService } from './chat-runtime.ts'
 import { FileToolView } from './toolviews/FileToolView.tsx'
@@ -332,6 +334,10 @@ export function apply(ctx: Context): void {
   const transcriptView = new TranscriptViewPolicy(
     ctx.configForms.get<ChatSettings>(CHAT_SETTINGS_NAMESPACE),
   )
+  // 信息流密度三档（设计源 AI 会话.pen → LnRWd；决策 7 = 独立字段）。
+  const density = new DensityPolicy(
+    ctx.configForms.get<ChatSettings>(CHAT_SETTINGS_NAMESPACE),
+  )
 
   /**
    * fork（corum）：把「改动审查保留天数」推给 host 的影子 git 仓库服务。
@@ -408,6 +414,21 @@ export function apply(ctx: Context): void {
     }),
   }, TranscriptViewRow))
 
+  // 信息流密度三档 seg（设计源 AI 会话.pen → LnRWd 三块板的 session-topbar：
+  // 「标题 | sp | seg 紧凑 / 标准 / 完整 | 轨迹按钮」）。落在会话顶栏右侧工具位
+  // （`conversation.session.header.utilities`，list 槽，升序）——
+  // order -1 让它在 celer 壳的轨迹按钮（order 0）**左侧**。
+  ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
+    name: 'conversation.session.header.utilities',
+    id: 'density-seg',
+    order: -1,
+    locale: NS,
+    inject: (): DensitySegInjected => ({
+      hooks: { density: density.mode },
+      setDensity: (tier) => { density.setMode(tier) },
+    }),
+  }, DensitySeg))
+
   ctx.slots.inject('conversation.view', () => {
     const disposeView = ctx.slots.register({
       name: 'conversation.view',
@@ -476,7 +497,7 @@ export function apply(ctx: Context): void {
         // SubagentChanges 非隔离 diff 打开的 resolveWorkspacePath(cwd, path) 基准。
         chatRuntime.setSessionCwd(() => ctx.sessions.list.getSnapshot().byId[sessionId]?.cwd)
         return {
-          hooks: { transcriptView: transcriptView.mode },
+          hooks: { transcriptView: transcriptView.mode, density: density.mode },
           keyedHooks: {
             chatNode: key => chat.getSnapshot().nodes.source(key),
             chatNodeProcess: key => chat.getSnapshot().nodes.processSource(key),

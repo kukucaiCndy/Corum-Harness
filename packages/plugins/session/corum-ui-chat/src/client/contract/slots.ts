@@ -19,7 +19,7 @@ import type {
   ChatNodeProcessSource, ChatNodeSource, ChatSnapshot, ChatTurnProcessPresentation,
 } from './snapshot.ts'
 import type { TurnProcessSpec } from './turn-process.ts'
-import type { TranscriptViewMode } from '../../chat-settings.ts'
+import type { DensityTier, TranscriptViewMode } from '../../chat-settings.ts'
 
 /** Selector hook over the current Conversation binding's Chat target. */
 export type UseChat = SnapshotSelectorHook<ChatSnapshot>
@@ -166,6 +166,11 @@ export interface ChatViewInjected {
   hooks: {
     /** Persisted completed-Turn transcript presentation. */
     transcriptView: SnapshotStore<TranscriptViewMode>
+    /**
+     * 持久化的信息流密度档（设计源 AI 会话.pen → LnRWd；决策 7 = 独立字段）。
+     * 绑成 `useDensity` 供 ChatView 决定「过程是否折成一行」。
+     */
+    density: SnapshotStore<DensityTier>
   }
   keyedHooks: {
     /** Resolve the stable source for one Chat Node key. */

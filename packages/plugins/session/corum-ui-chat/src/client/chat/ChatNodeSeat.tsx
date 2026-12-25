@@ -14,6 +14,8 @@ interface ChatNodeSeatProps extends ChatNodeOwnerProps {
   readonly useChatNodeProcess: ChatViewSlotProps['useChatNodeProcess']
   readonly historyIncomplete: boolean
   readonly compactTranscript: boolean
+  /** 密度档是否把本轮过程折成一行（`foldProcessForDensity(density)`）。 */
+  readonly foldProcess: boolean
   readonly useStore: ChatViewSlotProps['useStore']
   readonly actions: ChatViewSlotProps['actions']
   readonly renderSlot: ChatViewSlotProps['renderSlot']
@@ -36,7 +38,7 @@ function turnOf(node: ChatNode | undefined): number | undefined {
 
 /** Subscribe, apply Turn-process visibility, and dispatch one stable Context key. */
 export const ChatNodeSeat = memo(function ChatNodeSeat({
-  nodeKey, useChatNode, useChatNodeProcess, historyIncomplete, compactTranscript,
+  nodeKey, useChatNode, useChatNodeProcess, historyIncomplete, foldProcess,
   selectedCallId, cwd, openFile, inspectCall, forkAt, retryLastTurn, continuationAvailable,
   loadImage, renderMessageImages, fileMentions, useStore, actions, renderSlot, t,
 }: ChatNodeSeatProps) {
@@ -59,9 +61,13 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
       actions.setTurnProcessOpen(processSpec.turn, processSpec.answerStep, open)
     }
   }, [actions, processSpec])
+  // fork（corum）2026-12-25：闸门从官方 `transcriptView==='compact'` 换成密度档
+  // 的 `foldProcess`（决策 7：密度是独立字段，由它决定「过程折不折」）。
+  // 换成这个判据之前只改了 `foldable`，而 `processWindowReady` 仍看旧的
+  // `compactTranscript` ⇒ 组行画出来了、成员步骤却没被隐藏（实机抓到）。
   const processWindowReady = processSpec !== undefined
     && processPresentation !== undefined
-    && compactTranscript
+    && foldProcess
     && processSpec.answerAnchorSeq !== null
     && processPresentation.turn === processSpec.turn
     && processPresentation.turnClosed
@@ -76,10 +82,14 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
     && routedNode.kind === 'assistant-step'
     && routedNode.data.step === processSpec.answerStep
   const ownsDisclosure = routedNode?.kind === 'turn-process' || processAnswer
-  // 工具调用不再折叠（2026-08-29）：foldable 恒为 false，工具调用始终展开显示
-  // fork（corum）：官方 0.1.3 把 processLayout 判定搬进 ChatTurnProcessProjector，
-  // corum 仍钉 foldable=false（死代码面随官方投影器内聚而缩小，P0-12 缓解）。
-  const foldable = false
+  // fork（corum）：折叠开关由「信息流密度」档决定（设计源 AI 会话.pen → LnRWd +
+  // ndYun；用户 2026-12-25 拍板三档）。`foldProcess` 由 ChatView 按当前档算：
+  //   compact  → true  （整轮过程折成一行组行）
+  //   standard → false （本轮暂不折 —— 「保留关键步骤」的部分折叠是 P5.2 第二步）
+  //   full     → false （全展开）
+  // 早先这里是恒 false（2026-08-29「工具调用不再折叠」的产品决定）；P5 把该决定
+  // 收进密度档：full 档即旧行为的等价。
+  const foldable = foldProcess
   const turnProcess = useMemo(() => processSpec === undefined
     ? undefined
     : {

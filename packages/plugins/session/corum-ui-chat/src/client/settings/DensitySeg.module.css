@@ -1,0 +1,44 @@
+/* 会话顶栏「信息流密度」三档 seg（设计源 `AI 会话.pen` → `LnRWd` 三块板的
+   session-topbar）。
+
+   实测数值（三块板逐条一致）：
+   - 容器 gap 8（与 sp / 轨迹按钮同排）
+   - 每枚 seg `pad: [3, 9]`、文案 `fs 10.5`
+   - 选中：底 `$brand-bg`、文字 `$brand-accent` + `fw 600`
+   - 未选：无底（透明）、文字 `$label-tertiary` + `fw normal`
+   圆角：设计稿 seg 未写 radius（frame 默认 0）⇒ 不设圆角。 */
+
+.root {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.seg {
+  box-sizing: border-box;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: calc(3px * var(--corum-density-scale, 1)) calc(9px * var(--corum-density-scale, 1));
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--celer-label-tertiary);
+  font: inherit;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.seg:hover {
+  color: var(--celer-label-secondary);
+}
+
+.seg[data-active='true'] {
+  background: var(--celer-brand-bg);
+  color: var(--celer-brand-accent);
+  font-weight: 600;
+}
