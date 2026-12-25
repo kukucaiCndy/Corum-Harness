@@ -41,6 +41,7 @@ import { applyTokens, isDarkTheme } from './tokens.ts'
 import { GLASS_TOKENS, applyCorumVars } from '@corum/corum-ui-base/client'
 import { createCelerLayout } from './celer-layout.ts'
 import { createSplitPaneStore } from './split-pane.ts'
+import { createDistillArchiveStore } from './distill-archive.ts'
 import { TrajectoryButton } from './TrajectoryButton.tsx'
 import { useDeveloperMode } from './developer-mode.ts'
 import { applyAppearanceVars, loadAppearancePrefs } from './appearance-prefs.ts'
@@ -86,6 +87,12 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
      * —— 无会话时 occupant 渲染空态「打开一个会话后查看轨迹」。
      */
     'corum.trajectory': { kind: 'single'; scope: 'session-maybe' }
+    /**
+     * 记忆归档（取片台）面板槽（设计源 `AI 会话.pen` → `q2El6` / `OklNo`）。
+     * 声明权在壳；occupant 由 `@corum/corum-memory` 注册（`index.tsx:219`
+     * `slots.inject('corum.distill')`）。kind/scope 与旧壳 `corum-ide-ui` 逐字一致。
+     */
+    'corum.distill': { kind: 'single'; scope: 'root' }
     /**
      * 会话顶栏右侧工具位（list 槽）。声明权归 `@corum/corum-ui-conversation`
      * 的 `corum.titlebar.session` 条目（`apply.ts:790`）；这里补一条**逐字一致**
@@ -148,7 +155,7 @@ export interface CelerSlotRenderShare {
    * 会话顶栏段）。官方 `renderSlot` 按 SlotMap 静态收窄到本条目声明的 children。
    */
   readonly renderSlot: (
-    key: 'conversation' | 'corum.titlebar.session' | 'corum.trajectory',
+    key: 'conversation' | 'corum.titlebar.session' | 'corum.trajectory' | 'corum.distill',
     owner: Record<string, never>,
   ) => ReactNode
   /**
@@ -559,6 +566,7 @@ function CelerFrameSubscribed({
     <CelerFrame
       {...rest}
       renderPanel={id => renderPanelBase(id, renderSlot('corum.trajectory', {}))}
+      distillArchive={renderSlot('corum.distill', {})}
       panels={panels}
       onOpenPanel={id => { registry.open(id) }}
       onClosePanel={id => { registry.close(id) }}
@@ -798,7 +806,9 @@ export function apply(ctx: ClientContext): void {
     // 会话分栏状态（红线 1：跨 bundle 共享面走 cordis 服务；本实例同时喂给
     // `layout.openSplitPane`（chat 调）与 root 槽注入（壳渲染））。
     const splitPane = createSplitPaneStore()
-    const disposeLayout = ctx.reflect.provide('layout', createCelerLayout(splitPane))
+    // 记忆归档（取片台）的打开信号源（P8：distill 卡 / corum-memory 经 layout 面共用）。
+    const distillArchive = createDistillArchiveStore()
+    const disposeLayout = ctx.reflect.provide('layout', createCelerLayout(splitPane, distillArchive))
 
     const disposes: Array<() => void> = []
     for (const panel of BUILTIN_PANELS) disposes.push(registry.register(panel))
@@ -827,6 +837,10 @@ export function apply(ctx: ClientContext): void {
           // （apply 期 slots.inject('corum.trajectory')）。celer 无网格 ⇒ 渲染在右区
           // TAB 面板的 `trajectory` 面板里（renderPanelContent 的 case）。
           'corum.trajectory': { kind: 'single', scope: 'session-maybe' },
+          // 记忆归档（取片台）：occupant 由 corum-memory 注册；celer 把它挂在一个
+          // 常驻零尺寸容器里 —— LightTable 自己是 `position: fixed` 的 portal，
+          // 只要 occupant 挂载即可显示（不占布局）。
+          'corum.distill': { kind: 'single', scope: 'root' },
         },
         inject: () => ({
           platform,

@@ -796,3 +796,13 @@
 .narrowBack:hover {
   color: var(--celer-label-primary, var(--dsw-alias-label-primary));
 }
+
+/* 记忆归档（取片台）宿主：零尺寸、常驻（LightTable 自己是 fixed portal，见
+   `corum-memory/client/LightTable.tsx:623` createPortal(…, document.body)）。 */
+.distillHost {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}

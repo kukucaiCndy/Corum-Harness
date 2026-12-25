@@ -111,6 +111,12 @@ export interface CelerFrameProps {
   /** 跨 bundle 槽渲染面（`SessionScopeOverride` + `SlotView`，来自 `uiRenderer` 服务）。 */
   readonly scopedSlots?: { SessionScopeOverride?: unknown; SlotView?: unknown } | undefined
   /**
+   * 记忆归档（取片台）槽 occupant（`corum.distill`）。挂在常驻零尺寸容器里 ——
+   * `LightTable` 自己是 `position: fixed` 的 portal（`document.body`），只要 occupant
+   * 挂载即可显示，不占任何布局（设计源 `AI 会话.pen` → `q2El6` / `OklNo`）。
+   */
+  readonly distillArchive?: ReactNode
+  /**
    * 标题栏左块（macOS：264 侧栏宽内，系统红绿灯自己画在上面；Win/Linux：不渲染，
    * 那块区域被 264 侧栏整列占据）。
    */
@@ -169,7 +175,7 @@ export interface CelerFrameProps {
  * @returns 骨架元素树。
  */
 export function CelerFrame({
-  platform, panels, onOpenPanel, onClosePanel, renderPanel, titlebarLeft, splitPane, scopedSlots,
+  platform, panels, onOpenPanel, onClosePanel, renderPanel, titlebarLeft, splitPane, scopedSlots, distillArchive,
   unread = DESIGN_SIDEBAR_DATA.foot.unread,
   sidebarData = DESIGN_SIDEBAR_DATA, onNewSession, onSelectSession, sidebarActions, conversation,
   sessionHeader,
@@ -867,6 +873,12 @@ export function CelerFrame({
           )}
 
           {/* 右区（flex:1 → 余宽 ≥ 826）：TAB 面板容器 + 底部面板 150。 */}
+          {/* 记忆归档（取片台）宿主：零尺寸、常驻。occupant 的 LightTable 是
+              `position: fixed` portal，挂载即显示、不参与布局。 */}
+          <div className={css.distillHost} data-celer-distill-host="true">
+            {distillArchive}
+          </div>
+
           {rightOpen && (
             <section className={css.right}>
               <div className={css.panelArea}>

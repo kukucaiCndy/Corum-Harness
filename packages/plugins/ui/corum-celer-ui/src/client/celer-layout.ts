@@ -53,6 +53,16 @@ export interface CelerLayoutCapability {
    * 2026-12-25 之前 celer 有意不实现它，所以子会话查看一直顶替主视图。
    */
   openSplitPane(payload: { key: string; title: string; props?: Record<string, unknown> }): void
+  /**
+   * 记忆归档（取片台）五方法（设计源 `AI 会话.pen` → `q2El6` / `OklNo`；形状与
+   * `corum-memory` 的 `DistillArchiveCapableLayout` 逐字一致）。调用方是
+   * `corum-ui-distill-card`（卡片上的「查看归档」）与 `corum-memory`（occupant 订阅）。
+   */
+  openDistillArchive(payload: { jobId?: string; sessionId?: string }): void
+  onOpenDistillArchive(listener: (payload: { jobId?: string; sessionId?: string }) => void): () => void
+  consumePendingDistillArchive(): { jobId?: string; sessionId?: string } | null
+  getDistillArchivePayload(): { jobId?: string; sessionId?: string } | null
+  closeDistillArchive(): void
 }
 
 /**
@@ -67,6 +77,7 @@ export interface CelerLayoutCapability {
  */
 export function createCelerLayout(
   split: import('./split-pane.ts').SplitPaneStore,
+  archive: import('./distill-archive.ts').DistillArchiveStore,
 ): CelerLayoutCapability {
   return {
     openDetails: () => {},
@@ -78,5 +89,12 @@ export function createCelerLayout(
       if (typeof sessionId !== 'string' || sessionId === '') return
       split.open(sessionId, payload.title)
     },
+    // 记忆归档（取片台）：打开信号 + pending 语义都压在 `distill-archive.ts` 的
+    // 状态源里（与旧壳 AppFrame 的 openDistillArchiveSignal 同款）。
+    openDistillArchive: (payload) => { archive.open(payload) },
+    onOpenDistillArchive: (listener) => archive.onOpen(listener),
+    consumePendingDistillArchive: () => archive.consumePending(),
+    getDistillArchivePayload: () => archive.getPayload(),
+    closeDistillArchive: () => { archive.close() },
   }
 }
