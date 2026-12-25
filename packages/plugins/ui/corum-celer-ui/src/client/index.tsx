@@ -561,12 +561,18 @@ function CelerFrameSubscribed({
     useCallback((listener: () => void) => sessionBand?.subscribe(listener) ?? (() => {}), [sessionBand]),
     () => (sessionBand?.getSnapshot()?.key !== undefined),
   )
+  /** 当前会话 id（副栏切换器按它找「并行子 Agent」名单；uSES 返回字符串原始值，稳定）。 */
+  const currentSessionId = useSyncExternalStore(
+    useCallback((listener: () => void) => sessionBand?.subscribe(listener) ?? (() => {}), [sessionBand]),
+    () => sessionBand?.getSnapshot()?.key,
+  )
 
   return (
     <CelerFrame
       {...rest}
       renderPanel={id => renderPanelBase(id, renderSlot('corum.trajectory', {}))}
       distillArchive={renderSlot('corum.distill', {})}
+      currentSessionId={currentSessionId}
       panels={panels}
       onOpenPanel={id => { registry.open(id) }}
       onClosePanel={id => { registry.close(id) }}
@@ -810,6 +816,50 @@ export function apply(ctx: ClientContext): void {
     const distillArchive = createDistillArchiveStore()
     const disposeLayout = ctx.reflect.provide('layout', createCelerLayout(splitPane, distillArchive))
 
+    /**
+     * 副栏切换器（设计源 `AI 会话.pen` → `Ey88X` C 板「最多两栏，并行靠换人不加栏」）
+     * 的数据面：读父会话的**直接子会话目录**（rc3 在 `sessions.list` 的
+     * `projectionsBySession[parentId].values.subagentCatalog`，与旧壳 session-bar 同源）。
+     *
+     * 返回 { id, title, running }；标题从 `byId[childId].displayTitle` 取，缺则退回投影
+     * 条目的 label。读不到就返回空数组（不编造名单）。
+     */
+    const readSubagentPeers = (parentId: string): readonly { id: string; title: string; running: boolean }[] => {
+      try {
+        const sessions = ctx.get('sessions', false) as
+          | {
+            list?: { getSnapshot?: () => {
+              byId?: Record<string, { displayTitle?: string; running?: boolean } | undefined>
+              projectionsBySession?: Record<string, { values?: { subagentCatalog?: readonly { id: string; label?: string }[] } } | undefined>
+            } }
+            refreshProjections?: (id: string) => void
+          }
+          | undefined
+        const snapshot = sessions?.list?.getSnapshot?.()
+        const catalog = snapshot?.projectionsBySession?.[parentId]?.values?.subagentCatalog ?? []
+        if (catalog.length === 0) sessions?.refreshProjections?.(parentId)
+        return catalog.map(entry => ({
+          id: entry.id,
+          title: snapshot?.byId?.[entry.id]?.displayTitle ?? entry.label ?? entry.id,
+          running: snapshot?.byId?.[entry.id]?.running === true,
+        }))
+      } catch {
+        return []
+      }
+    }
+    /** 订阅会话列表变更（切册 / 子会话新增 / running 变化都触发 → 切换器名单保鲜）。 */
+    const subscribeSessionList = (listener: () => void): (() => void) => {
+      try {
+        const sessions = ctx.get('sessions', false) as
+          | { list?: { subscribe?: (cb: () => void) => () => void } }
+          | undefined
+        const off = sessions?.list?.subscribe?.(listener)
+        return typeof off === 'function' ? off : () => {}
+      } catch {
+        return () => {}
+      }
+    }
+
     const disposes: Array<() => void> = []
     for (const panel of BUILTIN_PANELS) disposes.push(registry.register(panel))
     // 设计稿 ①：默认打开工作区 + 三个 tab（工作区 / 测试中心 / 浏览器）。
@@ -851,6 +901,8 @@ export function apply(ctx: ClientContext): void {
           loadUsageRows,
           sessionBand,
           splitPane,
+          readSubagentPeers,
+          subscribeSessionList,
           scopedSlots: (ctx.get('uiRenderer') as { SessionScopeOverride?: unknown; SlotView?: unknown } | undefined),
           renderPanelBase: (id: string, trajectorySlot: ReactNode) => renderPanelContent(id, settingsFace, sessionsFace, settingsNav, trajectorySlot),
         }),

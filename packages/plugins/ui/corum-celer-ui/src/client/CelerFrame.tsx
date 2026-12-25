@@ -117,6 +117,15 @@ export interface CelerFrameProps {
    */
   readonly distillArchive?: ReactNode
   /**
+   * 副栏切换器的数据面（父会话的直接子会话目录；设计稿 `Ey88X` C 板「最多两栏，
+   * 并行靠换人」）。由 root 注入面提供（读 `sessions.list` 的 `subagentCatalog`）。
+   */
+  readonly readSubagentPeers?: ((parentId: string) => readonly { id: string; title: string; running: boolean }[]) | undefined
+  /** 订阅会话列表变更（切换器名单保鲜）。 */
+  readonly subscribeSessionList?: ((listener: () => void) => () => void) | undefined
+  /** 当前（主栏）会话 id —— 切换器的「并行子 Agent」都挂在它下面。 */
+  readonly currentSessionId?: string | undefined
+  /**
    * 标题栏左块（macOS：264 侧栏宽内，系统红绿灯自己画在上面；Win/Linux：不渲染，
    * 那块区域被 264 侧栏整列占据）。
    */
@@ -176,6 +185,7 @@ export interface CelerFrameProps {
  */
 export function CelerFrame({
   platform, panels, onOpenPanel, onClosePanel, renderPanel, titlebarLeft, splitPane, scopedSlots, distillArchive,
+  readSubagentPeers, currentSessionId, subscribeSessionList,
   unread = DESIGN_SIDEBAR_DATA.foot.unread,
   sidebarData = DESIGN_SIDEBAR_DATA, onNewSession, onSelectSession, sidebarActions, conversation,
   sessionHeader,
@@ -273,6 +283,21 @@ export function CelerFrame({
    * 主栏宽度 → 输入卡档位（设计稿 `Ey88X` D 板 + `uu2qo`：主栏被拖窄时 720 → 620 →
    * 520 精简三档）。分栏时主栏 = 块宽 − 分隔 − 副栏。
    */
+  /** 并行子 Agent 名单（切换器用；开栏时按父会话读一次）。 */
+  const [subagentPeers, setSubagentPeers] = useState<readonly { id: string; title: string; running: boolean }[]>([])
+  useEffect(() => {
+    if (!splitOpen || currentSessionId === undefined || readSubagentPeers === undefined) {
+      setSubagentPeers([])
+      return undefined
+    }
+    const publish = (): void => {
+      const next = readSubagentPeers(currentSessionId)
+      setSubagentPeers(prev => JSON.stringify(prev) === JSON.stringify(next) ? prev : next)
+    }
+    publish()
+    return subscribeSessionList?.(publish)
+  }, [splitOpen, currentSessionId, readSubagentPeers, subscribeSessionList, splitState.sessionId])
+
   /**
    * 窄窗降级（设计稿 `Ey88X` P6.10：<1200 不并排）：会话块窄到放不下两栏时**不硬挤**
    * —— 单栏显示子会话 + 一条「‹ 返回」面包屑；否则副栏会被夹成 0 宽（右区打开时
@@ -819,6 +844,9 @@ export function CelerFrame({
                     renderer={scopedRenderer}
                     readonlyNote={SPLIT_READONLY_NOTE}
                     closeLabel="合栏"
+                    peers={subagentPeers}
+                    currentId={splitState.sessionId}
+                    onSwitch={(id, title) => { splitPane?.open(id, title) }}
                   />
                 </div>
               )
@@ -854,6 +882,9 @@ export function CelerFrame({
                       renderer={scopedRenderer}
                       readonlyNote={SPLIT_READONLY_NOTE}
                       closeLabel="合栏"
+                      peers={subagentPeers}
+                      currentId={splitState.sessionId}
+                      onSwitch={(id, title) => { splitPane?.open(id, title) }}
                     />
                   </div>
                 </div>

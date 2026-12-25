@@ -99,3 +99,96 @@
   flex: 1 1 auto;
   min-height: 0;
 }
+
+/* ── 副栏切换器（设计稿 `Ey88X` C 板）────────────────────────────────────
+   栏头右上的 chip（`#A9ACFF1F` · gap 4 · pad [3,7] · fs11/700）→ 点开 300 宽
+   浮层（`#1E1E2B` · gap 2 · pad 6；项 = 状态点 5×5 + 名 fs11.5 + 「当前」）。 */
+.switcherWrap {
+  position: relative;
+  flex: none;
+}
+
+.switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border: none;
+  border-radius: 8px;
+  background: #A9ACFF1F;
+  color: #A9ACFF;
+  font: inherit;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.switcher[aria-expanded='true'] {
+  background: #A9ACFF33;
+}
+
+.picker {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  box-sizing: border-box;
+  width: 300px;
+  padding: 6px;
+  border: 1px solid var(--corum-glass-border, rgba(255, 255, 255, 0.08));
+  border-radius: 10px;
+  background: #1E1E2B;
+  box-shadow: 0 14px 36px #00000080;
+}
+
+.pickerItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--celer-label-primary, var(--dsw-alias-label-primary));
+  font: inherit;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  text-align: left;
+  cursor: pointer;
+}
+
+.pickerItem:hover {
+  background: #A9ACFF1F;
+}
+
+.pickerItem[data-current='true'] {
+  background: #A9ACFF1F;
+  font-weight: 700;
+}
+
+.pickerName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pickerNow {
+  flex: none;
+  margin-left: auto;
+  color: #A9ACFF;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 700;
+}
+
+/* 状态点（设计稿：绿 #5FD3A6 / 灰 #6E6960）。 */
+.dot[data-running='true'] {
+  background: #5FD3A6;
+}
+
+.dot[data-running='false'] {
+  background: #6E6960;
+}

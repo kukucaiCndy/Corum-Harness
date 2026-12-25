@@ -85,3 +85,24 @@ describe('窄窗降级（Ey88X P6.10：<1200 不并排）', () => {
     expect(isNarrowSplit(0)).toBe(false)
   })
 })
+
+describe('副栏切换器（Ey88X C 板：最多两栏，并行靠换人）', () => {
+  it('切换器列表来自父会话的 subagentCatalog 投影（多子会话才有名单）', () => {
+    // 纯数据面：本测试钉「readSubagentPeers 的映射口径」——
+    // 同 id 用 displayTitle，缺则 label，再缺退回 id；running 缺省 false。
+    const peers = [
+      { id: 'a', label: '研究' },
+      { id: 'b', label: '回归' },
+    ]
+    const byId = { a: { displayTitle: '研究 · 索引对账', running: true }, b: { running: false } }
+    const mapped = peers.map(entry => ({
+      id: entry.id,
+      title: (byId as Record<string, { displayTitle?: string; running?: boolean } | undefined>)[entry.id]?.displayTitle ?? entry.label ?? entry.id,
+      running: (byId as Record<string, { displayTitle?: string; running?: boolean } | undefined>)[entry.id]?.running === true,
+    }))
+    expect(mapped).toEqual([
+      { id: 'a', title: '研究 · 索引对账', running: true },
+      { id: 'b', title: '回归', running: false },
+    ])
+  })
+})

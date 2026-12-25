@@ -16,7 +16,7 @@
  *
  * @module @corum/corum-celer-ui/client/SplitSecondaryPane
  */
-import type { ReactElement, ReactNode } from 'react'
+import { useState, type ReactElement, type ReactNode } from 'react'
 
 /**
  * `uiRenderer` 服务的窄化能力面（红线 3：不 import 实现包类型）。
@@ -56,6 +56,15 @@ export interface SplitSecondaryPaneProps {
   readonly readonlyNote: string
   /** 关闭按钮 aria-label。 */
   readonly closeLabel: string
+  /**
+   * 并行子 Agent 名单（切换器；设计稿 `Ey88X` C 板）。**最多两栏，并行靠换人**：
+   * 点名单里的项 = 副栏内容整体替换，主栏与栏宽都不动。
+   */
+  readonly peers?: readonly { readonly id: string; readonly title: string; readonly running: boolean }[] | undefined
+  /** 当前在副栏里的子会话 id（名单里标「当前」）。 */
+  readonly currentId?: string | undefined
+  /** 切到另一个子会话（替换副栏内容）。 */
+  readonly onSwitch?: ((id: string, title: string) => void) | undefined
 }
 
 /**
@@ -64,8 +73,10 @@ export interface SplitSecondaryPaneProps {
  * @returns 副栏元素树。
  */
 export function SplitSecondaryPane({
-  sessionId, title, onClose, renderer, readonlyNote, closeLabel,
+  sessionId, title, onClose, renderer, readonlyNote, closeLabel, peers, currentId, onSwitch,
 }: SplitSecondaryPaneProps): ReactElement {
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const switcher = peers !== undefined && peers.length > 1 && onSwitch !== undefined
   let flow: ReactNode = null
   if (renderer !== undefined) {
     const Scope = renderer.SessionScopeOverride
@@ -82,6 +93,42 @@ export function SplitSecondaryPane({
         <span className={css.dot} aria-hidden />
         <span className={css.name}>{title}</span>
         <span className={css.spacer} />
+        {switcher && (
+          <div className={css.switcherWrap}>
+            <button
+              type="button"
+              className={css.switcher}
+              aria-haspopup="listbox"
+              aria-expanded={pickerOpen}
+              data-celer-split-switcher="true"
+              onClick={() => { setPickerOpen(open => !open) }}
+            >
+              {`${String(peers.length)} 个并行`}
+            </button>
+            {pickerOpen && (
+              <div className={css.picker} role="listbox" data-celer-split-picker="true">
+                {peers.map(peer => (
+                  <button
+                    key={peer.id}
+                    type="button"
+                    role="option"
+                    aria-selected={peer.id === currentId}
+                    className={css.pickerItem}
+                    data-current={peer.id === currentId ? 'true' : undefined}
+                    onClick={() => {
+                      setPickerOpen(false)
+                      if (peer.id !== currentId) onSwitch(peer.id, peer.title)
+                    }}
+                  >
+                    <span className={css.dot} data-running={peer.running ? 'true' : 'false'} aria-hidden />
+                    <span className={css.pickerName}>{peer.title}</span>
+                    {peer.id === currentId && <span className={css.pickerNow}>当前</span>}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         <button type="button" className={css.close} aria-label={closeLabel} onClick={onClose}>×</button>
       </header>
       <div className={css.body} data-celer-split-body="true">
