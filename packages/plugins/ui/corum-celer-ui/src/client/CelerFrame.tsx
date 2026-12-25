@@ -891,6 +891,7 @@ export function CelerFrame({
                     peers={subagentPeers}
                     currentId={splitState.sessionId}
                     onSwitch={(id, title) => { splitPane?.open(id, title) }}
+                    canReplay={scopedRenderer !== undefined}
                   />
                 </div>
               )
@@ -934,6 +935,7 @@ export function CelerFrame({
                       peers={subagentPeers}
                       currentId={splitState.sessionId}
                       onSwitch={(id, title) => { splitPane?.open(id, title) }}
+                      canReplay={scopedRenderer !== undefined}
                     />
                   </div>
                 </div>

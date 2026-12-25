@@ -17,6 +17,7 @@
  * @module @corum/corum-celer-ui/client/SplitSecondaryPane
  */
 import { useState, type ReactElement, type ReactNode } from 'react'
+import { Activity } from 'lucide-react'
 
 /**
  * `uiRenderer` 服务的窄化能力面（红线 3：不 import 实现包类型）。
@@ -65,6 +66,12 @@ export interface SplitSecondaryPaneProps {
   readonly currentId?: string | undefined
   /** 切到另一个子会话（替换副栏内容）。 */
   readonly onSwitch?: ((id: string, title: string) => void) | undefined
+  /**
+   * 副栏「流 / 轨迹」二态（设计稿 `Ey88X` B 板栏头 btn-回放 26×24 `#A9ACFF1F`）：
+   * 点它 = 副栏切到「轨迹」模式，再点回到实时流（同容器内切换，不开新窗口）。
+   * 未给该能力（renderer 缺面）时不渲染这颗按钮。
+   */
+  readonly canReplay?: boolean | undefined
 }
 
 /**
@@ -73,9 +80,11 @@ export interface SplitSecondaryPaneProps {
  * @returns 副栏元素树。
  */
 export function SplitSecondaryPane({
-  sessionId, title, onClose, renderer, readonlyNote, closeLabel, peers, currentId, onSwitch,
+  sessionId, title, onClose, renderer, readonlyNote, closeLabel, peers, currentId, onSwitch, canReplay,
 }: SplitSecondaryPaneProps): ReactElement {
   const [pickerOpen, setPickerOpen] = useState(false)
+  /** 副栏二态：实时流 / 轨迹回放（同容器切换）。 */
+  const [mode, setMode] = useState<'stream' | 'trajectory'>('stream')
   const switcher = peers !== undefined && peers.length > 1 && onSwitch !== undefined
   let flow: ReactNode = null
   if (renderer !== undefined) {
@@ -83,7 +92,9 @@ export function SplitSecondaryPane({
     const View = renderer.SlotView
     flow = (
       <Scope sessionId={sessionId}>
-        <View slotKey="conversation.view" ownerProps={CONVERSATION_VIEW_OWNER} opts={{ only: 'chat' }} />
+        {mode === 'stream'
+          ? <View slotKey="conversation.view" ownerProps={CONVERSATION_VIEW_OWNER} opts={{ only: 'chat' }} />
+          : <View slotKey="corum.trajectory" ownerProps={{}} />}
       </Scope>
     )
   }
@@ -93,6 +104,20 @@ export function SplitSecondaryPane({
         <span className={css.dot} aria-hidden />
         <span className={css.name}>{title}</span>
         <span className={css.spacer} />
+        {canReplay === true && renderer !== undefined && (
+          <button
+            type="button"
+            className={css.replay}
+            data-celer-split-replay="true"
+            data-mode={mode}
+            aria-pressed={mode === 'trajectory'}
+            aria-label={mode === 'trajectory' ? '回到实时流' : '回放'}
+            title={mode === 'trajectory' ? '回到实时流' : '回放'}
+            onClick={() => { setMode(prev => prev === 'stream' ? 'trajectory' : 'stream') }}
+          >
+            <Activity size={14} strokeWidth={2} aria-hidden />
+          </button>
+        )}
         {switcher && (
           <div className={css.switcherWrap}>
             <button

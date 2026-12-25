@@ -45,3 +45,26 @@ describe('副栏切换器', () => {
     expect(html).not.toContain('data-celer-split-switcher')
   })
 })
+
+describe('副栏回放（Ey88X B 板：流 / 轨迹二态）', () => {
+  it('有 renderer 且 canReplay ⇒ 栏头出现「回放」按钮（默认 stream 态）', () => {
+    const html = renderToStaticMarkup(h(SplitSecondaryPane, {
+      ...baseProps,
+      renderer: { SessionScopeOverride: ({ children }: { children?: unknown }) => children as never, SlotView: () => null },
+      canReplay: true,
+    }))
+    expect(html).toContain('data-celer-split-replay="true"')
+    expect(html).toContain('data-mode="stream"')
+    expect(html).toContain('aria-pressed="false"')
+  })
+
+  it('没有 renderer 或缺 canReplay ⇒ 不渲染回放按钮', () => {
+    const noRenderer = renderToStaticMarkup(h(SplitSecondaryPane, { ...baseProps, canReplay: true }))
+    expect(noRenderer).not.toContain('data-celer-split-replay')
+    const noCap = renderToStaticMarkup(h(SplitSecondaryPane, {
+      ...baseProps,
+      renderer: { SessionScopeOverride: ({ children }: { children?: unknown }) => children as never, SlotView: () => null },
+    }))
+    expect(noCap).not.toContain('data-celer-split-replay')
+  })
+})

@@ -100,6 +100,27 @@
   min-height: 0;
 }
 
+/* 栏头「回放」按钮（设计稿 `Ey88X` B 板：26×24 · `#A9ACFF1F` 底 · activity 14
+   `#A9ACFF`；按下去 = 副栏切「轨迹」模式，再按回实时流）。 */
+.replay {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: #A9ACFF1F;
+  color: #A9ACFF;
+  cursor: pointer;
+}
+
+.replay[data-mode='trajectory'] {
+  background: #A9ACFF33;
+}
+
 /* ── 副栏切换器（设计稿 `Ey88X` C 板）────────────────────────────────────
    栏头右上的 chip（`#A9ACFF1F` · gap 4 · pad [3,7] · fs11/700）→ 点开 300 宽
    浮层（`#1E1E2B` · gap 2 · pad 6；项 = 状态点 5×5 + 名 fs11.5 + 「当前」）。 */
