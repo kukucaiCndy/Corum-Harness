@@ -840,7 +840,9 @@ export function apply(ctx: ClientContext): void {
         if (catalog.length === 0) sessions?.refreshProjections?.(parentId)
         return catalog.map(entry => ({
           id: entry.id,
-          title: snapshot?.byId?.[entry.id]?.displayTitle ?? entry.label ?? entry.id,
+          // 名字优先取投影条目的 `label`（= 派活时给的 description，如「研究 · 索引对账」），
+          // 缺了才退回会话标题（那是首条用户消息，四个并行子 Agent 往往一模一样 ⇒ 认不出谁是谁）。
+          title: entry.label ?? snapshot?.byId?.[entry.id]?.displayTitle ?? entry.id,
           running: snapshot?.byId?.[entry.id]?.running === true,
         }))
       } catch {
