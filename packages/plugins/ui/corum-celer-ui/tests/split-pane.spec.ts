@@ -8,6 +8,8 @@ import {
   SPLIT_DIVIDER, SPLIT_MAIN_MAX, SPLIT_MAIN_MIN, SPLIT_SECONDARY_DEFAULT, SPLIT_SECONDARY_MAX,
   SPLIT_SNAP_CLOSE, clampSplitSecondary, composerTierOf, createSplitPaneStore, isNarrowSplit, nextPeerOf,
 } from '../src/client/split-pane.ts'
+import { createCelerLayout } from '../src/client/celer-layout.ts'
+import { createDistillArchiveStore } from '../src/client/distill-archive.ts'
 
 describe('会话分栏几何（Ey88X / uu2qo 参数表）', () => {
   it('设计稿基准：1335 = 主 760 + 分隔 9 + 副 566', () => {
@@ -197,5 +199,26 @@ describe('副栏二态（Ey88X B 板：卡片 head activity 直开轨迹）', ()
     store.setMode('stream')
     store.close()
     expect(store.getSnapshot().mode).toBe('stream')
+  })
+})
+
+describe('layout 面补 getSplitPanePayload（咨询会话分栏探测要求）', () => {
+  it('合栏无 payload；开栏给出 key=session 的 payload（含 sessionId 与 replay）', () => {
+    const layout = createCelerLayout(createSplitPaneStore(), createDistillArchiveStore())
+    expect(layout.getSplitPanePayload()).toBeNull()
+    layout.openSplitPane({ key: 'session', title: '咨询', props: { sessionId: 'corum-chat-1', mode: 'chat' } })
+    expect(layout.getSplitPanePayload()).toEqual({
+      key: 'session',
+      title: '咨询',
+      props: { sessionId: 'corum-chat-1', mode: 'view', replay: false },
+    })
+    layout.closeDetails()
+  })
+
+  it('轨迹态时 payload 带 replay: true（与 openSplitPane 的入参语义对齐）', () => {
+    const split = createSplitPaneStore()
+    const layout = createCelerLayout(split, createDistillArchiveStore())
+    split.open('child-9', '子 Agent 查看', 'trajectory')
+    expect(layout.getSplitPanePayload()?.props).toMatchObject({ sessionId: 'child-9', replay: true })
   })
 })

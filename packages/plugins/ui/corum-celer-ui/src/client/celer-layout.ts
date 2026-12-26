@@ -54,6 +54,16 @@ export interface CelerLayoutCapability {
    */
   openSplitPane(payload: { key: string; title: string; props?: Record<string, unknown> }): void
   /**
+   * 读当前分栏 payload（形状与旧壳 `LayoutController.getSplitPanePayload` 一致）。
+   *
+   * **为什么必须有**：`corum-ui-conversation` 的 `splitPaneChatLayout(layout)` 探测
+   * 的是 `openSplitPane` **且** `getSplitPanePayload` 两个方法；少一个就整条
+   * 「咨询会话分栏」能力判缺席（`apply.ts` 里是 `… !== undefined ? {…} : {}`）——
+   * 2026-12-26 排查 `setSidebarMode` 同类缺陷时发现：celer 只实现了前者，
+   * 于是咨询会话在 celer 下根本开不出来（不是降级，是完全没有入口）。
+   */
+  getSplitPanePayload(): { key: string; title: string; props?: Record<string, unknown> } | null
+  /**
    * 记忆归档（取片台）五方法（设计源 `AI 会话.pen` → `q2El6` / `OklNo`；形状与
    * `corum-memory` 的 `DistillArchiveCapableLayout` 逐字一致）。调用方是
    * `corum-ui-distill-card`（卡片上的「查看归档」）与 `corum-memory`（occupant 订阅）。
@@ -96,6 +106,19 @@ export function createCelerLayout(
     onSplitSessionChange: (listener) => split.onChange((snapshot) => {
       listener(snapshot.open ? snapshot.sessionId : undefined)
     }),
+    getSplitPanePayload: () => {
+      const snapshot = split.getSnapshot()
+      if (!snapshot.open || snapshot.sessionId === undefined) return null
+      return {
+        key: 'session',
+        title: snapshot.title,
+        props: {
+          sessionId: snapshot.sessionId,
+          mode: 'view',
+          replay: snapshot.mode === 'trajectory',
+        },
+      }
+    },
     openSplitPane: (payload) => {
       // 只接 `key === 'session'`（子会话查看）；其它 key 是旧壳网格的面，celer 无网格。
       if (payload.key !== 'session') return
