@@ -181,13 +181,21 @@ interface SidebarModeCapableLayout {
   setSidebarMode(mode: SidebarMode): void
 }
 
-/** 取 ctx.layout 的侧栏模式面（延迟获取；回调执行时 layout 已由 ide-shell 提供）。 */
+/**
+ * 取 ctx.layout 的侧栏模式面（延迟获取；回调执行时 layout 已由壳提供）。
+ *
+ * **能力探测**（红线 3：别把「壳有 layout」当成「layout 有这个面」）：
+ * ide-shell 的 layout 有 `setSidebarMode`，而 celer 的固定块骨架（`celer-layout.ts`）
+ * 没有侧栏 tab 这回事。2026-12-26 Windows 实测：从空态直接发消息（empty-hero
+ * `createTask`）会在这句抛 `TypeError: sidebarModeLayout(...).setSidebarMode is not a
+ * function` —— 会话建不出来，整个「新会话」入口在 celer 下是坏的。
+ * 缺面时返回 no-op（侧栏高亮是视觉联动，不阻断建会话）。
+ */
 function sidebarModeLayout(ctx: Context): SidebarModeCapableLayout {
-  const layout = ctx.get('layout')
-  if (layout === undefined) {
-    // 不应到达：回调执行时 ide-shell 已激活。但 fail-soft 而非 crash——
-    // setSidebarMode 是视觉联动，缺失只影响侧栏 tab 高亮，不阻断建任务。
-    return { setSidebarMode() { /* layout not yet available */ } }
+  const layout = ctx.get('layout') as { setSidebarMode?: unknown } | undefined
+  if (layout === undefined || typeof layout.setSidebarMode !== 'function') {
+    // 壳没有侧栏模式（celer）/ layout 还没装配：fail-soft 而非 crash。
+    return { setSidebarMode() { /* shell has no sidebar mode face */ } }
   }
   return layout as unknown as SidebarModeCapableLayout
 }
