@@ -24,6 +24,10 @@ export type { FloatingItem, FloatingLayerApi } from './FloatingLayer.tsx'
 export { ConfirmDialog } from './ConfirmDialog.tsx'
 export type { ConfirmDialogProps } from './ConfirmDialog.tsx'
 export { ThemePresenter, DARK_ATTRIBUTE } from './theme-presenter.ts'
+// 设计盘（`design.lib.pen` A 段）：`--dsw-alias-*` 覆盖层 + `--corum-*` 变量的
+// 唯一权威源。ide-shell 与 celer 壳都从这一份投影（两份手维护必然漂移）。
+export { GLASS_TOKENS, CORUM_VAR_VALUES, applyCorumVars } from './corum-tokens.ts'
+export type { CorumVarPair } from './corum-tokens.ts'
 // 品牌标识 v3（矢量；界面里不再用位图标识）。
 export { BrandMark } from './BrandMark.tsx'
 export type { BrandMarkProps } from './BrandMark.tsx'

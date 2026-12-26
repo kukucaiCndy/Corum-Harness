@@ -34,6 +34,7 @@
     },
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./cordis.ide.patch.yml": "./cordis.ide.patch.yml",
+    "./cordis.celer.patch.yml": "./cordis.celer.patch.yml",
     "./presets.patch.yml": "./presets.patch.yml",
     "./package.json": "./package.json"
   },
@@ -41,6 +42,7 @@
     "lib",
     "cordis.patch.yml",
     "cordis.ide.patch.yml",
+    "cordis.celer.patch.yml",
     "presets.patch.yml"
   ],
   "scripts": {
@@ -173,7 +175,19 @@
       "include": "assets/installer-details.nsh"
     },
     "deb": {
-      "afterInstall": "scripts/deb-after-install.sh"
+      "afterInstall": "scripts/deb-after-install.sh",
+      "depends": [
+        "libgtk-3-0",
+        "libnotify4",
+        "libnss3",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils",
+        "libatspi2.0-0",
+        "libuuid1",
+        "libsecret-1-0",
+        "libatomic1"
+      ]
     }
   },
   "license": "Apache-2.0",
@@ -193,6 +207,7 @@
     "@corum/corum-ide-sidebar-ui": "workspace:*",
     "@corum/corum-ide-statusbar-ui": "workspace:*",
     "@corum/corum-ide-ui": "workspace:*",
+    "@corum/corum-celer-ui": "workspace:*",
     "@corum/corum-issue-reporter-ui": "workspace:*",
     "@corum/corum-mcp-manager": "workspace:*",
     "@corum/corum-memory": "workspace:*",

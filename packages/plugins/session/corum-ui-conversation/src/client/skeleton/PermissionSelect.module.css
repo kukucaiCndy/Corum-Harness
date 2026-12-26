@@ -75,3 +75,15 @@
 .chevronOpen {
   transform: rotate(180deg);
 }
+
+/* 主栏 520 档（精简，设计稿 `Ey88X` D 板）：权限胶囊收成盾图标 15×15（去掉文字与
+   chevron）。档位属性由 celer 壳写在 `<main data-composer-tier>` 上。 */
+:global([data-composer-tier='520']) .triggerLabel,
+:global([data-composer-tier='520']) .chevron {
+  display: none;
+}
+
+:global([data-composer-tier='520']) .triggerIcon svg {
+  width: 15px;
+  height: 15px;
+}

@@ -20,7 +20,7 @@ import { createInputHal, type InputHal } from './input-hal.ts'
 import { getPlatformModule } from './platform/index.ts'
 import { takeTrayResidentHint, type CorumTray } from './tray.ts'
 import type { CorumDock } from './dock.ts'
-import { readStartupAnimationEnabled, writeStartupAnimationEnabled, readEditorDisplayPrefs, writeEditorDisplayPrefs, settingsHome } from './startup-settings.ts'
+import { readStartupAnimationEnabled, writeStartupAnimationEnabled, readEditorDisplayPrefs, writeEditorDisplayPrefs, readAppearancePrefs, writeAppearancePrefs, readWorkspaceManualOrders, writeWorkspaceManualOrder, readWorkspaceListPrefs, writeWorkspaceListPrefs, settingsHome } from './startup-settings.ts'
 import { readLastSession, writeLastSession } from './last-session.ts'
 import type { createStartupScreen } from './startup-screen.ts'
 import { listStartupThemes, importStartupTheme, selectStartupTheme, deleteStartupTheme, resolveStartupTheme } from './startup-themes.ts'
@@ -349,6 +349,51 @@ export function registerIpc(
   ipcMain.handle('corum:editor-display-set', (event, prefs: unknown) => {
     if (!isOwnShellFrame(event) || typeof prefs !== 'object' || prefs === null || Array.isArray(prefs)) throw new Error('无效的编辑器设置请求')
     writeEditorDisplayPrefs(prefs)
+  })
+
+  // 外观本地偏好（界面字体 / 界面字号 / 界面密度）：**同样必须落 home**。
+  // 渲染层的 localStorage 按 origin 隔离，而 host webserver 绑临时端口（`port: 0`）
+  // ⇒ 每次 host 重启都是全新 origin、读回全 null。2026-12-21 在 Windows 真机实测：
+  // 端口 55971 写的 `corum.appearance.*`，重启后端口 64244 三个键全 null
+  // （同一机制 mac 上早已栽过，见 docs/LESSONS.md §10.31）。
+  //
+  // 守卫与编辑器显示偏好同口径（主窗 + 全部浮窗都是「本壳的 frame」）。
+  ipcMain.handle('corum:appearance-get', event => {
+    if (!isOwnShellFrame(event)) throw new Error('无效的外观设置请求')
+    return readAppearancePrefs()
+  })
+  ipcMain.handle('corum:appearance-set', (event, prefs: unknown) => {
+    if (!isOwnShellFrame(event) || typeof prefs !== 'object' || prefs === null || Array.isArray(prefs)) throw new Error('无效的外观设置请求')
+    return writeAppearancePrefs(prefs)
+  })
+
+  // ── 工作区手动排序（侧栏拖拽排序持久化）──────────────────────────────
+  //
+  // 与外观偏好同一套模式：落 `desktop-settings.json`，`isOwnShellFrame` 守卫。
+  // 排序只是观感，不随 host 端口改变（同 origin 隔离问题）。
+  ipcMain.handle('corum:workspace-orders-get', event => {
+    if (!isOwnShellFrame(event)) throw new Error('无效的工作区排序请求')
+    return readWorkspaceManualOrders()
+  })
+  ipcMain.handle('corum:workspace-order-set', (event, workspaceId: unknown, order: unknown) => {
+    if (!isOwnShellFrame(event) || typeof workspaceId !== 'string' || !Array.isArray(order)) throw new Error('无效的工作区排序请求')
+    return writeWorkspaceManualOrder(workspaceId, order.filter((id): id is string => typeof id === 'string'))
+  })
+
+  // ── 工作区列表的排序（手动拖拽顺序）与置顶（2026-12-24 用户要求）──────────
+  //
+  // 与上面 `workspaceManualOrders`（工作区**内**会话顺序）分开存：
+  // `workspaceListPrefs = { sortMode, manualOrder, pinned }`。
+  // 置顶可多个，**最新置顶的在最前**（渲染层的 pin 动作做 unshift，这里只存取）。
+  ipcMain.handle('corum:workspace-list-prefs-get', event => {
+    if (!isOwnShellFrame(event)) throw new Error('无效的工作区列表设置请求')
+    return readWorkspaceListPrefs()
+  })
+  ipcMain.handle('corum:workspace-list-prefs-set', (event, prefs: unknown) => {
+    if (!isOwnShellFrame(event) || typeof prefs !== 'object' || prefs === null || Array.isArray(prefs)) {
+      throw new Error('无效的工作区列表设置请求')
+    }
+    return writeWorkspaceListPrefs(prefs)
   })
 
   // ── 上次选中的会话（#258：host 重启后整页重载，把用户带回原会话）──────────

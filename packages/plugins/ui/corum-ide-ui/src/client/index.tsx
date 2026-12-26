@@ -57,9 +57,12 @@ import type { ReadChildProgress } from './session-bar.tsx'
 import type { SubagentCatalogEntry } from './session-bar.tsx'
 import { createLayoutStore } from './stores.ts'
 import { LayoutController } from './service.ts'
+import {
+  createPanelRegistryCore, WORKSPACE_PANEL_ID,
+  type PanelDescriptor, type PanelRegistryFace, type PanelRegistryState,
+} from './panel-registry.ts'
 import { Blocks, FolderKanban, Lock, MessageSquare, Search } from 'lucide-react'
-import { ThemePresenter } from '@corum/corum-ui-base/client'
-import { GLASS_TOKENS } from './theme-layer.ts'
+import { ThemePresenter, GLASS_TOKENS, applyCorumVars } from '@corum/corum-ui-base/client'
 import { applyUiFontScale, subscribeUiFontBase } from './ui-font-scale.ts'
 import { applyUiDensity, subscribeUiDensity } from './ui-density.ts'
 import { applyUiFontFamily, subscribeUiFontFamily } from './ui-font-family.ts'
@@ -339,10 +342,19 @@ export interface CorumSidebarOwnerProps {
 export interface TitlebarOwnerProps {
   /** `'main'` = 主窗（红绿灯让位 76）；`'floating'` = 浮窗自带顶栏（让位 66）。 */
   variant: 'main' | 'floating'
-  /** 带子总宽（px）：右缘 = 活动栏 + 侧栏 + 对话区格右缘（见 AppFrame 的测量）。 */
+  /**
+   * 带子总宽（px）：右缘 = 活动栏 + 侧栏 + 对话区格右缘（见 AppFrame 的测量）；
+   * win32/linux 上铺到窗口右缘（自绘窗口控制按钮贴窗口右上角，2026-12-18）。
+   */
   bandWidth: number
   /** 控件段右缘（px）：会话段自它起渲染（P2 起用）。 */
   controlsWidth: number
+  /**
+   * 会话段右缘（px）：= 对话区格右缘（旧 bandWidth 的语义）。win32/linux 上
+   * bandWidth 铺到窗口右缘后，会话段仍必须止于对话区右缘（否则盖到编辑器/
+   * 终端上方）；macOS 上可缺省（= bandWidth）。
+   */
+  sessionRight?: number
 }
 
 /** Required services (cordis fiber inject). `locale` feeds the settings shell's
@@ -494,6 +506,52 @@ export function apply(ctx: ClientContext): void {
     }))
     ctx.effect(() => () => { for (const dispose of unwatch) dispose() })
     const disposeService = ctx.reflect.provide('layout', layout)
+
+    // ── 右区 TAB 面板注册表（design.lib.pen C 段 ⑦ 面板容器 6 条）──────────
+    // 红线 1：provide 成 cordis 服务（根上下文 reflect.store 天然跨 bundle 单例），
+    // **不是** window 全局 / 模块级单例——面板的读者与写者跨 bundle（壳渲染 TAB 条、
+    // occupant 包注册面板、侧栏与标题栏开关面板）。
+    //
+    // ⚠️ provide 必须落在 **client root 的同步 apply 体**里（不能放进嵌套 inject 块：
+    // `corum-desktop/src/client/index.ts` 的注释记着「nested inject block provides are
+    // invisible to sibling bundles」）。本处与 ctx.layout 同级，符合。
+    const panelCore = createPanelRegistryCore()
+    const panelListeners = new Set<(state: PanelRegistryState) => void>()
+    const notifyPanels = (state: PanelRegistryState): void => {
+      for (const listener of [...panelListeners]) listener(state)
+    }
+    const panelRegistryImpl: PanelRegistryFace = {
+      register: (descriptor: PanelDescriptor) => {
+        notifyPanels(panelCore.register(descriptor))
+        return () => { notifyPanels(panelCore.unregister(descriptor.id)) }
+      },
+      getState: () => panelCore.getState(),
+      open: (id) => { notifyPanels(panelCore.open(id)) },
+      close: (id) => { notifyPanels(panelCore.close(id)) },
+      focus: (id) => { notifyPanels(panelCore.focus(id)) },
+      closeOthers: (id) => { notifyPanels(panelCore.closeOthers(id)) },
+      subscribe: (listener) => {
+        panelListeners.add(listener)
+        return () => { panelListeners.delete(listener) }
+      },
+    }
+    const disposePanelRegistry = ctx.reflect.provide('panelRegistry', panelRegistryImpl)
+
+    // 壳内置面板注册（内建）：工作区（编辑器 + 资源管理器）与测试中心。
+    // 测试中心由扩展包注册（`corum-test-suite-ui`），壳只声明工作区这一个内建面板；
+    // 面板 = 「右区里放什么」，槽位声明权仍归壳，occupant 零改动（见 panel-registry.ts）。
+    ctx.effect(() => {
+      const disposes: Array<() => void> = []
+      disposes.push(panelRegistryImpl.register({
+        id: WORKSPACE_PANEL_ID,
+        title: '工作区',
+        kind: 'builtin',
+        order: 10,
+        // ⑦-⑥：只有工作区不是满高 —— 它 = 上部 fill + 1px + 底部面板 150。
+        fullHeight: false,
+      }))
+      return () => { for (const d of disposes) d() }
+    }, 'ide-shell: builtin panel registration')
 
     // ── 壳内置活动栏入口注册（注册驱动：与扩展包入口走同一条通道） ──────
     // 任务 / 项目 / 搜索 = 主导航组（nav）；集成中心 = 底部工具组（tools）。
@@ -793,6 +851,7 @@ export function apply(ctx: ClientContext): void {
       offFontFamily()
       void disposeService()
       void disposeRegistry()
+      void disposePanelRegistry()
     }
   }, 'ide-shell: service + token layer + root registration')
 
@@ -971,8 +1030,17 @@ export function apply(ctx: ClientContext): void {
   // Theme presentation: pure DOM writes from resolved snapshots.
   ctx.effect(() => {
     const presenter = new ThemePresenter()
-    presenter.apply(ctx.theme.getTheme())
-    const off = ctx.on('theme/change', (snapshot) => { presenter.apply(snapshot) })
+    const apply = (snapshot: ReturnType<typeof ctx.theme.getTheme>): void => {
+      presenter.apply(snapshot)
+      // corum 自有变量（`--corum-*`）：与 GLASS_TOKENS 同源，投影到根元素。
+      // 会话渲染层（corum-ui-chat / corum-ui-conversation）消费的是这一批，
+      // 原先只在 theme.css 的 `body` 里静态定义 —— 深/浅翻转靠 body 属性，
+      // 但若主题由其它来源驱动（celer 壳 / 运行时切换），静态值与快照会脱节。
+      // 统一由快照投影一份（同为同一色板，见 ui-base/corum-tokens.ts）。
+      applyCorumVars(document.documentElement, snapshot.active.colorScheme === 'dark')
+    }
+    apply(ctx.theme.getTheme())
+    const off = ctx.on('theme/change', apply)
     return () => {
       off()
       presenter.dispose()

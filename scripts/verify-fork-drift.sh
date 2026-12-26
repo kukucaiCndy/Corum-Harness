@@ -732,6 +732,7 @@ section "[8] 客户端插件挂载点覆盖（dsh.client → 挂载行 + desktop
 MOUNT_FILES=(
   "$REPO_ROOT/packages/desktop/cordis.patch.yml"
   "$REPO_ROOT/packages/desktop/cordis.ide.patch.yml"
+  "$REPO_ROOT/packages/desktop/cordis.celer.patch.yml"
   "$REPO_ROOT/cordis.patch.yml"
   "$REPO_ROOT/packages/desktop/src/electron/combos.ts"
 )

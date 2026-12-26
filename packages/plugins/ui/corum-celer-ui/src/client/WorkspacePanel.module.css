@@ -1,0 +1,146 @@
+/* WorkspacePanel —— design.lib.pen C 段 ⑦ 面板内容区（编辑器 615 + 资源管理器 210）1:1。
+   规格：文件 tab 条 36（pad [0,8] gap 4）· file-tab r6 pad [0,8] gap 6 · name fs 11.5 ·
+   内容区 772 pad [0,24] gap 6 · 资源管理器 210 $bg-deep pad [0,12]。 */
+
+.workspace {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* ── slot · 工作区 · 编辑器（615）── */
+
+.editor {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* 文件 tab 条 36：pad [0,8] gap 4 */
+.fileTabStrip {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: calc(4px * var(--corum-density-scale, 1));
+  height: 36px;
+  padding: 0 calc(8px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+}
+
+/* file-tab：设计稿 r0 · pad [0,8] · gap 6 · 选中 $glass-2（stroke #00000000 = 无描边） */
+.fileTab {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: calc(6px * var(--corum-density-scale, 1));
+  height: 30px;
+  padding: 0 calc(8px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  cursor: pointer;
+}
+.fileTab[data-active='true'] {
+  background: var(--celer-glass-2);
+}
+.fileTabName {
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-secondary);
+}
+.fileTab[data-active='true'] .fileTabName {
+  color: var(--celer-label-primary);
+}
+
+.openFileButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+.openFileButton:hover {
+  background: var(--celer-glass-3);
+}
+
+.separator {
+  flex: none;
+  height: 1px;
+  background: transparent;
+}
+.separatorV {
+  flex: none;
+  width: 1px;
+  align-self: stretch;
+  background: transparent;
+}
+
+/* 内容区（编辑器 / 预览）：设计稿 pad [0,24] gap 6 · jc=center ai=center · hint fs12 $label-secondary */
+.editorContent {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  gap: calc(6px * var(--corum-density-scale, 1));
+  padding: 0 calc(24px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  align-items: center;
+  justify-content: center;
+}
+.contentHint {
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-secondary);
+  text-align: center;
+}
+
+/* ── slot · 资源管理器（工作区常驻列 210）：$bg-deep · pad [0,12] ── */
+
+.explorer {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: 210px;
+  min-height: 0;
+  padding: 0 calc(12px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  background: transparent;
+  overflow-y: auto;
+}
+.explorerHead {
+  flex: none;
+  padding: calc(10px * var(--corum-density-scale, 1)) 0 calc(6px * var(--corum-density-scale, 1));
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--celer-label-tertiary);
+}
+.explorerNode {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: calc(6px * var(--corum-density-scale, 1));
+  height: 24px;
+  cursor: pointer;
+}
+.explorerName {
+  flex: 1;
+  min-width: 0;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.explorerHint {
+  margin-top: auto;
+  padding: calc(10px * var(--corum-density-scale, 1)) 0;
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-tertiary);
+  text-align: center;
+}

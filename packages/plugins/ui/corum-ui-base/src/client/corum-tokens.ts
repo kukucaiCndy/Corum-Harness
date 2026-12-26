@@ -1,23 +1,39 @@
 /**
- * ide-shell theme layer: 矩道 Celer Harness 的设计盘（设计库 `A · 设计系统` 权威值）。
+ * 矩道 Celer Harness 的设计盘（`design.lib.pen` → `A · 设计系统` 权威值）：
+ * **一个壳无关的 token 源**，`--dsw-alias-*` 覆盖层 + `--corum-*` 变量两套命名。
  *
- * 2026-12-13 **全量换盘**：墨 `#0E0E1C` / 米白 `#F2EFE5` + 唯一彩色靖蓝 accent；霓虹紫 /
- * 霓虹青 / 淡紫文字族全部退场。此前本层只覆盖约 20 个官方 alias token，其余（描边 l2–l4、
- * 交互面、状态次级、代码/diff、浮层、滚动条…）仍落官方默认的蓝灰盘，与新盘混在一起会
- * 露出蓝调；现按设计库把**全部 101 个 alias + 设置卡 / 引导**一起映射。
+ * ## 为什么抽到 ui-base
  *
- * 映射原则（DESIGN §1）：主按钮与选中靠**明度翻转**（brand-primary = 墨/米白），不做彩色
- * 大底；accent 只用于「需要你注意」的东西；状态色只有 error / success / warn / idle / diff。
+ * 2026-12-25 起 celer 壳要挂会话渲染层（`corum-ui-chat` / `corum-ui-conversation`），
+ * 它们的 CSS 消费 `--corum-*`（17 个）与 `--dsw-alias-*`（31 个）两类变量。此前只有
+ * `corum-ide-ui` 在自己 bundle 里 `import './theme.css'` + `ctx.theme.overrideTokens`
+ * 把它们写进文档；celer combo 禁用 `ide-shell` ⇒ 这些变量**全部未定义**（实测：
+ * `--corum-glass-1` 空、`--dsw-alias-label-primary` 是官方蓝灰 `#f9fafb`）。
  *
- * 不注册新 theme id：mode 轴（minimal/IDE）与 theme 轴（light/dark/system）正交，IDE 模式
- * 只是给**同一对**内置 light/dark 换皮。故这里叠一层 token 覆盖（`corum-glass`）到当前
- * 主题上，经 `ctx.theme.overrideTokens` 把设计语义映射到官方 `--dsw-alias-*`。
- * @module ide-shell/client/theme-layer
+ * 若两个壳各写一份值，必然漂移（同一份设计盘两处维护）。故把权威值收在
+ * `corum-ui-base`（两个壳都依赖它、它不依赖任何壳）：`corum-ide-ui` 与
+ * `corum-celer-ui` 各自 import 并投影同一份。
+ *
+ * ## 两张表
+ *
+ * | 表 | 消费者 | 写入通道 |
+ * |---|---|---|
+ * | {@link GLASS_TOKENS} | 官方组件 + corum 组件（`--dsw-alias-*`） | `ctx.theme.overrideTokens('corum-glass', …)` |
+ * | {@link CORUM_VAR_VALUES} | corum 组件（`--corum-*`） | `document.documentElement.style.setProperty` |
+ *
+ * `--corum-*` 的值与 `GLASS_TOKENS` 是**同一色板的不同命名**（`--corum-glass-1` ≡
+ * `--dsw-alias-bg-layer-1` 的设计库 glass-1），此处显式对照，避免两处硬写。
+ *
+ * @module @corum/corum-ui-base/client/corum-tokens
  */
 
 import type { ThemeTokenOverrides } from '@deepseek-ai/dsh-client-ui-theme/client'
 
-/** The alias-token override layer. Every value is a `{ light, dark }` pair. */
+/**
+ * 官方 alias token 覆盖层（`--dsw-alias-*`，深浅双值）。
+ *
+ * 逐字取自设计库 `A · 设计系统`。**改动必须同时在设计稿里找到依据**（不得脑补）。
+ */
 export const GLASS_TOKENS: ThemeTokenOverrides = {
   // ── 背景层（窗口底 = 纯色 bg-base；玻璃层 = 设计库 glass-1..3 / glass）──
   '--dsw-alias-bg-base': { light: '#F2EFE5', dark: '#0E0E1C' },
@@ -44,6 +60,8 @@ export const GLASS_TOKENS: ThemeTokenOverrides = {
   '--dsw-alias-border-l2-darkmode-thin': { light: '#0E0E1C1F', dark: '#F2EFE51F' },
   '--dsw-alias-border-l3': { light: '#0E0E1C29', dark: '#F2EFE54D' },
   '--dsw-alias-border-l4': { light: '#0E0E1C38', dark: '#F2EFE566' },
+  // 输入框 / 卡片描边（InputBar 用，官方基线给 `border-l2` 同值）：
+  '--dsw-alias-border-secondary': { light: '#0E0E1C1F', dark: '#F2EFE533' },
 
   // ── 品牌（明度翻转：墨 / 米白；不是彩色）──
   '--dsw-alias-brand-primary': { light: '#0E0E1C', dark: '#F2EFE5' },
@@ -157,4 +175,60 @@ export const GLASS_TOKENS: ThemeTokenOverrides = {
   // dsh Menu 的表面层（`_material_*`：inset:0 的背景层）——同样不透明，且不再需要背景模糊。
   '--dsw-menu-surface-fill': { light: '#FFFFFF', dark: '#212131' },
   '--dsw-menu-backdrop-filter': { light: 'none', dark: 'none' },
+}
+
+/** 一个 `--corum-*` 变量的深浅双值。 */
+export interface CorumVarPair {
+  readonly light: string
+  readonly dark: string
+}
+
+/**
+ * corum 自有变量（`--corum-*`，深浅双值）——会话渲染层（`corum-ui-chat` /
+ * `corum-ui-conversation`）CSS 消费的那批。
+ *
+ * 与 {@link GLASS_TOKENS} 是**同一色板**：`--corum-glass-1` 的值 ≡
+ * `--dsw-alias-bg-layer-1` 的值（设计库 glass-1），此处照抄同一组字面色值。
+ * 只收被真实 `var(--corum-*)` 引用的名字 + 它们的语义近亲（blur / 字体轴），
+ * 不收无人消费的变量。
+ */
+export const CORUM_VAR_VALUES: Readonly<Record<string, CorumVarPair>> = {
+  // 玻璃层（= GLASS_TOKENS 的 bg-layer-1..3 / glass）
+  '--corum-glass-1': { light: '#FFFFFFA8', dark: '#1919249E' },
+  '--corum-glass-2': { light: '#FFFFFF95', dark: '#2121319E' },
+  '--corum-glass-3': { light: '#FFFFFF82', dark: '#2A2A3A95' },
+  '--corum-glass': { light: '#FFFFFF95', dark: '#212131D9' },
+  '--corum-glass-border': { light: '#0E0E1C1A', dark: '#F2EFE52E' },
+  '--corum-glass-border-active': { light: '#0E0E1C', dark: '#F2EFE5' },
+  '--corum-glass-blur': { light: 'blur(20px) saturate(140%)', dark: 'blur(28px) saturate(150%)' },
+  // 品牌 / 强调（= GLASS_TOKENS 的 brand-* / accent 一族）
+  '--corum-brand-accent': { light: '#3A3EA8', dark: '#A9ACFF' },
+  '--corum-accent-tint': { light: '#3A3EA81F', dark: '#A9ACFF24' },
+  '--corum-label-on-brand': { light: '#F2EFE5', dark: '#0E0E1CB3' },
+  '--corum-on-brand-muted': { light: '#F2EFE5B3', dark: '#0E0E1CB3' },
+  '--corum-brand-border-30': { light: '#0E0E1C4D', dark: '#F2EFE54D' },
+  // 壳 chrome
+  '--corum-popup-bg': { light: '#FFFFFF', dark: '#212131' },
+  '--corum-bg-deep': { light: '#E6E0D0', dark: '#08080F' },
+  '--corum-state-running': { light: '#0E0E1C', dark: '#F2EFE5' },
+  '--corum-state-idle': { light: '#9A948A', dark: '#6E6960' },
+  '--corum-text-primary': { light: '#0E0E1C', dark: '#F2EFE5' },
+  // 品牌标识三色（不随主题变；设计稿 `design.lib.pen` A 段 STATIC——浅/深同值）。
+  // 角封（Chat Input seal）的币 / 标识 / 粉点用它。
+  '--corum-mark-cream': { light: '#F2EFE5', dark: '#F2EFE5' },
+  '--corum-mark-ink': { light: '#0E0E1C', dark: '#0E0E1C' },
+  '--corum-mark-pink': { light: '#F5276C', dark: '#F5276C' },
+}
+
+/**
+ * 把 {@link CORUM_VAR_VALUES} 写进目标元素的 inline style（`--corum-*` 变量）。
+ * @param target - 写入目标（缺省 `document.documentElement`）。
+ * @param dark - 是否深色主题。
+ */
+export function applyCorumVars(target: HTMLElement | undefined, dark: boolean): void {
+  const el = target ?? (typeof document === 'undefined' ? undefined : document.documentElement)
+  if (el === undefined || el === null) return
+  for (const [name, pair] of Object.entries(CORUM_VAR_VALUES)) {
+    el.style.setProperty(name, dark ? pair.dark : pair.light)
+  }
 }

@@ -62,6 +62,21 @@
   contain-intrinsic-size: auto 96px;
 }
 
+/* fork（corum）2026-12-25：`hidden="until-found"` 靠 UA 的
+   `[hidden=until-found] { content-visibility: hidden }` 生效，而上面 `.flowItem`
+   的 `content-visibility: auto`（屏外行优化）**特异性更高、把那条 UA 规则盖掉**
+   ⇒ 被折叠的过程行「标了 hidden 却仍然显示」（:9333 实测：组行说 2 步已折叠、
+   下面两张读取卡照样渲染）。这里把 until-found 的语义补回来，同时保住
+   find-in-page 的 beforematch 揭示路径。 */
+.flowItem[hidden='until-found'] {
+  content-visibility: hidden;
+  /* 上面的 `contain-intrinsic-size: auto 96px`（屏外行优化）在
+     content-visibility: hidden 下会变成**占位高度**（实测 27/78/50px）——
+     折叠掉的步骤仍然空出一段。归零才是官方注释说的「zero-height box」，
+     同时保留内容在 find 索引里（content-visibility: hidden 不摘出找到树）。 */
+  contain-intrinsic-size: 0 0;
+}
+
 /* A closed process reads as one summary immediately followed by its answer.
    Expanded process rows return to the ordinary 16px rhythm. */
 .flowItem[data-turn-process-answer] {
@@ -227,4 +242,53 @@
 /* Host open-path refusal: same dialog family as the workspace folder error. */
 .modalAction {
   min-width: 72px;
+}
+
+/* ── 切密度「只影响后续轮次」的提示条（`T6gd1` D1=A）──────────────────────
+   设计稿只给规则、未画图：密度切了但历史还停在旧档时，在流转区顶部给一行提示
+   + 一个「应用到全部 N 轮」入口；点了走二次确认才重排历史（不自动跳位）。
+   配色全部取既有变量，不写死色值。 */
+.densityHint {
+  /* 吸顶：密度 seg 在顶栏，用户刚点完就切档，提示条必须留在视野内
+     （放流转区顶部时滚到底就看不见 —— 实测）。 */
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  min-width: 0;
+  padding: calc(4px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 8px;
+  /* 吸顶条必须是**实底**：`--corum-glass-2` 是半透明玻璃，吸顶后下面的正文会
+     透出来（实测）。用设计稿 bg-base（`#0E0E1C` 暗 / `#F2EFE5` 亮）打底。 */
+  background: var(--dsw-alias-bg-base);
+}
+
+.densityHintText {
+  min-width: 0;
+  overflow: hidden;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.densityHintAction {
+  flex: none;
+  margin-left: auto;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--corum-brand-accent, var(--dsw-alias-brand-accent));
+  font: inherit;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.densityHintAction:hover {
+  text-decoration: underline;
 }

@@ -113,7 +113,47 @@
   UI/CSS, sessions, subagents/orchestration, event bus, models, debugging
   recipes, collaboration). Rules do **not** go here; they graduate into
   `dev-conventions.md`.
-- `docs/HANDOFF-2026-11-26-git-panel-complete.md` — **最新交接（本文件是起点）**
+- `docs/HANDOFF-2026-12-24-celer-sidebar-sort-context-menu-pin.md` — **最新交接（本文件是起点）**
+  （2026-12-23 夜 → 2026-12-24 场：用户边用边报障，7 轮改动 **全部实机验穿**、**未提交**。
+  按用户澄清定型：①**排序两份独立**（`SortTarget = 'loose'|'workspaces'`，任务 ⋯ 只切散会话、
+  工作区 ⋯ 只切**工作区列表本身**——手动排序=工作区行可拖拽重排，工作区内会话固定 recency 无手柄）
+  ②**工作区置顶**（⋯ 菜单置顶/取消置顶、可多置顶、最新置顶最上；落盘 `workspaceListPrefs`）
+  ③**会话行右键菜单**（`SessionMenu`：重命名/归档/分叉/提炼，能力缺席不渲染；设计稿没有 → 需求单
+  `doc/UXDesign/设计需求-2026-12-23-…md`）④**菜单定位**：`onContextMenu` 传行顶 + `createPortal`
+  到 body（`.sidebar` 的 `backdrop-filter` 是 fixed 的包含块 ⇒ 菜单偏低 40px）⑤任务头 chevron 常显 +
+  只点 chevron 切换、⋯ 悬停才显；**三处箭头统一**（展开 `chevron-up` / 收起 `chevron-down`）；
+  **删「手动排序」chip** ⑥拖拽健壮性：`setPointerCapture` 抛 `NotFoundError` 要 try/catch + window 级
+  pointermove/pointerup 兜底 + 用事件坐标重算落点。
+  **§3 = 下个 session 第一件事（删 4 处 `[drag-probe]` 探针 → 提交 → 重启 :9222 → 真鼠标验）；
+  §5 = 三个坑；§6 = 不变量；§9 = 遗留。下个 session 从这里开始。**）
+- `docs/HANDOFF-2026-12-23-celer-sidebar-full-fidelity.md` — 上一份交接
+  （2026-12-23 场：celer 左侧栏 + 用户菜单 + 用量统计弹窗按 `design.lib.pen` 全量复刻，CDP 验穿。
+  关键：① 工作区恒 0 根因 = `workspaces` 不在 `inject` 声明里；② `getSnapshot` 必须返回稳定引用
+  （uSES / React error #185）；③ 两个槽声明不能删（`conversation` + `corum.titlebar.session`）。）
+- `docs/HANDOFF-2026-12-22-celer-mvp-sidebar-and-conversation.md` — 上一份交接
+  （2026-12-22 场：**celer 壳 MVP** —— 对话视图 ACTIVE、会话列表、切会话；
+  §5 = 设计稿纪律。**已被 2026-12-24 交接超越，留档。**）
+- `docs/HANDOFF-2026-12-20-celer-settings-center.md` — 上一份交接
+  （2026-12-20 场起：**celer 设置中心按 `设置中心.pen` v4 全量实现** —— 面板 826×960 =
+  nav 176 + content 650，6 组 19 项导航，23 页；新建 12 个文件约 4900 行；
+  `remote.settings` 的 cordis inject 名门禁 / `bash-sandbox` ns / shortcuts revision 是 UUID
+  / celer combo `plugins: []` ⇒ corumAgent 不可达 / 设置导航 19 项不是 20。
+  **2026-12-21 追加 14 轮**（被用户走查 + Windows 真机报障驱动）：MCP 全叶子对账 → 外观
+  四控件真生效（四个断链）→ localStorage 迁 `desktop-settings.json` → Windows 真机 10 轮
+  （侧栏 200 footer 溢出 / 收起态 hover 预览 + 两按钮 / 向右推动画=系统动画开关 / C 图标
+  20 对齐 / 浮层两套 chrome / C 圆心 (22,20) / C 点不动 z-index / 按钮 196·226 稳定 /
+  收起按钮延迟淡入 / **收起常显品牌头 Celer 0.2.0**）。**§6 有 Windows 真机全流程 +
+  关键不变量清单**；§5 是下个 session 的待办。设备：mac 验证实例 :9333 + Windows `win11-89`
+  （`~/.corum-win/winx.sh`）。**下个 session 从这里开始。**）
+  前一份：`docs/HANDOFF-2026-12-20-celer-ui-polish-and-walkthrough.md`（celer UI 打磨场）。
+- `docs/HANDOFF-2026-12-20-celer-ui-polish-and-walkthrough.md` — 上一份交接
+  （2026-12-19 晚 ~ 2026-12-20 凌晨：`celer` combo 界面打磨 + 全面 UI 走查 + 用户菜单。
+  6 轮用户报障修复（收起态按钮 / 分隔线→像素对账→整窗背景换成设计稿 bg·渐变 4 段 /
+  corum-pencil-to-ide 技能升级加「像素对账」§⑦ + `png-probe.mjs`）；设计稿 00:44 更新后
+  补「右侧面板全部关闭」空态 + 设置面板 + slot-hint 文案；补用户菜单 overlay。
+  mac + Windows 真机验证；136 单测 / 56:56 类型 / 4 份规格全绿。**下个 session 从这里开始。**）
+  前一份：`docs/HANDOFF-2026-12-19-celer-combo-skeleton.md`（celer 骨架开工场）。
+- `docs/HANDOFF-2026-11-26-git-panel-complete.md` — 上一份交接
   （2026-11-26 场**收官**：Git 面板已实现并提交 —— 输入框工具栏 git 按钮 +
   `conversation.input.dock` 玻璃面板；三态（空闲可操作 / 提交后结果+注入预览 /
   Agent 工作中全置灰）；切分支与手动提交在**下一轮用户发消息时**经 `agent/pre-step`

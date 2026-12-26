@@ -17,25 +17,38 @@ const { TodoPanel } = await import('../src/client/skeleton/TodoPanel.tsx')
 const { zh } = await import('../src/client/locales.ts')
 
 /**
- * issue #125：TODO 卡片的箭头方向要跟随展开语义——折叠时朝**下**（提示列表在下方展开），
- * 展开时朝**上**（提示可收起）。与仓库其它卡片（FileToolCard / SubagentCard）一致。
+ * 任务控件（设计源 `AI 会话.pen` → `hJpKX`「BUG-3 任务卡片 · 设计稿」，2026-12-25 重写）。
+ *
+ * 箭头方向以设计稿为准（VVoDi ④ + hJpKX）：折叠 chevron-up、展开 chevron-down
+ * （与 issue #125 的旧约定相反 —— 用户 2026-12-25 拍板「统一按设计稿」）。
  */
-describe('TODO 卡片的展开方向（issue #125）', () => {
-  const collapsed = renderToStaticMarkup(
+describe('TODO 卡片的展开方向（设计稿 hJpKX）', () => {
+  const render = (todos: readonly { content: string; status: string }[]): string => renderToStaticMarkup(
     <TodoPanel
-      todos={[{ content: '检查归档会话', status: 'in_progress' }] as never}
-      t={(key) => zh[key as keyof typeof zh] ?? key}
+      todos={todos as never}
+      t={(key, params) => {
+        let text = zh[key as keyof typeof zh] ?? key
+        if (params !== undefined) for (const [name, value] of Object.entries(params)) text = text.replace(`{${name}}`, String(value))
+        return text
+      }}
     />,
   )
+  const collapsed = render([{ content: '检查归档会话', status: 'in_progress' }])
   const trigger = collapsed.match(/<button\b[^>]*aria-expanded="false"[^>]*>([\s\S]*?)<\/button>/)?.[1]
 
   it('折叠时列表不展开', () => {
     expect(trigger).toBeDefined()
-    expect(collapsed).not.toContain('<ul')
+    expect(collapsed).not.toContain('data-todo-body="true"')
+    expect(collapsed).not.toContain('data-todo-popover="true"')
   })
 
-  it('折叠时渲染向下箭头（而不是向上）', () => {
-    expect(trigger).toContain('data-icon="chevron-down"')
-    expect(trigger).not.toContain('data-icon="chevron-up"')
+  it('折叠时渲染向上箭头（设计稿 chevron-up）', () => {
+    expect(trigger).toContain('data-icon="chevron-up"')
+    expect(trigger).not.toContain('data-icon="chevron-down"')
+  })
+
+  it('折叠胶囊计数是「已完成 / 总数」两段式（设计稿 3 / 12）', () => {
+    expect(collapsed).toContain('0 / 1')
+    expect(collapsed).toContain('任务')
   })
 })

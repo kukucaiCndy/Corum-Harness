@@ -93,6 +93,24 @@ export const BUILTIN_COMBOS: Combo[] = [
     lastUsedAt: now,
     builtin: true,
   },
+  {
+    id: 'celer',
+    name: 'Celer',
+    description: '新框架骨架（design.lib C 段 ①–⑨）：固定块 + 抽屉侧栏 + TAB 面板容器',
+    agentPreset: 'standard',
+    // 2026-12-25 用户拍板（会话区 1:1 复刻开发计划 §5 决策 4）：**挂 agent 插件集**。
+    // 不挂 ⇒ `corumAgent` 不可达 ⇒ 子 Agent 卡（delegation 进度经 host 推）/
+    // oracle 编排卡 / 会话行右键「提炼经验」全部不亮（能力探测返回 false）。
+    // 与 ide combo 同一套（corum-agent + skill/mcp manager）。
+    plugins: ['@corum/corum-agent', '@corum/corum-skill-manager', '@corum/corum-mcp-manager'],
+    env: { CORUM_DESKTOP_MODE: 'celer' },
+    cwd: '',
+    patches: [],
+    icon: { type: 'lucide', value: 'layout-panel-left' },
+    createdAt: now,
+    lastUsedAt: now,
+    builtin: true,
+  },
 ]
 
 // ── 持久化（壳层文件） ────────────────────────────────────────────────

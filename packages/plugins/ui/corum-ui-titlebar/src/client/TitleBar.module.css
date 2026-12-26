@@ -71,6 +71,16 @@
   width: 0;
 }
 
+/* 会话段右缘 → 窗口控制按钮左缘（编辑器/终端上方那一段）：纯拖拽填充。
+   win32/linux 上 bandWidth 铺到窗口右缘后才存在（macOS 无窗口按钮，会话段
+   直接铺到对话区右缘，没有这一段）。*/
+.dragTail {
+  -webkit-app-region: drag;
+  flex: none;
+  align-self: stretch;
+  height: 100%;
+}
+
 /* 右拖拽带已由 .session 吸收（它铺到带子右缘），不再单列。 */
 
 /* ── 会话段（自 controlsWidth 起铺到带子右缘 = 对话区格右缘）────────────────

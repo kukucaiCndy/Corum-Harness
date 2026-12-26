@@ -1134,6 +1134,12 @@ async function copyDesktopArtifacts() {
   // `ide` — its absence in the packaged layout would fail a `--ide` launch
   // (loadOverlayPatches throws on a missing file). Ship it beside the desktop patch.
   await cp(join(DESKTOP_ROOT, 'cordis.ide.patch.yml'), join(HOST_DIR, 'cordis.ide.patch.yml'), { dereference: true })
+  // Celer-mode overlay：celer combo 专属补丁层（`CORUM_DESKTOP_MODE=celer` 时叠在
+  // 最高层，禁官方 presentation 行 + 旧 IDE 壳行，插 @corum/corum-celer-ui）。
+  // 缺它 ⇒ 打包态 celer combo 启动时 loadOverlayPatches 抛「找不到文件」→ host exit 1。
+  // 与 cordis.ide.patch.yml 同款：必须随 host 一起进闭包（2026-12-19 win 打包实测：
+  // build/host/ 里没有这一份，celer combo 在打包态根本起不来）。
+  await cp(join(DESKTOP_ROOT, 'cordis.celer.patch.yml'), join(HOST_DIR, 'cordis.celer.patch.yml'), { dereference: true })
   // corum preset overlay: overrides the four official preset declarations'
   // config.plugins with corum delegation and inserts the conductor preset.
   // boot.ts resolves this file via `new URL('../presets.patch.yml', import.meta.url)`

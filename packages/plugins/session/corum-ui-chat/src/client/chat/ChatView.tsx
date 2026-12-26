@@ -26,6 +26,9 @@ import { formatRunDuration } from './message-chrome.ts'
 import css from './ChatView.module.css'
 import { anchorHrefForExternalOpen } from '../open-external.ts'
 import { imageSlotOf } from './image-slot.ts'
+import type { DensityTier } from '../../chat-settings.ts'
+import { effectiveTierOf } from '../density.ts'
+import { buildStandardFolds, type StandardFold } from './standard-fold-build.ts'
 
 const FOLLOW_THRESHOLD = 24
 /** 定位子卡时最多向前翻几页（超出就如实报 not-loaded，由调用方退化处理）。 */
@@ -234,7 +237,8 @@ const ChatNodeList = memo(function ChatNodeList({ order, nodeStore, ...seatProps
 export function ChatView({
   useSession, useChat, useChatNode, useChatNodeProcess, useSessions, useStore, actions, renderSlot,
   sessionId, openFile, openExternalLink, loadOlder, loadThrough, loadImage, openView, chatScroll, forkAt, revertSteering, fileMentions,
-  useTranscriptView, useProjection, t, getAgentName,
+  retryLastTurn, continuationAvailable,
+  useTranscriptView, useDensity, useProjection, t, getAgentName,
 }: ChatViewSlotProps) {
   // 对话区 Agent 头昵称（2026-08-31 用户定调：显示 nickname 而非通用「Corum
   // Agent」）：ChatView 查一次放进 context，AssistantMarkdown 的 AgentHeader 消费。
@@ -269,9 +273,58 @@ export function ChatView({
   const loadingOlder = useSession(s => s.loadingOlder)
   const selectedCallId = useStore(s => s.selection?.callId)
   const compactTranscript = useTranscriptView(mode => mode === 'compact')
+  // 信息流密度三档（设计源 AI 会话.pen → LnRWd；决策 7 独立字段）：
+  // compact 档把整轮过程折成一行组行，standard / full 档保持展开。
+  const density = useDensity(tier => tier)
+
+  /**
+   * 切换密度**只影响后续轮次**（设计源 `AI 会话.pen` → `T6gd1` 决定 D1=A
+   * 「只影响后续轮次 —— 不动历史，不跳位」；交互规则「切密度默认只影响后续轮次，
+   * 历史不重排；要重排已完成的 N 轮，走『应用到全部 N 轮』二次确认」）。
+   *
+   * 实现：切档那一刻把「当时已关闭的轮次」逐轮**钉在旧档**上（`densityPins`），
+   * 之后的轮次用新档；「应用到全部 N 轮」清空钉住状态 ⇒ 历史才重排。
+   */
+  const densityPins = useStore(state => state.densityPins)
+  const pinnedDensityRef = useRef(density)
+  useEffect(() => {
+    if (pinnedDensityRef.current === density) return
+    const previous = pinnedDensityRef.current
+    pinnedDensityRef.current = density
+    const closed = timeline.turnOrder.filter(turn => timeline.turns.get(turn)?.status === 'closed')
+    if (closed.length > 0) actions.pinDensity(closed, previous)
+  }, [density, timeline, actions])
+  /** 某一轮实际用哪一档渲染（钉住优先于当前档）。 */
+  const tierOfTurn = useCallback(
+    (turn: number | undefined): DensityTier => effectiveTierOf(densityPins, turn, density),
+    [density, densityPins],
+  )
+  /** 仍按旧档显示的已关闭轮次（有的话给出「应用到全部 N 轮」入口）。 */
+  const staleTurns = useMemo(
+    () => densityPins.filter(pin => pin.tier !== density
+      && timeline.turns.get(pin.turn)?.status === 'closed'),
+    [densityPins, density, timeline],
+  )
+
+  /**
+   * 标准档（默认档）的**部分折叠**判决：每轮保留哪些步骤、折叠多少（设计源
+   * `AI 会话.pen` → `ndYun`「完成后 · 标准」。规则收在 `standard-fold.ts` 的纯
+   * 函数里，本处只负责「取一轮的步骤清单」这一件事）。
+   *
+   * 恒算（不按当前档裁剪）：切档时被钉在标准档的历史轮次仍需要它（D1=A）。
+   * 依赖里带 `timeline`：一轮关闭（turn/end）时 `order` 不一定变（过程规格变了），
+   * 但 `timeline` 必换 ⇒ 判决跟着重算；否则「关闭那一刻的失败步骤」可能被判成
+   * 可折叠（`T6gd1` R1 不许静默吞错）。
+   */
+  const standardFold = useMemo<ReadonlyMap<number, StandardFold>>(
+    () => buildStandardFolds(order, nodeStore),
+    [order, nodeStore, timeline],
+  )
   const inspectCall = useCallback((callId: string) => {
     openView('trajectory', callId)
   }, [openView])
+  /** 「应用到全部 N 轮」的二次确认弹层（`T6gd1` D1=A：历史重排要确认）。 */
+  const [confirmDensityApply, setConfirmDensityApply] = useState(false)
   const [fileOpenError, setFileOpenError] = useState<{ path: string; message: string } | null>(null)
   const [fileOpenBusy, setFileOpenBusy] = useState(false)
   // Close/retry must ignore a settlement that started before the latest
@@ -538,6 +591,40 @@ export function ChatView({
   useLayoutEffect(() => {
     scheduleActiveTurn()
   }, [scheduleActiveTurn])
+
+  /**
+   * R6 切档不跳视野（设计源 `AI 会话.pen` → `T6gd1` R6：「切档后当前阅读位置保持
+   * —— 不回到顶部、不跳走」）。
+   *
+   * 折叠态一变，视口**上方**那些行的高度就变了：不锚定的话读者会看到内容突然
+   * 上窜/下坠。这里走和「切会话恢复」同一条锚定法：`chatScroll.read()` 里存的是
+   * **上一次滚动事件**留下的锚点（行 key + 行的视口偏移），切档本身不触滚动事件 ⇒
+   * 那就是切换前的位置；改完布局后量同一行现在的偏移、差多少补多少。
+   *
+   * 触发源有两处：切密度档（当前轮次重排）、以及「应用到全部 N 轮」（清钉住 ⇒
+   * 历史一并重排）。
+   */
+  const reflowAnchorRef = useRef<{ density: typeof density; pins: number }>({ density, pins: densityPins.length })
+  useLayoutEffect(() => {
+    const previous = reflowAnchorRef.current
+    const current = { density, pins: densityPins.length }
+    reflowAnchorRef.current = current
+    if (previous.density === current.density && previous.pins === current.pins) return
+    const local = listRef.current
+    if (local === null) return
+    const saved = chatScroll.read()
+    if (saved === null) return
+    const el = scrollerOf(local)
+    const row = anchorElement(local, saved.anchorKey)
+    if (row === null) return
+    const delta = flowTop(row, el) - saved.anchorTop
+    if (Math.abs(delta) < 0.5) return
+    el.scrollTop += delta
+    observedTopRef.current = el.scrollTop
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_THRESHOLD + 1
+    atBottomRef.current = atBottom
+    setAtBottom(atBottom)
+  }, [density, densityPins.length])
 
   const toBottom = (el: HTMLElement): void => {
     anchorRef.current = null
@@ -915,6 +1002,22 @@ export function ChatView({
               </button>
             </div>
           )}
+          {/* 切密度只影响后续轮次（`T6gd1` D1=A）：历史若还停在旧档，给出一个
+              显式入口 —— 点它走二次确认后才重排（设计稿正文规则，未画图）。 */}
+          {staleTurns.length > 0 && (
+            <div className={css.densityHint} data-density-stale={staleTurns.length}>
+              <span className={css.densityHintText}>
+                {t('density.staleHistory', { count: staleTurns.length })}
+              </span>
+              <button
+                type="button"
+                className={css.densityHintAction}
+                onClick={() => { setConfirmDensityApply(true) }}
+              >
+                {t('density.applyAll', { count: staleTurns.length })}
+              </button>
+            </div>
+          )}
           <ChatNodeList
             order={order}
             nodeStore={nodeStore}
@@ -922,6 +1025,8 @@ export function ChatView({
             useChatNodeProcess={useChatNodeProcess}
             historyIncomplete={hasMore}
             compactTranscript={compactTranscript}
+            tierOfTurn={tierOfTurn}
+            standardFold={standardFold}
             useStore={useStore}
             actions={actions}
             selectedCallId={selectedCallId}
@@ -929,6 +1034,8 @@ export function ChatView({
             openFile={requestOpenFile}
             inspectCall={inspectCall}
             forkAt={forkAt}
+            retryLastTurn={retryLastTurn}
+            continuationAvailable={continuationAvailable}
             loadImage={loadImage}
             renderMessageImages={renderMessageImages}
             fileMentions={fileMentions}
@@ -986,6 +1093,37 @@ export function ChatView({
           apply.ts 里注册），与 TodoPanel 同槽、由 composerSeat 统一吸附。
           曾短暂用 createPortal + DOM 选择器把节点搬进 composerStack，那会因
           宿主类名改名而静默失效；槽注册是同一效果且不依赖 DOM 结构。 */}
+      {/* 「应用到全部 N 轮」二次确认（`T6gd1` D1=A）：确认才重排历史。 */}
+      {confirmDensityApply && (
+        <Modal
+          open
+          onClose={() => { setConfirmDensityApply(false) }}
+          closeLabel={t('close')}
+          title={t('density.applyAllTitle', { count: staleTurns.length })}
+          description={t('density.applyAllDescription', { count: staleTurns.length })}
+          footer={(
+            <>
+              <Button
+                variant="outline"
+                className={css.modalAction}
+                onClick={() => { setConfirmDensityApply(false) }}
+              >
+                {t('cancel')}
+              </Button>
+              <Button
+                variant="primary"
+                className={css.modalAction}
+                onClick={() => {
+                  actions.clearDensityPins()
+                  setConfirmDensityApply(false)
+                }}
+              >
+                {t('density.applyAllConfirm')}
+              </Button>
+            </>
+          )}
+        />
+      )}
       {fileOpenError !== null && (
         <FileOpenErrorDialog
           path={fileOpenError.path}

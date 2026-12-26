@@ -108,6 +108,13 @@ export interface TurnProcessChatData {
   readonly messageCount: number
   readonly toolCallCount: number
   readonly subagentCount: number
+  /** 折叠摘要的分项计数（设计源 AI 会话.pen → LnRWd）。 */
+  readonly reasoningCount: number
+  readonly readCount: number
+  readonly editCount: number
+  readonly runCount: number
+  /** 折叠组里的失败步骤数（`T6gd1` R1 组行角标）。 */
+  readonly failedCount: number
 }
 
 /**

@@ -25,11 +25,16 @@ import {
 import type {} from '@deepseek-ai/dsh-plan-mode/client'
 // Type-only: the `goal` projection key merge (hint disambiguation).
 import type {} from '@deepseek-ai/dsh-goal/client'
+// Type-only: the `sessionStats` projection key merge（角封「7 轮 / 5 步」读数）。
+import type {} from '@deepseek-ai/dsh-session-stats/client'
 // The `imageLimits` projection key merge (intake pre-check) arrives with the
 // wire types: apiproxy's sessions contract declares it, and client-runtime's
 // api-remotes import already places it in every client program.
 import type { Translate } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ComposerBarProps } from '../contract/slots.ts'
+import { contextOccupancy } from '../context-occupancy.ts'
+import { Seal } from './Seal.tsx'
+import { SealCard, type SealCardSegment } from './SealCard.tsx'
 import { ComposerContentEditable } from '../input/editor/ComposerContentEditable.tsx'
 import { DecoratorPortals } from '../input/editor/DecoratorPortals.tsx'
 import { registerComposerKeymap } from '../input/editor/keymap.ts'
@@ -167,6 +172,90 @@ export const InputBar = memo(function InputBar({
   // The Access seat's data: the host-computed permissions projection
   // (undefined = capability absent → the chip renders nothing).
   const permissions = useProjection('permissions')
+  // ── 角封（设计源 AI 会话.pen → VVoDi I0w5TJ + i4SE5d 未展开态）───────────────
+  // ① 上下文占用率（1/4 徽轨里的强调弧）：contextPressure → contextOccupancy；
+  // ② 轮步读数「7 轮 / 5 步」：sessionStats（turns / steps）。
+  // 两者缺失时回落（角度 18.6%，读数不渲染）——不编造数字。
+  const contextPressure = useProjection('contextPressure')
+  const sealPercent = contextOccupancy(contextPressure)?.percent ?? undefined
+  const sessionStats = useProjection('sessionStats')
+  const sealRounds = sessionStats === undefined
+    ? undefined
+    : { turns: sessionStats.turns, steps: sessionStats.steps }
+  /**
+   * 卡 1 展开态（设计源 `AI 会话.pen` → `pg00400` 态 1）：点角封开合。
+   *
+   * 环的四段只画数据面真有的三段（对话/工具/系统，来自 `contextBreakdown`），余量并入
+   * 「未用」凑成 100%（设计稿第四段「检索」无投影 ⇒ 不画、不编）。压缩行与费用预估
+   * 同样无投影 ⇒ 那两块整段不渲染（见 `SealCard` 头注释的降级表）。
+   */
+  const [sealOpen, setSealOpen] = useState(false)
+  /** 卡 1 → 卡 2（同容器加宽到 720；设计稿 `pg00400` 态 2）。 */
+  const [sealExpanded, setSealExpanded] = useState(false)
+  const contextBreakdown = useProjection('contextBreakdown')
+  const tokenUsage = useProjection('tokenUsage')
+  const subagentCatalog = useProjection('subagentCatalog')
+  const sealSegments = useMemo<readonly SealCardSegment[] | undefined>(() => {
+    const used = contextOccupancy(contextPressure)?.usedTokens
+    if (used === undefined || used <= 0 || contextBreakdown === undefined) return undefined
+    const parts = [
+      { key: 'dialog', label: '对话', tokens: contextBreakdown.messageTokens ?? 0, color: '#A9ACFF' },
+      { key: 'tools', label: '工具', tokens: contextBreakdown.toolsTokens ?? 0, color: '#5FD3A6' },
+      { key: 'system', label: '系统', tokens: contextBreakdown.systemTokens ?? 0, color: '#F0B25C' },
+    ]
+    const known = parts.reduce((sum, part) => sum + part.tokens, 0)
+    const rest = Math.max(0, used - known)
+    return [
+      ...parts.map(part => ({ ...part, percent: (part.tokens / used) * 100 })),
+      { key: 'free', label: '未用', tokens: rest, color: '#6E6960', percent: (rest / used) * 100 },
+    ]
+  }, [contextBreakdown, contextPressure])
+  /** 缓存命中率 = cacheRead / (cacheRead + cacheWrite + uncachedInput)（缺数据则不渲染该格）。 */
+  const sealCacheHit = useMemo<number | undefined>(() => {
+    if (tokenUsage === undefined) return undefined
+    const read = tokenUsage.cacheReadTokens ?? 0
+    const write = tokenUsage.cacheWriteTokens ?? 0
+    const fresh = tokenUsage.uncachedInputTokens ?? 0
+    const total = read + write + fresh
+    if (total <= 0) return undefined
+    return (read / total) * 100
+  }, [tokenUsage])
+  /**
+   * 卡 2 右列 · 会话读数：全部来自 `tokenUsage` + `sessionStats`（缺项不渲染）。
+   * 「工具调用 N 次」设计稿有，但 `sessionStats.steps` 是步数不是工具调用次数
+   * （轮次那一格已经用掉了 steps）⇒ 该格不渲染，不拿 steps 顶替。
+   */
+  const sealReadouts = useMemo(() => {
+    if (tokenUsage === undefined && sessionStats === undefined) return undefined
+    const tokensIn = tokenUsage === undefined
+      ? undefined
+      : (tokenUsage.uncachedInputTokens ?? 0) + (tokenUsage.cacheReadTokens ?? 0) + (tokenUsage.cacheWriteTokens ?? 0)
+    return {
+      tokensIn,
+      tokensOut: tokenUsage?.outputTokens,
+      thinkMs: sessionStats?.llmMs,
+      durationMs: sessionStats === undefined ? undefined : (sessionStats.llmMs ?? 0) + (sessionStats.toolMs ?? 0),
+      turns: sessionStats?.turns,
+      steps: sessionStats?.steps,
+    }
+  }, [sessionStats, tokenUsage])
+  /** 卡 2 右列 · 生成速度（平均 = decodeTokens/decodeMs；首词元 = ttftMs/ttftSteps）。 */
+  const sealSpeed = useMemo(() => {
+    if (sessionStats === undefined) return undefined
+    const decodeMs = sessionStats.decodeMs ?? 0
+    const decodeTokens = sessionStats.decodeTokens ?? 0
+    if (decodeMs <= 0 || decodeTokens <= 0) return undefined
+    const ttftSteps = sessionStats.ttftSteps ?? 0
+    return {
+      avgTps: decodeTokens / (decodeMs / 1000),
+      firstTokenMs: ttftSteps > 0 ? (sessionStats.ttftMs ?? 0) / ttftSteps : undefined,
+    }
+  }, [sessionStats])
+  /** 子 Agent 列表（投影只给 id + label ⇒ 只渲染名字，状态行不渲染）。 */
+  const sealSubagents = useMemo<readonly { id: string; name: string }[] | undefined>(() => {
+    if (subagentCatalog === undefined || subagentCatalog.length === 0) return undefined
+    return subagentCatalog.map(entry => ({ id: entry.id, name: entry.label ?? entry.id }))
+  }, [subagentCatalog])
   /**
    * 访问模式胶囊的可切换档位（rc3：`permissions` 投影只带 currentValue，
    * 档位表在进程级 `corumAgent/listPermissionPresets`）。拉取失败 ⇒ 保持
@@ -632,6 +721,34 @@ export const InputBar = memo(function InputBar({
       >
         {sessionId !== undefined && (
           <div className={css.overlayAnchor}>{renderSlot('conversation.input.overlay', {})}</div>
+        )}
+        {/* 角封（设计源 AI 会话.pen → VVoDi I0w5TJ + i4SE5d 未展开态）：
+            绝对定位在卡左上角（coin 圆心 = 卡左上角）。有会话且输入区在 dock
+            态（变体非 hero）时才渲染——空态/hero 不画（设计稿 `nes6F` 是另一套）。 */}
+        {sessionId !== undefined && variant !== 'hero' && (
+          <>
+            <Seal
+              percent={sealPercent}
+              rounds={sealOpen ? undefined : sealRounds}
+              rotated={sealOpen}
+              onToggle={() => {
+                // 关掉时把「加宽」也一并收回（下次打开回到卡 1）。
+                setSealOpen((open) => { if (open) setSealExpanded(false); return !open })
+              }}
+            />
+            {sealOpen && (
+              <SealCard
+                occupancyPercent={sealPercent}
+                segments={sealSegments}
+                cacheHitPercent={sealCacheHit}
+                subagents={sealSubagents}
+                expanded={sealExpanded}
+                readouts={sealReadouts}
+                speed={sealSpeed}
+                onToggleExpanded={() => { setSealExpanded(open => !open) }}
+              />
+            )}
+          </>
         )}
         {accessory !== undefined && <div className={css.accessory}>{accessory}</div>}
         {renderSlot('conversation.input.attachments', {

@@ -174,3 +174,14 @@ describe('anti-cycle: dependency graph is acyclic', () => {
     expect(convInject).not.toContain('layout')
   })
 })
+
+describe('sidebarModeLayout 能力探测（2026-12-26 Windows 实测 bug）', () => {
+  const body = readSource('src/client/apply.ts').match(/function sidebarModeLayout[\s\S]*?\n\}/)
+  it('缺 setSidebarMode 的壳（celer 固定块骨架）不当成有该面：必须探测 typeof', () => {
+    expect(body).not.toBeNull()
+    expect(body![0]).toMatch(/typeof layout\.setSidebarMode !== 'function'/)
+  })
+  it('探测失败时返回 no-op（不阻断建会话）', () => {
+    expect(body![0]).toMatch(/setSidebarMode\(\) \{ \/\* shell has no sidebar mode face \*\/ \}/)
+  })
+})

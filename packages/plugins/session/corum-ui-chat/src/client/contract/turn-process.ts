@@ -15,6 +15,13 @@ export interface TurnProcessSpec {
   readonly toolCallCount: number
   /** Tool calls whose configured name identifies a subagent delegation. */
   readonly subagentCount: number
+  /** 折叠摘要的分项计数（`LnRWd`「思考 X 步 · 读文件 Y 步 · 改动 Z 步 · 运行 W 步」）。 */
+  readonly reasoningCount: number
+  readonly readCount: number
+  readonly editCount: number
+  readonly runCount: number
+  /** 折叠组里的失败步骤数（`T6gd1` R1：组行红点 + 「含 N 步失败」）。 */
+  readonly failedCount: number
 }
 
 const TURN_PROCESS_INDEPENDENT_KIND_LIST: readonly string[] = [
@@ -48,6 +55,11 @@ export function sameTurnProcessSpec(left: TurnProcessSpec, right: TurnProcessSpe
     && left.messageCount === right.messageCount
     && left.toolCallCount === right.toolCallCount
     && left.subagentCount === right.subagentCount
+    && left.reasoningCount === right.reasoningCount
+    && left.readCount === right.readCount
+    && left.editCount === right.editCount
+    && left.runCount === right.runCount
+    && left.failedCount === right.failedCount
 }
 
 /**

@@ -112,6 +112,14 @@ export interface CorumDesktopBridge {
   getEditorDisplayPrefs: () => Promise<unknown>
   setEditorDisplayPrefs: (prefs: unknown) => Promise<void>
   /**
+   * 外观本地偏好（界面字体 / 界面字号 / 界面密度）——落 home（`desktop-settings.json`）。
+   *
+   * 不能放渲染层 `localStorage`：host webserver 绑临时端口，每次重启都是全新 origin
+   * ⇒ 读回 null（docs/LESSONS.md §10.31；2026-12-21 Windows 真机复现）。
+   */
+  getAppearancePrefs: () => Promise<unknown>
+  setAppearancePrefs: (prefs: unknown) => Promise<unknown>
+  /**
    * 读「上次选中的会话」（#258：host 重启后整页重载，把用户带回原会话）。
    *
    * 落在 home 而非渲染层：webserver 绑临时端口，同源判定含端口 ⇒ 每次重启都是
@@ -312,6 +320,17 @@ contextBridge.exposeInMainWorld('corumDesktop', {
   },
   getEditorDisplayPrefs: (): Promise<unknown> => ipcRenderer.invoke('corum:editor-display-get'),
   setEditorDisplayPrefs: (prefs: unknown): Promise<void> => ipcRenderer.invoke('corum:editor-display-set', prefs),
+  getAppearancePrefs: (): Promise<unknown> => ipcRenderer.invoke('corum:appearance-get'),
+  setAppearancePrefs: (prefs: unknown): Promise<unknown> => ipcRenderer.invoke('corum:appearance-set', prefs),
+  getWorkspaceManualOrders: (): Promise<Record<string, string[]>> =>
+    ipcRenderer.invoke('corum:workspace-orders-get'),
+  setWorkspaceManualOrder: (workspaceId: string, order: string[]): Promise<void> =>
+    ipcRenderer.invoke('corum:workspace-order-set', workspaceId, order),
+  /** 工作区列表的排序（手动拖拽顺序）与置顶（最新置顶在最前）。 */
+  getWorkspaceListPrefs: (): Promise<{ sortMode: 'recency' | 'manual'; manualOrder: string[]; pinned: string[] }> =>
+    ipcRenderer.invoke('corum:workspace-list-prefs-get'),
+  setWorkspaceListPrefs: (prefs: Partial<{ sortMode: 'recency' | 'manual'; manualOrder: string[]; pinned: string[] }>): Promise<{ sortMode: 'recency' | 'manual'; manualOrder: string[]; pinned: string[] }> =>
+    ipcRenderer.invoke('corum:workspace-list-prefs-set', prefs),
   getLastSession: (): Promise<{ sessionId: string; at: number } | null> =>
     ipcRenderer.invoke('corum:last-session-get'),
   setLastSession: (sessionId: string): Promise<void> =>

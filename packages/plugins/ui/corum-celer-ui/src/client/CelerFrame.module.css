@@ -1,0 +1,894 @@
+/* CelerFrame —— design.lib.pen C 段 ①–⑨ 整窗骨架 1:1。
+   固定块布局：标题栏 40 ｜ 侧栏 264 ｜ 会话栏 508 ｜ 右区 826。
+   全直角 r0、只有 1px 分隔线、无 gutter。颜色全走 --celer-* token。 */
+
+.frame {
+  /* 界面字体（设置 › 外观与通知 › 界面字体）：根字族变量由页面写，缺省回落官方栈。 */
+  font-family: var(--corum-ui-font-family, 'Inter', -apple-system, 'PingFang SC', 'SF Pro Text', system-ui, sans-serif);
+  display: flex;
+  flex-direction: row;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  /* 整窗底：设计稿 bg·渐变（主题色+辅助色）= linear 225° / 4 stops（tokens.ts BG_GRADIENT） */
+  background: var(--celer-bg-gradient, var(--celer-bg-base));
+}
+/* macOS 帧：frame 是纵向（标题栏 40 + body 960），故 .mainCol 自己再纵排。 */
+.frame[data-platform='darwin'] {
+  flex-direction: column;
+}
+.frame[data-platform='darwin'] > .mainCol {
+  flex: 1;
+  height: auto;
+}
+/* 主列：纵向（标题栏 40 + body 960）。Win/Linux 帧里它是 frame 行布局的第二列（x=265 起）。 */
+.mainCol {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+/* Win/Linux 帧的侧栏列：264 宽、从窗口顶到底（跨过标题栏，⑨-b「侧栏 264 直接顶到窗口顶部」）。
+   收起 / 展开用 width 过渡（DESIGN.md §7：抽屉 400ms · cubic-bezier(0.22,1,0.36,1) 基础缓动）。 */
+.winSidebarCol {
+  display: flex;
+  flex: none;
+  min-height: 0;
+  align-self: stretch;
+  overflow: hidden;
+  transition: width 400ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: width;
+}
+.winSidebarCol[data-collapsed='true'] {
+  width: 0 !important;
+}
+.winSidebarCol[data-collapsed='true'] > .sidebar {
+  transform: translateX(-100%);
+  opacity: 0;
+}
+/* Win/Linux 收起态的**悬停悬浮预览**（2026-12-21 用户要求与 macOS 对齐）。
+   收起时列宽仍是 0（不占位、不重排 —— 与 macOS 悬浮抽屉同一不变式），但侧栏改为
+   绝对定位浮到内容上方（含投影），由 `data-open` 控制滑出 / 淡出（既有规则）。
+   ⚠️ 用 frame 的 `data-sidebar-occupies` 做判据而不是 `data-platform='win32'`：Mac 帧
+   根本不渲染这个列，枚举平台名会漏 linux。 */
+.frame[data-sidebar-occupies='false'] .winSidebarCol {
+  overflow: visible;
+  position: relative;
+  z-index: 40;
+}
+.frame[data-sidebar-occupies='false'] .winSidebarCol > .sidebar {
+  position: absolute;
+  /* **从 y=0 起（与钉住态同高）**：浮层里铭牌 C 的圆心必须和收起态那个 C 一致（都在
+     (22,20)）—— 从 y=40 起会让它掉到 (22,60)，展开/收起时 C 上下跳 40px（2026-12-21
+     用户要求「圆心坐标必须一致」）。浮层盖住标题栏那对按钮时按钮由浮层自己的侧栏头
+     提供（见 CelerFrame.tsx 的 headButtons / titlebar 条件渲染）。 */
+  top: 0;
+  left: 0;
+  bottom: 0;
+  box-shadow: 14px 0 44px #000000A6;
+}
+
+/* 收起态 C 必须压在浮层之上：浮层列是 z-index 40，C 只有 31 ⇒ 浮层一开，C 就被浮层（它自己的
+   铭牌 C）盖住、点不到 —— 2026-12-21 Windows 实测：真实点击 (22,20) 落在浮层铭牌 svg 上，
+   clickCollapseEntry 不触发 ⇒ pinned 不变。macOS 的 hoverLogo 也是 31，而它的抽屉列不建层叠
+   上下文，所以悬停拉出后点 C 照样能钉住（点 C = 钉住）。这里把收起态 C 抬到浮层之上（只抬
+   层叠顺序，不动位置/尺寸；浮层打开时它 opacity 0 看不见，但仍接收点击）。 */
+.frame[data-sidebar-occupies='false'] .collapseLogoButton {
+  z-index: 45;
+}
+
+/* ── 标题栏 40（⑨-⑤：块边界与 body 分隔线同一个 x；整条带 $glass-border 描边）── */
+
+.titlebar {
+  display: flex;
+  flex: none;
+  align-items: stretch;
+  min-width: 0;
+  box-sizing: border-box;
+  /* ⑨-① 拖动区：标题空白处 = 可拖动（整条标题栏先声明 drag，可点元素各自 no-drag）。
+     只给 .dragGap 声明 drag 会让「右区展开」常态下会话块标题段完全拖不动窗口。 */
+  -webkit-app-region: drag;
+}
+.titlebarLeft,
+.titlebarConversation,
+.titlebarRight {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-width: 0;
+}
+/* ── Win/Linux 收起态：常显的品牌头（铭牌 Celer 0.2.0 + 搜索 + 折叠）─────────────
+   2026-12-21 用户要求（截图为证）：收起后按展开态同样的头部常显，视觉更好。
+   高度 40 = 标题栏高；宽度跟随侧栏当前宽（sizes.sidebar，默认 264）—— 由内联 style 给。
+   需要 no-drag（否则标题栏的 -webkit-app-region: drag 会吞掉按钮点击）。 */
+.winBrandHead {
+  position: absolute;
+  top: 0;
+  /* x=0 = 窗口左缘：.titlebarConversation 在 Win 帧里从侧栏列之后起，故用内联 left 抵消
+     （见 CelerFrame.tsx 的 style.left = -sidebarColWidth）。 */
+  height: var(--celer-titlebar-h, 40px);
+  z-index: 3;
+  -webkit-app-region: no-drag;
+}
+/* 收起态的品牌头：与侧栏同宽 —— 宽由内联 style 给（sizes.sidebar），此处只保底。 */
+.headStandalone {
+  width: 100%;
+}
+/* 「C 那块」= 展开入口的透明命中区：覆盖铭牌左段（含 C），悬停/点击展开；
+   放在品牌头之上（z-index 比 .winBrandHead 高），所以浮层不会挡住它。 */
+.winBrandHit {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 60px;
+  height: var(--celer-titlebar-h, 40px);
+  /* 45 = 压在浮层（.winSidebarCol 的 40）之上：浮层预览打开时它仍在，点 C = 钉住
+     （与 macOS hoverLogo 同语义）。它透明，遮不住视觉。 */
+  z-index: 45;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+/* Win/Linux 收起态：logo 按钮（collapseLogoButton）绝对定位在会话块内 @8,6 —— 需要锚点。
+   （设计稿 ⑨-b3 / CYrip：拖动区（会话块）padding [0,8] + ai center、28×28）。 */
+.titlebarConversation {
+  position: relative;
+}
+/* Win/Linux 收起态：品牌头要贴在窗口左缘（x=0），而 .titlebarConversation 在 Win 帧里
+   是从侧栏列（宽 0 时仍占 1px 分隔）之后起的 —— 用负的 left 抵消这个偏移。
+   不用 left: calc(-1 * var(--celer-sep-w)) 写死：展开/收起时列宽在过渡，由 JS 传实测值。 */
+.titlebarRight {
+  /* ⑨-⑤：右区是「余宽」—— 826 只是下限（整窗 1600 时恰好 826），窗口更宽时吃掉余量。 */
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-right: var(--celer-toggle-inset, 8px);
+  box-sizing: border-box;
+}
+
+/* 右区关闭：会话块吃满剩余宽（② / ⑩「右区域关闭 → 会话栏吃满 1335」；窗口更宽时同样吃满）。 */
+.frame[data-right-open='false'] .titlebarConversation {
+  flex: 1 1 auto;
+  width: auto;
+}
+
+/* 面板 TAB 条（设计稿 MLDq4：gap 6 · 高 40 · 从右区左缘 +8 起） */
+.panelTabStrip {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: calc(6px * var(--corum-density-scale, 1));
+  height: 40px;
+  /* 标题栏是 drag 区 —— tab 条整体 no-drag，否则 tab / 关闭 / + 都点不动。 */
+  -webkit-app-region: no-drag;
+}
+/* panel-tab：74×28 · r6 · pad [0,10] · gap 6 · 选中 $glass-2 + $glass-border */
+.panelTab {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: calc(6px * var(--corum-density-scale, 1));
+  height: 28px;
+  padding: 0 calc(10px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  border: 1px solid transparent;
+}
+.panelTab[data-active='true'] {
+  background: var(--celer-glass-2);
+}
+.panelTabName {
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.panelTab[data-active='true'] .panelTabName {
+  font-weight: 600;
+  color: var(--celer-label-primary);
+}
+.panelTabClose {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+/* tab-add · 新增面板（26×26） */
+.panelTabAdd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+.panelTabAdd:hover {
+  background: var(--celer-glass-3);
+}
+
+/* 拖动留白：标题空白处可拖动（⑨-①）。 */
+.dragGap {
+  flex: 1;
+  min-width: 0;
+  -webkit-app-region: drag;
+}
+
+/* ⑨-⑥：面板开关 28×28 · 图标 15 · 恒在「最后一个可见块」右端。 */
+.panelToggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: var(--celer-toggle-size, 28px);
+  height: var(--celer-toggle-size, 28px);
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+.panelToggle:hover {
+  background: var(--celer-glass-3);
+}
+
+/* ── body 960 ── */
+
+.body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* 抽屉未钉住时的 8px 热区（设计稿 ④）：**占位**、贴左缘、顶部对齐。
+   ⑨-⑤：会话块 517 = 热区 8 + 分隔 1 + 会话栏 508 —— 热区是会话块的一部分。 */
+.hotzone {
+  flex: none;
+  align-self: stretch;
+  z-index: 30;
+}
+
+/* Win/Linux 收起入口：标题栏左上角 logo 按钮（⑨-⑧；落在会话块内 x=8，28×28）。 */
+.collapseLogoButton {
+  position: absolute;
+  top: 6px;
+  left: 8px;
+  z-index: 31;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  /* 浮层预览打开（data-sidebar-open=true）时收起态 C 淡出 —— 否则它会与浮层里的
+     铭牌 C 重复（macOS 的 hoverLogo 也是这样淡出的）。关回来时延 400ms 渐显，
+     等浮层收完，避免动画中途两个 C 叠一下。 */
+  transition: opacity 300ms cubic-bezier(0.22, 1, 0.36, 1) 400ms;
+}
+.frame[data-sidebar-open='true'] .collapseLogoButton,
+.frame[data-sidebar-open='true'] .collapseLogoDot {
+  opacity: 0;
+  transition-delay: 0ms;
+}
+.collapseLogoDot {
+  position: absolute;
+  top: 6px;
+  left: 27px;
+  z-index: 32;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--celer-brand-accent);
+  border: 1.5px solid var(--celer-bg-base);
+  box-sizing: border-box;
+  pointer-events: none;
+}
+/* 悬浮 logo（macOS 收起态；设计稿 Y5g3s）：贴左缘、顶部对齐 (12,10)、28×28 命中区，
+   内含 mark 20 @0,0 —— 与展开态侧栏铭牌里的 mark 20 同在 (12,10)，收起/展开不跳。
+   抽屉展开（悬停拉出 / 钉住）时**整个收起态 C logo 淡出**（设计稿 ④/⑤ 的「悬停 C logo
+   → 浮层预览」：浮层出现后收起态那份要退场，否则与侧栏内 mark 重叠）。
+
+   ⚠️ 防闪烁：**淡入必须等抽屉收完（400ms）再开始**，否则收起动画中途「抽屉还盖着一半 +
+   C 图标已经冒出来」会闪一下（用户 2026-12-19 反馈）。
+   CSS transition 取的是「目标规则」的 transition 值：
+     · 打开（→ data-sidebar-open=true）目标规则是下面那条：delay 0 → 立刻淡出；
+     · 收合（→ 默认 .hoverLogo）目标规则是本条：delay 400ms → 等抽屉收完才渐显。 */
+.hoverLogo {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  z-index: 31;
+  display: inline-flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  transition: opacity 300ms cubic-bezier(0.22, 1, 0.36, 1) 400ms;
+  /* 挂载即渐显（钉住→折叠时 hoverLogo 是新节点，transition 对它无效；用 animation 带
+     400ms 延迟 + backwards，等抽屉收完才冒出来）。data-sidebar-open=true 时关掉它。 */
+  animation: celerHoverLogoIn 300ms cubic-bezier(0.22, 1, 0.36, 1) 400ms backwards;
+}
+@keyframes celerHoverLogoIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+/* 抽屉已展开（悬停拉出 / 钉住）：收起态 C logo 渐隐退场（立刻开始，delay 0）。
+   ⚠️ 不能加 pointer-events: none —— 那会让 Chromium 立刻给它派发 pointerleave，
+   触发 onDrawerLeave → 120ms 后把刚拉出的抽屉又收回（实测踩到：悬停后 open 变 false）。
+   保留命中区即可：鼠标从它滑进抽屉是连续的，而且此时点击它 = 钉住（见 TSX onClick）。 */
+.frame[data-sidebar-open='true'] .hoverLogo {
+  opacity: 0;
+  transition-delay: 0ms;
+  animation: none;
+}
+.hoverLogoDot {
+  position: absolute;
+  top: 0;
+  left: 14px;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--celer-brand-accent);
+  border: 1.5px solid var(--celer-bg-base);
+  box-sizing: border-box;
+}
+
+/* ── 标题栏平台 chrome ── */
+
+/* macOS：红绿灯让位（系统绘制，`hiddenInset` 定位 x=12 y=13；本块只做留位）。
+   Win/Linux 帧里不渲染（⑨-⑦ 平台 chrome 互斥）。 */
+.trafficInset {
+  flex: none;
+  height: 100%;
+}
+
+/* Win/Linux 自绘三键（⑨-b / xEeb8）：46×40，图标 12；关闭 hover #E81123 / 图标 #FF7B6E。 */
+.winCtl {
+  display: flex;
+  align-items: stretch;
+  flex: none;
+  height: 100%;
+  -webkit-app-region: no-drag;
+}
+.winBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 46px;
+  height: 40px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+.winBtn:hover {
+  background: var(--celer-glass-3);
+}
+.winBtnClose:hover {
+  background: #E8112322;
+}
+
+/* ── 侧栏 264（抽屉）── */
+
+/* macOS 帧的左侧槽：宽 265（侧栏 264 + 分隔 1，钉住）↔ 9（热区 8 + 分隔 1，未钉住），
+   用 width 过渡让「会话 / 右区」的挤压也是平滑的（否则钉住↔未钉住时会话栏会瞬移）。
+   内部 aside 永远 absolute 定位于槽左侧。 */
+.sidebarSlot {
+  position: relative;
+  flex: none;
+  min-height: 0;
+  display: flex;
+  transition: width 400ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: width;
+}
+.sidebarSlot > .sidebar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 20;
+  width: 264px;
+}
+/* 分隔线贴槽右缘（钉住时在 264 处；未钉住时在 8 处 = 热区右边那条 1px）。 */
+.sidebarSlot > .separatorV {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+}
+.sidebar {
+  flex: none;
+  min-height: 0;
+  /* 抽屉展开/收起：400ms 基础缓动（DESIGN.md §7.1「时长 · 长」= 抽屉/弹窗）+ 260ms 淡出。
+     比上一版 280ms 慢一些，前段铺得更顺（用户反馈「动画速度有点快，不是很丝滑」）。 */
+  transition: transform 400ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
+}
+/* 收起态（未钉住且未悬停）：横向滑出 + 淡出（DESIGN.md §7 抽屉：400ms 基础缓动）。 */
+.sidebar[data-overlay='true'][data-open='false'] {
+  transform: translateX(-100%);
+  opacity: 0;
+  pointer-events: none;
+}
+.sidebar[data-overlay='true'][data-open='true'] {
+  transform: translateX(0);
+  opacity: 1;
+}
+/* 悬浮抽屉的投影（设计稿 MrXpP：shadow outer #000000A6 · offset x=14 y=0 · blur 44）。
+   只在「未钉住 = 悬浮覆盖」时出现 —— 钉住态侧栏是普通列、没有投影。 */
+.sidebarSlot > .sidebar[data-overlay='true'] {
+  box-shadow: 14px 0 44px #000000A6;
+}
+
+/* ── 会话栏 508（设计稿 BFdgq：$glass-1 + background_blur 20）── */
+
+.conversation {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  min-height: 0;
+  background: var(--celer-glass-1);
+  backdrop-filter: blur(20px) saturate(140%);
+}
+/* ── 宽度轴（设计稿 `AI 会话.pen` J0yqo / LnRWd / Ey88X）────────────────────
+   会话块 1335 → 内容列 860（J0yqo `content · 860`；LnRWd `flow pad[16,238]`
+   = 1335−476 = 860）、Chat Input 也是 860（`dock pad[0,238]` → 860 宽卡片）。
+   分栏主栏 760 → 输入卡 720；660 → 620；560 → 520（Ey88X 参数表「主栏输入框」：
+   宽度不小于 700 用 720 全量工具行；620–699 用 620；小于 620 用 520 精简）。
+
+   ⚠️ 与 conversation fork 默认轴的差别（**celer 专属覆盖**，不改 fork）：
+   fork 的公式是 `clamp(680, 列宽*64%, 920)` + 卡片 = 内容 + 32（给 IDE 宽栏用，
+   1335 列会算出 920 + 952）。设计稿要的是**固定 860**（内容列与输入卡等宽，
+   没有 +32 那档差额），窄到 720/620/520 三档降档。
+   公式：`content = clamp(520px, 列宽 − 40px, 860px)` → 1335:860 · 760:720 ·
+   660:620 · 560:520 ✓（−40 那档让分栏 760 落 720；860 封顶；520 兜底）。
+
+   ⚠️ 必须写在后代（`[data-conversation-scroll]`）而不是 `.conversation`：
+   ConversationRoot 的 `.root` **自己声明**了 `--dsh-chat-content-width`
+   （`ConversationRoot.module.css:29`）⇒ 祖先上的同名自定义属性被子声明覆盖。
+   消息流与 composer 都在 `.scrollBody`（= `[data-conversation-scroll]`）里，
+   故在它上面重定义两个 token 即可覆盖 `.root` 的声明。 */
+.conversation :global([data-conversation-scroll]) {
+  --dsh-chat-content-width: clamp(520px, calc(var(--dsh-conversation-column-width, 860px) - 40px), 860px);
+  /* 输入卡 = 内容列（设计稿两者同 860，不 +32） */
+  --dsh-composer-card-max-width: var(--dsh-chat-content-width);
+}
+/* 主栏宽度三档（设计稿 `Ey88X` D 板：720 / 620 / 520 精简）。档位由壳按主栏实测
+   宽度算好写在 `<main data-composer-tier>` 上（见 `composerTierOf`）；这里把内容列与
+   输入卡钉成离散三档，不再随列宽连续变化。 */
+.conversation[data-composer-tier='720'] :global([data-conversation-scroll]) {
+  --dsh-chat-content-width: 720px;
+  --dsh-composer-card-max-width: 720px;
+}
+.conversation[data-composer-tier='620'] :global([data-conversation-scroll]) {
+  --dsh-chat-content-width: 620px;
+  --dsh-composer-card-max-width: 620px;
+}
+.conversation[data-composer-tier='520'] :global([data-conversation-scroll]) {
+  --dsh-chat-content-width: 520px;
+  --dsh-composer-card-max-width: 520px;
+}
+/* 设计稿 `AI 会话.pen` 会话区没有「内容列宽度手柄」（grep widthHandle = 0 命中）——
+   fork 那对左右拖宽条在 celer 下隐藏（宽度由会话块宽度按设计稿公式推导，不再手工拖）。 */
+.conversation :global([data-width-handle]) {
+  display: none;
+}
+/* 右区关闭：会话栏吃满剩余宽（② / ⑩）。右区那条分隔线此时不渲染。 */
+.frame[data-right-open='false'] .conversation {
+  flex: 1 1 auto;
+  width: auto;
+}
+/* 会话顶栏带子（高 44，设计稿 `AI 会话.pen` pg00524：会话标题 + 右侧轨迹按钮，
+   子 Agent 走面包屑）。occupant（ConversationSessionHeader）自带 44 高与单行内容，
+   本块只负责占位与「不压住下面滚动区」（flex:none + min-height:0）。
+   无会话时 occupant 自己 display:none ⇒ 本块高 0 不占位（它 .headerHidden 是
+   `display:none`，父块随之塌缩）。 */
+.sessionTopbar {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  min-height: 0;
+  /* 设计稿 `pg00524` 顶栏 44：`session-topbar` 高 44（pad [0,14,0,18] 在 occupant 里）。 */
+  height: 44px;
+  box-sizing: border-box;
+}
+/* 三个 slot（顶栏 36 / 消息流 / Chat Input 96）：设计稿 stroke #00000000 = 无描边 */
+/* 设计稿：会话栏是一整格居中提示（不再是 顶栏 36 / 消息流 / Chat Input 96 三段占位） */
+.conversationSlot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  min-height: 0;
+  box-sizing: border-box;
+}
+
+/* ── 右区 826：TAB 面板容器 + 底部面板 150 ── */
+
+.right {
+  display: flex;
+  flex-direction: column;
+  /* ⑨-⑤：右区 = 余宽（窗口下限 1600 已保证 ≥ 826）；窗口更宽时吃满右缘，不留竖白条。
+     min-width 取 --celer-right-min-w（= RIGHT_WIDTH 826，CelerFrame 写入）：缩窗 / 拖宽后
+     右区不会再被 flex 静默压到 826 以下（JS 侧的重新夹取在 resize 事件里做，这里是兜底：
+     窗口真的比 1600 还窄时宁可让 frame 裁切也不把右区压塌）。 */
+  flex: 1 1 auto;
+  min-width: var(--celer-right-min-w, 826px);
+  min-height: 0;
+}
+/* slot · 面板内容：$glass-1 + background_blur 20 */
+.panelArea {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  background: var(--celer-glass-1);
+  backdrop-filter: blur(20px) saturate(140%);
+}
+
+/* ⑧ 底部面板：$glass-1 + blur 20 · pad [10,14] gap 8 */
+.bottomPanel {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  min-height: 0;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  padding: calc(10px * var(--corum-density-scale, 1)) calc(14px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+  background: var(--celer-glass-1);
+  backdrop-filter: blur(20px) saturate(140%);
+}
+/* slot · 面板 tabs：26 高 · 设计稿 stroke #00000000 / r0 */
+.bottomTabs {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  height: 26px;
+  padding: 0 calc(8px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
+}
+.bottomTab {
+  height: 20px;
+  padding: 0 calc(12px * var(--corum-density-scale, 1));
+  border: 1px solid transparent;
+  background: transparent;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-secondary);
+  cursor: pointer;
+}
+.bottomTab[data-active='true'] {
+  background: var(--celer-glass-2);
+  font-weight: 600;
+  color: var(--celer-label-primary);
+}
+.bottomSpacer {
+  flex: 1;
+  min-width: 0;
+}
+/* slot · 面板内容：设计稿 stroke #00000000 / r0 */
+.bottomContent {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  min-height: 0;
+  box-sizing: border-box;
+}
+
+/* ── 分隔线：只有 1px，无 gutter ──
+   设计稿 split/separator 的 fill = #00000000：**不画线**，1px 缝透出整窗的 bg·渐变
+   （225°/4 段）就是那根细灰线（与 ResizeHandle 的 .line 同一规则）。 */
+
+.separatorV {
+  flex: none;
+  align-self: stretch;
+  background: transparent;
+}
+.separatorH {
+  flex: none;
+  height: var(--celer-sep-w, 1px);
+  background: transparent;
+}
+
+/* ── 业务区占位（设计稿 slot-hint 原文；后续接 occupant 时整块替换）── */
+
+.slotHint {
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  color: var(--celer-label-tertiary);
+  text-align: center;
+  opacity: 0.6;
+}
+
+/* ── 统一标题栏 · 融合（macOS · 侧栏头）：设计稿 AH1lN 264×40 layout=none ──
+   红绿灯让位 76（系统绘制）+ btn-sidebar 折叠 26×26 @80,7 + btn-search 26×26 @226,7。 */
+.titlebarLeft {
+  position: relative;
+}
+.unifiedTitlebar {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.unifiedTitlebar > .tbIconBtn {
+  pointer-events: auto;
+}
+/* Win/Linux 收起：标题栏这对按钮**等抽屉滑完（400ms）再淡入**（300ms）。
+   否则：抽屉带着自己头部的按钮向左滑出，同时静止的这对瞬间出现 —— 看着像按钮来回晃
+   （2026-12-21 用户：「收起时 两个按钮可以晚一点显示，视觉上不要来回晃动」）。
+   `backwards` 让延迟期间保持 opacity 0；mac 不加这个类（它的按钮一直在标题栏，没这个过程）。 */
+.unifiedTitlebarDelayed {
+  animation: celerWinCollapsedBtnsIn 300ms cubic-bezier(0.22, 1, 0.36, 1) 400ms backwards;
+}
+@keyframes celerWinCollapsedBtnsIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.tbIconBtn {
+  position: absolute;
+  top: 7px;
+  /* 收起态（sidebarWidth = 0）时标题栏会话块会从 x=0 起、盖住 80/112 这两个按钮 ——
+     它是 position:relative（Win 收起态的 logo 按钮要锚点）且 DOM 在后 ⇒ 必须把按钮抬到
+     它上面，否则收起后「展开 / 搜索」点不动（2026-12-19 实测）。 */
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+.tbIconBtn:hover {
+  background: var(--celer-glass-3);
+}
+.tbBtnSidebar {
+  /* 贴红绿灯右侧：76 让位 + 4（设计稿 264 宽时 @80,7）—— 左锚，侧栏宽变化不动。 */
+  left: 80px;
+}
+.tbBtnSearch {
+  /* btn-search 永远紧跟 btn-sidebar（@80 + 26 + 6 = 112），不随收起 / 展开变位置
+     （用户 2026-12-19：收起和展开时搜索钮位置不许跳）。 */
+  left: 112px;
+}
+
+/* 拖拽中禁用侧栏槽的 width 过渡：不然拖动时宽度滞后指针 400ms（橡胶感）。
+   ResizeHandle 在拖拽期间给 body 打 data-resizing（见 ResizeHandle.tsx）。 */
+:global(body[data-resizing='vertical']) .sidebarSlot,
+:global(body[data-resizing='vertical']) .winSidebarCol {
+  transition: none;
+}
+
+/* ── 动效降级（DESIGN.md §7.8：prefers-reduced-motion 时移除位移/宽度过渡，仅保留透明度）── */
+@media (prefers-reduced-motion: reduce) {
+  .sidebarSlot,
+  .winSidebarCol,
+  .sidebar {
+    transition: opacity 150ms linear !important;
+  }
+  .sidebar[data-overlay='true'][data-open='false'] {
+    transform: none !important;
+    opacity: 0;
+  }
+  .winSidebarCol[data-collapsed='true'] > .sidebar {
+    transform: none !important;
+  }
+}
+
+/* ── 可拖分隔条在槽内的定位 ──
+   .sidebarSlot 里 aside 是 absolute(left 0) → 它不在行内流里，若 ResizeHandle 是普通
+   flex 子项会落到 x=0（盖在侧栏上）。改成贴槽右缘（= 分隔线应在的位置）。 */
+.sidebarSlot > [data-axis='vertical'] {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  /* right: 0（不是负值）：手柄带 margin 0 -2px，绝对定位时负 margin 也把边框盒往外推
+     ⇒ right:-2 会把 1px 视觉线推到 266（块边界在 264，偏 2px）。0 时线正好在 264。 */
+  right: 0;
+  z-index: 40;
+}
+/* Win/Linux 的 .winSidebarCol 同样是 flex 行（aside 在流里 width=sizes.sidebar），
+   列宽 = sidebar + 1 分隔线 —— handle 是行内流里的最后一个子项（5px 宽 -2px margin = 1px），
+   正好占那 1px。*/
+
+/* ── 会话分栏（设计源 `AI 会话.pen` → `Ey88X` B 板）────────────────────────
+   会话块内横排：主栏（顶栏 + 对话）| 分隔条 9px | 副栏（只读 566）。
+   主栏 flex 吃余量，副栏固定宽（由 `clampSplitSecondary` 夹在 560–980 的主栏区间内）。 */
+.splitBody {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: stretch;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+.splitMain {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* 分隔条 9px、可拖（设计稿 `divider · 可拖 9px`，fill #FFFFFF0A；悬停/拖拽时提亮）。 */
+.splitDivider {
+  flex: none;
+  width: 9px;
+  cursor: col-resize;
+  background: #FFFFFF0A;
+  transition: background 120ms ease;
+}
+
+.splitDivider:hover {
+  background: #FFFFFF1A;
+}
+
+.splitSecondary {
+  position: relative; /* 吸附提示「松手即合栏」的定位基准 */
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  border-left: 1px solid var(--corum-glass-border, rgba(255, 255, 255, 0.08));
+}
+
+/* 窄窗降级（设计稿 `Ey88X` P6.10：<1200 不并排）——单栏显示子会话，
+   顶部一条 44 高的「‹ 返回会话」面包屑（分隔条在窄窗里换成这一条）。 */
+.narrowPane {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+.narrowBack {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  height: 44px;
+  padding: 0 14px;
+  border: none;
+  border-bottom: 1px solid var(--corum-glass-border, rgba(255, 255, 255, 0.08));
+  background: transparent;
+  color: var(--celer-label-secondary, var(--dsw-alias-label-secondary));
+  font: inherit;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  cursor: pointer;
+  text-align: left;
+}
+
+.narrowBack:hover {
+  color: var(--celer-label-primary, var(--dsw-alias-label-primary));
+}
+
+/* 记忆归档（取片台）宿主：零尺寸、常驻（LightTable 自己是 fixed portal，见
+   `corum-memory/client/LightTable.tsx:623` createPortal(…, document.body)）。 */
+.distillHost {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* 吸附合栏预览（设计稿 `Ey88X` E 板）：副栏 < 380 时 —— 分隔条转靛蓝、副栏压到
+   45% 透明、浮出「松手即合栏」；松手才真合。 */
+.splitDivider[data-snap='true'] {
+  background: #A9ACFF33;
+}
+
+.splitSecondary[data-snap='true'] {
+  opacity: 0.45;
+}
+
+.snapTip {
+  position: absolute;
+  z-index: 2;
+  top: 50%;
+  right: 12px;
+  transform: translateY(-50%);
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: #A9ACFF;
+  color: #0E0E1C;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* 开栏动效（设计稿 `Ey88X` P6.8：开栏 220ms ease-out，副栏自右滑入 + 淡入；
+   主栏宽度随之压缩。只做**挂载时**的开栏 —— 合栏 180ms 向右滑出尚未实现）。 */
+@keyframes celerSplitIn {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+.splitSecondary {
+  animation: celerSplitIn 220ms ease-out;
+}
+
+.narrowPane {
+  animation: celerSplitIn 220ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .splitSecondary,
+  .narrowPane {
+    animation: none;
+  }
+}
+
+/* 合栏动效（设计稿 `Ey88X` P6.8：合栏 180ms 向右滑出）。只做视觉的滑出壳：
+   宽度取下最后一刻的副栏宽，向右平移并淡出，滑完即摘（不含子会话内容）。 */
+@keyframes celerSplitOut {
+  from {
+    transform: none;
+    opacity: 1;
+  }
+  to {
+    transform: translateX(100%);
+    opacity: 0;
+  }
+}
+
+.splitClosing {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
+  background: var(--celer-bg-elevated, var(--dsw-alias-bg-base));
+  border-left: 1px solid var(--corum-glass-border, rgba(255, 255, 255, 0.08));
+  pointer-events: none;
+  animation: celerSplitOut 180ms ease-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .splitClosing {
+    animation: none;
+    display: none;
+  }
+}

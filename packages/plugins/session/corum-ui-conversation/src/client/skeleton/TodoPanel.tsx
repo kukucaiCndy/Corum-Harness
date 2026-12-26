@@ -1,13 +1,47 @@
-import { Fragment, useState } from 'react'
+/**
+ * 任务控件（`TodoPanel`）—— 设计源 `AI 会话.pen` → `hJpKX`「BUG-3 任务卡片 · 设计稿」
+ * （候选 07，五条规格 + A/B/C 三态板，2026-12-25 按用户拍板「统一按设计稿」落地）。
+ *
+ * ## 为什么重写（旧形 → 新形）
+ *
+ * 旧展开形「把全部条目一次铺开」：高度 = 条目数 × 行高（3 条 126px / 12 条 360px /
+ * 30 条 828px），条目一多就把输入框一路顶上去、会话区被压扁。新形**拆成两层**：
+ *
+ * | 层 | 尺寸 | 内容 |
+ * |---|---|---|
+ * | 折叠（默认） | 40px 胶囊 | list-checks 14 + 「任务」13/500 + 计数「3 / 12」13 + 圆点进度线（右对齐）+ chevron 10 |
+ * | 展开 | **恒 96px** = 表头 40 + 焦点行 56 | 焦点行只讲「现在做哪条、下一条是什么」+「全部 N 项」chip |
+ * | 浮层 | 484×285 absolute（贴胶囊上方 8px） | 全量清单：分组（已完成 / 进行中 / 待处理）+ 内滚 + 底渐隐 + footer |
+ *
+ * 条目多少，对输入框的挤压完全一样（设计稿规格 1）。
+ *
+ * ## 五条规格（逐条落位）
+ *
+ * 1. **展开高恒 96**（表头 40 + 焦点行 56），与条目数无关；
+ * 2. **只讲「现在 + 接下来」**：焦点行 = 当前项（7×7 warn 点 + 13/500 primary）+
+ *    下一项（corner-down-right 10 + 11.5/400 tertiary），其余只给数量（「全部 N 项」）；
+ * 3. **全量另开一层**：浮层 484×285 `#0E0E1CF7`，absolute 贴胶囊上方 8px、带外阴影、
+ *    盖住会话但不参与布局（点触发器 / Esc / 点浮层外 = 关）；
+ * 4. **三处同源**：胶囊 10 点滑窗、计数、浮层分组标题与行序，全部由同一份 todo 数组派生；
+ * 5. **收放不位移**：浮层先收、再回到 40px 胶囊，位置逐像素不变；浮层关闭不改变下方元素位置。
+ *
+ * 其余沿用上一版已对稿的规则：>10 项只显示 10 个点的滑动窗口（完成的前缀滚出）；
+ * 圆点语义（绿=已完成 / 黄=进行中 + 双层 halo / 白紫=待办 60%）；连接虚线（已完成段
+ * 绿 55%、其后 glass-border 70%，3×2 虚线段流动）；hover 浮出当前任务名（纯 CSS 浮层）。
+ *
+ * @module @corum/corum-ui-conversation/client/skeleton/TodoPanel
+ */
+import { Fragment, useEffect, useRef, useState } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 // The domain's client-namespace pure-type outlet: one import edge delivers
-// the `todos` projection-key merge (single source, no consumer-side restated
-// declare) and the payload type. Type-only by construction — the outlet is
-// free of host value imports, so no host Context merge enters this program.
+// the `todos` projection-key merge and the payload type (type-only).
 import type { TodoItem } from '@deepseek-ai/dsh-tool-todo/client'
-import { IconChecklistOutlineMedium, IconChevronDownOutlineMedium, IconChevronUpOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives'
+import {
+  IconChecklistOutlineMedium, IconChevronDownOutlineMedium, IconChevronUpOutlineMedium,
+} from '@deepseek-ai/dsh-client-ui-primitives'
 import { NS } from '../locales.ts'
+import type { ConversationKey } from '../locales.ts'
 import css from './TodoPanel.module.css'
 
 export interface TodoPanelProps {
@@ -17,18 +51,7 @@ export interface TodoPanelProps {
   t: TodoDockProps['t']
 }
 
-/**
- * 进度线的一个节点（design.pen `ZWe4x` dot-N + `sKrdG` 上下文稿）。
- *
- * 设计稿的圆点语义：一个圆点 = 一个任务项（用户确认）。三种状态对应设计 token：
- * - `completed`  → `state-success`（绿）9px 实心
- * - `in_progress`→ `state-warn`（黄）8px 实心 + 双层 halo 涟漪
- * - `pending`    → `label-tertiary` 60% 9px 实心
- *
- * 设计稿把「已完成 → 进行中」之间的连接线画成绿色 55% 虚线（已走过的路径），
- * 「进行中 → 之后」画成 glass-border 70% 虚线（未走过的路径）。这个分界由
- * `dotIndex` 与 `activeIndex` 比较得出，见 `connectorTone`。
- */
+/** 进度线一个圆点的语义色（设计稿 hJpKX A 板：绿 / 黄 + halo / 白紫）。 */
 type TodoDotTone = 'done' | 'active' | 'pending'
 
 /** 单个任务的圆点色调（status → tone，闭合联合穷尽）。 */
@@ -42,40 +65,22 @@ function dotTone(status: TodoItem['status']): TodoDotTone {
   }
 }
 
-/**
- * 连接虚线（节点 i 与 i+1 之间）的色调。
- *
- * 设计稿：绿虚线只画到当前进行中的节点为止（已完成的路径），其后一律用
- * glass-border 虚线段。首个进行中节点之前的连接线为绿，之后为中性。
- */
+/** 连接虚线（节点 i 与 i+1 之间）的色调：进行中之前的绿、其后 neutral。 */
 function connectorTone(index: number, activeIndex: number): 'done' | 'idle' {
-  // 没有进行中节点时，全部已完成则整条走绿，否则按最后一个已完成节点收口。
   if (activeIndex < 0) return 'idle'
   return index < activeIndex ? 'done' : 'idle'
 }
 
+/** 进度线最多显示的圆点数（设计稿 hJpKX A 板：12 项 → 滑窗 10 点）。 */
+const MAX_DOTS = 10
+
 /**
- * 进度线的时间轴标记：默认折叠时只渲染这条线（无文字），与设计稿 `sKrdG`
- * 的 40px 玻璃胶囊一致。
- *
- * 排布：**扁平序列** `dot, conn, dot, conn, …`（不是「node 包着 dot+conn」）。
- * 早先的实现把 connector 放进每个 node 内、再让 node `flex:1`，会得到
- * `101,106,106,106,106,106` 这种不等宽的格子 —— 首节点没有 connector，
- * 少了一份 `min-width`，且 8px 的进行中点比 9px 的待办点窄 1px，flex 分配
- * 时每个节点的剩余空间都不一样，视觉上圆点就「没对齐」。改成扁平序列后，
- * 每个圆点两侧的间距都是同一个 connector 宽度，天然等距。
- *
- * 虚线流动动画（设计稿交互⑤）与黄点涟漪（交互⑥）都在 CSS 里
- * （见 TodoPanel.module.css）。
+ * 进度线（10 点滑窗）：扁平序列 dot / connector / dot / connector …
+ * @param props.todos - 全部任务。
+ * @returns 线元素。
  */
 function ProgressLine({ todos }: { todos: readonly TodoItem[] }) {
   const activeIndex = todos.findIndex(item => item.status === 'in_progress')
-  // 滑动窗口（用户 2026-09-16 定调，todo.todo-panel.dense-progress-line）：
-  // ① 最多 10 个圆点；② 超过 10 个时已完成的前缀被裁掉——第 1 个执行完显示 2–11、
-  // 再完一个显示 3–12……**任何时刻恒显示 10 个**（不足 10 个显示实际数）。
-  // 窗口起点 = max(0, activeIndex - 9)，让进行中的任务尽量在窗口内（已完成的
-  // 前缀随进度逐步滚出视野）。
-  const MAX_DOTS = 10
   const startIndex = todos.length <= MAX_DOTS
     ? 0
     : Math.max(0, (activeIndex === -1 ? todos.length - MAX_DOTS : Math.min(activeIndex, todos.length - MAX_DOTS)))
@@ -86,16 +91,11 @@ function ProgressLine({ todos }: { todos: readonly TodoItem[] }) {
         const index = startIndex + windowIndex
         const tone = dotTone(item.status)
         return (
-          <Fragment key={item.content}>
+          <Fragment key={`${index}:${item.content}`}>
             {windowIndex > 0 && (
-              <span
-                className={css.connector}
-                data-tone={connectorTone(index - 1, activeIndex)}
-              />
+              <span className={css.connector} data-tone={connectorTone(index - 1, activeIndex)} />
             )}
             <span className={css.dot} data-tone={tone}>
-              {/* 进行中：黄点自身呼吸 + 双层涟漪 halo
-                  （设计稿 halo1 14px@50% / halo2 20px@25%）。 */}
               {tone === 'active' && (
                 <>
                   <span className={css.haloOuter} />
@@ -110,72 +110,184 @@ function ProgressLine({ todos }: { todos: readonly TodoItem[] }) {
   )
 }
 
+/** 当前焦点项（进行中优先 → 最后一条 → 第一条）。 */
+function focusOf(todos: readonly TodoItem[]): TodoItem | undefined {
+  return todos.find(item => item.status === 'in_progress') ?? todos[todos.length - 1] ?? todos[0]
+}
+
+/** 焦点项的下一条（「接下来」；无则 undefined）。 */
+function nextOf(todos: readonly TodoItem[], focus: TodoItem | undefined): TodoItem | undefined {
+  if (focus === undefined) return undefined
+  const index = todos.indexOf(focus)
+  if (index < 0) return undefined
+  for (let i = index + 1; i < todos.length; i += 1) {
+    const candidate = todos[i]
+    if (candidate !== undefined && candidate.status !== 'completed') return candidate
+  }
+  return undefined
+}
+
+/** 浮层的三组顺序（设计稿 C 板：已完成 → 进行中 → 待处理）。 */
+const POPOVER_GROUPS: readonly { status: TodoItem['status']; key: ConversationKey }[] = [
+  { status: 'completed', key: 'todo.group.done' },
+  { status: 'in_progress', key: 'todo.group.active' },
+  { status: 'pending', key: 'todo.group.pending' },
+]
+
 export function TodoPanel({ todos, t }: TodoPanelProps) {
   const [expanded, setExpanded] = useState(false)
-  if (todos.length === 0) return null
+  const [popoverOpen, setPopoverOpen] = useState(false)
+  const rootRef = useRef<HTMLElement | null>(null)
 
-  // hover 浮层（交互②）要展示「当下最该看的那个任务」：优先进行中，
-  // 其次最后一条，兜底第一条。
-  const focus = todos.find(item => item.status === 'in_progress')
-    ?? todos[todos.length - 1]
-    ?? todos[0]
+  // 浮层关闭：Esc + 点浮层/胶囊外（设计稿规格 5「点触发器 / Esc / 点浮层外」）。
+  useEffect(() => {
+    if (!popoverOpen) return undefined
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setPopoverOpen(false)
+    }
+    const onPointerDown = (e: PointerEvent): void => {
+      const el = rootRef.current
+      if (el !== null && e.target instanceof Node && !el.contains(e.target)) setPopoverOpen(false)
+    }
+    document.addEventListener('keydown', onKeyDown, true)
+    document.addEventListener('pointerdown', onPointerDown, true)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown, true)
+      document.removeEventListener('pointerdown', onPointerDown, true)
+    }
+  }, [popoverOpen])
+
+  if (todos.length === 0) return null
 
   const done = todos.filter(item => item.status === 'completed').length
   const active = todos.filter(item => item.status === 'in_progress').length
   const pending = todos.length - done - active
-
-  // 折叠态进度文案（用户反馈：只有圆点太单调、认不出是什么组件）。
-  // 复用既有 locale key，零计数段省略 —— 与官方「1 进行中 · 5 待处理」同款读法。
-  // 分隔用 en-space（U+2002）：HTML 会折叠连续 ASCII 空格，要让「·」两侧
-  // 有呼吸感必须用宽空格。
-  const progressText = [
-    ...done > 0 ? [t('todo.progress.done', { done })] : [],
-    ...active > 0 ? [t('todo.progress.active', { active })] : [],
-    ...pending > 0 ? [t('todo.progress.pending', { pending })] : [],
-  ].join('\u2002·\u2002')
+  // 设计稿 hJpKX A 板：计数是「3 / 12」（已完成 / 总数）两段式，不是旧的
+  // 「2 已完成 · 1 进行中 · 3 待处理」三段。
+  const countText = `${done} / ${todos.length}`
+  const focus = focusOf(todos)
+  const next = nextOf(todos, focus)
+  const allLabel = t('todo.all', { total: todos.length })
+  const summary = `${t('todo.title')} ${countText}`
 
   return (
-    <section className={css.root} data-testid="todo-panel" data-expanded={expanded}>
+    <section
+      ref={rootRef}
+      className={css.root}
+      data-testid="todo-panel"
+      data-expanded={expanded}
+      data-popover-open={popoverOpen}
+    >
       <button
         type="button"
         className={css.trigger}
         aria-expanded={expanded}
-        aria-label={`${t('todo.summary', { total: todos.length, done, active })}；${expanded ? t('todo.collapse') : t('todo.expand')}`}
-        onClick={() => { setExpanded(v => !v) }}
+        aria-label={`${summary}；${expanded ? t('todo.collapse') : t('todo.expand')}`}
+        onClick={() => {
+          // 收放不位移（规格 5）：收起时先关浮层（浮层先收）再回胶囊。
+          setExpanded((prev) => {
+            if (prev) setPopoverOpen(false)
+            return !prev
+          })
+        }}
       >
-        {/* 身份标识（图标 + 名称）：让用户一眼知道这是「任务」控件，而不是
-            一串无来由的圆点。 */}
-        <span className={css.lead} aria-hidden><IconChecklistOutlineMedium /></span>
+        <span className={css.lead} aria-hidden><IconChecklistOutlineMedium size={14} /></span>
         <span className={css.title}>{t('todo.title')}</span>
-        <span className={css.progress}>{progressText}</span>
+        <span className={css.progress}>{countText}</span>
         <ProgressLine todos={todos} />
         <span className={css.chevron} data-expanded={expanded}>
-          {/* issue #125：展开 ⇒ 朝上（收起朝向下方列表），与仓库其它卡片一致，
-              且保留 main 上现役的 OutlineMedium 图标族（`Outline14` 在当前
-              primitives 版本里已不存在，PR #187 的原始写法会把导入打空）。 */}
-          {expanded ? <IconChevronUpOutlineMedium size={10} /> : <IconChevronDownOutlineMedium size={10} />}
+          {/* 设计稿 VVoDi ④ / hJpKX：折叠 chevron-up（点它展开），展开 chevron-down（点它收起）。
+              issue #125 的「折叠向下」与本设计稿相反 —— 用户 2026-12-25 拍板按设计稿。 */}
+          {expanded ? <IconChevronDownOutlineMedium size={10} /> : <IconChevronUpOutlineMedium size={10} />}
         </span>
       </button>
-      {/* 设计稿交互②：hover 圆点浮现当前任务名称。自绘浮层（跟随 corum 玻璃主题）
-          而非 title 属性 —— title 会出系统级黄框、不可主题化。显隐由 CSS 的
-          .trigger:hover/.focus-visible 兄弟选择器驱动，无需 React 状态。 */}
-      <div className={css.tooltip} role="tooltip">
-        {focus !== undefined ? focus.content : ''}
-      </div>
-      {/* 展开态（交互③「点击进度线：展开为任务栏」）：列出**全部**任务项。
-          早先只渲染 focus 一条，是因为把设计稿 `mugD6` 的 head 误读成了「整个
-          展开态」—— 那只是展开态的标题行；进度线本身代表全部任务，展开后必须
-          与进度线的圆点一一对应，否则点数和条目数对不上（用户报「有多个任务却
-          只显示一个」）。 */}
+
+      {/* hover 任务名浮层（纯 CSS，设计稿交互④）：只在折叠态出现（展开后焦点行已显示）。 */}
+      {!expanded && (
+        <div className={css.tooltip} role="tooltip">
+          {focus !== undefined ? focus.content : ''}
+        </div>
+      )}
+
+      {/* 展开态（定稿 hJpKX B 板 · 定高 96 = 表头 40 + 焦点行 56）：
+          只讲「现在做哪条、下一条是什么」，其余只给数量。 */}
       {expanded && (
-        <ul className={css.list}>
-          {todos.map(item => (
-            <li key={item.content} className={css.item} data-tone={dotTone(item.status)}>
-              <span className={css.itemGlyph} data-tone={dotTone(item.status)} aria-hidden />
-              <span className={css.itemText}>{item.content}</span>
-            </li>
-          ))}
-        </ul>
+        <div className={css.body} data-todo-body="true">
+          <div className={css.focus}>
+            <div className={css.now}>
+              <span className={css.pulse} aria-hidden />
+              <span className={css.nowText}>{focus !== undefined ? focus.content : ''}</span>
+            </div>
+            {next !== undefined && (
+              <div className={css.next}>
+                <span className={css.nextIcon} aria-hidden>↳</span>
+                <span className={css.nextText}>{next.content}</span>
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            className={css.allChip}
+            aria-haspopup="dialog"
+            aria-expanded={popoverOpen}
+            onClick={() => { setPopoverOpen(v => !v) }}
+          >
+            <span>{allLabel}</span>
+            <span className={css.allChev} aria-hidden>›</span>
+          </button>
+        </div>
+      )}
+
+      {/* 全量浮层（定稿 hJpKX C 板）：484×285，absolute 贴胶囊上方 8px，
+          盖住会话但不推动它（规格 3）。三组（已完成 → 进行中 → 待处理）+ 内滚 + 底渐隐。 */}
+      {expanded && popoverOpen && (
+        <div className={css.popover} role="dialog" aria-label={t('todo.popover.title')} data-todo-popover="true">
+          <div className={css.popHead}>
+            <span className={css.popLead} aria-hidden><IconChecklistOutlineMedium size={14} /></span>
+            <span className={css.popTitle}>{t('todo.popover.title')}</span>
+            <span className={css.popCount}>{todos.length}</span>
+            <span className={css.popSpacer} />
+            <button
+              type="button"
+              className={css.popClose}
+              aria-label={t('todo.popover.close')}
+              onClick={() => { setPopoverOpen(false) }}
+            >
+              ×
+            </button>
+          </div>
+          <div className={css.popViewport} data-todo-popover-viewport="true">
+            {POPOVER_GROUPS.map((group) => {
+              const items = todos.filter(item => item.status === group.status)
+              if (items.length === 0) return null
+              return (
+                <Fragment key={group.status}>
+                  <div className={css.popGroup}>
+                    {t(group.key, { count: items.length })}
+                  </div>
+                  {items.map(item => (
+                    <div key={item.content} className={css.popItem} data-tone={dotTone(item.status)}>
+                      <span className={css.popMark} data-tone={dotTone(item.status)} aria-hidden>
+                        {group.status === 'completed' ? '✓' : ''}
+                      </span>
+                      <span className={css.popItemText}>{item.content}</span>
+                      {group.status === 'in_progress' && (
+                        <span className={css.popTag}>{t('todo.group.activeTag')}</span>
+                      )}
+                    </div>
+                  ))}
+                </Fragment>
+              )
+            })}
+          </div>
+          <div className={css.popFade} aria-hidden />
+          <div className={css.popDivider} aria-hidden />
+          <div className={css.popFoot}>
+            <span>{t('todo.popover.footer', { total: todos.length, done, pending: pending + active })}</span>
+            <span className={css.popSpacer} />
+            <span>{t('todo.popover.esc')}</span>
+          </div>
+        </div>
       )}
     </section>
   )

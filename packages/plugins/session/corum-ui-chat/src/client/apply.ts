@@ -35,6 +35,9 @@ import { en, NS, zh } from './locale.ts'
 import { TranscriptViewRow, type TranscriptViewRowInjected } from './settings/TranscriptViewRow.tsx'
 import { createChatStore } from './stores.ts'
 import { TranscriptViewPolicy } from './transcript-view.ts'
+import { DensityPolicy } from './density.ts'
+import { bindOpenSplitChild, type SplitSessionCapability } from './chat/open-split-child.ts'
+import { DensitySeg, type DensitySegInjected } from './settings/DensitySeg.tsx'
 import { patchUpdateQueueWire } from './update-queue-wire.ts'
 import { createChatRuntime, primeSubagentChildCache, primeSubagentProgressChannel, type ChatRuntimeService } from './chat-runtime.ts'
 import { FileToolView } from './toolviews/FileToolView.tsx'
@@ -155,6 +158,17 @@ function detailsLayout(ctx: Context): DetailsCapableLayout {
  */
 interface SplitPaneCapableLayout {
   openSplitPane(payload: { key: string; title: string; props?: Record<string, unknown> }): void
+}
+
+/**
+ * 取 ctx.layout 的「**读**分栏当前子会话」能力面（设计稿 `Ey88X` A 板 ③ 态）。
+ * 与 `splitPaneLayout` 同款运行时探测；缺面返回 undefined。
+ */
+function splitSessionCapabilityOf(layout: unknown): SplitSessionCapability | undefined {
+  if (layout === null || typeof layout !== 'object') return undefined
+  const candidate = layout as { getSplitSessionId?: unknown; onSplitSessionChange?: unknown }
+  if (typeof candidate.getSplitSessionId !== 'function' || typeof candidate.onSplitSessionChange !== 'function') return undefined
+  return layout as unknown as SplitSessionCapability
 }
 
 /** 取 ctx.layout 的分栏能力面（运行时探测）。不具备 openSplitPane 时返回 undefined。 */
@@ -332,6 +346,10 @@ export function apply(ctx: Context): void {
   const transcriptView = new TranscriptViewPolicy(
     ctx.configForms.get<ChatSettings>(CHAT_SETTINGS_NAMESPACE),
   )
+  // 信息流密度三档（设计源 AI 会话.pen → LnRWd；决策 7 = 独立字段）。
+  const density = new DensityPolicy(
+    ctx.configForms.get<ChatSettings>(CHAT_SETTINGS_NAMESPACE),
+  )
 
   /**
    * fork（corum）：把「改动审查保留天数」推给 host 的影子 git 仓库服务。
@@ -363,6 +381,7 @@ export function apply(ctx: Context): void {
     return {
       review: source,
       cwd: ctx.sessions.list.getSnapshot().byId[sessionId]?.cwd,
+      hooks: { density: density.mode },
       // 点击文件行 → 「本轮改动前 ↔ 当前」diff tab。两步：
       //   ① source.fileBefore(path) 从影子 git 仓库取**精确**的改动前内容；
       //   ② corumEditor.openContentDiff 把原文交给编辑器开 diff tab。
@@ -408,6 +427,22 @@ export function apply(ctx: Context): void {
     }),
   }, TranscriptViewRow))
 
+  // 信息流密度三档 seg（设计源 AI 会话.pen → LnRWd 三块板的 session-topbar：
+  // 「标题 | sp | seg 紧凑 / 标准 / 完整 | 轨迹按钮」）。落在会话顶栏右侧工具位
+  // （`conversation.session.header.utilities`，list 槽，升序）——
+  // order -1 让它在 celer 壳的轨迹按钮（order 0）**左侧**。
+  ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
+    name: 'conversation.session.header.utilities',
+    id: 'density-seg',
+    order: -1,
+    locale: NS,
+    inject: (): DensitySegInjected => ({
+      // 段控读「意图档」（点下去立刻高亮）；连点合并成一次发布（R5 合并避让）。
+      hooks: { density: density.desired },
+      setDensity: (tier) => { density.setMode(tier) },
+    }),
+  }, DensitySeg))
+
   ctx.slots.inject('conversation.view', () => {
     const disposeView = ctx.slots.register({
       name: 'conversation.view',
@@ -441,15 +476,20 @@ export function apply(ctx: Context): void {
         // 能力探测调 layout.openSplitPane({key:'session', title:'子 Agent 查看',
         // props:{sessionId, mode:'view'}})；不具备 openSplitPane 时 setOpenChildInSplit
         // 传 undefined ⇒ openChildInSplit 自动回落 openSession。
+        // 副栏当前子会话（设计稿 Ey88X A 板 ③ 态要卡片显「已开栏」）——按壳的
+        // layout 能力面探测；没有这个面（旧壳）就恒 undefined，卡片按静息态渲染。
+        bindOpenSplitChild(splitSessionCapabilityOf(ctx.layout))
         chatRuntime.setOpenChildInSplit(splitPaneLayout(ctx.layout) === undefined
           ? undefined
-          : (id: string) => {
+          : (id: string, mode?: 'stream' | 'trajectory') => {
               const capable = splitPaneLayout(ctx.layout)
               if (capable === undefined) return false
               capable.openSplitPane({
                 key: 'session',
                 title: '子 Agent 查看',
-                props: { sessionId: id, mode: 'view' },
+                // mode 是**反应态**（stream = 实时流，trajectory = 轨迹回放）——
+                // 卡片 head 的 activity 按钮走 trajectory（设计稿 `Ey88X` B 板）。
+                props: { sessionId: id, mode: 'view', replay: mode === 'trajectory' },
               })
               return true
             })
@@ -476,7 +516,7 @@ export function apply(ctx: Context): void {
         // SubagentChanges 非隔离 diff 打开的 resolveWorkspacePath(cwd, path) 基准。
         chatRuntime.setSessionCwd(() => ctx.sessions.list.getSnapshot().byId[sessionId]?.cwd)
         return {
-          hooks: { transcriptView: transcriptView.mode },
+          hooks: { transcriptView: transcriptView.mode, density: density.mode },
           keyedHooks: {
             chatNode: key => chat.getSnapshot().nodes.source(key),
             chatNodeProcess: key => chat.getSnapshot().nodes.processSource(key),
@@ -508,6 +548,41 @@ export function apply(ctx: Context): void {
               .catch(() => {
                 // Fork or child-title failure leaves the source view unchanged.
               })
+          },
+          // 重试上一轮（设计源 `AI 会话.pen` → `pg00400` 错误卡定稿 UAewJ）：
+          // 原样重发最后一条 user 提问（session.prompt queue），原错误行留档不删。
+          // 机制侧没有 resume（SessionFace.prompt 只有 queue / steer）⇒ 「继续」
+          // 按设计稿降级成「重试」（`continuationAvailable` 恒 false）。
+          continuationAvailable: false,
+          retryLastTurn: async () => {
+            const snap = chat.getSnapshot()
+            const nodes = snap.nodes.values()
+            let lastUserText: string | undefined
+            for (let i = nodes.length - 1; i >= 0; i -= 1) {
+              const n = nodes[i]
+              if (n !== undefined && n.kind === 'user') {
+                const content = (n as { data?: { content?: readonly unknown[] } }).data?.content
+                if (Array.isArray(content)) {
+                  const texts: string[] = []
+                  for (const block of content) {
+                    const b = block as { type?: string; text?: string }
+                    if (b.type === 'text' && typeof b.text === 'string') texts.push(b.text)
+                  }
+                  lastUserText = texts.join('')
+                  if (lastUserText !== '') break
+                }
+              }
+            }
+            if (lastUserText === undefined || lastUserText === '') {
+              notifyUser('重试失败', '没有可重发的上一轮提问')
+              return false
+            }
+            const result = await session.prompt([{ type: 'text', text: lastUserText }], 'queue')
+            if (!result.ok) {
+              notifyUser('重试失败', `${result.error.code}: ${result.error.message}`)
+              return false
+            }
+            return true
           },
           // 撤回插话（②）：仅在 next-step 待认领窗口内有效 —— Host 端由
           // @corum/corum-session-queue-revert 的 requeue 分支把消息原子移回
@@ -547,7 +622,11 @@ export function apply(ctx: Context): void {
         }
       },
     }, ChatView)
-    return disposeView
+    return () => {
+      // 卸载时把还在合并窗口里的密度选择落下去（R5：别把用户最后一次点击丢掉）。
+      density.flush()
+      disposeView()
+    }
   })
 
   // 底部状态行（conversation.composer.dock 的 StatsLine）已退役（2026-09-02 用户

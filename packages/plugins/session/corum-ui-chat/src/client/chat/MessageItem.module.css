@@ -278,6 +278,82 @@
   margin-top: calc(5px * var(--corum-density-scale, 1));
 }
 
+/* ── 错误卡（设计源 `AI 会话.pen` → `pg00400` 定稿 UAewJ）─────────────────────
+   定稿形态：宽 520 / `$glass-1` / **error 描边 + r18 + pad14**（现有已对齐）；
+   结构 = head（10px 圆点 + 「本轮运行失败」fs13/600 `$state-error` + 错误码 mono 11）
+   + 正文（fs13 `$label-secondary`）+ **动作行**（主按钮「重试」品牌实底 + 次按钮
+   「复制错误」幽灵 + 右端 meta）。
+   本卡是纵向排布（head/copy/actions 三行），与旧的 3 列 grid 不同 —— 故加
+   `.turnErrorCard` 覆盖 grid（TurnMaxTokensItem 仍走旧的 grid，不受影响）。 */
+.turnErrorCard {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: calc(8px * var(--corum-density-scale, 1));
+}
+
+.turnErrorHead {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  min-width: 0;
+}
+
+.turnErrorHead .turnErrorDot {
+  margin-top: 0;
+  flex: none;
+}
+
+.turnErrorHead .turnErrorTitle {
+  margin-right: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.turnErrorActions {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  margin-top: calc(4px * var(--corum-density-scale, 1));
+}
+
+.turnErrorPrimary,
+.turnErrorSecondary {
+  display: inline-flex;
+  align-items: center;
+  height: calc(28px * var(--corum-density-scale, 1));
+  padding: 0 calc(12px * var(--corum-density-scale, 1));
+  border-radius: 8px;
+  border: none;
+  font: inherit;
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, opacity 0.12s ease;
+}
+
+.turnErrorPrimary {
+  background: var(--dsw-alias-brand-primary);
+  color: var(--corum-label-on-brand);
+}
+
+.turnErrorPrimary:hover:not(:disabled) { opacity: 0.9; }
+
+.turnErrorSecondary {
+  background: var(--corum-glass-1);
+  border: 1px solid var(--corum-glass-border);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.turnErrorSecondary:hover:not(:disabled) { background: var(--corum-glass-2); }
+
+.turnErrorPrimary:disabled,
+.turnErrorSecondary:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .turnErrorCopy {
   min-width: 0;
   overflow-wrap: anywhere;
