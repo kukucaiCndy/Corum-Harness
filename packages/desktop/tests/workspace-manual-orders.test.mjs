@@ -96,15 +96,22 @@ test('preload 暴露了工作区排序的桥方法并绑定到对应 channel', (
 
 test('workspaceListPrefs 规范化：坏数据逐项回落默认', () => {
   assert.deepEqual(desktopSettings.normalizeWorkspaceListPrefs(undefined), {
-    sortMode: 'recency', manualOrder: [], pinned: [],
+    sortMode: 'recency', manualOrder: [], pinned: [], pinnedSessions: [],
   })
   assert.deepEqual(desktopSettings.normalizeWorkspaceListPrefs({ sortMode: 'nope' }), {
-    sortMode: 'recency', manualOrder: [], pinned: [],
+    sortMode: 'recency', manualOrder: [], pinned: [], pinnedSessions: [],
   })
   assert.deepEqual(
-    desktopSettings.normalizeWorkspaceListPrefs({ sortMode: 'manual', manualOrder: ['w1', 2, 'w1', 'w2'], pinned: ['p1', null, 'p1'] }),
-    { sortMode: 'manual', manualOrder: ['w1', 'w2'], pinned: ['p1'] },
+    desktopSettings.normalizeWorkspaceListPrefs({
+      sortMode: 'manual',
+      manualOrder: ['w1', 2, 'w1', 'w2'],
+      pinned: ['p1', null, 'p1'],
+      pinnedSessions: ['s2', '', 's2', 7, 's1'],
+    }),
+    { sortMode: 'manual', manualOrder: ['w1', 'w2'], pinned: ['p1'], pinnedSessions: ['s2', 's1'] },
   )
+  // 任务列表置顶会话：缺失 / 非数组一律回落空数组（旧配置兼容）
+  assert.deepEqual(desktopSettings.normalizeWorkspaceListPrefs({ pinnedSessions: 'bad' }).pinnedSessions, [])
 })
 
 test('workspaceListPrefs 写读往返：与文件里其它键共存，且与 workspaceManualOrders 分开', () => {
@@ -112,12 +119,16 @@ test('workspaceListPrefs 写读往返：与文件里其它键共存，且与 wor
   try {
     writeFileSync(join(home, 'desktop-settings.json'), JSON.stringify({ startupAnimationEnabled: false }))
     desktopSettings.writeWorkspaceManualOrder('w1', ['s1'], home)
-    desktopSettings.writeWorkspaceListPrefs({ sortMode: 'manual', manualOrder: ['w2', 'w1'], pinned: ['w1'] }, home)
+    desktopSettings.writeWorkspaceListPrefs({ sortMode: 'manual', manualOrder: ['w2', 'w1'], pinned: ['w1'], pinnedSessions: ['s2', 's1'] }, home)
     const onDisk = JSON.parse(readFileSync(join(home, 'desktop-settings.json'), 'utf8'))
-    assert.deepEqual(onDisk.workspaceListPrefs, { sortMode: 'manual', manualOrder: ['w2', 'w1'], pinned: ['w1'] })
+    assert.deepEqual(onDisk.workspaceListPrefs, {
+      sortMode: 'manual', manualOrder: ['w2', 'w1'], pinned: ['w1'], pinnedSessions: ['s2', 's1'],
+    })
     assert.deepEqual(onDisk.workspaceManualOrders, { w1: ['s1'] }, '两块偏好不得互相覆盖')
     assert.equal(onDisk.startupAnimationEnabled, false)
-    assert.deepEqual(desktopSettings.readWorkspaceListPrefs(home), { sortMode: 'manual', manualOrder: ['w2', 'w1'], pinned: ['w1'] })
+    assert.deepEqual(desktopSettings.readWorkspaceListPrefs(home), {
+      sortMode: 'manual', manualOrder: ['w2', 'w1'], pinned: ['w1'], pinnedSessions: ['s2', 's1'],
+    })
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
@@ -129,8 +140,16 @@ test('workspaceListPrefs 部分写入保留当前值', () => {
     desktopSettings.writeWorkspaceListPrefs({ pinned: ['w1', 'w2'] }, home)
     desktopSettings.writeWorkspaceListPrefs({ manualOrder: ['w2', 'w1'] }, home)
     assert.deepEqual(desktopSettings.readWorkspaceListPrefs(home), {
-      sortMode: 'recency', manualOrder: ['w2', 'w1'], pinned: ['w1', 'w2'],
+      sortMode: 'recency', manualOrder: ['w2', 'w1'], pinned: ['w1', 'w2'], pinnedSessions: [],
     })
+    // 写任务列表置顶会话不丢其它字段
+    desktopSettings.writeWorkspaceListPrefs({ pinnedSessions: ['s2', 's1'] }, home)
+    assert.deepEqual(desktopSettings.readWorkspaceListPrefs(home), {
+      sortMode: 'recency', manualOrder: ['w2', 'w1'], pinned: ['w1', 'w2'], pinnedSessions: ['s2', 's1'],
+    })
+    // 取消全部置顶 → 空数组也落盘
+    desktopSettings.writeWorkspaceListPrefs({ pinnedSessions: [] }, home)
+    assert.deepEqual(desktopSettings.readWorkspaceListPrefs(home).pinnedSessions, [])
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

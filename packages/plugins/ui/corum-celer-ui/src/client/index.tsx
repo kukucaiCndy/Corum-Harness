@@ -32,8 +32,8 @@ import { SettingsCenter } from './SettingsCenter.tsx'
 import { assembleSessionsFace, assembleSettingsFace } from './settings-face-assemble.ts'
 import { createSidebarSessionsFace } from './sidebar-sessions.ts'
 import type {
-  NavigationServiceFace, SessionOps, SessionsServiceFace, SidebarSessionsFace, UiSessionServiceFace,
-  WorkspaceOrderBridge, WorkspacesServiceFace,
+  NavigationServiceFace, NotificationsServiceFace, SessionOps, SessionsServiceFace, SidebarSessionsFace,
+  UiSessionServiceFace, WorkspaceOrderBridge, WorkspacesServiceFace,
 } from './sidebar-sessions.ts'
 import type { SidebarActions } from './CelerSidebar.tsx'
 import type { SortMode, SortTarget } from './sidebar-sessions.ts'
@@ -43,7 +43,6 @@ import { createCelerLayout } from './celer-layout.ts'
 import { createSplitPaneStore } from './split-pane.ts'
 import { createDistillArchiveStore } from './distill-archive.ts'
 import { TrajectoryButton } from './TrajectoryButton.tsx'
-import { useDeveloperMode } from './developer-mode.ts'
 import { applyAppearanceVars, loadAppearancePrefs } from './appearance-prefs.ts'
 import type { DrawerPlatform } from './sidebar-drawer.ts'
 import type { ArchivedRow, SessionsFace } from './settings-pages-d.tsx'
@@ -215,8 +214,8 @@ function createWorkspaceOrderBridge(): WorkspaceOrderBridge | undefined {
     corumDesktop?: {
       getWorkspaceManualOrders?: () => Promise<Record<string, string[]>>
       setWorkspaceManualOrder?: (workspaceId: string, order: string[]) => Promise<void>
-      getWorkspaceListPrefs?: () => Promise<{ sortMode: 'recency' | 'manual'; manualOrder: string[]; pinned: string[] }>
-      setWorkspaceListPrefs?: (prefs: Partial<{ sortMode: 'recency' | 'manual'; manualOrder: string[]; pinned: string[] }>) => Promise<unknown>
+      getWorkspaceListPrefs?: () => Promise<{ sortMode: 'recency' | 'manual'; manualOrder: string[]; pinned: string[]; pinnedSessions: string[] }>
+      setWorkspaceListPrefs?: (prefs: Partial<{ sortMode: 'recency' | 'manual'; manualOrder: string[]; pinned: string[]; pinnedSessions: string[] }>) => Promise<unknown>
     }
   }).corumDesktop
   if (b === undefined) return undefined
@@ -527,6 +526,9 @@ function CelerFrameSubscribed({
   )
   // 侧栏工作区动作面（从 sidebarSessions face 构造，传给 CelerFrame → CelerSidebar）。
   const sidebarActions: SidebarActions | undefined = sidebarSessions === undefined ? undefined : {
+    // 导航选中态（2026-12-26 Q4）：选中页由 sidebarSessions face 唯一持有，
+    // 集成中心子项展开 / 任务高亮都由它派生（不写死、不再本地展开 state）。
+    onSelectNav: (id: string) => { sidebarSessions.selectNav(id) },
     onToggleWorkspace: (id: string) => { sidebarSessions.toggleWorkspace(id) },
     onCreateWorkspace: () => { void sidebarSessions.createWorkspace() },
     onRenameWorkspace: (workspaceId: string, title: string) => { void sidebarSessions.renameWorkspace(workspaceId, title) },
@@ -540,6 +542,7 @@ function CelerFrameSubscribed({
     onSaveManualOrder: (workspaceId: string, order: string[]) => { sidebarSessions.saveManualOrder(workspaceId, order) },
     onSaveWorkspaceListOrder: (order: string[]) => { sidebarSessions.saveWorkspaceListOrder(order) },
     onTogglePinWorkspace: (workspaceId: string) => { sidebarSessions.togglePinnedWorkspace(workspaceId) },
+    onTogglePinSession: (sessionId: string) => { sidebarSessions.togglePinnedSession(sessionId) },
     // 会话行右键菜单（2026-12-23）：能力位来自 face.capabilities2，缺席即菜单项不渲染。
     onRenameSession: (sessionId: string, title: string) => sidebarSessions.renameSession(sessionId, title),
     onArchiveSession: (sessionId: string) => sidebarSessions.archiveSession(sessionId),
@@ -577,6 +580,8 @@ function CelerFrameSubscribed({
       onOpenPanel={id => { registry.open(id) }}
       onClosePanel={id => { registry.close(id) }}
       sidebarData={sidebarData}
+      /* 未读数与侧栏 footer 的铃铛角标同源（notifications store 的真实未读；0 = 不显示）。 */
+      unread={sidebarData?.foot.unread ?? 0}
       onNewSession={sidebarSessions === undefined ? undefined : () => { void sidebarSessions.createSession() }}
       onSelectSession={sidebarSessions === undefined ? undefined : (id: string) => { void sidebarSessions.selectSession(id) }}
       sidebarActions={sidebarActions}
@@ -639,11 +644,14 @@ export function apply(ctx: ClientContext): void {
     const workspaces = ctx.get('workspaces', false) as WorkspacesServiceFace | undefined
     const navigation = ctx.get('corumNavigation', false) as NavigationServiceFace | undefined
     const uiSession = ctx.get('uiSession', false) as UiSessionServiceFace | undefined
+    // 未读消息角标的真实数据源（`notifications` store，由 corum-desktop 的 client 半
+    // provide；cordis 服务，红线 1 合规）。可选口径 + `false` 兜底 ⇒ 缺席时未读 0。
+    const notifications = ctx.get('notifications', false) as NotificationsServiceFace | undefined
     const orderBridge = createWorkspaceOrderBridge()
     if (sessions !== undefined) {
       sidebarSessions = createSidebarSessionsFace(
         sessions, workspaces, navigation, uiSession, orderBridge, Date.now(),
-        createSessionOps(ctx),
+        createSessionOps(ctx), notifications,
       )
     }
   } catch (error) {
@@ -771,10 +779,20 @@ export function apply(ctx: ClientContext): void {
         }
         // color-scheme（原生 UA chrome）+ 正文字号轴（`--dsh-content-font-size`）：
         // 同 ThemePresenter 的活；celer 下无人写，补上（会话区 CSS 消费它）。
+        // 阶段 3（Q8 用户拍板）：会话区正文基线改为设计稿 15px（`uPedP` / 气泡 `v7hJIp`），
+        // 缩放仍跟随 celer「界面字号」偏好 `--corum-ui-font-scale`（默认 1 ⇒ 15px）。
+        // 原先这里把 ui-theme 的 `fontSizes.text`（:9333 profile 里是 17px）直接写进来，
+        // 会话正文被固定顶到 17；改为「15px * 界面字号比例」，用户调字号时按比例缩放。
         if (typeof document !== 'undefined') {
           document.documentElement.style.colorScheme = scheme ?? ''
-          const textPx = snapshot?.fontSizes?.text
-          if (textPx !== undefined) body?.style.setProperty('--dsh-content-font-size', `${textPx}px`)
+          body?.style.setProperty('--dsh-content-font-size', 'calc(15px * var(--corum-ui-font-scale, 1))')
+          // Q8：设计稿正文 15px / line-height 1.6（24px）。ui-theme 在 body 上把
+          // `--dsh-content-font-delta` 声明为 `size - 14px`（15 时 = 1px，行高会被
+          // 顶成 25px）；这里同一元素内联覆写为 `size * 1.6 - 24px`（默认 0px），
+          // body 上派生的 `--dsw-font-markdown-*` 行高 token 随之回到 24px，缩放时
+          // 仍按 1.6 比例跟随（18px → 28.8px）。必须在 body 上写：markdown token 在
+          // body 处求值，写在后代无效。
+          body?.style.setProperty('--dsh-content-font-delta', 'calc(15px * var(--corum-ui-font-scale, 1) * 1.6 - 24px)')
         }
         // 官方组件（`--dsw-*` 盘）读 body[data-ds-dark-theme]；celer 禁了 ide-shell，
         // 那个 ThemePresenter 没人挂 ⇒ 自己按同一语义维护它（存在=深色，值是空串）。
@@ -921,16 +939,8 @@ export function apply(ctx: ClientContext): void {
         useCallback((listener: () => void) => registry.subscribe(() => { listener() }), [registry]),
         () => registry.getState(),
       )
-      // 门禁关闭 ⇒ 已展开的轨迹区域**自动收起**（设计稿 vfglL「门禁」原文：
-      // 「关闭时按钮消失，已展开的区域同时自动收起」）。本 effect 挂在 occupant 上
-      // （它在会话顶栏常驻）—— 开发者模式一关就先收面板，再让 TrajectoryButton
-      // 自己 render null（按钮消失）。
-      const developerMode = useDeveloperMode()
-      useEffect(() => {
-        if (!developerMode && registry.getState().open.includes('trajectory')) {
-          registry.close('trajectory')
-        }
-      }, [developerMode])
+      // Q2 用户 2026-12-26 拍板：顶栏只放**恒显**轨迹钮（开发者模式门禁取消 ⇒
+      // 原先「门禁关闭自动收起轨迹区域」的 effect 一并移除）。
       const active = state.active === 'trajectory' && state.open.includes('trajectory')
       return (
         <TrajectoryButton

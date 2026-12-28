@@ -1,0 +1,174 @@
+/* `AI 会话.pen` → `jg00357` → `Oymmw`「添加内容到输入框 ·『+』菜单」
+   主面板 `kPgFH` / 二级技能 `zhLZ2` / 二级命令 `fN6Wm` 1:1 复刻。
+   规则④「只叠两层玻璃」：同一实底材质 + 同一外阴影 0/10 blur24，无外描边、无 backdrop-filter。 */
+
+.panel {
+  position: fixed;
+  z-index: 4000;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 330px;
+  max-width: calc(100vw - 32px);
+  padding: 6px;
+  border: none;
+  border-radius: 0;
+  background: var(--corum-popup-bg, #212131);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.6);
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  font-family: inherit;
+  text-align: left;
+  outline: none;
+}
+
+.panel::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.item {
+  box-sizing: border-box;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 34px;
+  margin: 0;
+  padding: 0 8px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: #F2EFE5;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.2;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+}
+
+.item:hover,
+.item[data-active='true'] {
+  background: rgba(169, 172, 255, 0.12);
+}
+
+.item[data-kb='true'],
+.item[data-kb='true']:hover {
+  background: rgba(169, 172, 255, 0.2);
+  box-shadow: inset 2px 0 0 #A9ACFF;
+}
+
+.item[data-disabled='true'] {
+  opacity: 0.45;
+}
+
+.icon {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: #A7A299;
+}
+
+.item[data-kb='true'] .icon {
+  color: #A9ACFF;
+}
+
+.label {
+  flex: none;
+  font-size: 12.5px;
+  font-weight: 400;
+  color: #F2EFE5;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.desc {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  font-weight: 400;
+  color: #969188;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.sp {
+  flex: 1;
+  min-width: 0;
+  height: 1px;
+}
+
+.suffix {
+  flex: none;
+  font-size: 11px;
+  font-weight: 400;
+  color: #7C776E;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.chev {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: #7C776E;
+}
+
+.item[data-active='true'] .chev,
+.item[data-kb='true'] .chev {
+  color: #A9ACFF;
+}
+
+.hintRow {
+  cursor: default;
+}
+
+.hintRow:hover {
+  background: transparent;
+}
+
+.divider {
+  display: flex;
+  flex: none;
+  align-items: center;
+  width: 100%;
+  height: 9px;
+}
+
+.dividerLine {
+  display: block;
+  width: 100%;
+  height: 1px;
+  background: #F2EFE51F;
+}
+
+.footDiv {
+  flex: none;
+  width: 100%;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: #F2EFE524;
+}
+
+.foot {
+  flex: none;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.4;
+  color: #7C776E;
+  white-space: nowrap;
+}

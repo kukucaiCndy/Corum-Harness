@@ -315,6 +315,49 @@ describe('归档过滤', () => {
   })
 })
 
+/* ── 空草稿会话（blank: true）不进侧栏历史列表（S4「未发消息离开」）──────── */
+
+describe('blank 草稿会话过滤', () => {
+  const makeFace = () => createSidebarSessionsFace(
+    {
+      list: {
+        getSnapshot: () => ({
+          byId: {
+            looseDraft: { displayTitle: '未发消息草稿', updatedAt: 4000, blank: true },
+            looseDone: { displayTitle: '已发消息任务', updatedAt: 3000, blank: false },
+            wsDraft: { displayTitle: '工作区空草稿', updatedAt: 2000, blank: true },
+            wsDone: { displayTitle: '工作区正式任务', updatedAt: 1000 },
+          },
+          phase: 'ready',
+        }),
+        subscribe: () => () => {},
+      },
+    },
+    {
+      list: {
+        getSnapshot: () => ({
+          items: [{ workspaceId: 'ws1', title: '项目 A', sessionIds: ['wsDraft', 'wsDone'] }],
+          archivedSessionIds: [],
+          phase: 'ready',
+        }),
+        subscribe: () => () => {},
+      },
+    },
+    undefined, undefined, undefined, 5000,
+  )
+
+  it('blank=true 不进 looseSessions（任务列表），blank=false 正常显示', () => {
+    const snap = makeFace().getSnapshot()
+    expect(snap.looseSessions.map(r => r.id)).toEqual(['looseDone'])
+  })
+
+  it('blank=true 不进工作区子会话（groups[].sessions），非 blank 成员照常', () => {
+    const groups = makeFace().getSnapshot().workspaces.groups
+    expect(groups).toHaveLength(1)
+    expect(groups[0]!.sessions.map(r => r.id)).toEqual(['wsDone'])
+  })
+})
+
 /* ── 会话右键菜单能力位（缺席的能力不渲染菜单项，不留死按钮）───────────── */
 
 describe('会话行动作能力位', () => {
@@ -432,5 +475,61 @@ describe('工作区列表排序与置顶', () => {
     face.setSortMode('manual', 'workspaces')
     // 手动排序模式下手动顺序对工作区内会话无效，仍按 updatedAt 倒序
     expect(face.getSnapshot().workspaces.groups[0]?.sessions.map(s => s.id)).toEqual(['s2', 's1'])
+  })
+})
+
+/* ── 导航选中态 / 集成中心展开派生 / 未读角标（2026-12-26 Q4 拍板）───────── */
+
+describe('导航选中态与未读角标', () => {
+  const mkNavFace = (notifications?: Parameters<typeof createSidebarSessionsFace>[7]) => createSidebarSessionsFace(
+    { list: { getSnapshot: () => ({ byId: {}, phase: 'ready' }), subscribe: () => () => {} } },
+    { list: { getSnapshot: () => ({ items: [], archivedSessionIds: [], phase: 'ready' }), subscribe: () => () => {} } },
+    undefined, undefined, undefined, 0, undefined, notifications,
+  )
+  /** 当前 active 的导航 id（父行 + 子项，按显示顺序）。 */
+  const activeIds = (face: ReturnType<typeof mkNavFace>): string[] => {
+    const out: string[] = []
+    for (const item of face.getSnapshot().nav) {
+      if (item.active === true) out.push(item.id)
+      for (const sub of item.children ?? []) if (sub.active === true) out.push(sub.id)
+    }
+    return out
+  }
+
+  it('默认落「任务」语境：只有任务 active（不再写死插件高亮）', () => {
+    expect(activeIds(mkNavFace())).toEqual(['task'])
+  })
+
+  it('进集成中心父页：只有父行 active（展开态由父行 active 派生）', () => {
+    const face = mkNavFace()
+    face.selectNav('integrations')
+    expect(activeIds(face)).toEqual(['integrations'])
+  })
+
+  it('进集成中心子页：只有该子项 active（父行不高亮，只靠它派生展开）', () => {
+    const face = mkNavFace()
+    face.selectNav('mcp')
+    expect(activeIds(face)).toEqual(['mcp'])
+  })
+
+  it('切「市场」：只亮市场，不顺手点亮插件', () => {
+    const face = mkNavFace()
+    face.selectNav('market')
+    expect(activeIds(face)).toEqual(['market'])
+  })
+
+  it('带锁的「项目」不可选中', () => {
+    const face = mkNavFace()
+    face.selectNav('project')
+    expect(activeIds(face)).toEqual(['task'])
+  })
+
+  it('未读角标来自 notifications store（!read 计数）；缺席 / 空 = 0', () => {
+    expect(mkNavFace().getSnapshot().foot.unread).toBe(0)
+    const store = {
+      getSnapshot: () => [{ read: false }, { read: true }, { read: false }],
+      subscribe: () => () => {},
+    }
+    expect(mkNavFace(store).getSnapshot().foot.unread).toBe(2)
   })
 })

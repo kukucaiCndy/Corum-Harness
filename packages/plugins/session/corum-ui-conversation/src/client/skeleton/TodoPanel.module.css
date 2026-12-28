@@ -14,22 +14,8 @@
   position: relative;
   flex: none;
   margin: 0 auto;
-  width: calc(
-    100% -
-    var(--dsh-composer-side-clearance) -
-    var(--dsh-composer-side-clearance) -
-    var(--dsh-composer-dock-inset) -
-    var(--dsh-composer-dock-inset) -
-    var(--dsh-composer-dock-inset) -
-    var(--dsh-composer-dock-inset)
-  );
-  max-width: calc(
-    var(--dsh-composer-card-max-width) -
-    var(--dsh-composer-dock-inset) -
-    var(--dsh-composer-dock-inset) -
-    var(--dsh-composer-dock-inset) -
-    var(--dsh-composer-dock-inset)
-  );
+  width: calc(100% - 2 * var(--dsh-composer-side-clearance));
+  max-width: var(--dsh-composer-card-max-width);
   /* 设计稿 task-widget（hJpKX A/B 板）：根高 40 / 96 是**含描边**的（pcoXq 516×40、
      r28V9D 516×96，`stroke: $glass-border` 1px 是 pen 的内描边、不占布局）。
      CSS 的 border 会占布局 ⇒ border-box 下 40+56 + 2px 边框 = 98（实测），
@@ -37,7 +23,7 @@
      —— 高度才精确等于设计稿的 40 / 96。 */
   border: none;
   box-shadow: inset 0 0 0 1px var(--corum-glass-border);
-  border-radius: 14px;
+  border-radius: 0;
   background: var(--corum-glass-1);
   backdrop-filter: var(--corum-glass-blur, blur(20px) saturate(140%));
 }
@@ -237,7 +223,7 @@
   max-width: calc(100% - 32px);
   padding: calc(6px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
   border: 1px solid var(--corum-glass-border);
-  border-radius: 8px;
+  border-radius: 0;
   background: var(--corum-glass-2);
   backdrop-filter: var(--corum-glass-blur, blur(20px) saturate(140%));
   font-size: calc(12px * var(--corum-ui-font-scale, 1));

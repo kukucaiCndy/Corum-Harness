@@ -15,7 +15,7 @@
   padding: calc(10px * var(--corum-density-scale, 1));
   background: var(--corum-glass-2);
   border: 1px solid var(--corum-glass-border);
-  border-radius: 10px;
+  border-radius: 0;
 }
 
 .head {
@@ -45,7 +45,7 @@
   padding: 0;
   margin-left: auto;
   border: 1px solid var(--corum-glass-border);
-  border-radius: 6px;
+  border-radius: 0;
   background: var(--corum-glass-2);
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
@@ -86,6 +86,11 @@
   flex-direction: column;
   gap: calc(6px * var(--corum-density-scale, 1));
   min-width: 0;
+  padding: calc(10px * var(--corum-density-scale, 1));
+  background: var(--corum-glass-2);
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  corner-shape: round;
 }
 
 .branchHead {
@@ -99,15 +104,16 @@
   color: var(--orch-icon, var(--dsw-alias-brand-text));
 }
 
-/* 执行中结果段用 loader 图标，着色为 warn 态 + 旋转（#97 同款 keyframes，
-   CSS Module 隔离故自带一份）。 */
+/* 执行中结果段用 loader 图标，着色为 warn 态 + 旋转（动效①统一 keyframes 名 orch-spin）。 */
 .branchIcon.branchSpin,
 .branchSpin {
-  animation: subagentResultSpin 1.1s linear infinite;
+  animation: orch-spin 1.1s linear infinite;
   color: var(--dsw-alias-state-warn-primary, var(--orch-icon));
 }
 
-@keyframes subagentResultSpin {
+/* CSS Module 会按模块作用域重写 keyframes 名，故本模块内保留同名定义
+   （动画时长/曲线/名称与 OrchestrateCard 的 orch-spin 一致）。 */
+@keyframes orch-spin {
   to { transform: rotate(360deg); }
 }
 
@@ -115,13 +121,56 @@
   .branchSpin { animation: none; }
 }
 
+.branchSection[data-state='running'] .branchTitle { color: var(--dsw-alias-state-warn-primary); }
+.branchSection[data-state='done'] .branchTitle,
+.branchSection[data-state='done'] .branchIcon { color: var(--dsw-alias-state-success-primary); }
+
 .branchTitle {
   /* 设计稿 vFj6E/a2BAPG：图标 13 + 文本 13/500。
-     颜色按状态：执行中=$state-warn / 完成=$state-success。
-     旧实现用 brand-text，三段小标题因此不齐。 */
+     颜色按状态：执行中=$state-warn / 完成=$state-success。 */
   font-size: calc(13px * var(--corum-ui-font-scale, 1));
   font-weight: 500;
   color: var(--dsw-alias-brand-text);
+}
+
+.branchResultActions {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  min-width: 0;
+}
+
+.branchLinkBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(4px * var(--corum-density-scale, 1));
+  padding: calc(3px * var(--corum-density-scale, 1)) calc(7px * var(--corum-density-scale, 1));
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  corner-shape: round;
+  background: var(--corum-glass-2);
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  transition: background 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.branchLinkBtn:hover:not(:disabled) {
+  background: var(--orch-row-hover, var(--corum-glass-2));
+  border-color: var(--corum-glass-border-active);
+}
+
+.branchLinkBtn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.branchResultNote {
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  color: var(--orch-hint, var(--dsw-alias-label-tertiary));
 }
 
 .branchRefresh {
@@ -134,7 +183,7 @@
   padding: 0;
   margin-left: auto;
   border: 1px solid var(--corum-glass-border);
-  border-radius: 6px;
+  border-radius: 0;
   background: var(--corum-glass-2);
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;

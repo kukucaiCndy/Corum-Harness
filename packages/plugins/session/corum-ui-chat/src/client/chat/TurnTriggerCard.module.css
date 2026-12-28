@@ -7,7 +7,7 @@
   gap: 6px;
   max-width: var(--corum-conversation-width, 780px);
   border: 1px solid var(--dsw-alias-border-l1);
-  border-radius: var(--dsw-radius-xl);
+  border-radius: 0;
   background: var(--dsw-alias-markdown-code-block);
   padding: 0;
   margin: 4px 0;

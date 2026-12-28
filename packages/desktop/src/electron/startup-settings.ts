@@ -192,6 +192,7 @@ export function writeWorkspaceManualOrder(
  * - `sortMode`：工作区**列表本身**的排序（`recency` = host 顺序 / `manual` =
  *   用户拖拽后的 `manualOrder`）。
  * - `pinned`：置顶的工作区 id，**最新置顶的在最前**（置顶时 unshift）。
+ * - `pinnedSessions`：置顶的**任务列表散会话** id，**最新置顶的在最前**（置顶时 unshift）。
  *
  * 与 `workspaceManualOrders`（工作区**内**会话顺序）分开存，互不干扰。
  */
@@ -201,11 +202,13 @@ export interface WorkspaceListPrefs {
   readonly manualOrder: readonly string[]
   /** 置顶的工作区 id（最新置顶在最前）。 */
   readonly pinned: readonly string[]
+  /** 任务列表（散会话）的置顶会话 id（最新置顶在最前）。 */
+  readonly pinnedSessions: readonly string[]
 }
 
 /** 工作区列表偏好的缺省值。 */
 export const DEFAULT_WORKSPACE_LIST_PREFS: WorkspaceListPrefs = {
-  sortMode: 'recency', manualOrder: [], pinned: [],
+  sortMode: 'recency', manualOrder: [], pinned: [], pinnedSessions: [],
 }
 
 /**
@@ -235,6 +238,7 @@ export function normalizeWorkspaceListPrefs(value: unknown): WorkspaceListPrefs 
     sortMode: src.sortMode === 'manual' ? 'manual' : 'recency',
     manualOrder: normalizeStringList(src.manualOrder),
     pinned: normalizeStringList(src.pinned),
+    pinnedSessions: normalizeStringList(src.pinnedSessions),
   }
 }
 

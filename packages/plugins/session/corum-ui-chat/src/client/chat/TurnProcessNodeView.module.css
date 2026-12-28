@@ -1,21 +1,25 @@
-/* 折叠组行（设计源 `AI 会话.pen` → `LnRWd` `collapsed-group`）。
+/* 折叠组行（设计源 `AI 会话.pen` 2026-12-28 新稿 → `LnRWd` / `HTYbz` collapsed-group `f4rJ9`）。
  *
- * 设计稿实测：高 32 · pad [0,10] · gap 6 · 图标 12×12 `$label-tertiary` ·
- * 文案 fs11 `$label-tertiary` · 右侧「展开全部」fs10.5/600 `$brand-accent` ·
- * 无底无描边（`fill: undefined`，继承列底色）。
+ * 2026-12-28 无壳细行参数：高 24 · pad [2,0] · gap 6 · 背景完全透明 · 无描边 · r0 ·
+ * 左图标 chevrons-down-up（收起）/ chevrons-up-down（展开）12×12 `#969188` ·
+ * 文案 fs11 / fw400 / lh18 `#969188`（`--dsw-alias-label-tertiary`）；
+ * 按用户 2026-12-28 要求去掉右侧「展开全部/收起」文字，点整行展开/收起，左侧图标指示方向。
  *
  * 交叉评审 `T6gd1`：R1 错误角标（红点 + 「含 N 步失败」）、R3 三通道等价（真 button）、
- * R10 读屏（aria-expanded + aria-label 带条数）。 */
+ * R10 读屏（aria-expanded + aria-label 带条数）。
+ *
+ * ⚠️ 全部规则用 `.root > <child>` 直系限定：展开后的内部 reasoning 行
+ * （`ReasoningRow`）不得跟着变样式。 */
 
 .root {
   box-sizing: border-box;
   display: flex;
   align-items: center;
-  gap: calc(6px * var(--corum-density-scale, 1));
+  gap: 6px;
   width: 100%;
   min-width: 0;
-  height: 32px;
-  padding: 0 calc(10px * var(--corum-density-scale, 1));
+  height: 24px;
+  padding: 2px 0;
   border: none;
   border-radius: 0;
   background: transparent;
@@ -23,39 +27,36 @@
   text-align: left;
 }
 
-.root:hover .label {
-  color: var(--dsw-alias-label-secondary);
+.root:hover {
+  background: transparent;
 }
 
-/* 设计稿：折叠组行左侧是一颗方向指示（`i` 12×12）。折叠 = 朝右（可展开），
-   展开 = 朝下。 */
-.chevron {
+.root:hover > .label {
+  color: var(--dsw-alias-label-secondary, #c9c5bd);
+}
+
+/* 2026-12-28 `HTYbz`：收起 `chevrons-down-up` / 展开 `chevrons-up-down`（在 TSX 切换组件），12×12。 */
+.root > .icon {
   flex: none;
   width: 12px;
   height: 12px;
-  color: var(--dsw-alias-label-tertiary);
-  transform: rotate(-90deg);
-  transition: transform 100ms ease;
+  color: var(--dsw-alias-label-tertiary, #969188);
 }
 
-.root[data-open] .chevron {
-  transform: rotate(0deg);
-}
-
-.label {
+.root > .label {
   min-width: 0;
   overflow: hidden;
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
-  font-weight: normal;
-  line-height: 24px;
-  color: var(--dsw-alias-label-tertiary);
+  font-weight: 400;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary, #969188);
   text-overflow: ellipsis;
   white-space: nowrap;
   transition: color 100ms ease;
 }
 
 /* R1 错误角标：红点 5×5 + 「含 N 步失败」fs10.5 `$state-error`。 */
-.failBadge {
+.root > .failBadge {
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -65,7 +66,7 @@
   white-space: nowrap;
 }
 
-.failDot {
+.root > .failBadge > .failDot {
   flex: none;
   width: 5px;
   height: 5px;
@@ -73,23 +74,8 @@
   background: var(--dsw-alias-state-error-primary);
 }
 
-.spacer {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-/* 「展开全部 / 收起」：fs10.5 / fw600 / $brand-accent。 */
-.action {
-  flex: none;
-  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
-  font-weight: 600;
-  color: var(--corum-brand-accent, var(--dsw-alias-brand-accent));
-  white-space: nowrap;
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .chevron,
-  .label {
+  .root > .label {
     transition: none;
   }
 }

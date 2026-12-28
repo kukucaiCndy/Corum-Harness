@@ -1,18 +1,18 @@
-/* fork（corum）：轮次导航 gutter（设计稿 vESwF）——左 gutter 竖列圆点刻度。
-   刻度 = 8×8 圆点：淡点 $label-tertiary（tertiary），当前点 $brand-primary
-   （brand）+ glass-2 光晕，垂直居中；hover/focus 预览卡翻到右侧（官方右侧
-   横线刻度已退役）。
+/* fork（corum）：轮次导航 gutter——贴会话区最左边缘（侧栏右缘往里 8px）的导轨。
+   刻度 = 8×2 横条（r1）左对齐：静息 $label-dimmed，当前轮拉长到 14×2 + $label-primary
+   （左端对齐向右伸长、无光晕），行距 10（中心距 12px），整体在可视消息带内垂直居中；
+   点一条跳到该轮，hover/focus 预览卡翻到右侧。
    Zero-height sticky slot, like the back-to-bottom control: the rail floats
    over the transcript's left gutter without extending scrollHeight.
 
-   ⚠️ rebase 纪律：本文件是「官方 0.1.3-alpha.1 结构 + 5 处 corum 增量」。
+   ⚠️ rebase 纪律：本文件是「官方 0.1.3-alpha.1 结构 + corum 增量」。
    官方升级时**不要整文件覆盖**（2026-09-07 的 0.1.3 合并 commit f09aa05b 就是
    整文件拷贝官方，把本定制静默还原成原生右侧横线刻度，2026-09-09 用户报障）。
    增量点（grep `fork（corum）` 全部命中）：
-   ① .frame  left: 取代 right:（贴左缘）
-   ② .mark   inset:0 全宽（圆点水平居中）+ ::before 改 8×8 圆点
-   ③ 状态色 markPreview/markActive/focus-visible 换 brand/secondary + 光晕
-   ④ .preview  left:calc(100%+10px) 翻到右侧 + 玻璃化
+   ① .frame  left 定位到消息列 gutter（宽 14px，取代官方 right:）
+   ② .mark   inset:0 全宽 + ::before 为 8×2 横条右对齐（r1）
+   ③ 状态色 markPreview/markActive/focus-visible 用 label-secondary/label-primary，无光晕
+   ④ .preview  left:calc(100%+8px) 翻到右侧 + 玻璃化
    ⑤ previewResponse 颜色 label-tertiary + 入场动画方向取反
    ⑥ `@container` 隐藏阈值 900px → 72px（见文件末尾该规则处的说明）
    官方同名文件在 /Users/kukucai/dsh/packages/client/ui-chat/src/client/chat/
@@ -39,11 +39,14 @@
 
   position: absolute;
   top: calc(var(--turn-rail-band) / 2);
-  /* fork（corum）①：左 gutter（设计稿 vESwF 在 messages 左侧）——贴滚动容器
-     左缘，8 宽刻度列 + 自身 12px 内边距（与右侧 composer side clearance 对称
-     让位）。官方此处是 right:（右侧横线刻度）。 */
-  left: calc(12px - (var(--dsh-composer-side-clearance) + 16px));
-  width: 28px;
+  /* fork（corum）①：贴会话区最左边缘 gutter（侧栏右缘往里 8px），不随正文居中漂移。
+     offsetParent 实测为 `.slot`（sticky，左缘 = 会话区左边缘 + 滚动容器 padding-left）。
+     celer 壳把 `[data-chat-scroll]` 的 padding-left 覆盖为 `var(--dsh-composer-side-clearance)`
+     （CelerFrame.module.css:548-550，非 celer 默认 16px），故令 frame 左缘 =
+     会话区左边缘 + 8px ⇒ left = 8px - clearance。frame 宽 22px（容纳最长 14px
+     横条并向右多留 8px 悬停热区；横条仍在 left:0 左对齐）。官方此处是 right:。 */
+  left: calc(8px - var(--dsh-composer-side-clearance, 16px));
+  width: 22px;
   /* Fixed-pitch marks never compress: a ladder taller than the band scrolls
      inside this frame instead of pushing marks under the composer or above
      the scrollport. */
@@ -100,22 +103,22 @@
   top: calc(var(--turn-natural-position) + var(--turn-rail-inset));
   right: 0;
   left: 0;
-  height: 10px;
+  height: 12px;
   transform: translateY(-50%);
   transition: top 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
   animation: dsh-turn-mark-enter 150ms ease-out;
 }
 
 /* The rail owns pointer input for the whole column, so a mark is a keyboard
-   destination that paints one dot — never a mouse target of its own. */
+   destination that paints one bar — never a mouse target of its own. */
 .mark {
   position: absolute;
-  /* fork（corum）②：刻度列水平居中（设计稿 vESwF alignItems center）——28 宽
-     frame 内圆点居中；官方是 inset:0 0 0 auto + width:20px 的右对齐横线。 */
+  /* fork（corum）②：14 宽 frame 内全宽承接键盘焦点（命中由 frame 统一计算）；
+     横条在 ::before 里 right:0 右对齐。官方是 inset:0 0 0 auto + width:20px。 */
   inset: 0;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: 2px;
   background: transparent;
   cursor: pointer;
   pointer-events: none;
@@ -124,51 +127,49 @@
 .mark::before {
   position: absolute;
   top: 50%;
-  /* fork（corum）②：8×8 圆点（设计稿 dot），水平+垂直居中；官方是 12×2 横线
-     右对齐（right:0）。 */
-  left: 50%;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--dsw-alias-label-tertiary);
+  /* fork（corum）②：横条基础宽 8px，悬停（未悬停为选中）及其邻近条由 --turn-bar-width 山峰渐变，frame 内左对齐。 */
+  left: 0;
+  right: auto;
+  width: var(--turn-bar-width, 8px);
+  height: 2px;
+  border-radius: 1px;
+  background: var(--dsw-alias-label-dimmed, #6E6960);
   content: '';
-  transform: translate(-50%, -50%);
-  transition: background-color 140ms ease, box-shadow 140ms ease;
+  transform: translateY(-50%);
+  transition: width 140ms ease, background-color 140ms ease, opacity 140ms ease;
 }
 
-/* 未载入轮次（历史未分页进来）：圆点尺寸不变，只压一档透明度（官方此处是
-   横线缩到 8px）。 */
+/* 未载入轮次（历史未分页进来）：横条尺寸不变，只压一档透明度。 */
 .markUnloaded::before {
   opacity: 0.6;
 }
 
-/* fork（corum）③：hover 预览比淡点实一档 + glass-2 光晕。 */
+/* fork（corum）③：hover 预览提亮一档，不加光晕。 */
 .markPreview::before {
-  background: var(--dsw-alias-label-secondary);
-  box-shadow: 0 0 0 3px var(--corum-glass-2);
+  background: var(--dsw-alias-label-secondary, #A7A299);
+  box-shadow: none;
 }
 
 .markBusy::before {
   animation: dsh-turn-mark-busy 1s ease-in-out infinite;
 }
 
-/* fork（corum）③：当前点 = $brand-primary + glass-2 光晕（官方是 label-primary
-   横线加宽到 20px）。 */
+/* fork（corum）③：当前轮拉长到 14×2（左端对齐向右伸长）+ $label-primary 米白，无光晕。 */
 .markActive::before {
-  background: var(--dsw-alias-brand-primary);
-  box-shadow: 0 0 0 3px var(--corum-glass-2);
+  background: var(--dsw-alias-label-primary, #F2EFE5);
+  box-shadow: none;
 }
 
-/* Keyboard focus outranks both resting states: brand color + hairline ring. */
+/* Keyboard focus outranks both resting states: label-primary + hairline ring. */
 .mark:focus-visible::before {
-  background: var(--dsw-alias-brand-primary);
-  box-shadow: 0 0 0 3px var(--corum-glass-border-active);
+  background: var(--dsw-alias-label-primary, #F2EFE5);
+  box-shadow: none;
 }
 
 .mark:focus-visible {
-  outline: 1px solid var(--dsw-alias-brand-primary);
+  outline: 1px solid var(--dsw-alias-label-primary);
   outline-offset: 2px;
-  border-radius: 50%;
+  border-radius: 2px;
 }
 
 .preview {
@@ -187,7 +188,7 @@
   /* fork（corum）④：预览卡翻到右侧（gutter 在左，卡片向右展开进消息区上方）
      + 玻璃化（glass-1 + blur + corum 光边）。官方此处是 right:calc(100%+10px)
      + bg-layer-1 实底。 */
-  left: calc(100% + 10px);
+  left: calc(100% + 8px);
   box-sizing: border-box;
   width: min(300px, calc(100cqw - 120px));
   max-height: var(--turn-preview-height);
@@ -247,18 +248,14 @@
 
 /* fork（corum）⑥：窄容器下隐藏整条 rail 的阈值。
 
-   原值 900px 是照官方口径定的「正文列太窄，刻度没有生存空间」。但本 fork 的
-   rail 已经改了位置：`left: calc(12px - (var(--dsh-composer-side-clearance) + 16px))`
-   ——它贴在**左侧 gutter**里，只占 28px，而正文列在窄容器里的左右 padding 是
-   `clearance + 16px = 32px` ⇒ **32px 的 gutter 装得下 28px 的 rail**（还留 4px）。
-   900px 这条阈值因此把「本来放得下」的情况一起隐藏了。
+   原值 900px 是照官方口径定的「正文列太窄，刻度没有生存空间」。本 fork 的 rail
+   位于消息列左缘 gutter（宽 14px），窄到连正文列都放不下时才需要隐藏。
 
    2026-11-19 用户报障「分栏后左侧快速导航圆点没了」：分栏每栏必然 < 900px ⇒
-   这条规则**无条件命中** ⇒ 圆点全灭（注意这与「gutter 变量缺失」是两个独立的
-   成因——修好外壳对齐之后，这里仍是第二道隐藏源）。
+   这条规则**无条件命中** ⇒ 刻度全灭。
 
-   新阈值 = `2 × (clearance + 16) + 28 + 8` = **72px**：低于它 gutter 才真的装不下
-   rail（再留 8px 呼吸位）。这条规则于是只在「窄到连正文都没有」时才生效。 */
+   新阈值 = **72px**：低于它 gutter 才真的装不下 rail（再留呼吸位）。这条规则
+   只在「窄到连正文都没有」时才生效。 */
 @container (max-width: 72px) {
   .slot {
     display: none;

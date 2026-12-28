@@ -1,0 +1,253 @@
+/* S2 选择态浮层（`SqXhJ` → `f4BGfX` Agent 330 / `G7DHGm` 权限 372）+ 触发胶囊。
+   两套空态（无会话草稿卡 / blank 会话 InputBar）共用，不依赖会话宽度轴。 */
+
+.wrap {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  min-width: 0;
+}
+
+.triggerName {
+  min-width: 0;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chevron {
+  flex: none;
+  color: var(--dsw-alias-label-caption, #969188);
+}
+
+/* tbtn-access：高 28，pad [0,4,0,8]，gap 4，r0，shield 14 + 13/500 + chevron 14。 */
+.permTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 4px 0 8px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.permTrigger:hover:not(:disabled) {
+  background: var(--corum-glass-2);
+}
+.permTrigger[data-open='true'] {
+  background: var(--celer-brand-bg, var(--corum-brand-bg, rgba(169, 172, 255, 0.14)));
+}
+.permTriggerIcon {
+  display: inline-flex;
+  flex: none;
+}
+.permTriggerIcon svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* tbtn-agent：高 26，pad [0,8]，gap 4，r0，bot 14 + 13/500 + chevron 14。 */
+.agentTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.agentTrigger:hover:not(:disabled) {
+  background: var(--corum-glass-2);
+}
+.agentTrigger[data-open='true'] {
+  background: var(--celer-brand-bg, var(--corum-brand-bg, rgba(169, 172, 255, 0.14)));
+}
+.agentTriggerIcon {
+  flex: none;
+}
+.agentTrigger:disabled,
+.permTrigger:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* 浮层壳（`f4BGfX` / `G7DHGm`）：$glass-1 + 1px `$glass-border-active` 米白描边、r0、
+   pad 14、纵向 gap 6；固定定位由 JS 计算（底边 = 输入卡顶 - 12，左缘 = 触发器左缘）。 */
+.popup {
+  position: fixed;
+  z-index: 3000;
+  box-sizing: border-box;
+  width: 330px;
+  max-width: calc(100vw - 16px);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px;
+  background: #191924;
+  border: 1px solid var(--dsw-alias-label-primary, #F2EFE5);
+  border-radius: 0;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.53);
+  backdrop-filter: blur(20px) saturate(140%);
+  color: var(--dsw-alias-label-primary, #F2EFE5);
+  text-align: left;
+}
+@media (prefers-color-scheme: light) {
+  body:not([data-ds-dark-theme]) .popup {
+    background: rgba(255, 255, 255, 0.94);
+  }
+}
+body[data-ds-theme-source='light'] .popup,
+:root[data-ds-theme-source='light'] .popup {
+  background: rgba(255, 255, 255, 0.94);
+}
+
+.permPopup {
+  width: 372px;
+}
+
+.popupHead {
+  box-sizing: border-box;
+  padding: 0 0 4px 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 16px;
+  color: var(--dsw-alias-label-primary, #F2EFE5);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: min(420px, calc(100vh - 240px));
+  overflow-y: auto;
+}
+
+/* 选项行：min-height 47（多选项少选项时精确 47），pad [8,10]，gap 10，r0。 */
+.opt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 47px;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  color: var(--dsw-alias-label-primary, #F2EFE5);
+  flex: none;
+}
+.opt:hover {
+  background: rgba(169, 172, 255, 0.08);
+}
+.opt[data-active='true'] {
+  background: var(--celer-brand-bg, var(--corum-brand-bg, rgba(169, 172, 255, 0.14)));
+}
+
+.iconbox {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 0;
+  background: var(--corum-glass-2, rgba(33, 33, 49, 0.62));
+  color: var(--dsw-alias-label-secondary, #A7A299);
+}
+.iconbox[data-selected='true'] {
+  background: var(--celer-brand-bg, var(--corum-brand-bg, rgba(169, 172, 255, 0.14)));
+  color: var(--dsw-alias-label-primary, #F2EFE5);
+}
+.iconbox svg {
+  width: 14px;
+  height: 14px;
+}
+
+.optCol {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.optName {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 16px;
+  color: var(--dsw-alias-label-primary, #F2EFE5);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.optDesc {
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 13px;
+  color: var(--dsw-alias-label-secondary, #A7A299);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.optRight {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.optCheck {
+  flex: none;
+  color: var(--dsw-alias-label-primary, #F2EFE5);
+}
+
+.warnTag {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  padding: 2px 6px;
+  border-radius: 0;
+  background: rgba(240, 178, 92, 0.12);
+  color: var(--celer-state-warn, #F0B25C);
+  font-size: 10px;
+  line-height: 12px;
+}
+:root[data-ds-theme-source='light'] .warnTag,
+body:not([data-ds-dark-theme]) .warnTag {
+  color: var(--celer-state-warn, #8A5A12);
+}
+
+/* 未接入提示的内置轻量 toast（仅在调用方未传 onNotify 时使用）。 */
+.localToast {
+  position: fixed;
+  left: 50%;
+  bottom: 120px;
+  transform: translateX(-50%);
+  z-index: 1000;
+  box-sizing: border-box;
+  padding: 8px 14px;
+  border-radius: 0;
+  border: 1px solid var(--corum-glass-border, rgba(255, 255, 255, 0.15));
+  background: #1E1E2B;
+  color: var(--dsw-alias-label-primary, #F2EFE5);
+  font-size: 12px;
+  line-height: 16px;
+  pointer-events: none;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+}

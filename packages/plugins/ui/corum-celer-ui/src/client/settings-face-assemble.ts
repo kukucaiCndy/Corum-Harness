@@ -20,6 +20,7 @@
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { ArchivedRow, SessionsFace } from './settings-pages-d.tsx'
 import type {
+  MemoryFactFilter, MemoryFactView, ProjectOption,
   SettingsFace, SettingsOp, SettingsSnapshot, SettingsWriteResult,
   ShortcutCatalogRow, ShortcutConfigRow, ShortcutEditRow, ShortcutSaveRow,
 } from './settings-face.ts'
@@ -130,9 +131,31 @@ interface SessionsCapable {
 /** 工作区服务窄化面。 */
 interface WorkspacesCapable {
   list?: {
-    getSnapshot(): { archivedSessionIds?: readonly string[]; items?: readonly { title?: string; cwd?: string }[] }
+    getSnapshot(): {
+      archivedSessionIds?: readonly string[]
+      items?: readonly {
+        workspaceId?: string
+        title?: string
+        path?: string
+        cwd?: string
+        sessionIds?: readonly string[]
+      }[]
+    }
     subscribe?: (listener: () => void) => () => void
   }
+}
+
+/** 工作区快照 → 项目列表（真实项目名；S4 列表行 / S5 标题取值）。 */
+export function projectWorkspaceOptions(workspaces: WorkspacesCapable | undefined): ProjectOption[] {
+  const items = workspaces?.list?.getSnapshot()?.items ?? []
+  return items.map((item, index) => {
+    const path = item.path ?? item.cwd ?? ''
+    const seg = path.split(/[\\/]/).filter(x => x !== '')
+    const fallback = seg[seg.length - 1] ?? `项目 ${String(index + 1)}`
+    const name = item.title !== undefined && item.title !== '' ? item.title : fallback
+    const id = item.workspaceId !== undefined && item.workspaceId !== '' ? item.workspaceId : (path !== '' ? path : name)
+    return { id, name, path }
+  })
 }
 
 /** 会话「归档行」的纯投影（`archivedSessionIds ∩ sessions.byId` → 行）。 */
@@ -193,10 +216,20 @@ export function assembleSettingsFace(ctx: ClientContext): SettingsFace {
   const editorDisplayPrefs = get<EditorDisplayPrefsCapable>('editorDisplayPrefs')
   const shortcuts = get<ShortcutsCapable>('shortcuts')
   const connection = get<ConnectionCapable>('connection')
+  const workspaces = get<WorkspacesCapable>('workspaces')
 
   const bridge = typeof window === 'undefined'
     ? undefined
     : (window as unknown as { corumDesktop?: DesktopBridge }).corumDesktop
+
+  /** 宿主 RPC 调用（`/api/<service>/<method>`）。 */
+  const callRpc = connection === undefined
+    ? undefined
+    : async <T = unknown>(service: string, method: string, args: Record<string, unknown> = {}): Promise<T> => {
+      const res = await connection.rpc.call('/api', `${service}/${method}`, { args })
+      if (!res.ok) throw new Error(`${res.error.code}: ${res.error.message}`)
+      return res.value as T
+    }
 
   const face: SettingsFace = {
     ...(configForms === undefined ? {} : { describe: configForms.describe() }),
@@ -219,13 +252,24 @@ export function assembleSettingsFace(ctx: ClientContext): SettingsFace {
     ...(openSettingsDocument === undefined
       ? {}
       : { openSettingsDocument: () => openSettingsDocument() }),
-    ...(connection === undefined
+    ...(callRpc === undefined
       ? {}
       : {
-        rpc: async <T = unknown>(service: string, method: string, args: Record<string, unknown> = {}): Promise<T> => {
-          const res = await connection.rpc.call('/api', `${service}/${method}`, { args })
-          if (!res.ok) throw new Error(`${res.error.code}: ${res.error.message}`)
-          return res.value as T
+        rpc: callRpc,
+        memory: {
+          // typert gateway 参数按形参名绑定（`listFacts(input)`）⇒ wire 是 `{ input: filter }`。
+          listFacts: async (filter: MemoryFactFilter = {}) => {
+            const rows = await callRpc<readonly MemoryFactView[]>('memory', 'listFacts', { input: { ...filter } })
+            return Array.isArray(rows) ? rows : []
+          },
+        },
+      }),
+    ...(workspaces === undefined
+      ? {}
+      : {
+        projects: {
+          list: () => projectWorkspaceOptions(workspaces),
+          subscribe: (listener: () => void) => workspaces.list?.subscribe?.(listener) ?? (() => {}),
         },
       }),
     ...(bridge === undefined

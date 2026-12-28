@@ -106,20 +106,16 @@ function TerminalCardBody({ model, t }: { model: NonNullable<ReturnType<typeof t
     : t('terminalCard.lines.collapsed', { output: outputLines })
 
   return (
-    <div className={css.card} data-corum-terminal-card="">
+    <div className={css.card} data-corum-terminal-card="" data-status={model.running ? 'running' : failed ? 'fail' : 'ok'}>
       <div className={css.head}>
         <span className={css.iconBox}>
           <SquareTerminal size={14} strokeWidth={2} className={css.iconBoxIcon} />
         </span>
         <span className={css.title}>{t('terminalCard.title')}</span>
-        {/* 命令行收进头部（2026-10-22 修订）：原为单独占一行（`.cmdRow`），那是折叠态
-            74px 的成因；现在与文件卡的 path chip 同位置、同规格，长命令尾部省略，
-            全文靠 title（hover）与右侧「复制命令」按钮给到。 */}
+        {/* 命令行收进头部：无壳去 chip 底，mono 12 / 500 $label-tertiary，长命令尾部省略。 */}
         <span className={css.cmdChip} data-corum-terminal-cmd="" title={model.command}>
           <span className={css.cmdChipText}>$ {model.command}</span>
         </span>
-        {/* 无需 spacer：命令 chip 自身 flex:1 吃掉全部剩余宽度，右侧这一组
-            自然贴到卡片右端（右侧成组对齐）。留着 spacer 只会与命令抢空间。 */}
         <span className={css.chip}>{linesChip}</span>
         <span className={css.statusPill}>
           <span className={statusClass}>{t(statusKey, { shell })}</span>
@@ -132,8 +128,8 @@ function TerminalCardBody({ model, t }: { model: NonNullable<ReturnType<typeof t
           onClick={onCopyCmd}
         >
           {copiedCmd
-            ? <Check size={14} strokeWidth={2} />
-            : <Copy size={14} strokeWidth={2} />}
+            ? <Check size={13} strokeWidth={2} />
+            : <Copy size={13} strokeWidth={2} />}
         </button>
         <button
           type="button"
@@ -144,19 +140,23 @@ function TerminalCardBody({ model, t }: { model: NonNullable<ReturnType<typeof t
           onClick={toggle}
         >
           {expanded
-            ? <ChevronUp size={14} strokeWidth={2} />
-            : <ChevronDown size={14} strokeWidth={2} />}
+            ? <ChevronUp size={13} strokeWidth={2} />
+            : <ChevronDown size={13} strokeWidth={2} />}
         </button>
       </div>
       {expanded && (
         <div className={css.body} data-corum-terminal-body="">
           {lines.filter(line => line.role !== 'command').map((line, i) => (
             <div className={`${css.bodyLine} ${bodyLineClass(line.role)}`} key={i}>
-              {line.text}
+              <span className={css.bodyNo}>{i + 1}</span>
+              <span className={css.bodyCode}>{line.text}</span>
             </div>
           ))}
           {model.output === undefined && (
-            <div className={`${css.bodyLine} ${css.bodyLineDim}`}>{t('terminalCard.noOutput')}</div>
+            <div className={`${css.bodyLine} ${css.bodyLineDim}`}>
+              <span className={css.bodyNo}>1</span>
+              <span className={css.bodyCode}>{t('terminalCard.noOutput')}</span>
+            </div>
           )}
           {/*
             「复制输出」在**展开体的框内、底部右侧**（2026-09-15 用户定调：
@@ -233,13 +233,12 @@ function FallbackCard({ props, t }: { props: ToolCallViewProps & { t: TFunc }; t
   const body = expanded ? (output || command) : command
 
   return (
-    <div className={css.fallback} data-corum-terminal-card="" data-terminal-fallback="">
+    <div className={css.fallback} data-corum-terminal-card="" data-terminal-fallback="" data-status={!settled ? 'running' : isError ? 'fail' : 'ok'}>
       <div className={css.fallbackHead}>
         <span className={css.iconBox}>
           <SquareTerminal size={14} strokeWidth={2} className={css.iconBoxIcon} />
         </span>
         <span className={css.title}>{t('terminalCard.title')}</span>
-        {/* 与主体同骨架：命令行收进头部 chip（2026-10-22 修订）。 */}
         <span className={css.cmdChip} data-corum-terminal-cmd="" title={command}>
           <span className={css.cmdChipText}>$ {command}</span>
         </span>
@@ -255,8 +254,8 @@ function FallbackCard({ props, t }: { props: ToolCallViewProps & { t: TFunc }; t
           onClick={() => { setExpanded(v => !v) }}
         >
           {expanded
-            ? <ChevronUp size={14} strokeWidth={2} />
-            : <ChevronDown size={14} strokeWidth={2} />}
+            ? <ChevronUp size={13} strokeWidth={2} />
+            : <ChevronDown size={13} strokeWidth={2} />}
         </button>
       </div>
       {expanded && output !== undefined && output !== '' && (

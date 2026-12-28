@@ -76,6 +76,11 @@ export interface SplitSecondaryPaneProps {
   readonly mode?: 'stream' | 'trajectory' | undefined
   /** 切二态（栏头「回放」按钮）。 */
   readonly onModeChange?: ((mode: 'stream' | 'trajectory') => void) | undefined
+  /**
+   * 窄窗单栏降级（D5 G 板）：副栏自身的 44 栏头让位给壳的 44 面包屑顶栏
+   * （`data-celer-split-narrow-head`）⇒ 这里隐藏 `.head`，只留只读说明行 + 子会话流。
+   */
+  readonly narrow?: boolean | undefined
 }
 
 /**
@@ -85,7 +90,7 @@ export interface SplitSecondaryPaneProps {
  */
 export function SplitSecondaryPane({
   sessionId, title, onClose, renderer, readonlyNote, closeLabel, peers, currentId, onSwitch, canReplay,
-  mode, onModeChange,
+  mode, onModeChange, narrow,
 }: SplitSecondaryPaneProps): ReactElement {
   const [pickerOpen, setPickerOpen] = useState(false)
   /** 副栏二态：实时流 / 轨迹回放（同容器切换）。受控优先（壳给了 mode 就用壳的）。 */
@@ -109,7 +114,13 @@ export function SplitSecondaryPane({
     )
   }
   return (
-    <aside className={css.root} data-celer-split-pane="true" aria-label={title} tabIndex={-1}>
+    <aside
+      className={css.root}
+      data-celer-split-pane="true"
+      data-narrow={narrow === true ? 'true' : undefined}
+      aria-label={title}
+      tabIndex={-1}
+    >
       <header className={css.head} data-celer-split-head="true">
         <span className={css.dot} aria-hidden />
         <span className={css.name}>{title}</span>

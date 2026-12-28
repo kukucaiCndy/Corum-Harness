@@ -9,7 +9,7 @@
  * | `Card` 卡片 | padding 12 / gap 6 / `$glass-1` / 1px `$glass-border`（可选 pad：memory 8 / loose 10 / wide 12·14 / pad14 14 / h10 10·14） |
  * | `Row` 行 | A 组：高 40 · gap 10 · gap2（文案内）· 标题 11/600 · 说明 9/1.2；B 组：标题 13/600 · 说明 11 · gap1；D/E/F 组：标题 12/600 · 说明 10.5/1.35 · padding 10 0；紧凑行 32 |
  * | `Select` | 130×24 · pad 0/8 · 11×11 chevron · fs10；E 组 156×26 / 112×26 / 96×26 / 256×26 |
- * | `Switch` | 36×20 · 圆角全径 · padding 3 · knob 14 · 关=`$label-dimmed` · 开=`$brand-primary` |
+ * | `Switch` | 36×20 · r0（设计 `k:CDs9f` 无 cornerRadius）· knob 16×16 圆点 · 关=`$label-dimmed` · 开=`$brand-primary` |
  * | `Slider` | 150 宽 · 轨道 4 高 r999 · knob 12 · 刻度 8 |
  * | `Radio` | 18×18 · stroke 1.5 · 选中 `$brand-primary` 描边 + dot 8（E 组 16×16·dot 6 / 15×15·dot 5.5） |
  * | `Checkbox` | 15×15 · 描边 `$glass-border-active` · 选中 `$brand-primary` |
@@ -20,7 +20,7 @@
  * @module @corum/corum-celer-ui/client/settings-controls
  */
 import type { CSSProperties, ReactElement, ReactNode } from 'react'
-import { Check } from 'lucide-react'
+import { Check, ChevronRight } from 'lucide-react'
 import css from './SettingsCenter.module.css'
 
 /** 密度（逐字取自设计稿节点：a / b / d）。 */
@@ -146,7 +146,7 @@ export function Select({
 }
 
 /**
- * 开关（36×20 · padding 3 · knob 14）。开=`$brand-primary`、关=`$label-dimmed`。
+ * 开关（36×20 · r0 · knob 16×16）。开=`$brand-primary`、关=`$label-dimmed`。
  * @param props - 开 / 切换 / 禁用 / aria。
  * @returns 开关按钮。
  */
@@ -284,7 +284,7 @@ export function Checkbox({
  * @returns 按钮。
  */
 export function LinkButton({
-  children, onClick, disabled, ariaLabel, style: styleName, on: onState,
+  children, onClick, disabled, ariaLabel, style: styleName, on: onState, chevron,
 }: {
   children: ReactNode
   onClick?: () => void
@@ -293,6 +293,8 @@ export function LinkButton({
   style?: 'btn' | 'primary' | 'danger' | 'chip'
   /** chip 的选中态。 */
   on?: boolean
+  /** 尾随 `chevron-right` 12×12 `$label-tertiary`（设计 `VUltp`「去开启」）。 */
+  chevron?: boolean
 }): ReactElement {
   return (
     <button
@@ -305,6 +307,7 @@ export function LinkButton({
       onClick={onClick}
     >
       {children}
+      {chevron === true && <ChevronRight size={12} strokeWidth={2} color="var(--celer-label-tertiary)" aria-hidden />}
     </button>
   )
 }

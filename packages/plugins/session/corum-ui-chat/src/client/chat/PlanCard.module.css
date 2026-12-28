@@ -11,7 +11,7 @@
 .card {
   box-sizing: border-box;
   border: 0.5px solid var(--corum-glass-border);
-  border-radius: var(--dsw-radius-lg);
+  border-radius: 0;
   background: var(--corum-glass-1);
   overflow: hidden;
 }

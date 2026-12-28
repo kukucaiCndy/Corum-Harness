@@ -364,6 +364,8 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     },
   })
 
+  let polishTextRunner: ((text: string, sessionId?: string) => Promise<string>) | undefined
+
   const registerConversationRoot = () => slots.register({
     name: 'conversation',
     locale: NS,
@@ -630,6 +632,18 @@ export function apply(ctx: Context, config: Config = Config({})): void {
               return undefined
             }
           },
+          listPresetOptions: async () => {
+            const result = await connection.rpc.call('/api', 'agentPresets/list', { args: {} })
+            if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
+            const presets = (result.value as { presets?: { id: string; name?: string }[] })?.presets ?? []
+            return presets.map(p => ({ id: p.id, ...(p.name === undefined ? {} : { label: p.name }) }))
+          },
+          selectAgentPreset: async (sessionId, presetId) => {
+            const result = await connection.rpc.call('/api', 'agentPresets/select', {
+              args: { agentId: sessionId, agentPreset: presetId },
+            })
+            if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
+          },
           selectTaskAgent: async (sessionId, profileId) => {
             await call('corumAgent', 'selectTaskAgentProfile', { sessionId, profileId })
             /**
@@ -701,21 +715,41 @@ export function apply(ctx: Context, config: Config = Config({})): void {
       polishDraft: (() => {
         const connection = ctx.get('connection') as ConnectionHandle
         const call = makeCorumRpcCall(connection)
-        return async (sid: string, text: string) => {
-          // 拉泳道事件 → 最近 6 条「user 提问 + AI 最终输出」（text 块，不含 reasoning/tool）。
-          const r = await call<{ events: Array<{ type: string; data: unknown }> }>('corumAgent', 'getTaskSessionEvents', { sessionId: sid, fromSeq: 0 })
-          const history: Array<{ role: 'user' | 'assistant'; text: string }> = []
-          for (const e of r.events) {
-            const content = (e.data as { content?: Array<{ type: string; text?: string }> } | undefined)?.content ?? []
-            const text2 = content.filter(c => c.type === 'text').map(c => c.text ?? '').join('\n').trim()
-            if (text2 === '') continue
-            if (e.type === 'user/message') history.push({ role: 'user', text: text2 })
-            else if (e.type === 'assistant/message') history.push({ role: 'assistant', text: text2 })
+        const runPolishText = async (text: string, sessionId?: string): Promise<string> => {
+          let history: Array<{ role: 'user' | 'assistant'; text: string }> = []
+          if (sessionId !== undefined && sessionId !== '') {
+            try {
+              // 拉泳道事件 → 最近 6 条「user 提问 + AI 最终输出」；超时/失败降级空历史，绝不阻断润色。
+              const r = await Promise.race([
+                call<{ events: Array<{ type: string; data: unknown }> }>('corumAgent', 'getTaskSessionEvents', { sessionId, fromSeq: 0 }),
+                new Promise<never>((_, reject) => { setTimeout(() => { reject(new Error('history timeout')) }, 5000) }),
+              ])
+              for (const e of r.events) {
+                const content = (e.data as { content?: Array<{ type: string; text?: string }> } | undefined)?.content ?? []
+                const text2 = content.filter(c => c.type === 'text').map(c => c.text ?? '').join('\n').trim()
+                if (text2 === '') continue
+                if (e.type === 'user/message') history.push({ role: 'user', text: text2 })
+                else if (e.type === 'assistant/message') history.push({ role: 'assistant', text: text2 })
+              }
+              history = history.slice(-6)
+            } catch (error) {
+              console.warn('[conversation] polish history fetch failed, fallback to empty history', error)
+              history = []
+            }
           }
-          const out = await call<{ polished: string }>('corumAgent', 'polishConversation', { text, history: history.slice(-6) })
+          const out = await call<{ polished: string }>('corumAgent', 'polishConversation', { text, history })
+          if (typeof out?.polished !== 'string' || out.polished.trim() === '') {
+            throw new Error('模型未返回有效的润色结果')
+          }
           return out.polished
         }
+        polishTextRunner = runPolishText
+        return (sid: string, text: string) => runPolishText(text, sid || undefined)
       })(),
+      polishPrompt: (text: string) => {
+        if (polishTextRunner === undefined) return Promise.reject(new Error('润色服务尚未就绪'))
+        return polishTextRunner(text, undefined)
+      },
       // 提示词中英互译（corumAgent/translatePrompt，方向自动判定）——单段文本，
       // 不需会话历史，与 polishDraft 同型下发供 InputBar 翻译按钮调用。
       translateDraft: (() => {
@@ -853,6 +887,8 @@ export function apply(ctx: Context, config: Config = Config({})): void {
       }
       if (sessionId === undefined) {
         return {
+          listSkills: undefined,
+          openSkillMenu: undefined,
           keyboard: undefined,
           addFiles: undefined,
           removeAttachment: undefined,
@@ -878,6 +914,28 @@ export function apply(ctx: Context, config: Config = Config({})): void {
       const inputTriggers = inputHub.inputTriggers(sessionId)
       return {
         keyboard: shell,
+        listSkills: async () => {
+          const connection = ctx.get('connection') as ConnectionHandle | undefined
+          if (connection === undefined) return []
+          const result = await connection.rpc.call('/api', 'skills/list', { args: { request: { sessionId } } })
+          if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
+          const skills = (result.value as { skills?: { name: string; description?: string }[] } | null)?.skills ?? []
+          return skills.map(s => ({ name: s.name, ...(s.description === undefined ? {} : { description: s.description }) }))
+        },
+        openSkillMenu: inputTriggers === undefined
+          ? undefined
+          : () => {
+            shell.dismissPopup()
+            const snapshot = shell.snapshot
+            const span = shell.caretSpan()
+            inputTriggers.toggleSource('skill', {
+              trigger: '/',
+              query: '',
+              quoted: false,
+              position: snapshot.draft.slice(0, span.start).trim() === '' ? 'leading' : 'inline',
+              span: { ...span, draftRev: snapshot.draftRev },
+            })
+          },
         addFiles: (files) => {
           if (sessions.binding(sessionId) === undefined) return t('file.sessionUnavailable')
           try {

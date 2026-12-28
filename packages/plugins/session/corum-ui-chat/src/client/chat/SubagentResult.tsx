@@ -85,7 +85,7 @@ export function useSubagentResult(
  *   以及子会话是否已终态（翻转时自动重拉，见 useSubagentResult 的 settled 说明）。
  */
 export function SubagentResult({
-  childSessionId, t, settled = false, variant = 'card',
+  childSessionId, t, settled = false, variant = 'card', runningHint = false,
 }: {
   childSessionId: string | undefined
   t: ChatNodeViewProps<'subagent-call'>['t']
@@ -93,6 +93,8 @@ export function SubagentResult({
   settled?: boolean
   /** `card` = 子 Agent 卡展开区；`branch` = 编排卡分支行展开区（样式族不同）。 */
   variant?: 'card' | 'branch'
+  /** 编排卡 `ww6wW` 新板：running 时正文给「执行中 · 子 Agent 还没返回…」提示，底部放「重新拉取」按钮行。 */
+  runningHint?: boolean
 }) {
   const [reloadKey, setReloadKey] = useState(0)
   const result = useSubagentResult(childSessionId, true, reloadKey, settled)
@@ -117,10 +119,11 @@ export function SubagentResult({
         empty: css.empty,
         truncated: css.truncated,
       }
+  const dataState = settled ? 'done' : 'running'
   return (
-    <div className={classes.section}>
+    <div className={classes.section} data-state={variant === 'branch' ? dataState : undefined}>
       <div className={classes.head}>
-        {/* 设计稿：结果段图标按状态切换——执行中=loader（$state-warn + chipSpin），
+        {/* 设计稿：结果段图标按状态切换——执行中=loader（$state-warn + 旋转），
             完成=file-check（$state-success）。与「任务详情」的 file-text 区分开。 */}
         {variant === 'branch' && !settled
           ? <Loader size={13} strokeWidth={2} className={`${classes.icon} ${css.branchSpin}`} />
@@ -128,25 +131,41 @@ export function SubagentResult({
             ? <FileCheck size={13} strokeWidth={2} className={classes.icon} />
             : <FileCheck size={14} strokeWidth={2} className={classes.icon} />}
         <span className={classes.title}>{t('subagent.result')}</span>
-        <button
-          type="button"
-          className={classes.refresh}
-          title={t('subagent.result')}
-          aria-label={t('subagent.result')}
-          disabled={childSessionId === undefined}
-          onClick={() => { setReloadKey(n => n + 1) }}
-        >
-          <RefreshCw size={12} strokeWidth={2} />
-        </button>
+        {!runningHint && (
+          <button
+            type="button"
+            className={classes.refresh}
+            title={t('subagent.result')}
+            aria-label={t('subagent.result')}
+            disabled={childSessionId === undefined}
+            onClick={() => { setReloadKey(n => n + 1) }}
+          >
+            <RefreshCw size={12} strokeWidth={2} />
+          </button>
+        )}
       </div>
       {result === undefined
-        ? <div className={classes.empty}>{t('subagent.noResult')}</div>
+        ? <div className={classes.empty}>{variant === 'branch' && !settled ? t('orchestrate.result.runningHint') : t('subagent.noResult')}</div>
         : (
           <>
             <div className={classes.body}>{result.text}</div>
             {result.truncated && <div className={classes.truncated}>{t('subagent.resultTruncated')}</div>}
           </>
         )}
+      {runningHint && (
+        <div className={css.branchResultActions}>
+          <button
+            type="button"
+            className={css.branchLinkBtn}
+            disabled={childSessionId === undefined}
+            onClick={() => { setReloadKey(n => n + 1) }}
+          >
+            <RefreshCw size={11} strokeWidth={2} />
+            {t('orchestrate.result.reload')}
+          </button>
+          <span className={css.branchResultNote}>{t('orchestrate.result.truncatedHint')}</span>
+        </div>
+      )}
     </div>
   )
 }

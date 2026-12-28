@@ -33,6 +33,12 @@ import type { SettingsPageProps } from './SettingsCenter.tsx'
 const UI_THEME_NS = 'ui-theme'
 /** 语言 ns。 */
 const LOCALE_NS = 'locale'
+/**
+ * 会话流信息密度 ns。**不是** `'chat'`：rc3 起 ns = entry id，corum-ui-chat 的
+ * 设置命名空间是 `corum-chat`（`corum-ui-chat/src/chat-settings.ts:13`
+ * `CHAT_SETTINGS_NAMESPACE`），字段名 `density`（`DENSITY_FIELD`）。
+ */
+const CHAT_NS = 'corum-chat'
 /** 命令护栏 ns（官方 bash-sandbox 行；⚠️ 不是 'shell'）。 */
 const SHELL_NS = 'bash-sandbox'
 
@@ -62,6 +68,9 @@ export function AppearancePage({ face }: SettingsPageProps): ReactElement {
   useSettingsSnapshot(face)
   const setTheme = useSetField(face, UI_THEME_NS, theme.revision, 'preference')
   const setLocale = useSetField(face, LOCALE_NS, locale.revision, 'preference')
+  // Q2：密度 seg 移出顶栏后，密度由本页「会话流信息密度」控制（写 corum-chat.density）。
+  const chatNs = useNamespace(face, CHAT_NS)
+  const setDensity = useSetField(face, CHAT_NS, chatNs.revision, 'density')
 
   const [prefs, setPrefs] = useState(readAppearancePrefs)
   const [error, setError] = useState<string | null>(null)
@@ -147,10 +156,10 @@ export function AppearancePage({ face }: SettingsPageProps): ReactElement {
           <Row label="会话流信息密度" desc="控制对话区工具调用与思考过程的展示粒度：紧凑、标准或完整。">
             <Select
               ariaLabel="会话流信息密度"
-              value="standard"
+              value={typeof chatNs.value.density === 'string' ? chatNs.value.density : 'standard'}
               options={[{ id: 'compact', label: '紧凑' }, { id: 'standard', label: '标准' }, { id: 'full', label: '完整' }]}
-              disabled
-              onChange={() => {}}
+              disabled={!chatNs.ready}
+              onChange={(id) => { void write(() => setDensity(id)) }}
             />
           </Row>
         </Card>
@@ -175,6 +184,7 @@ export function AppearancePage({ face }: SettingsPageProps): ReactElement {
           </Row>
           <Row label="系统通知权限" desc="需要系统授权才能弹出通知。">
             <LinkButton
+              chevron
               onClick={() => { setError('系统通知权限需在系统设置中授权（本组合未提供请求入口）') }}
             >
               去开启

@@ -26,6 +26,7 @@ export function SystemPromptRow({ text, t }: SystemPromptRowProps) {
       className={css.root}
       icon={<IconBrowseOutlineMedium size={14} />}
       chevronClassName={css.chevron}
+      titleClassName={css.title}
       title={t('message.systemPrompt')}
       open={open}
       expandable

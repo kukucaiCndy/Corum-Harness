@@ -7,7 +7,7 @@
   padding: calc(10px * var(--corum-density-scale, 1));
   background: var(--corum-glass-2);
   border: 1px solid var(--corum-glass-border);
-  border-radius: 10px;
+  border-radius: 0;
 }
 
 .planHead {

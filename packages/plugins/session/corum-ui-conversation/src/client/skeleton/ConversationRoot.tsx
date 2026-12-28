@@ -2,19 +2,17 @@
 // chain, AND the composer bar (session-maybe slot) stay mounted across
 // no-session/session transitions — the bar renders inert via owner props.
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import clsx from 'clsx'
-import { ArrowLeft, Bot } from 'lucide-react'
+import { ArrowLeft } from 'lucide-react'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { ConversationSlotProps, InputZone, TaskAgentInfo } from '../contract/slots.ts'
+import type { ConversationSlotProps, InputZone } from '../contract/slots.ts'
 import { conversationPhase } from '../contract/snapshot.ts'
 import { WorkspaceChip, workspaceLabel } from './EmptyHero.tsx'
 import { EmptyStateHero } from './EmptyStateHero.tsx'
 import { NewChatPage } from './NewChatPage.tsx'
-import { SuggestionChips } from './SuggestionChips.tsx'
-import { AgentTwoLevelSelect } from './AgentTwoLevelSelect.tsx'
-import { isHostAllocatedSessionDir } from '@corum/corum-ui-base/client'
+import { HeroAgentSelect } from './EmptySelectPopups.tsx'
 import css from './ConversationRoot.module.css'
 
 /** Full props composed from the slot contract. */
@@ -138,7 +136,7 @@ function WidthHandle(props: {
 export function ConversationRoot({
   sessionId, useSession, useSessions, useSessionStatus,
   useWorkspaces, useConversation, useInput, useComposerBlock, inputActions,
-  renderSlot, renderSlotChain, selectWorkspace, emptyActions, newTaskForm, polishDraft, translateDraft, t,
+  renderSlot, renderSlotChain, selectWorkspace, emptyActions, newTaskForm, polishDraft, polishPrompt, translateDraft, t,
   readOnly = false, hintText,
 }: ConversationRootProps) {
   const session = useSession(s => s)
@@ -297,8 +295,7 @@ export function ConversationRoot({
    *   工作区/Agent chip，用户可直接发第一条消息（发完 blank 翻转、会话留存）。
    */
   const hasSession = sessionId !== undefined
-  /** 无工作区会话（host 分配的独立目录，目录名 = sessionId）：副标语按「无工作区」呈现。 */
-  const hostAllocatedCwd = cwd !== undefined && cwd !== '' && isHostAllocatedSessionDir(cwd)
+  /** 无工作区会话（host 分配的独立目录，目录名 = sessionId）。 */
   /** 是否 task 泳道会话（corum-task-*）——这类会话 Agent 创建时绑定，session 内锁定。 */
   const isTaskLane = sessionId !== undefined && String(sessionId).startsWith('corum-task-')
   /** 是否子 Agent 会话——由父 Agent 发起和管控，用户不可干涉：
@@ -395,78 +392,71 @@ export function ConversationRoot({
       )
     : null
 
-  // task 泳道会话的 Agent 名片信息（副标语「由 X 执行」+ 对话起始页专业推荐命令）：
-  // 所有 task 泳道（blank 与正式会话）都查，发消息切换会话时也保持。
-  const [agentInfo, setAgentInfo] = useState<TaskAgentInfo | undefined>(undefined)
-  useEffect(() => {
-    if (!isTaskLane || sessionId === undefined) { setAgentInfo(undefined); return }
-    let alive = true
-    emptyActions.getTaskAgentInfo(String(sessionId))
-      .then((info) => { if (alive) setAgentInfo(info) })
-      .catch(() => { /* 查询失败则不显示 Agent 名，推荐命令回退通用集 */ })
-    return () => { alive = false }
-  }, [isTaskLane, sessionId, emptyActions])
-
-  // 可选 Agent chip（2026-09-02 用户定调）：task 泳道 composer 的 Agent 从只读
-  // 锁定 chip 改为可选下拉——blank 泳道可换 Agent（官方 agentPresets.select blank
-  // 限定；已开始会话 host 拒绝、catch 呈现）。profileId 经 listTaskAgents 拿；
-  // 下拉选项经 listAgents（listProfiles 投影）。
-  const [agentProfileId, setAgentProfileId] = useState('')
+  // blank 会话工具排的 Agent 胶囊（S4：首条消息前可换 Agent，发出后从工具排退场）。
+  // 官方 `sessions.create` 建出的会话 id 是 `session-<uuid>`（不是 `corum-task-*`），
+  // 故判据统一用 `summaryBlank === true`；选择经官方 `agentPresets/select`（blank 限定）。
+  const summaryPresetId = useSessions(s => {
+    if (sessionId === undefined) return undefined
+    return s.projectionsBySession?.[sessionId]?.values.agentPreset
+  })
   const [agentOptions, setAgentOptions] = useState<readonly { id: string; name: string; title?: string; dimension?: string; source?: 'corum' | 'official'; trust?: 'system' | 'user' }[]>([])
-  const [agentSwitchError, setAgentSwitchError] = useState('')
+  const [agentProfileId, setAgentProfileId] = useState('')
   useEffect(() => {
-    if (!isTaskLane || sessionId === undefined) { setAgentProfileId(''); return }
+    if (summaryBlank !== true || sessionId === undefined) return
     let alive = true
-    // listTaskAgents 拿当前 profileId + listAgents 拿下拉选项（同 getTaskAgentName 通路）。
     Promise.all([
       emptyActions.listAgents(),
-      emptyActions.getTaskAgentProfileId(String(sessionId)),
+      Promise.resolve(emptyActions.listPresetOptions?.()).catch(() => undefined),
     ])
-      .then(([options, profileId]) => {
+      .then(([profiles, presets]) => {
         if (!alive) return
-        setAgentOptions(options.map((o) => ({
-          id: o.id,
-          name: o.name,
-          ...(o.title === undefined ? {} : { title: o.title }),
-          ...(o.dimension === undefined ? {} : { dimension: o.dimension }),
-          ...(o.source === undefined ? {} : { source: o.source }),
-          ...(o.trust === undefined ? {} : { trust: o.trust }),
-        })))
-        setAgentProfileId(profileId ?? options[0]?.id ?? '')
-      })
-      .catch(() => { /* 拉取失败：下拉留空，不可切换 */ })
-    return () => { alive = false }
-  }, [isTaskLane, sessionId, emptyActions])
-  const switchAgent = useCallback((profileId: string) => {
-    if (sessionId === undefined || profileId === agentProfileId) return
-    setAgentSwitchError('')
-    void emptyActions.selectTaskAgent(String(sessionId), profileId)
-      .then(() => {
-        setAgentProfileId(profileId)
-        // 名片信息同步刷新（副标语 + 专业推荐命令随新 Agent 更新）。
-        const option = agentOptions.find((o) => o.id === profileId)
-        if (option !== undefined) {
-          setAgentInfo({
-            name: option.name,
-            ...(option.title === undefined ? {} : { title: option.title }),
-            ...(option.dimension === undefined ? {} : { dimension: option.dimension }),
-          })
+        const merged = profiles.map(o => ({ ...o }))
+        // 补充 agentPresets/list 里有、但 listProfiles 未列出的预设（若有）。
+        for (const p of presets ?? []) {
+          if (!merged.some(m => m.id === p.id)) merged.push({ id: p.id, name: p.label ?? p.id })
         }
+        setAgentOptions(merged)
       })
-      .catch((e) => {
-        // 失败绝不静默吞（PROGRESS §4）：呈现原因——**用户可见**（2026-09-09
-        // 修正：此前只写 console.error + aria-label，屏幕零提示，用户看到的是
-        // 「点了没反应」）。__corumNotify 是桌面壳安装的一次性只读桥（规范 §1
-        // 例外，CorumNotification 面：tone/title/message），corum-ui-chat 同款。
-        console.error('[conversation] switch task agent failed', e)
-        const message = e instanceof Error ? e.message : String(e)
-        setAgentSwitchError(message)
-        const notify = (window as unknown as {
-          __corumNotify?: (n: { tone: 'error'; title: string; message?: string | undefined }) => void
-        }).__corumNotify
-        notify?.({ tone: 'error', title: '切换 Agent 失败', message })
-      })
-  }, [sessionId, agentProfileId, agentOptions, emptyActions])
+      .catch(() => { /* 拉取失败：下拉留空 */ })
+    return () => { alive = false }
+  }, [summaryBlank, sessionId, emptyActions])
+  const currentBlankAgentId = summaryPresetId ?? agentProfileId
+  const switchBlankAgent = useCallback((presetId: string) => {
+    if (sessionId === undefined || presetId === '' || presetId === currentBlankAgentId) return
+    const run = async (): Promise<void> => {
+      if (emptyActions.selectAgentPreset !== undefined) {
+        await emptyActions.selectAgentPreset(String(sessionId), presetId)
+      } else {
+        await emptyActions.selectTaskAgent(String(sessionId), presetId)
+      }
+      setAgentProfileId(presetId)
+    }
+    run().catch((e) => {
+      console.warn('[conversation] switch blank agent failed', e)
+    })
+  }, [sessionId, currentBlankAgentId, emptyActions])
+
+  // blank 会话工具排的快捷卡填词：写进真输入机草稿，不提交；光标落到末尾并聚焦。
+  useEffect(() => {
+    if (summaryBlank !== true || sessionId === undefined) return
+    const onFill = (e: Event): void => {
+      const prompt = (e as CustomEvent<string>).detail
+      if (typeof prompt !== 'string') return
+      inputActions?.setDraft(prompt)
+      setTimeout(() => {
+        const editor = document.querySelector<HTMLElement>('[data-composer-input]')
+        if (editor === null) return
+        editor.focus()
+        const sel = window.getSelection()
+        if (sel !== null) {
+          sel.selectAllChildren(editor)
+          sel.collapseToEnd()
+        }
+      }, 0)
+    }
+    window.addEventListener('corum:empty-fill-suggestion', onFill)
+    return () => { window.removeEventListener('corum:empty-fill-suggestion', onFill) }
+  }, [summaryBlank, sessionId, inputActions])
 
   // The placeholder chip ("Choose workspace") and the Workspace-trigger input travel
   // together: no workspace picked yet (cold start, no session at all), or a
@@ -480,8 +470,10 @@ export function ConversationRoot({
   // one disabled textarea, never a second tree. The no-workspace state wins
   // when both hold — picking a workspace is the earlier prerequisite.
   const blocked = !inert && composerBlock !== undefined
+  const isNewSessionHero = hasSession && summaryBlank === true
   const inputBar = renderSlot('conversation.composer.bar', {
     variant: hasSession ? 'composer' : 'hero',
+    heroSeal: isNewSessionHero,
     ...(inert
       ? {
         disabled: true,
@@ -498,70 +490,30 @@ export function ConversationRoot({
     // fork（corum）：polishDraft 随 props 下发给 InputBar——提示词润色的唯一入口是
     // 输入区右上角的 sparkle 按钮（此处不再另挂 Wand2 按钮，避免同屏两个）。
     polishDraft,
+    polishDraftText: polishPrompt,
     // 翻译按钮与润色同位（sparkle 旁）：translateDraft 同型下发给 InputBar。
     translateDraft,
     // corum 工具栏扩展（Agent 选择）走 corum 增量字段 toolbarLeading
     //（官方 0.1.3 删除了 overlay/leftItems/rightItems/footer owner props，槽由
     // InputBar 自渲染；corum 工具栏内定制经 toolbarLeading 渲染在 accessSelect 后）。
-    toolbarLeading: zone === undefined ? undefined : (
-      <>
-        {/* Agent 选择放进 composer 工具栏（2026-09-02 用户定调）：task 泳道 composer
-            的 Agent 从只读锁定 chip 改为可选下拉——**只在 blank（未发首条消息）时
-            渲染**；一旦开始第一次对话（非 blank）整个隐藏，不允许用户更改
-            （官方 agentPresets.select blank 限定，非 blank host 必拒绝）。 */}
-        {isTaskLane && summaryBlank === true && (
-          <span className={css.agentLockChip} data-select>
-            <Bot size={12} />
-            <AgentTwoLevelSelect
-              agents={agentOptions}
-              value={agentProfileId}
-              onChange={switchAgent}
-              ariaLabel={agentSwitchError !== '' ? `选择执行 Agent（切换失败：${agentSwitchError}）` : '选择执行 Agent'}
-              disabled={agentOptions.length === 0}
-              css={{
-                root: css.agentSelRoot,
-                trigger: css.agentSelTrigger,
-                triggerName: css.agentSelTriggerName,
-                chevron: css.agentSelChevron,
-                panel: css.agentSelPanel,
-                searchRow: css.agentSelSearchRow,
-                searchIcon: css.agentSelSearchIcon,
-                searchInput: css.agentSelSearchInput,
-                searchClear: css.agentSelSearchClear,
-                groupHead: css.agentSelGroupHead,
-                groupLabel: css.agentSelGroupLabel,
-                groupCount: css.agentSelGroupCount,
-                list: css.agentSelList,
-                item: css.agentSelItem,
-                itemCheck: css.agentSelItemCheck,
-                itemHint: css.agentSelItemHint,
-                empty: css.agentSelEmpty,
-              }}
-            />
-          </span>
-        )}
-        {/* 会话内提示词润色按钮已移除（2026-09-09 用户报障「有两个」）：设计稿只有
-            一个入口——输入区右上角的 sparkle 按钮（InputBar 的 .sparkleIcon）。此处
-            曾另挂一个 Wand2 按钮（真实现），与 sparkle 同屏重复；现把真实现经下方
-            composer.bar props 的 `polishDraft` 下发给 InputBar，由 sparkle 承载。 */}
-      </>
-    ),
+    toolbarLeading: summaryBlank === true
+      ? (
+        <HeroAgentSelect
+          agents={agentOptions}
+          value={currentBlankAgentId}
+          onChange={switchBlankAgent}
+          defaultOption={null}
+          disabled={agentOptions.length === 0}
+        />
+      )
+      : undefined,
   })
 
-  // blank 会话（刚建好还没发消息）也按 hero 相位布局：让 scrollBody 垂直居中、
-  // composerStack 走 .composerHero（align-self center + composer 宽度对齐），
-  // 标语/快捷指令卡/输入框垂直水平居中对齐（设计稿 L4）。发第一条消息 blank 翻转
-  // 后回到 active 底部停靠。
-  const isNewSessionHero = hasSession && summaryBlank === true
-
   const composerBar = (
-    <div className={clsx(css.composerStack, (!hasSession || isNewSessionHero) && css.composerHero)}>
-      {/* ⚠️ 空态（EmptyStateHero / NewSessionHero）**已移出本容器**（2026-09-16 重构）：
-          它们在 `.scrollBody` 下与会话视图平级渲染。这里曾是二者的宿主，而本容器是
-          「给输入框用的宽度上下文」（.composerHero 的 width 由会话宽度轴算出）——
-          空态留在里面就会被会话宽度连带拖窄。**不要再把空态塞回这里。** */}
-      {hasSession && heroWorkspaceRow}
-      {zone !== undefined && !isSubagentSession && renderSlot('conversation.input.dock', zone)}
+    <div className={clsx(css.composerStack, (!hasSession || isNewSessionHero) && css.composerHero, isNewSessionHero && css.composerBlankHero)}>
+      {/* 空态（blank）输入框由统一舞台 `NewChatPage` 直接承载：不渲染 dock 卡或工作区行。 */}
+      {!isNewSessionHero && hasSession && heroWorkspaceRow}
+      {!isNewSessionHero && zone !== undefined && !isSubagentSession && renderSlot('conversation.input.dock', zone)}
       {/* ② 子 Agent 会话：隐藏输入框，底部改「返回父会话」撑满条（子 Agent 由父
           Agent 发起和管控，用户不可干涉；返回条宽度对齐原 composer 输入框宽度——
           走 .subagentReturnBar 与 inputBar 同 max-width 约束）。 */}
@@ -657,27 +609,18 @@ export function ConversationRoot({
 
     两个空态互斥（同一次渲染至多一个非 null），故直接按相位择一。
   */
-  /* ── 两个空态 = 同一个页面（NewChatPage），只有工作区状态不同（2026-12-14 定调）──
-     无会话：工作区段是可交互选择器（EmptyStateHero 传入），输入区是草稿 composer；
-     blank 会话：工作区段是纯文本（会话已绑定），输入区是真 composer（composerSeat）。 */
-  const newChatWorkspaceTitle = chipTitle
-    ?? (cwd !== undefined && cwd !== '' && !hostAllocatedCwd ? workspaceLabel(cwd) : undefined)
-  const newChatWorkspace = hostAllocatedCwd
-    ? '无工作区'
-    : (newChatWorkspaceTitle !== undefined && newChatWorkspaceTitle !== '' ? `已在 ${newChatWorkspaceTitle} 工作区` : null)
+  /* ── 两个空态 = 同一个页面（NewChatPage）与同一套舞台几何（`vqdIs`）──
+     无会话：`<EmptyStateHero>`（自带草稿输入卡）；
+     blank 会话：`<NewChatPage>` 直接放真 `composer`（不套 sticky composerSeat，不引用会话宽度轴）。 */
   const newChatPage = !hasSession
     ? (
-      /* 空态（候选38）：居中输入框，直接对话；没有「新建任务」卡 → 表单那条导航。 */
-      <EmptyStateHero emptyActions={emptyActions} newTaskForm={newTaskForm} />
+      <EmptyStateHero emptyActions={emptyActions} newTaskForm={newTaskForm} polishPrompt={polishPrompt} />
     )
-    : summaryBlank === true
+    : isNewSessionHero
       ? (
         <NewChatPage
           dataAttrs={{ 'data-new-session-hero': '' }}
-          workspace={newChatWorkspace}
-          agent={agentInfo?.name}
-          composer={composerSeat}
-          suggestions={<SuggestionChips onPick={(prompt) => { inputActions?.setDraft(prompt) }} />}
+          composer={isSubagentSession ? composerBar : (inputBar as ReactNode)}
         />
       )
       : null
@@ -701,7 +644,8 @@ export function ConversationRoot({
             两个空态共用 NewChatPage（composer / 建议 chip 都在页面里），故空态相位
             不再单独渲染 composerSeat。 */}
         {newChatPage}
-        {sessionId === undefined ? null : renderSlot('conversation.session', {})}
+        {/* blank 会话不渲染空转录会话视图（同 `!hasSession` 空态一致）；首条消息后自动出现。 */}
+        {sessionId === undefined || isNewChatPage ? null : renderSlot('conversation.session', {})}
         {isNewChatPage ? null : composerSeat}
       </div>
       {/* Width handles only while a transcript is on screen; the hero has no

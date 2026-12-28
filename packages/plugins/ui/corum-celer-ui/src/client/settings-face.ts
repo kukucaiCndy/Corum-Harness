@@ -138,6 +138,24 @@ export interface SettingsFace {
   }
   /** 宿主 RPC 调用（`/api/<ns>/<method>`；服务未提供时为 undefined）。 */
   readonly rpc?: <T = unknown>(service: string, method: string, args?: Record<string, unknown>) => Promise<T>
+  /**
+   * 记忆只读面（`memory/listFacts` 的窄化；celer 下 `@corum/corum-memory` 若在册则可读）。
+   *
+   * 参数形状按 gateway 约定包一层 `{ input: filter }`；只看不写。
+   */
+  readonly memory?: {
+    readonly listFacts: (filter?: MemoryFactFilter) => Promise<readonly MemoryFactView[]>
+  }
+  /**
+   * 项目只读面（`workspaces` 服务的窄化；S4 / S5 用）。
+   *
+   * 项目经验维度已在后端移除 —— 这里只提供**真实工作区列表**供 S4 列表与
+   * S5 标题取值，不伪造项目记忆数据。
+   */
+  readonly projects?: {
+    readonly list: () => readonly ProjectOption[]
+    readonly subscribe: (listener: () => void) => () => void
+  }
   /** 应用版本 / 平台（诊断页用；不伪造，取不到给空串）。 */
   readonly appInfo?: () => { version: string; platform: string; electron: string }
   /**
@@ -183,6 +201,38 @@ export type ShortcutEditRow =
 export interface ShortcutSaveRow {
   readonly status: 'saved' | 'stale' | 'unreadable' | 'write-failed' | 'not-ready' | 'conflict'
   readonly snapshot: ShortcutConfigRow
+}
+
+/** 记忆存续期档位（`corum-memory` 的四档；S3/S5 表格「层」列）。 */
+export type MemoryRetention = 'temporary' | 'short' | 'long' | 'permanent'
+
+/** `memory/listFacts` 的过滤条件（窄化子集）。 */
+export interface MemoryFactFilter {
+  readonly agentId?: string
+  readonly source?: string
+  readonly includeExpired?: boolean
+}
+
+/** 记忆条目视图（`memory/listFacts` 的窄化子集，S3/S5 表格逐列取值）。 */
+export interface MemoryFactView {
+  readonly id: string
+  readonly fact: string
+  readonly retention?: MemoryRetention
+  readonly importance?: number
+  readonly readCount?: number
+  readonly createdAt?: number
+  readonly expiresAt?: number | null
+  readonly agentId?: string
+  readonly source?: string
+  readonly entity?: string
+  readonly relation?: string
+}
+
+/** 真实工作区项目（S4 列表行 / S5 标题取值）。 */
+export interface ProjectOption {
+  readonly id: string
+  readonly name: string
+  readonly path: string
 }
 
 /**
@@ -287,7 +337,7 @@ export type SettingsNavGroupId = 'general' | 'agent' | 'memory' | 'data' | 'exte
 export interface SettingsNavItem {
   readonly id: SettingsSectionId
   readonly label: string
-  /** 导航图标（lucide 组件名，由组件侧映射）。 */
+  /** 导航图标（设计稿 lucide 小写名，如 `palette` / `monitor-play`；由组件侧映射为组件）。 */
   readonly icon: string
   /** 导航上的可选角标（如 Beta / 规划中）。 */
   readonly badge?: string
@@ -311,55 +361,55 @@ export const SETTINGS_NAV: readonly SettingsNavGroup[] = [
     id: 'general',
     title: '通用',
     items: [
-      { id: 'appearance', label: '外观与通知', icon: 'Palette' },
-      { id: 'editor', label: '编辑器', icon: 'Code' },
-      { id: 'terminal', label: '终端', icon: 'Terminal' },
-      { id: 'shortcuts', label: '快捷键', icon: 'Command' },
+      { id: 'appearance', label: '外观与通知', icon: 'palette' },
+      { id: 'editor', label: '编辑器', icon: 'code' },
+      { id: 'terminal', label: '终端', icon: 'terminal' },
+      { id: 'shortcuts', label: '快捷键', icon: 'keyboard' },
     ],
   },
   {
     id: 'agent',
     title: '智能体',
     items: [
-      { id: 'models', label: '模型', icon: 'Cpu' },
-      { id: 'permissions', label: '权限与沙箱', icon: 'Shield' },
-      { id: 'hooks', label: '自动化', icon: 'Webhook' },
-      { id: 'agent-presets', label: 'Agent 预设', icon: 'Bot' },
-      { id: 'team', label: '团队', icon: 'Users' },
+      { id: 'models', label: '模型', icon: 'cpu' },
+      { id: 'permissions', label: '权限与沙箱', icon: 'shield-check' },
+      { id: 'hooks', label: '自动化', icon: 'workflow' },
+      { id: 'agent-presets', label: 'Agent 预设', icon: 'sparkles' },
+      { id: 'team', label: '团队', icon: 'users' },
     ],
   },
   {
     id: 'memory',
     title: '记忆',
     items: [
-      { id: 'memory-settings', label: '全局设置', icon: 'Brain' },
-      { id: 'memory-agents', label: '智能体记忆', icon: 'Sparkles' },
-      { id: 'memory-project', label: '项目经验', icon: 'Layers' },
+      { id: 'memory-settings', label: '全局设置', icon: 'brain' },
+      { id: 'memory-agents', label: '智能体记忆', icon: 'bot' },
+      { id: 'memory-project', label: '项目经验', icon: 'folder' },
     ],
   },
   {
     id: 'data',
     title: '数据与隐私',
     items: [
-      { id: 'account', label: '账户与用量', icon: 'User' },
-      { id: 'privacy', label: '隐私', icon: 'Lock' },
-      { id: 'data', label: '数据管理', icon: 'Box' },
-      { id: 'sessions', label: '会话管理', icon: 'Archive' },
+      { id: 'account', label: '账户与用量', icon: 'user' },
+      { id: 'privacy', label: '隐私', icon: 'shield' },
+      { id: 'data', label: '数据管理', icon: 'database' },
+      { id: 'sessions', label: '会话管理', icon: 'history' },
     ],
   },
   {
     id: 'extensions',
     title: '扩展',
     items: [
-      { id: 'web-search', label: '联网搜索', icon: 'Search' },
-      { id: 'browser', label: '浏览器自动化', icon: 'Globe' },
+      { id: 'web-search', label: '联网搜索', icon: 'globe' },
+      { id: 'browser', label: '浏览器自动化', icon: 'monitor-play' },
     ],
   },
   {
     id: 'system',
     title: '系统',
     items: [
-      { id: 'diagnostics', label: '诊断', icon: 'Wrench' },
+      { id: 'diagnostics', label: '诊断', icon: 'stethoscope' },
     ],
   },
 ]

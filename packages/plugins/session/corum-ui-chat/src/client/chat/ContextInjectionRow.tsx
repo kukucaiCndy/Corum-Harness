@@ -41,6 +41,7 @@ export function ContextInjectionRow({ content, source, provenance, form, t }: Co
         ? <span data-context-recall-icon><ReferenceIconMedium kind="session" /></span>
         : <IconContextInjectionOutlineMedium size={14} />}
       chevronClassName={css.chevron}
+      titleClassName={css.title}
       title={t(provenance.role === 'recall' ? 'message.contextRecall' : 'message.contextInjection')}
       collapsedContent={provenance.label === null ? undefined : (
         /* ToolRow's separator shape: an aria-hidden dot, so the accessible name

@@ -120,23 +120,29 @@
   min-width: 0;
 }
 
+/* 面包屑分隔符（D11 / D5 G 板）：`/` 文本改成 lucide `chevron-right` 12×12，
+   颜色 `--celer-label-tertiary`（#6E6960 对应 tertiary）。 */
 .crumbSep {
-  /* figma: "/" separators are 14px caption gray (75:7903), one tint lighter than crumb text. */
-  color: var(--dsw-alias-label-caption);
-  font-size: calc(14px * var(--corum-ui-font-scale, 1));
-  line-height: 20px;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--celer-label-tertiary, var(--dsw-alias-label-tertiary));
+  line-height: 0;
 }
 
+/* 父级 crumb（可点回跳）：13px / 400 `$label-tertiary`；**无药丸**（去掉圆角与
+   内边距，纯文本）。当前 crumb 的形态见 `.crumbCurrent`。 */
 .crumb {
   max-width: 220px;
   overflow: hidden;
-  padding: calc(4px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
+  padding: 0;
   border: none;
-  border-radius: 12px;
+  border-radius: 0;
   background: transparent;
-  font-size: calc(14px * var(--corum-ui-font-scale, 1));
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
   line-height: 20px;
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--celer-label-tertiary, var(--dsw-alias-label-tertiary));
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
@@ -148,13 +154,25 @@
 }
 
 .crumb:hover:not(:disabled) {
-  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--celer-label-primary, var(--dsw-alias-label-primary));
 }
 
+/* 当前 crumb（D9 定稿）：去掉药丸圆角与背景，纯文本 Inter 14px / 600
+   `$label-primary`（半径 0、padding 0）。放进面包屑链时（有父级）按 D5 G 板
+   用 13.5px / 600。 */
 .crumbCurrent {
-  font-weight: 500;
-  color: var(--dsw-alias-label-primary);
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  font-size: calc(14px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--celer-label-primary, var(--dsw-alias-label-primary));
   cursor: default;
+}
+
+.crumbSeg:not(:first-child) .crumbCurrent {
+  font-size: calc(13.5px * var(--corum-ui-font-scale, 1));
 }
 
 .headerActions {
@@ -508,6 +526,12 @@
     color-mix(in srgb, var(--corum-glass-1) 0%, transparent) 0px,
     color-mix(in srgb, var(--corum-glass-1) 60%, transparent) 36px
   );
+  /* dock 卡（沉淀卡 / 变更卡 / 待办）坐在 seat 上方的半透明区：seat 只有
+     60% glass-1 且无模糊 ⇒ 滚动正文清晰穿透叠在卡背后。补 blur 20 与设计稿
+     `e9pERp` / `iZwQb` 的玻璃底（glass-1 + background_blur 20）一致。 */
+  /* 不写 -webkit- 别名：Chromium 150 已移除该别名（见 TurnNavigator.module.css 实测），
+     且 tsdown 的 CSS minifier 见到成对声明会只保留 -webkit- ⇒ blur 直接失效。 */
+  backdrop-filter: blur(20px) saturate(140%);
 }
 
 /* Views may opt into a composer overlay while ConversationRoot retains
@@ -603,10 +627,25 @@
 }
 
 /* Hero: the composer sits inside the session scroll body; center there so
-   the tree seat matches active (sticky footer) without a Root remount. */
+   the tree seat matches active (sticky footer) without a Root remount.
+   统一空态舞台 `NewChatPage` 自己占满 100% 高并在内部居中（`vqdIs`）。 */
 .root[data-phase='hero'] .scrollBody {
   justify-content: center;
   overflow-y: auto;
+  scrollbar-gutter: auto;
+  overflow-x: hidden;
+}
+.root[data-phase='hero'] .scrollBody > [data-new-chat-page] {
+  flex: 1 1 auto;
+  min-height: 100%;
+}
+
+/* blank 会话直接放进 NewChatPage 舞台时，覆盖会话内 dock 宽度约束，保证卡 720。 */
+.composerBlankHero {
+  width: 100%;
+  max-width: none;
+  padding-bottom: 0;
+  gap: 0;
 }
 
 /* Settling (session replaying, hero/docked unknown): keep the composer seat

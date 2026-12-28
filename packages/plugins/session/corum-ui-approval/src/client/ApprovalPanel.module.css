@@ -33,7 +33,7 @@
   gap: calc(8px * var(--corum-density-scale, 1));
   padding: calc(12px * var(--corum-density-scale, 1));
   border: 1px solid var(--dsw-alias-state-warn-primary);
-  border-radius: 14px;
+  border-radius: 0;
   background: var(--corum-glass-1);
   backdrop-filter: var(--corum-glass-blur, blur(20px) saturate(140%));
 }
@@ -53,6 +53,7 @@
 
 .tool {
   flex: none;
+  font-family: var(--ds-font-family-code, 'JetBrains Mono', ui-monospace, monospace);
   font-size: calc(13px * var(--corum-ui-font-scale, 1));
   font-weight: 500;
   color: var(--dsw-alias-label-primary);
@@ -75,7 +76,7 @@
 .waitChip {
   flex: none;
   padding: calc(3px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
-  border-radius: 6px;
+  border-radius: 0;
   background: var(--dsw-alias-state-warn-tertiary);
   color: var(--dsw-alias-state-warn-label);
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
@@ -94,7 +95,7 @@
 /* code 块：$bg-deep pad[7,9] fs13（命令原文）。 */
 .code {
   padding: calc(7px * var(--corum-density-scale, 1)) calc(9px * var(--corum-density-scale, 1));
-  border-radius: 8px;
+  border-radius: 0;
   background: var(--corum-bg-deep, var(--dsw-alias-bg-base));
   color: var(--dsw-alias-label-secondary);
   font-family: var(--ds-font-family-code);
@@ -105,9 +106,11 @@
   overflow-y: auto;
 }
 
-/* actions 三选一：允许一次（品牌实底）/ 允许这类（品牌浅底）/ 拒绝（幽灵红字）。 */
+/* actions 三选一（`GffuP` 定稿）：三颗 **30 高** · pad [0,12] · 13/600 · **r0**；
+   窄栏允许换行不重叠不溢出。 */
 .actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: calc(8px * var(--corum-density-scale, 1));
 }
@@ -118,10 +121,10 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: calc(28px * var(--corum-density-scale, 1));
+  height: calc(30px * var(--corum-density-scale, 1));
   padding: 0 calc(12px * var(--corum-density-scale, 1));
-  border-radius: 8px;
-  border: none;
+  border-radius: 0;
+  border: 1px solid transparent;
   font: inherit;
   font-size: calc(13px * var(--corum-ui-font-scale, 1));
   font-weight: 600;
@@ -131,6 +134,7 @@
 }
 
 .allow {
+  border: none;
   background: var(--dsw-alias-brand-primary);
   color: var(--corum-label-on-brand);
 }
@@ -138,14 +142,16 @@
 .allow:hover:not(:disabled) { opacity: 0.9; }
 
 .allowClass {
-  background: var(--corum-accent-tint, var(--dsw-alias-state-business-tertiary));
-  color: var(--corum-brand-accent, var(--dsw-alias-state-business-primary));
+  background: var(--corum-accent-tint, #A9ACFF24);
+  border-color: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-brand-text, var(--dsw-alias-brand-primary));
 }
 
 .allowClass:hover:not(:disabled) { opacity: 0.9; }
 
 .deny {
   background: transparent;
+  border-color: var(--dsw-alias-state-error-primary);
   color: var(--dsw-alias-state-error-primary);
 }
 

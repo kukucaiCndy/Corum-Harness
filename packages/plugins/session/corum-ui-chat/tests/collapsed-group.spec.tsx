@@ -4,7 +4,7 @@
  *
  * 钉住四条可验事实：
  *  1. 文案形如「12 个步骤已折叠（思考 4 步 · 读文件 5 步 · 改动 3 步 · 运行 2 步）」；
- *  2. 右侧动作「展开全部 / 收起」；
+ *  2. 右侧无「展开全部 / 收起」文字，点整行 `<button>` 展开/收起；
  *  3. **R1**：组里有失败步骤 ⇒ 红点 +「含 N 步失败」；
  *  4. **R3/R10**：真 `<button>` + `aria-expanded` + `aria-label` 带条数。
  */
@@ -12,9 +12,14 @@ import { describe, expect, it, vi } from 'vitest'
 import { createElement as h } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => ({
-  IconChevronDownOutlineMedium: () => h('span', { 'data-icon': 'chevron' }),
-}))
+vi.mock('lucide-react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('lucide-react')>()
+  return {
+    ...actual,
+    ChevronsDownUp: () => h('span', { 'data-icon': 'chevrons-down-up' }),
+    ChevronsUpDown: () => h('span', { 'data-icon': 'chevrons-up-down' }),
+  }
+})
 
 const { TurnProcessNodeView } = await import('../src/client/chat/TurnProcessNodeView.tsx')
 const { zh } = await import('../src/client/locale.ts')
@@ -68,9 +73,15 @@ describe('折叠组行（LnRWd collapsed-group）', () => {
     expect(html).toContain('运行 2 步')
   })
 
-  it('右侧动作是「展开全部」，展开后变「收起」', () => {
-    expect(render({})).toContain('展开全部')
-    expect(render({}, true)).toContain('收起')
+  it('右侧无「展开全部 / 收起」文字，组行本身带展开/收起状态与文案', () => {
+    const closed = render({})
+    expect(closed).not.toContain('展开全部')
+    expect(closed).not.toContain('收起')
+    expect(closed).toMatch(/<button[^>]*aria-expanded="false"/)
+    const opened = render({}, true)
+    expect(opened).not.toContain('展开全部')
+    expect(opened).not.toContain('收起')
+    expect(opened).toMatch(/<button[^>]*aria-expanded="true"/)
   })
 
   it('R1：有失败步骤时出现「含 N 步失败」角标（紧凑档也不许静默吞错）', () => {

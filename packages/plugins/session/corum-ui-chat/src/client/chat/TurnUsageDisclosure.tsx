@@ -47,6 +47,7 @@ export function TurnUsageDisclosure({ usage, t }: TurnUsageDisclosureProps) {
       )}
       className={css.root}
       chevronClassName={css.chevron}
+      titleClassName={css.title}
     >
       <dl className={css.details} data-turn-usage-details>
         {routes !== '' && (

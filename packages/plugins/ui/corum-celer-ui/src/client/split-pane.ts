@@ -71,8 +71,8 @@ export function createSplitPaneStore(): SplitPaneStore {
   let last: { sessionId: string; title: string; mode: 'stream' | 'trajectory' } | undefined
   const listeners = new Set<() => void>()
   const changeListeners = new Set<(state: SplitPaneState) => void>()
-  const publish = (next: SplitPaneState): void => {
-    if (next.open === state.open && next.sessionId === state.sessionId
+  const publish = (next: SplitPaneState, force = false): void => {
+    if (!force && next.open === state.open && next.sessionId === state.sessionId
       && next.title === state.title && next.mode === state.mode) return
     state = next
     for (const listener of listeners) listener()
@@ -90,7 +90,10 @@ export function createSplitPaneStore(): SplitPaneStore {
     },
     open: (sessionId, title = '', mode = 'stream') => {
       last = { sessionId, title, mode }
-      publish({ open: true, sessionId, title, mode })
+      // `open` 是「再点卡片 = 聚焦副栏」的入口：即使内容相同也广播一次
+      // （新快照对象），让壳能感知「用户又点了一次卡片」—— 窄窗 G 板「返回」后
+      // 再点卡片可以重新拉出子会话视图，而不必先合栏再开。
+      publish({ open: true, sessionId, title, mode }, true)
     },
     setMode: (mode) => {
       if (!state.open || state.mode === mode) return
@@ -155,18 +158,19 @@ export function clampSplitSecondary(total: number, want: number): number {
   return Math.round(Math.max(lower, Math.min(upper, want)))
 }
 
-/** 输入卡 / 会话内容列的三档宽度（设计稿 `Ey88X` D 板：720 / 620 / 520 精简）。 */
-export const COMPOSER_TIERS = [720, 620, 520] as const
+/** 输入卡 / 会话内容列的四档宽度（Q5/Q6：满栏 860；分栏按 `Ey88X` D 板 / `hVsk1` D7：720 / 620 / 520）。 */
+export const COMPOSER_TIERS = [860, 720, 620, 520] as const
 
-/** 主栏宽度 → 输入卡档位（`Ey88X`：≥700 用 720；620–699 用 620；<620 用 520）。 */
+/** 主栏宽度 → 输入卡档位（≥860 → 860；≥700 → 720；620–699 → 620；<620 → 520）。 */
 export type ComposerTier = typeof COMPOSER_TIERS[number]
 
 /**
  * 主栏宽度 → 输入卡档位。
  * @param mainWidth - 主栏实测宽度（px）。
- * @returns 720 / 620 / 520。
+ * @returns 860 / 720 / 620 / 520。
  */
 export function composerTierOf(mainWidth: number): ComposerTier {
+  if (mainWidth >= 860) return 860
   if (mainWidth >= 700) return 720
   if (mainWidth >= 620) return 620
   return 520

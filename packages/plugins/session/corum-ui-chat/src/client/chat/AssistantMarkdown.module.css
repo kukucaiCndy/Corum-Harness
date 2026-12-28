@@ -1,50 +1,75 @@
-/* Assistant flow body: full-width narration (figma 16/28 scaled 0.875 → 14/24
-   with the markdown token ladder), block gap 16. The Settings font-size
-   preference rides the body-published axis: size follows
-   --dsh-content-font-size and the line height keeps the 10px leading via the
-   shared px delta. IconActions sit below the body with an explicit 16px top
-   margin (figma 43:32997) — separate from the body's internal gap so the
-   footer spacing stays fixed when the body is a single block. */
+/* Assistant flow body: 设计稿 `J0yqo` `EujnY` / `turn-head` / `uPedP` / `ai-col`。
+   正文 fs 15 / line-height 1.6（24px）`$label-primary`；`ai-col` gap 10。 */
 
 .root {
   display: flex;
   flex-direction: column;
-  font-size: var(--dsh-content-font-size, 14px);
-  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  font-size: var(--dsh-content-font-size, 15px);
+  line-height: 1.6;
   color: var(--dsw-alias-label-primary);
 }
 
 .body {
   display: flex;
   flex-direction: column;
-  gap: calc(16px * var(--corum-density-scale, 1));
+  gap: 10px;
 }
 
-/* 设计稿 x1mv8q head：Agent 头（avatar + who + dur），每次回复前显示。 */
+/* 设计稿 `h6Wvk6` turn-head：gap 8 · alignItems center（who + tag + sp + time）。 */
 .agentHeader {
   display: flex;
   align-items: center;
-  gap: calc(8px * var(--corum-density-scale, 1));
-  margin-bottom: calc(8px * var(--corum-density-scale, 1));
+  gap: 8px;
+  margin-bottom: 0;
 }
 
+/* 设计稿 `EujnY` avatar · Agent：28×28 · 135° 线性渐变 $brand-accent → $brand-text ·
+   icon `bot` 15 `$bg-deep` · **无 cornerRadius ⇒ r0**（Q7）。 */
 .agentAvatar {
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: var(--dsw-alias-brand-primary);
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 0;
+  background: linear-gradient(135deg, var(--corum-brand-accent, #A9ACFF), var(--dsw-alias-brand-text, #F2EFE5));
+  color: var(--corum-bg-deep, #08080F);
 }
 
+/* 设计稿 `q6zIMQ` who：fs 14 / 600 `$brand-text`。 */
 .agentWho {
-  font-size: calc(15px * var(--corum-ui-font-scale, 1));
+  font-size: calc(14px * var(--corum-ui-font-scale, 1));
   font-weight: 600;
-  color: var(--dsw-alias-brand-text, var(--dsw-alias-brand-primary));
+  line-height: 1.4;
+  color: var(--dsw-alias-brand-text, #F2EFE5);
+  white-space: nowrap;
 }
 
+/* 设计稿 `ZHzOH` tag：pad [2,6] · fill `$brand-bg` · 字 fs 10 normal `$brand-text`。 */
+.agentTag {
+  flex: none;
+  padding: 2px 6px;
+  background: var(--corum-accent-tint, #A9ACFF24);
+  color: var(--dsw-alias-brand-text, #F2EFE5);
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.agentSpacer {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* 设计稿 `cn8zF` time：fs 12 normal `$label-tertiary`。 */
 .agentDur {
-  font-size: calc(14px * var(--corum-ui-font-scale, 1));
-  font-weight: normal;
-  color: var(--dsw-alias-label-secondary);
+  flex: none;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
 }
 
 /* Wide markdown tables (the renderer's ≥4-column md-table-wide hook) span
@@ -73,7 +98,7 @@
    Cancel the one gap that box would otherwise leave before the visible reply;
    visible Assistant blocks retain the ordinary 16px rhythm. */
 .body > [data-turn-process-inline][hidden] {
-  margin-bottom: -16px;
+  margin-bottom: -10px;
 }
 
 /* Interrupted-turn terminal marker: quiet inline tag, no animation. Fixed
@@ -82,7 +107,7 @@
 .stopped {
   align-self: flex-start;
   padding: 0 calc(6px * var(--corum-density-scale, 1));
-  border-radius: 6px;
+  border-radius: 0;
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-tertiary);
   font-size: calc(11px * var(--corum-ui-font-scale, 1));

@@ -9,7 +9,7 @@
   padding: calc(10px * var(--corum-density-scale, 1)) calc(12px * var(--corum-density-scale, 1));
   background: var(--corum-glass-1, rgba(29, 17, 43, 0.85));
   border: 1px solid var(--corum-glass-border);
-  border-radius: 14px;
+  border-radius: 0;
   box-sizing: border-box;
   min-width: 0;
 }
@@ -30,7 +30,7 @@
   justify-content: center;
   width: 24px;
   height: 24px;
-  border-radius: 7px;
+  border-radius: 0;
   background: var(--corum-glass-2);
   border: 1px solid var(--corum-glass-border);
   color: var(--dsw-alias-label-secondary);
@@ -46,7 +46,7 @@
 .state {
   flex: none;
   padding: 1px 7px;
-  border-radius: 999px;
+  border-radius: 0;
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
   line-height: 17px;
   white-space: nowrap;
@@ -75,7 +75,7 @@
 .chip {
   flex: none;
   padding: 1px 6px;
-  border-radius: 6px;
+  border-radius: 0;
   background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
   font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
   line-height: 16px;
@@ -109,7 +109,7 @@
   height: 22px;
   padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: 0;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
@@ -147,7 +147,7 @@
   flex-direction: column;
   gap: 4px;
   padding: 8px 10px;
-  border-radius: 10px;
+  border-radius: 0;
   background: color-mix(in srgb, var(--dsw-alias-label-primary) 4%, transparent);
   border: 1px solid color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
   min-width: 0;
@@ -167,7 +167,7 @@
 
 .itemBadge {
   padding: 0 5px;
-  border-radius: 5px;
+  border-radius: 0;
   font-size: calc(10px * var(--corum-ui-font-scale, 1));
   line-height: 15px;
   color: var(--dsw-alias-label-secondary);
@@ -238,7 +238,7 @@
   max-height: 180px;
   overflow: auto;
   padding: 8px 10px;
-  border-radius: 8px;
+  border-radius: 0;
   background: color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent);
   border: 1px solid color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
   font-family: var(--ds-font-family-code, ui-monospace, monospace);

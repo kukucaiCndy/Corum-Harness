@@ -8,25 +8,26 @@
   overflow: hidden;
 }
 
-.root[data-state='running'] .row::after {
-  content: '';
-  position: absolute;
-  inset-block: 0;
-  left: 0;
-  width: 300px;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    color-mix(in srgb, var(--dsw-alias-bg-base) 60%, transparent) 55%,
-    transparent 100%
+.root[data-state='running'] .summary {
+  color: transparent;
+  background-image: linear-gradient(
+    100deg,
+    var(--dsw-alias-label-tertiary) 25%,
+    var(--dsw-alias-label-primary) 50%,
+    var(--dsw-alias-label-tertiary) 75%
   );
-  animation: dsh-command-row-sweep 2.6s ease-out infinite;
-  pointer-events: none;
+  background-size: 220% 100%;
+  background-position: 100% 0;
+  background-color: transparent;
+  background-clip: text;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: dsh-command-text-sweep 2s ease-in-out infinite;
 }
 
-@keyframes dsh-command-row-sweep {
-  0% { left: -300px; }
-  90%, 100% { left: 100%; }
+@keyframes dsh-command-text-sweep {
+  from { background-position: 100% 0; }
+  to { background-position: 0% 0; }
 }
 
 .leading {
@@ -73,7 +74,7 @@
   overflow: auto;
   /* fork（corum 液态玻璃）：命令卡体 glass-2 浅底 + 玻璃光边 + r12。 */
   border: 1px solid var(--corum-glass-border);
-  border-radius: 12px;
+  border-radius: 0;
   background: var(--corum-glass-2);
   color: var(--dsw-alias-label-primary);
   font: var(--dsw-font-markdown-code-block-small);
@@ -81,7 +82,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .root[data-state='running'] .row::after {
+  .root[data-state='running'] .summary {
     animation: none;
   }
 }

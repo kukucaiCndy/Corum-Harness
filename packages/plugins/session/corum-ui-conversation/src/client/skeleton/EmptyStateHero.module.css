@@ -1,118 +1,158 @@
-/* EmptyStateHero —— 会话区空态（候选38「无工作区直接对话」· 2026-12-09）。
-   居中输入框：标题 + 说明 + 工作区归属 chip + 输入卡（Agent / 模型 / 权限在工具栏）
-   + 建议 chip。token 走会话区现行玻璃体系（--corum-glass-* / --dsw-alias-*）。 */
+/* EmptyStateHero —— 无会话草稿输入卡（`vqdIs` `w9Ht4` / `ei62g` 1:1，720×112 r0）。 */
 
-.emptyHero {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 14px;
-  width: 100%;
-  min-height: 100%;
-  box-sizing: border-box;
-  padding: 24px 120px;
-  /* 工具栏面板向上展开、chip 面板向下展开 ⇒ 这里不能裁剪
-     （实测：overflow:hidden 会把展开的面板裁掉）。 */
-  overflow: visible;
-}
-.title {
-  margin: 0;
-  font-size: 26px;
-  font-weight: 600;
-  line-height: 1.2;
-  color: var(--dsw-alias-label-primary);
-  text-align: center;
-}
-/* 宽度与真 composer 卡一致（hero 相位下 --dsh-composer-card-max-width = 712）：
-   两个空态是同一个页面，卡片必须同宽。 */
 .inputGroup {
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 10px;
-  width: 712px;
+  width: 720px;
   max-width: 100%;
 }
 
-/* 工作区归属 chip 行（候选38 ctx-chips）：chip + 一句说明。 */
-.ctxRow {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 27px;
-}
-.wsSelect {
-  position: relative;
-  flex: none;
-}
-.ctxChip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 27px;
-  padding: 0 10px;
-  border: 1px solid var(--corum-glass-border, var(--dsw-alias-border-l1));
-  border-radius: 999px;
-  background: var(--corum-glass-1, var(--dsw-alias-bg-layer-1));
-  color: var(--dsw-alias-label-primary);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-.ctxChip:hover {
-  border-color: var(--corum-glass-border-active, var(--dsw-alias-brand-primary));
-}
-.ctxHint {
-  font-size: 11px;
-  color: var(--dsw-alias-label-tertiary);
-}
-
-/* 输入卡 = 设计稿 Chat Input 组件：720 宽 · r16 · padding[12,12,10,14] · 行距 10 ·
-   glass-2 底 + glass-border 描边 · **无阴影**（设计稿没有）。 */
 .card {
   position: relative;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
+  width: 100%;
+  height: 112px;
   gap: 10px;
-  padding: 12px 12px 10px 14px;
-  border: 1px solid var(--corum-glass-border, var(--dsw-alias-border-l1));
-  border-radius: 16px;
-  background: var(--corum-glass-2, var(--dsw-alias-bg-layer-2));
-  /* 与会话内 composer 卡同款玻璃模糊。 */
+  padding: 12px 12px 8px 14px;
+  border: 1px solid var(--corum-glass-border, rgba(242, 239, 229, 0.18));
+  border-radius: 0;
+  background: var(--corum-glass-2, rgba(33, 33, 49, 0.62));
   backdrop-filter: var(--corum-glass-blur, blur(20px) saturate(140%));
 }
 .card:focus-within {
-  border-color: var(--corum-glass-border-active, var(--dsw-alias-brand-primary));
+  border-color: var(--corum-glass-border-active, rgba(242, 239, 229, 0.45));
 }
+
+.inputLine {
+  position: relative;
+  flex: none;
+  height: 52px;
+  min-height: 52px;
+}
+
 .textarea {
+  display: block;
   width: 100%;
-  min-height: 64px;
-  max-height: 240px;
+  height: 52px;
+  min-height: 52px;
+  max-height: 52px;
   resize: none;
-  padding: 0;
+  padding: 0 28px 0 0;
   border: none;
   outline: none;
   background: transparent;
-  color: var(--dsw-alias-label-primary);
-  font: inherit;
-  /* 与会话内 composer 输入区同字号（17px）。 */
+  color: var(--dsw-alias-label-primary, #F2EFE5);
+  font-family: var(--dsw-font-family, sans-serif);
   font-size: 17px;
-  line-height: 1.6;
+  line-height: 26px;
   box-sizing: border-box;
+  overflow-y: auto;
+  transition: filter 260ms ease, opacity 260ms ease, transform 260ms ease;
+  transform-origin: left top;
 }
 .textarea::placeholder {
   color: var(--dsw-alias-label-tertiary);
 }
+
+/* textarea 原生值文本不支持 background-clip: text，改用纯文字模糊呼吸（不画背景/伪元素） */
+.textarea[data-polishing='true'] {
+  animation: textareaPolishBreath 1.5s ease-in-out infinite alternate;
+  pointer-events: none;
+  user-select: none;
+}
+
+@keyframes textareaPolishBreath {
+  from {
+    filter: blur(2px);
+    color: #F2EFE5;
+    opacity: 0.85;
+  }
+  to {
+    filter: blur(0.5px);
+    color: #A9ACFF;
+    opacity: 1;
+  }
+}
+
+.sparkleIcon {
+  position: absolute;
+  right: 11px;
+  top: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 19px;
+  height: 19px;
+  padding: 0;
+  z-index: 4;
+  border: none;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary, #969188);
+  cursor: pointer;
+  transition: color 100ms ease, opacity 200ms ease;
+}
+.sparkleIcon:hover:not(:disabled) {
+  color: var(--celer-brand-accent, #A9ACFF);
+}
+.sparkleIcon:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.sparkleIcon[data-polishing='true'] {
+  color: var(--celer-brand-accent, #A9ACFF);
+  opacity: 1;
+  animation: polishSpin 1.4s linear infinite;
+  filter: drop-shadow(0 0 6px rgba(169, 172, 255, 0.55));
+}
+
+@keyframes polishSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .textarea[data-polishing='true'] { animation: none; filter: blur(1.5px); opacity: 0.7; }
+  .sparkleIcon[data-polishing='true'] { animation: none; }
+}
+
 .toolbar {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 6px;
+  height: 28px;
+  min-width: 0;
 }
+
 .toolSpacer {
   flex: 1;
   min-width: 0;
 }
-/* 设计稿 tbtn-send：28×26 · r8（不是圆）· brand-primary 底 · arrow-up 19。 */
+
+.toolIconBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+.toolIconBtn:hover {
+  background: var(--corum-glass-2);
+  color: var(--dsw-alias-label-primary);
+}
+
+/* tbtn-send：28×26 r0 `$brand-primary` 底 arrow-up 19。 */
 .send {
   flex: none;
   display: inline-flex;
@@ -122,7 +162,7 @@
   height: 26px;
   padding: 0;
   border: none;
-  border-radius: 8px;
+  border-radius: 0;
   background: var(--dsw-alias-brand-primary);
   color: var(--corum-label-on-brand);
   cursor: pointer;
@@ -130,73 +170,10 @@
 }
 .send:disabled {
   opacity: 0.4;
-  cursor: not-allowed;
-}
-.send:focus-visible,
-.ctxChip:focus-visible,
-.suggestion:focus-visible,
-.toolChip:focus-visible,
-.toolChipAgent:focus-visible,
-.toolChipModel:focus-visible {
-  outline: 2px solid var(--corum-glass-border-active, var(--dsw-alias-brand-primary));
-  outline-offset: 2px;
-}
-.error {
-  margin: 0;
-  font-size: 12px;
-  color: var(--dsw-alias-state-error-primary);
-  word-break: break-all;
+  cursor: default;
 }
 
-/* 建议 chip（候选38 suggestions）。 */
-.suggestions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.suggestion {
-  height: 26px;
-  padding: 0 10px;
-  border: 1px solid var(--corum-glass-border, var(--dsw-alias-border-l1));
-  border-radius: 999px;
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  font: inherit;
-  font-size: 11.5px;
-  cursor: pointer;
-}
-.suggestion:hover {
-  background: var(--corum-glass-2, var(--dsw-alias-bg-layer-2));
-  color: var(--dsw-alias-label-primary);
-}
-
-/* ── 工具栏控件（Agent / 模型 / 权限 共用一套 chip 形态）────────────────── */
-.toolRoot,
-.permSelect {
-  position: relative;
-  flex: none;
-  display: flex;
-}
-/* 设计稿 tbtn-plus：26×26 · r8 · 无描边无底色的纯图标钮。 */
-.toolIconBtn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  cursor: pointer;
-}
-.toolIconBtn:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
-}
-
-/* 设计稿 popup-context（＋ 弹出的三项菜单）：230 宽 · r12 · glass-1 · padding 6 ·
-   项间距 2；项 = 图标 14 + 文本 12，padding[7,9]，hover 提一层 glass-2。 */
+/* ＋ popup-context（向上展开） */
 .ctxMenu {
   position: relative;
   display: flex;
@@ -204,92 +181,63 @@
 }
 .ctxPopup {
   position: absolute;
+  bottom: calc(100% + 8px);
   left: 0;
-  bottom: calc(100% + 6px);
-  z-index: 30;
+  z-index: 3000;
+  width: 230px;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  width: 230px;
   padding: 6px;
-  border: 1px solid var(--corum-glass-border, var(--dsw-alias-border-l1));
-  border-radius: 12px;
-  /* 下拉/浮层统一不透明底（2026-12-14 用户定调）。 */
-  background: var(--corum-popup-bg, var(--dsw-alias-bg-base));
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  background: var(--corum-glass-1, #191924);
+  border: 1px solid var(--corum-glass-border, rgba(242, 239, 229, 0.18));
+  border-radius: 0;
 }
 .ctxItem {
   display: flex;
   align-items: center;
-  gap: 9px;
-  width: 100%;
-  padding: 7px 9px;
+  gap: 8px;
+  height: 32px;
+  padding: 0 9px;
   border: none;
-  border-radius: 8px;
   background: transparent;
   color: var(--dsw-alias-label-primary);
-  font: inherit;
-  font-size: calc(12px * var(--corum-ui-font-scale, 1));
-  line-height: 1.2;
+  font-size: 12px;
   text-align: left;
-  cursor: pointer;
-}
-.ctxItem:hover:not(:disabled) {
-  background: var(--corum-glass-2, var(--dsw-alias-bg-layer-2));
+  cursor: default;
 }
 .ctxItem:disabled {
   opacity: 0.5;
-  cursor: default;
 }
 .ctxItemIcon {
-  flex: none;
   color: var(--dsw-alias-label-secondary);
 }
 
-/* 设计稿 Chat Input 的工具栏按钮：26 高 · r8 · **无描边、无底色**，文字走
-   label-secondary / label-tertiary（不是带边框的 chip）。 */
-.toolChip,
-.toolChipAgent,
+/* 模型选择（tbtn-model：26 高 r0，模型名 14 normal、effort 13 tertiary、chevron 16） */
+.toolRoot {
+  position: relative;
+  display: inline-flex;
+  flex: 0 1 auto;
+  min-width: 0;
+}
 .toolChipModel {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   height: 26px;
-  max-width: 220px;
+  max-width: 280px;
   padding: 0 6px;
   border: none;
-  border-radius: 8px;
+  border-radius: 0;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   font: inherit;
-  font-size: 12px;
-  line-height: 1.2;
+  line-height: 20px;
   cursor: pointer;
 }
-.toolChipModel {
-  gap: 5px;
-}
-.toolChip:hover,
-.toolChipAgent:hover,
 .toolChipModel:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
-}
-.toolChipIcon {
-  flex: none;
-  display: inline-flex;
-  color: var(--dsw-alias-label-secondary);
-}
-/* Agent 头像（设计稿 tbtn-agent 的 av）：18×18 · r6 · state-success 底 · bot 11。 */
-.toolChipAvatar {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 6px;
-  background: var(--dsw-alias-state-success-primary);
-  color: var(--corum-label-on-brand);
+  background: var(--corum-glass-2);
 }
 .toolChipName {
   flex: 0 1 auto;
@@ -297,568 +245,117 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-/* 设计稿 tbtn-model：模型名 14（2026-12-14 用户定调：16 偏大）/ 档位 13 / chevron 16。 */
-.toolChipModel .toolChipName {
   font-size: 14px;
+  font-weight: normal;
 }
 .toolChipEffort {
   flex: none;
   color: var(--dsw-alias-label-tertiary);
   font-size: 13px;
+  font-weight: normal;
 }
 .toolChipChevron {
   flex: none;
-  color: var(--dsw-alias-label-tertiary);
-}
-.toolChip .toolChipChevron,
-.toolChipAgent .toolChipChevron {
-  width: 12px;
-  height: 12px;
-}
-.toolChipModel .toolChipChevron {
   width: 16px;
   height: 16px;
+  color: var(--dsw-alias-label-secondary);
 }
+
 .permEmpty {
   font-size: 11px;
   color: var(--dsw-alias-label-tertiary);
 }
 
-/* 展开面板：chip 面板向下、工具栏面板向上（都在输入卡边缘，不能被裁）。 */
-.wsPanel,
+/* 模型下拉面板（向上展开） */
 .toolPanel {
   position: absolute;
-  left: 0;
-  z-index: 30;
+  bottom: calc(100% + 10px);
+  right: 0;
+  z-index: 3000;
+  min-width: 240px;
+  max-width: 340px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  width: max-content;
-  min-width: 100%;
-  max-width: min(420px, 90vw);
-  max-height: 320px;
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding: 6px;
-  border: 1px solid var(--corum-glass-border, var(--dsw-alias-border-l1));
-  border-radius: 12px;
-  background: var(--corum-popup-bg, var(--corum-glass-3, var(--dsw-alias-bg-layer-3)));
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-}
-.wsPanel {
-  top: calc(100% + 6px);
-}
-.toolPanel {
-  bottom: calc(100% + 6px);
-}
-.wsOpt,
-.permOpt {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  padding: 8px 10px;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  font: inherit;
-  cursor: pointer;
-  text-align: left;
-}
-.wsOpt:hover,
-.permOpt:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
-}
-.wsOpt[data-active],
-.permOpt[data-active] {
-  background: var(--dsw-alias-interactive-bg-active);
-  color: var(--dsw-alias-brand-text, var(--dsw-alias-brand-primary));
-}
-.wsOptTx,
-.permTx {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.wsOptName,
-.permName {
-  font-size: 13px;
-  font-weight: 600;
+  gap: 4px;
+  padding: 10px;
+  background: #191924;
+  border: 1px solid var(--dsw-alias-label-primary, #F2EFE5);
+  border-radius: 0;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.53);
   color: var(--dsw-alias-label-primary);
-}
-.wsOpt[data-active] .wsOptName,
-.permOpt[data-active] .permName {
-  color: var(--dsw-alias-brand-text, var(--dsw-alias-brand-primary));
-}
-.wsOptPath,
-.permDesc {
-  font-size: 11px;
-  color: var(--dsw-alias-label-tertiary);
-}
-.wsOptCheck {
-  flex: none;
-  color: var(--dsw-alias-state-business-primary);
-}
-.permIcon {
-  flex: none;
-  display: flex;
-  color: var(--dsw-alias-label-secondary);
-}
-.permOpt[data-active] .permIcon {
-  color: var(--dsw-alias-brand-primary);
-}
-
-/* ── Agent 二级分组选择器（2026-09-07：预置 25 角色后列表收敛为通用/Corum
-   内置/用户三组 + 组内展开）── 与工作区自绘下拉同形态：trigger 内联展开
-   面板（不占位、不溢出表单），token 全走玻璃体系。 */
-/* 与会话内 composer 的 Agent chip 同形态（ConversationRoot 的 agentLockChip +
-   agentSel*）：chip 内嵌无框下拉，面板向上展开。 */
-.agentSelRoot {
-  position: relative;
-  display: inline-flex;
-}
-.agentSelTrigger {
-  display: inline-flex;
-  flex-direction: row;
-  align-items: center;
-  gap: calc(3px * var(--corum-density-scale, 1));
-  border: none;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  padding: 0;
-  margin: 0;
-  cursor: pointer;
-  outline: none;
-  max-width: 160px;
-}
-.agentSelTrigger:disabled {
-  cursor: default;
-  opacity: 0.7;
-}
-.agentSelTriggerName {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.agentSelChevron {
-  flex: none;
-  opacity: 0.7;
-}
-.agentSelPanel {
-  position: absolute;
-  bottom: calc(100% + 8px);
-  left: 0;
-  z-index: 40;
-  display: flex;
-  flex-direction: column;
-  gap: calc(2px * var(--corum-density-scale, 1));
-  /* 宽度自适应最长条目（同 ConversationRoot 的 chip 面板）：left:0 + width
-     max-content（不再 right:0 拉伸），min-width 与 trigger 同宽（表单字段
-     面板不窄于触发器），max-width 防极端长昵称顶出表单列。 */
-  width: max-content;
-  min-width: 100%;
-  max-width: min(480px, 90vw);
-  max-height: 320px;
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding: calc(6px * var(--corum-density-scale, 1));
-  border-radius: 12px;
-  border: 1px solid var(--corum-glass-border, var(--dsw-alias-border-l1));
-  background: var(--corum-popup-bg, var(--corum-glass-3, var(--dsw-alias-bg-layer-3)));
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-}
-.agentSelGroupHead {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: calc(6px * var(--corum-density-scale, 1));
-  width: 100%;
-  padding: calc(7px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  cursor: pointer;
-  font: inherit;
-  font-size: calc(12px * var(--corum-ui-font-scale, 1));
-  font-weight: 600;
-  text-align: left;
-}
-.agentSelGroupHead:hover {
-  background: var(--corum-glass-2, var(--dsw-alias-bg-layer-2));
-  color: var(--dsw-alias-label-primary);
-}
-.agentSelGroupLabel {
-  flex: 1 1 auto;
-}
-.agentSelGroupCount {
-  flex: none;
-  font-size: calc(11px * var(--corum-ui-font-scale, 1));
-  font-weight: 400;
-  color: var(--dsw-alias-label-tertiary);
-}
-.agentSelList {
-  display: flex;
-  flex-direction: column;
-  gap: calc(1px * var(--corum-density-scale, 1));
-  padding: calc(2px * var(--corum-density-scale, 1)) 0 calc(4px * var(--corum-density-scale, 1)) calc(22px * var(--corum-density-scale, 1));
-}
-.agentSelItem {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: calc(6px * var(--corum-density-scale, 1));
-  width: 100%;
-  padding: calc(7px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--dsw-alias-label-primary);
-  cursor: pointer;
-  font: inherit;
-  font-size: calc(13px * var(--corum-ui-font-scale, 1));
-  text-align: left;
-  /* 不换行：让面板 width:max-content 按真实最长条目撑开（配合面板宽度自适应）。 */
-  white-space: nowrap;
-}
-.agentSelItem:hover {
-  background: var(--corum-glass-2, var(--dsw-alias-bg-layer-2));
-}
-.agentSelItem[data-active] {
-  background: var(--corum-glass-2, var(--dsw-alias-bg-layer-2));
-  color: var(--dsw-alias-state-business-primary);
-  font-weight: 600;
-}
-.agentSelItemCheck {
-  flex: none;
-  width: 14px;
-  display: inline-flex;
-  color: var(--dsw-alias-state-business-primary);
-}
-
-/* Agent 选择器搜索框（面板顶部过滤行）。 */
-.agentSelSearchRow {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: calc(6px * var(--corum-density-scale, 1));
-  padding: calc(4px * var(--corum-density-scale, 1)) calc(6px * var(--corum-density-scale, 1)) calc(6px * var(--corum-density-scale, 1));
-  margin-bottom: calc(2px * var(--corum-density-scale, 1));
-  border-bottom: 1px solid var(--corum-glass-border, var(--dsw-alias-border-l1));
-}
-.agentSelSearchIcon {
-  flex: none;
-  color: var(--dsw-alias-label-tertiary);
-}
-.agentSelSearchInput {
-  flex: 1 1 auto;
-  min-width: 0;
-  border: none;
-  background: transparent;
-  color: var(--dsw-alias-label-primary);
-  font: inherit;
-  font-size: calc(13px * var(--corum-ui-font-scale, 1));
-  outline: none;
-  padding: calc(2px * var(--corum-density-scale, 1)) 0;
-}
-.agentSelSearchInput::placeholder {
-  color: var(--dsw-alias-label-tertiary);
-}
-.agentSelSearchClear {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--dsw-alias-label-tertiary);
-  cursor: pointer;
-}
-.agentSelSearchClear:hover {
-  background: var(--corum-glass-2, var(--dsw-alias-bg-layer-2));
-  color: var(--dsw-alias-label-primary);
-}
-.agentSelItemHint {
-  flex: none;
-  margin-left: auto;
-  font-size: calc(11px * var(--corum-ui-font-scale, 1));
-  font-weight: 400;
-  color: var(--dsw-alias-label-tertiary);
-}
-.agentSelEmpty {
-  padding: calc(14px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
-  text-align: center;
-  font-size: calc(12px * var(--corum-ui-font-scale, 1));
-  color: var(--dsw-alias-label-tertiary);
-}
-
-/* ── 模型 + 推理等级两级选择器（2026-09-07）── 与 Agent 二级菜单同形态
-   （trigger + 浮出面板），面板 root 层下钻模型列表与推理等级。 */
-.modelSelRoot {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: calc(6px * var(--corum-density-scale, 1));
-}
-.modelSelTrigger {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: calc(6px * var(--corum-density-scale, 1));
-  width: 100%;
-  padding: calc(8px * var(--corum-density-scale, 1)) calc(12px * var(--corum-density-scale, 1));
-  border-radius: 10px;
-  border: 1px solid var(--corum-glass-border, var(--dsw-alias-border-l1));
-  background: var(--corum-glass-2, var(--dsw-alias-bg-layer-2));
-  color: var(--dsw-alias-label-primary);
-  cursor: pointer;
-  text-align: left;
-  font: inherit;
-  font-size: calc(13px * var(--corum-ui-font-scale, 1));
-}
-.modelSelTrigger:hover {
-  border-color: var(--corum-glass-border-active, var(--dsw-alias-brand-primary));
-}
-.modelSelTriggerName {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.modelSelTriggerEffort {
-  flex: none;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: calc(12px * var(--corum-ui-font-scale, 1));
-}
-.modelSelChevron {
-  flex: none;
-  color: var(--dsw-alias-label-tertiary);
-}
-.modelSelPanel {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  z-index: 30;
-  display: flex;
-  flex-direction: column;
-  gap: calc(2px * var(--corum-density-scale, 1));
-  width: max-content;
-  min-width: 100%;
-  max-width: min(420px, 90vw);
-  max-height: 320px;
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding: calc(6px * var(--corum-density-scale, 1));
-  border-radius: 12px;
-  border: 1px solid var(--corum-glass-border, var(--dsw-alias-border-l1));
-  background: var(--corum-popup-bg, var(--corum-glass-3, var(--dsw-alias-bg-layer-3)));
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
 }
 .modelSelCell {
   display: flex;
-  flex-direction: row;
   align-items: center;
-  gap: calc(8px * var(--corum-density-scale, 1));
-  width: 100%;
-  padding: calc(8px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+  gap: 10px;
+  padding: 8px 10px;
   border: none;
-  border-radius: 8px;
   background: transparent;
   color: var(--dsw-alias-label-primary);
+  font-size: 13px;
   cursor: pointer;
-  font: inherit;
-  font-size: calc(13px * var(--corum-ui-font-scale, 1));
   text-align: left;
 }
-.modelSelCell:hover {
-  background: var(--corum-glass-2, var(--dsw-alias-bg-layer-2));
+.modelSelCell:hover,
+.modelSelItem:hover {
+  background: rgba(169, 172, 255, 0.12);
 }
 .modelSelCellLabel {
-  flex: none;
-  color: var(--dsw-alias-label-secondary);
-  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  flex: 1;
 }
 .modelSelCellValue {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: right;
+  color: var(--dsw-alias-label-secondary);
 }
 .modelSelCellChevron {
-  flex: none;
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-label-secondary);
 }
 .modelSelBackRow {
   display: flex;
-  flex-direction: row;
   align-items: center;
-  gap: calc(5px * var(--corum-density-scale, 1));
-  width: 100%;
-  padding: calc(6px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
-  margin-bottom: calc(2px * var(--corum-density-scale, 1));
+  gap: 6px;
+  padding: 6px 8px;
   border: none;
-  border-bottom: 1px solid var(--corum-glass-border, var(--dsw-alias-border-l1));
-  border-radius: 0;
   background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  cursor: pointer;
-  font: inherit;
-  font-size: calc(12px * var(--corum-ui-font-scale, 1));
-  font-weight: 600;
-  text-align: left;
-}
-.modelSelBackRow:hover {
   color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  cursor: pointer;
 }
 .modelSelGroupTitle {
-  padding: calc(6px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1)) calc(3px * var(--corum-density-scale, 1));
-  font-size: calc(11px * var(--corum-ui-font-scale, 1));
-  font-weight: 600;
+  padding: 4px 8px;
+  font-size: 11px;
   color: var(--dsw-alias-label-tertiary);
 }
 .modelSelList {
+  max-height: 260px;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: calc(1px * var(--corum-density-scale, 1));
 }
 .modelSelItem {
   display: flex;
-  flex-direction: row;
   align-items: center;
-  gap: calc(6px * var(--corum-density-scale, 1));
-  width: 100%;
-  padding: calc(7px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
   border: none;
-  border-radius: 8px;
   background: transparent;
   color: var(--dsw-alias-label-primary);
+  font-size: 13px;
   cursor: pointer;
-  font: inherit;
-  font-size: calc(13px * var(--corum-ui-font-scale, 1));
   text-align: left;
-  white-space: nowrap;
-}
-.modelSelItem:hover {
-  background: var(--corum-glass-2, var(--dsw-alias-bg-layer-2));
-}
-.modelSelItem[data-active] {
-  background: var(--corum-glass-2, var(--dsw-alias-bg-layer-2));
-  color: var(--dsw-alias-state-business-primary);
-  font-weight: 600;
 }
 .modelSelItemName {
-  flex: 1 1 auto;
-}
-.modelSelItemCheck {
-  flex: none;
-  width: 14px;
-  display: inline-flex;
-  color: var(--dsw-alias-state-business-primary);
-}
-
-/* ── 对齐「工作区新建对话」新增的控件（2026-12-14）────────────────────────── */
-
-/* 副标题行：工作区归属 chip · 由 X 执行（对齐 NewSessionHero 的 sub）。 */
-.subRow {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  min-height: 27px;
-}
-.subText {
-  color: var(--dsw-alias-label-secondary);
-  font-size: calc(13px * var(--corum-ui-font-scale, 1));
-  line-height: 1.6;
-  white-space: nowrap;
-}
-
-/* 设计稿 sparkle（输入行右上角，19×19）。空态置灰。 */
-.sparkleIcon {
-  position: absolute;
-  right: 12px;
-  top: 12px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 19px;
-  height: 19px;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--dsw-alias-label-tertiary);
-  cursor: pointer;
-}
-.sparkleIcon:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-/* 权限胶囊（照抄会话内 PermissionSelect 的 .trigger：28 高 · r24 · 无描边）。 */
-.permTrigger {
-  display: inline-flex;
-  align-items: center;
-  gap: calc(4px * var(--corum-density-scale, 1));
-  min-width: 0;
-  max-width: 220px;
-  height: 28px;
-  padding: 0 calc(4px * var(--corum-density-scale, 1)) 0 calc(8px * var(--corum-density-scale, 1));
-  border: none;
-  border-radius: 24px;
-  outline: none;
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  font-size: calc(13px * var(--corum-ui-font-scale, 1));
-  line-height: 20px;
-  font-weight: 500;
-  cursor: pointer;
-}
-.permTrigger:hover {
-  background: var(--corum-glass-2);
-}
-.permTriggerIcon {
-  display: inline-flex;
-  flex: 0 0 auto;
-}
-.permTriggerIcon svg {
-  width: 14px;
-  height: 14px;
-}
-.permTriggerLabel {
-  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.permTriggerChevron {
-  display: inline-flex;
-  flex: 0 0 auto;
-  color: var(--dsw-alias-label-caption);
+.modelSelItemCheck {
+  flex: none;
+  color: var(--dsw-alias-label-primary);
 }
 
-/* Agent chip（照抄会话内 ConversationRoot 的 .agentLockChip）。 */
-.agentLockChip {
-  display: inline-flex;
-  align-items: center;
-  gap: calc(5px * var(--corum-density-scale, 1));
-  padding: calc(5px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
-  border-radius: 999px;
-  border: 1px solid var(--corum-glass-border, var(--dsw-alias-label-tertiary));
-  background: var(--corum-glass-2, transparent);
-  color: var(--dsw-alias-state-business-primary);
-  font-size: calc(12px * var(--corum-ui-font-scale, 1));
-  font-weight: 600;
-  white-space: nowrap;
+.error {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--dsw-alias-state-error-primary, #F27D7D);
 }

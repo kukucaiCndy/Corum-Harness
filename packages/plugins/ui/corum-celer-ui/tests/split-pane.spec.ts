@@ -67,14 +67,18 @@ describe('分栏状态源', () => {
   })
 })
 
-describe('主栏降档三档（Ey88X D 板 / uu2qo）', () => {
-  it('≥700 用 720 全量；620–699 用 620；<620 用 520 精简', () => {
-    expect(composerTierOf(888)).toBe(720)
+describe('主栏降档四档（Q5/Q6 满栏 860 + Ey88X D 板 / hVsk1 D7）', () => {
+  it('≥860 用 860 满栏；≥700 用 720；620–699 用 620；<620 用 520 精简', () => {
+    expect(composerTierOf(1335)).toBe(860)
+    expect(composerTierOf(860)).toBe(860)
+    expect(composerTierOf(859)).toBe(720)
+    expect(composerTierOf(760)).toBe(720)
     expect(composerTierOf(700)).toBe(720)
     expect(composerTierOf(699)).toBe(620)
     expect(composerTierOf(620)).toBe(620)
     expect(composerTierOf(619)).toBe(520)
     expect(composerTierOf(560)).toBe(520)
+    expect(composerTierOf(508)).toBe(520)
   })
 })
 

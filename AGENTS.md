@@ -113,7 +113,14 @@
   UI/CSS, sessions, subagents/orchestration, event bus, models, debugging
   recipes, collaboration). Rules do **not** go here; they graduate into
   `dev-conventions.md`.
-- `docs/HANDOFF-2026-12-24-celer-sidebar-sort-context-menu-pin.md` — **最新交接（本文件是起点）**
+- `docs/HANDOFF-2026-12-28-celer-conversation-seal-fold-and-plus-menu.md` — **最新交接（本文件是起点）**
+  （2026-12-26 深夜 → 2026-12-28 下午场：celer 会话区按 `AI 会话.pen` 1:1 对账收官 + Codex 同款「边跑边收」
+  实时折叠 + 空态 `vqdIs` 直接落地 + 角封 `uqkB6` 布局不变/卡 1 卡 2 同高 + `+` 菜单 `Oymmw` 四组两级 +
+  润色按钮默认模型兜底与字形流光 + 主进程 `CMD+R` 视口黑区自校准（含禁用 `disableDeviceEmulation` 红线）。
+  **全部未 commit/push**：改动在 **106 个 tracked 修改 + 21 个新业务/测试文件**里；验证全在隔离 `:9333`，
+  **用户主实例 `:9222` 从未重启/验证**。**下一场第一件事：保护未提交工作树（严禁 checkout/reset/clean）
+  + 查 `AI 会话.pen` mtime 是否再更新；§2 = 用户拍板覆盖 .pen 字面的裁决清单（切勿改回旧稿）。**）
+- `docs/HANDOFF-2026-12-24-celer-sidebar-sort-context-menu-pin.md` — 上一份交接
   （2026-12-23 夜 → 2026-12-24 场：用户边用边报障，7 轮改动 **全部实机验穿**、**未提交**。
   按用户澄清定型：①**排序两份独立**（`SortTarget = 'loose'|'workspaces'`，任务 ⋯ 只切散会话、
   工作区 ⋯ 只切**工作区列表本身**——手动排序=工作区行可拖拽重排，工作区内会话固定 recency 无手柄）

@@ -3,9 +3,30 @@
   flex-direction: column;
 }
 
+/* 2026-12-28 新稿 `H9V9M4` / `cKKC4` reasoning-row 无壳：背景透明 · 无描边 · pad [2,0] · min-height 24 · gap 6 · r0。 */
 .row {
   position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 24px;
+  padding: 2px 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
   overflow: hidden;
+}
+
+.row:hover {
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
 }
 
 .root[data-state='running'] .row::after {
@@ -29,37 +50,25 @@
   90%, 100% { left: 100%; }
 }
 
-.leading {
-  flex-shrink: 0;
-}
-
 .chevron {
-  color: var(--dsw-alias-label-secondary);
-}
-
-.title {
-  font-weight: 400;
-}
-
-.separator {
   flex: none;
-  width: 2px;
-  height: 2px;
-  margin: 0 calc(8px * var(--corum-density-scale, 1));
-  border-radius: 1px;
-  background: var(--dsw-alias-label-caption);
+  color: var(--dsw-alias-label-tertiary);
+  transition: transform 120ms ease;
 }
 
-/* Think text reads the secondary tier — one step under the body size
-   (setting −1 at ≤14, setting −2 above), shared with every flow-row title
-   and summary. */
+.chevronOpen {
+  transform: rotate(90deg);
+}
+
+/* 设计稿 `H9V9M4` rsum：fs 13 normal `$label-tertiary`（#969188），lh 18 使整行紧凑为 24px。 */
 .summary {
   min-width: 0;
   overflow: hidden;
   flex: 1 1 auto;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
+  color: var(--dsw-alias-label-tertiary, #969188);
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  line-height: 18px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -68,12 +77,13 @@
   text-overflow: clip;
 }
 
+/* 展开正文：跟 12px chevron + 6px gap = 18px 缩进对齐，透明底，fs12 `$label-tertiary`。 */
 .thinkBody {
-  /* Indent under the title, which starts at leading (16 + delta) + gap 6. */
-  padding: calc(4px * var(--corum-density-scale, 1)) 0 calc(4px * var(--corum-density-scale, 1)) calc(22px + var(--dsh-content-font-delta, 0px));
+  padding: 4px 0 6px 18px;
+  background: transparent;
   color: var(--dsw-alias-label-tertiary);
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
 }

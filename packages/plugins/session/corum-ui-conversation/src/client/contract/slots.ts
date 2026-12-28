@@ -305,6 +305,10 @@ export interface ConversationInjected {
     /** 切换 task 泳道的 Agent（新会话界面 composer 可选 Agent chip）。blank 限定：
      *  泳道已开始（有 turn）时 host 拒绝（agent-preset/locked），调用方应 catch 呈现。 */
     selectTaskAgent: (sessionId: string, profileId: string) => Promise<void>
+    /** 可切换的 Agent 预设目录（官方 `agentPresets/list`，含 corum profile 与官方 preset id）。 */
+    listPresetOptions?: () => Promise<readonly { id: string; label?: string }[]>
+    /** blank 会话切换 Agent 预设（官方 `agentPresets/select`，首条消息前可用）。 */
+    selectAgentPreset?: (sessionId: string, presetId: string) => Promise<void>
     /** 已注册的工作区列表（官方 ctx.workspaces 快照）——新建任务在**已有列表里选**。 */
     listWorkspaces: () => Promise<readonly WorkspaceOption[]>
   }
@@ -314,6 +318,8 @@ export interface ConversationInjected {
    * Agent 能充分理解意图、良好衔接任务的输入。意图自动判断（推进/新问题/BUG）。
    */
   polishDraft: (sessionId: string, text: string) => Promise<string>
+  /** 无会话空态草稿润色（无对话历史，history: []），供 EmptyStateHero 的 sparkle 调用。 */
+  polishPrompt?: ((text: string) => Promise<string>) | undefined
   /**
    * fork（corum）：提示词中英互译（corumAgent/translatePrompt，中文→英文 / 英文→
    * 中文 / 其它→中文，方向自动判定），供 InputBar 的翻译按钮调用——与 `polishDraft`
@@ -468,6 +474,12 @@ export interface ConversationSessionHeaderInjected {
 export interface ComposerBarOwnerProps {
   /** Hero uses centered placement; composer uses the active bottom placement. */
   variant: 'hero' | 'composer'
+  /**
+   * 空态角封与紧凑工具排（blank 会话的居中输入框）：画币 34 + 徽轨（无轮步字、
+   * 不可点），隐藏 Git/左右业务槽，输入卡固定 720×112 r0，不加 data-seal-visible
+   * 的 26px padding-top。会话激活态不传。
+   */
+  heroSeal?: boolean
   /** A feature-owned reason that makes message input inert while leaving model selection live. */
   blocked?: { readonly reason: string }
   /** Lock all message actions while preserving the resident composer surface. */
@@ -490,6 +502,8 @@ export interface ComposerBarOwnerProps {
    *  user/AI 最终输出），供 InputBar 的 sparkle 按钮调用——设计稿里润色只有这一个
    *  入口，实现由 owner（ConversationRoot）下发，避免 occupant 反向依赖 RPC 面。 */
   polishDraft?: (sessionId: string, text: string) => Promise<string>
+  /** 无会话 / 草稿态提示词润色（不依赖 sessionId，history 传空数组）。 */
+  polishDraftText?: ((text: string) => Promise<string>) | undefined
   /** fork（corum）：提示词中英互译（corumAgent/translatePrompt，方向自动判定），
    *  供 InputBar 的翻译按钮调用（与 polishDraft 同型下发）。 */
   translateDraft?: ((text: string) => Promise<string>) | undefined
@@ -509,6 +523,10 @@ export interface ComposerBarInjected {
     steeringAvailable: boolean,
   ) => InputSubmitMode
   toggleCommandMenu: ((selection: EditSelection) => void) | undefined
+  /** 「+」菜单二级数据源：拉取当前会话可见的真实技能列表（官方 skills/list RPC）。 */
+  listSkills?: (() => Promise<readonly { name: string; description?: string }[]>) | undefined
+  /** 「+」菜单：打开官方技能候选面板（inputTriggers.toggleSource('skill')）。 */
+  openSkillMenu?: (() => void) | undefined
   /**
    * 停止当前 turn。
    *

@@ -19,22 +19,11 @@
   flex-direction: column;
   box-sizing: border-box;
   margin: 0 auto;
-  width: calc(
-    100% -
-    var(--dsh-composer-side-clearance) -
-    var(--dsh-composer-side-clearance) -
-    var(--dsh-composer-dock-inset) -
-    var(--dsh-composer-dock-inset) -
-    var(--dsh-composer-dock-inset) -
-    var(--dsh-composer-dock-inset)
-  );
-  max-width: calc(
-    var(--dsh-composer-card-max-width) -
-    var(--dsh-composer-dock-inset) -
-    var(--dsh-composer-dock-inset) -
-    var(--dsh-composer-dock-inset) -
-    var(--dsh-composer-dock-inset)
-  );
+  /* 与输入卡同宽同轴（Q5/Q6：860 满栏 / 720 分栏 / 窄栏 min(档位, 100%)；
+     设计稿 `iZwQb` 860 宽 = 内容列宽）。 */
+  width: calc(100% - 2 * var(--dsh-composer-side-clearance));
+  max-width: var(--dsh-composer-card-max-width);
+  min-width: 0;
 }
 
 .reviewCardWrapper > * {
@@ -47,7 +36,7 @@
   padding: 10px 12px;
   border: 1px solid var(--corum-glass-border);
   border-left: 3px solid var(--dsw-alias-state-business-primary);
-  border-radius: 12px;
+  border-radius: 0;
   background: var(--corum-glass-1);
   backdrop-filter: blur(16px) saturate(1.4);
   color: var(--dsw-alias-label-primary);
@@ -76,7 +65,7 @@
   margin-bottom: calc(8px * var(--corum-density-scale, 1));
   padding: calc(8px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
   border: 1px solid var(--corum-glass-border);
-  border-radius: 14px;
+  border-radius: 0;
   background: var(--corum-glass-1);
   /* 与 corum 其它玻璃卡一致的液态玻璃层次：背后 ambient 光斑透出。 */
   backdrop-filter: blur(16px) saturate(1.4);
@@ -127,7 +116,9 @@
   min-width: 0;
   overflow: hidden;
   font-size: calc(14px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
   line-height: 24px;
+  color: var(--dsw-alias-label-primary);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -158,7 +149,7 @@
   flex: none;
   padding: calc(1px * var(--corum-density-scale, 1)) calc(6px * var(--corum-density-scale, 1));
   border: 1px solid var(--corum-glass-border);
-  border-radius: 6px;
+  border-radius: 0;
   font-size: calc(10px * var(--corum-ui-font-scale, 1));
   line-height: 14px;
   color: var(--dsw-alias-label-tertiary);
@@ -185,9 +176,10 @@
   height: 28px;
   padding: 0 calc(12px * var(--corum-density-scale, 1));
   border: none;
-  border-radius: 8px;
+  border-radius: 0;
   cursor: pointer;
   font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
   line-height: 28px;
   white-space: nowrap;
   flex: none;
@@ -308,7 +300,7 @@
 .fileActionButton {
   padding: calc(1px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
   border: 1px solid var(--corum-glass-border);
-  border-radius: 6px;
+  border-radius: 0;
   background: var(--corum-glass-2);
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
   line-height: 16px;
@@ -361,47 +353,49 @@
   }
 }
 
-/* ── 紧凑档的「一行摘要」（设计源 `AI 会话.pen` → `LnRWd` A 板 `change-summary`）──
-   高 38 · `$glass-2` 底 · gap 8 · pad [0,10] · 图标 13 `$brand-accent` ·
-   文案 fs12.5 `$label-primary` · 右侧「查看」fs10.5 / 600 `$brand-accent`。 */
+/* ── 紧凑档的「一行摘要」（设计源 `AI 会话.pen` 2026-12-28 新稿 → `LnRWd` A 板 `change-summary` `Bdx6h`）──
+   高 24 · 背景透明 · 无描边 · r0 · pad [2,0] · gap 6 · 图标 `FileDiff` 13 `#A9ACFF` ·
+   文案 fs12.5 `#F2EFE5` · 右侧「查看」fs10.5 / 600 / lh15 `#A9ACFF`（`--celer-brand-accent`）。 */
 .compactRoot {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  margin-top: calc(4px * var(--corum-density-scale, 1));
-  margin-bottom: calc(8px * var(--corum-density-scale, 1));
+  margin-top: 0;
+  margin-bottom: 0;
 }
 
 .compactRow {
   box-sizing: border-box;
   display: flex;
   align-items: center;
-  gap: calc(8px * var(--corum-density-scale, 1));
+  gap: 6px;
   width: 100%;
   min-width: 0;
-  height: 38px;
-  padding: 0 calc(10px * var(--corum-density-scale, 1));
-  border: 1px solid var(--corum-glass-border);
-  border-radius: 12px;
-  background: var(--corum-glass-2);
+  height: 24px;
+  padding: 2px 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
   cursor: pointer;
   text-align: left;
 }
 
 .compactRow:hover {
-  border-color: var(--corum-glass-border-active);
+  background: transparent;
+  border: none;
 }
 
 .compactIcon {
   flex: none;
-  color: var(--corum-brand-accent, var(--dsw-alias-brand-accent));
+  color: var(--celer-brand-accent, #A9ACFF);
 }
 
 .compactText {
   min-width: 0;
   overflow: hidden;
   font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
-  color: var(--dsw-alias-label-primary);
+  line-height: 18px;
+  color: #F2EFE5;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -410,6 +404,7 @@
   flex: none;
   font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
   font-weight: 600;
-  color: var(--corum-brand-accent, var(--dsw-alias-brand-accent));
+  line-height: 15px;
+  color: var(--celer-brand-accent, #A9ACFF);
   white-space: nowrap;
 }

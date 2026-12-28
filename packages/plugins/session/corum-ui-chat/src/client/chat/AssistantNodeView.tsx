@@ -20,16 +20,16 @@ export const AssistantNodeView = memo(function AssistantNodeView({
     () => owner === undefined ? undefined : fileMentions(owner),
     [fileMentions, owner],
   )
+  // 只有座位**没有被整折隐藏**时才走「答案内联思考收起」；座位本身被折进组时，
+  // 展开组行后思考行仍以默认收起的摘要形式出现（只有用户亲手点击才展开正文）。
   const reasoningHidden = turnProcess !== undefined
     && turnProcess.foldable
+    && data.status !== 'running'
+    && turnProcess.spec.answerStep !== null
     && turnProcess.spec.answerStep === data.step
     && turnProcess.spec.inlineReasoning
     && !turnProcess.open
   const revealProcess = useCallback(() => { turnProcess?.setOpen(true) }, [turnProcess])
-  // 设计稿 x1mv8q head：Agent 头只在 turn 的第一个 step 显示，
-  // 后续 step 都是工具瀑布流，不再重复添加 Agent 头。
-  // step 从 0 或 1 开始，取决于后端实现，所以检查 step <= 1。
-  const showAgentHeader = data.step <= 1
   return (
     <AssistantMarkdown
       blocks={data.blocks}
@@ -40,7 +40,6 @@ export const AssistantNodeView = memo(function AssistantNodeView({
       reasoningHidden={reasoningHidden}
       revealProcess={revealProcess}
       mentions={mentions}
-      showAgentHeader={showAgentHeader}
       t={t}
     />
   )

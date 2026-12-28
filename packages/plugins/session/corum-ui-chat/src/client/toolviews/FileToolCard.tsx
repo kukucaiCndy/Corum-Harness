@@ -75,23 +75,32 @@ function causeKindKey(kind: FileCardCause['kind']): Parameters<TFunc>[0] {
 /* ── chip 族（design.pen 的 path/range/state/mode/stats/flag/cause/sim 同底）── */
 
 /** 通用 chip：官方 `Pill` + 本卡的壳样式（$glass-2 + 描边 + r8 + pad [3,8]）。 */
-function Chip({ tone, className, children, title }: { tone?: Tone; className?: string; children: ReactNode; title?: string }) {
+function Chip({ tone, className, children, title, dataChip }: { tone?: Tone; className?: string; children: ReactNode; title?: string; dataChip?: string }) {
   return (
-    <Pill className={[css.chip, className].filter(Boolean).join(' ')} {...tone === undefined ? {} : { 'data-tone': tone }} {...title === undefined ? {} : { title }}>
+    <Pill
+      className={[css.chip, className].filter(Boolean).join(' ')}
+      {...tone === undefined ? {} : { 'data-tone': tone }}
+      {...title === undefined ? {} : { title }}
+      {...dataChip === undefined ? {} : { 'data-file-chip': dataChip }}
+    >
       {children}
     </Pill>
   )
 }
 
 /**
- * 状态 chip：6px 圆点 + 11px 文案（design.pen 的 `state`）。
+ * 状态 chip：5px 圆点 + 11px / 600 文案（AI 会话.pen `tqUpj` / `i4SFFU` / `QVKwY` 的 `state`）。
  * 两个入口——按 CardState 取文案（读语言包），或直接给定文案（未命中档的「未命中」）。
+ * 实心点不用官方 StateDot（其 ::after inset 20% 会把 5px 盒画成 3px 点），
+ * 直接用 `.stateDot`（5×5 + border-radius:999px + corner-shape:round）精确闭合。
  */
 function StateChip(props: { t: TFunc; state: CardState } | { t: TFunc; label: string; tone: Tone; dot: 'done' | 'warning' | 'ongoing' | 'error' }) {
   const resolved = 'state' in props ? stateChipOf(props.state, props.t) : { label: props.label, tone: props.tone, dot: props.dot }
   return (
-    <Chip tone={resolved.tone}>
-      <StateDot state={resolved.dot} size={6} />
+    <Chip tone={resolved.tone} className={css.chipState} dataChip="state">
+      {resolved.dot === 'ongoing'
+        ? <StateDot state={resolved.dot} size={12} />
+        : <span className={css.stateDot} data-state={resolved.dot} aria-hidden="true" />}
       <span className={css.chipLabel}>{resolved.label}</span>
     </Chip>
   )
@@ -175,31 +184,31 @@ function IconBox({ icon: Icon, tone }: { icon: LucideIcon; tone: 'brand' | 'erro
 function PathChip({ path, title, onOpen }: { path: string; title: string; onOpen?: (() => void) | undefined }) {
   const body = <span className={css.chipPathText}>{path}</span>
   if (onOpen === undefined) {
-    return <Chip className={css.chipPath} title={title}>{body}</Chip>
+    return <Chip className={css.chipPath} title={title} dataChip="path">{body}</Chip>
   }
   return (
     <Tooltip label={title}>
-      <button type="button" className={`${css.chip} ${css.chipPath} ${css.chipButton}`} onClick={onOpen}>
+      <button type="button" className={`${css.chip} ${css.chipPath} ${css.chipButton}`} data-file-chip="path" onClick={onOpen}>
         {body}
       </button>
     </Tooltip>
   )
 }
 
-/** 行尾展开 / 折叠控件（design.pen 的 `act-expand` 24×24；aria-expanded 必须正确）。 */
+/** 行尾展开 / 折叠控件（AI 会话.pen `act-expand` 20×20、icon 14；aria-expanded 必须正确）。 */
 function ExpandAction({ open, onToggle, t }: { open: boolean; onToggle: () => void; t: TFunc }) {
   const label = open ? t('fileCard.diff.collapseAria') : t('fileCard.diff.expandAriaAll')
   return (
     <Tooltip label={label}>
-      <button type="button" className={css.action} aria-expanded={open} aria-label={label} onClick={onToggle}>
+      <button type="button" className={css.action} data-file-chip="action" aria-expanded={open} aria-label={label} onClick={onToggle}>
         {open ? <ChevronUp size={14} strokeWidth={2} /> : <ChevronDown size={14} strokeWidth={2} />}
       </button>
     </Tooltip>
   )
 }
 
-/** 统一壳（六态完全一致，只有内容与状态色不同）。 */
-function Shell({ icon, tone, title, path, pathTitle, onOpenPath, chips, stateChip, trailingChip, action, content, note }: {
+/** 统一无壳单行骨架（六态同骨架，右侧 metric / state / flag / action 按态缺省）。 */
+function Shell({ icon, tone, title, path, pathTitle, onOpenPath, chips, stateChip, trailingChip, action, content, note, expanded = false }: {
   icon: LucideIcon
   tone: 'brand' | 'error' | 'success'
   title: string
@@ -214,9 +223,10 @@ function Shell({ icon, tone, title, path, pathTitle, onOpenPath, chips, stateChi
   action?: ReactNode
   content?: ReactNode
   note?: ReactNode
+  expanded?: boolean
 }) {
   return (
-    <div className={css.card} data-file-card="">
+    <div className={css.card} data-file-card="" data-expanded={expanded || undefined}>
       <div className={css.head}>
         <IconBox icon={icon} tone={tone} />
         <span className={css.title}>{title}</span>
@@ -300,11 +310,12 @@ function ReadCard({ input, t }: { input: CardInput; t: TFunc }) {
         onOpenPath={openHandler(input)}
         // 设计稿 read-ok（`nXoV9`）头部**只有一个** `L1–60` chip。2026-09-15 我曾额外加过
         // 一枚「已读 N / 共 M 行」并自认与区间 chip「互补」—— 用户验收判定为**重复**，已删除。
-        chips={range === undefined ? undefined : <Chip className={css.chipMono}>L{range.start}–{range.end}</Chip>}
+        chips={range === undefined ? undefined : <Chip className={css.chipRange} dataChip="range">L{range.start}–{range.end}</Chip>}
         stateChip={<StateChip t={t} state="ok" />}
         action={(
           <ExpandAction open={expanded} onToggle={() => { setExpanded(value => !value) }} t={t} />
         )}
+        expanded={expanded}
         content={expanded
           ? (
             <div className={css.content} data-file-card-content="">
@@ -381,8 +392,9 @@ function MissCard({ model, input, t }: { model: NonNullable<ReturnType<typeof pa
       pathTitle={t('fileCard.openFile')}
       {...onOpenPath === undefined ? {} : { onOpenPath }}
       stateChip={<StateChip t={t} label={t('fileCard.state.miss')} tone="warn" dot="warning" />}
-      trailingChip={<Chip className={css.chipFlag}>{t('fileCard.edit.noChanges')}</Chip>}
+      trailingChip={<Chip className={css.chipFlag} dataChip="flag">{t('fileCard.edit.noChanges')}</Chip>}
       action={<ExpandAction open={expanded} onToggle={() => { setExpanded(value => !value) }} t={t} />}
+      expanded={expanded}
       content={!expanded ? undefined : (
         <>
           {model.candidates.length > 0 && (
@@ -509,8 +521,9 @@ function DegradedMissCard({ input, t }: { input: CardInput; t: TFunc }) {
       pathTitle={t('fileCard.openFile')}
       {...onOpenPath === undefined ? {} : { onOpenPath }}
       stateChip={<StateChip t={t} label={t('fileCard.state.miss')} tone="warn" dot="warning" />}
-      trailingChip={<Chip className={css.chipFlag}>{t('fileCard.edit.noChanges')}</Chip>}
+      trailingChip={<Chip className={css.chipFlag} dataChip="flag">{t('fileCard.edit.noChanges')}</Chip>}
       action={<ExpandAction open={expanded} onToggle={() => { setExpanded(value => !value) }} t={t} />}
+      expanded={expanded}
       content={expanded
         ? <div className={css.fallbackText} data-file-card-raw="">{input.errorText ?? ''}</div>
         : undefined}
@@ -547,8 +560,9 @@ function NotObservedCard({ input, t, icon, title, footnote }: {
       pathTitle={t('fileCard.openFile')}
       {...onOpenPath === undefined ? {} : { onOpenPath }}
       stateChip={<StateChip t={t} label={t('editMiss.notObserved.state')} tone="warn" dot="warning" />}
-      trailingChip={<Chip className={css.chipFlag}>{t('fileCard.edit.noChanges')}</Chip>}
+      trailingChip={<Chip className={css.chipFlag} dataChip="flag">{t('fileCard.edit.noChanges')}</Chip>}
       action={<ExpandAction open={expanded} onToggle={() => { setExpanded(value => !value) }} t={t} />}
+      expanded={expanded}
       content={expanded
         ? <div className={css.fallbackText} data-file-card-raw="">{input.errorText ?? ''}</div>
         : undefined}
@@ -580,7 +594,7 @@ function WriteCard({ input, t }: { input: CardInput; t: TFunc }) {
   const totals = hunks === undefined ? undefined : diffTotals(hunks)
   const mode = outcome === undefined
     ? undefined
-    : <Chip tone="warn" className={css.chipMode}>{outcome === 'create' ? t('fileCard.write.created') : t('fileCard.write.updated')}</Chip>
+    : <Chip tone="warn" className={css.chipMode} dataChip="mode">{outcome === 'create' ? t('fileCard.write.created') : t('fileCard.write.updated')}</Chip>
   const foot = totals === undefined || outcome === undefined
     ? t('fileCard.foot.writeDiff')
     : outcome === 'create'
@@ -639,7 +653,7 @@ function MutationCard({ icon, tone, title, input, hunks, mode, foot, footExpande
     <>
       {mode}
       {totals !== undefined && (
-        <Chip className={css.chipStats}>
+        <Chip className={css.chipStats} dataChip="stats">
           <span className={css.statAdd}>+{totals.added}</span>
           <span className={css.statDel}>−{totals.removed}</span>
         </Chip>
@@ -666,6 +680,7 @@ function MutationCard({ icon, tone, title, input, hunks, mode, foot, footExpande
       chips={chips}
       stateChip={stateChip}
       action={action}
+      expanded={expanded}
       content={hasContent && expanded
         ? (
           <div className={css.content} data-file-card-content="">
@@ -713,6 +728,7 @@ function FailureCard({ icon, title, input, foot, openInEditor = false, t }: {
       stateChip={<StateChip t={t} state={input.state} />}
       // 展开控件**两态恒在**（用户验收 #2：「保证折叠/展开两态都有可用的展开/收起按钮」）。
       action={<ExpandAction open={expanded} onToggle={() => { setExpanded(value => !value) }} t={t} />}
+      expanded={expanded}
       content={!expanded
         ? undefined
         : structured

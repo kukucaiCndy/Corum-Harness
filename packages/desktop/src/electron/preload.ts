@@ -326,10 +326,10 @@ contextBridge.exposeInMainWorld('corumDesktop', {
     ipcRenderer.invoke('corum:workspace-orders-get'),
   setWorkspaceManualOrder: (workspaceId: string, order: string[]): Promise<void> =>
     ipcRenderer.invoke('corum:workspace-order-set', workspaceId, order),
-  /** 工作区列表的排序（手动拖拽顺序）与置顶（最新置顶在最前）。 */
-  getWorkspaceListPrefs: (): Promise<{ sortMode: 'recency' | 'manual'; manualOrder: string[]; pinned: string[] }> =>
+  /** 工作区列表的排序（手动拖拽顺序）与置顶（最新置顶在最前）；`pinnedSessions` = 任务列表散会话置顶。 */
+  getWorkspaceListPrefs: (): Promise<{ sortMode: 'recency' | 'manual'; manualOrder: string[]; pinned: string[]; pinnedSessions: string[] }> =>
     ipcRenderer.invoke('corum:workspace-list-prefs-get'),
-  setWorkspaceListPrefs: (prefs: Partial<{ sortMode: 'recency' | 'manual'; manualOrder: string[]; pinned: string[] }>): Promise<{ sortMode: 'recency' | 'manual'; manualOrder: string[]; pinned: string[] }> =>
+  setWorkspaceListPrefs: (prefs: Partial<{ sortMode: 'recency' | 'manual'; manualOrder: string[]; pinned: string[]; pinnedSessions: string[] }>): Promise<{ sortMode: 'recency' | 'manual'; manualOrder: string[]; pinned: string[]; pinnedSessions: string[] }> =>
     ipcRenderer.invoke('corum:workspace-list-prefs-set', prefs),
   getLastSession: (): Promise<{ sessionId: string; at: number } | null> =>
     ipcRenderer.invoke('corum:last-session-get'),

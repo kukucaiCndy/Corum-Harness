@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect } from 'react'
 import clsx from 'clsx'
+import { ChevronRight } from 'lucide-react'
 import type { SessionListState, SessionSummary } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {
@@ -109,7 +110,11 @@ export function ConversationSessionHeader({
                   const last = index === ancestry.length - 1
                   return (
                     <span key={summary.id} className={css.crumbSeg}>
-                      {index > 0 && <span className={css.crumbSep}>/</span>}
+                      {index > 0 && (
+                        <span className={css.crumbSep} aria-hidden>
+                          <ChevronRight size={12} strokeWidth={2} />
+                        </span>
+                      )}
                       <button
                         type="button"
                         className={clsx(

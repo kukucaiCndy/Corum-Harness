@@ -37,7 +37,6 @@ import { createChatStore } from './stores.ts'
 import { TranscriptViewPolicy } from './transcript-view.ts'
 import { DensityPolicy } from './density.ts'
 import { bindOpenSplitChild, type SplitSessionCapability } from './chat/open-split-child.ts'
-import { DensitySeg, type DensitySegInjected } from './settings/DensitySeg.tsx'
 import { patchUpdateQueueWire } from './update-queue-wire.ts'
 import { createChatRuntime, primeSubagentChildCache, primeSubagentProgressChannel, type ChatRuntimeService } from './chat-runtime.ts'
 import { FileToolView } from './toolviews/FileToolView.tsx'
@@ -427,21 +426,10 @@ export function apply(ctx: Context): void {
     }),
   }, TranscriptViewRow))
 
-  // 信息流密度三档 seg（设计源 AI 会话.pen → LnRWd 三块板的 session-topbar：
-  // 「标题 | sp | seg 紧凑 / 标准 / 完整 | 轨迹按钮」）。落在会话顶栏右侧工具位
-  // （`conversation.session.header.utilities`，list 槽，升序）——
-  // order -1 让它在 celer 壳的轨迹按钮（order 0）**左侧**。
-  ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
-    name: 'conversation.session.header.utilities',
-    id: 'density-seg',
-    order: -1,
-    locale: NS,
-    inject: (): DensitySegInjected => ({
-      // 段控读「意图档」（点下去立刻高亮）；连点合并成一次发布（R5 合并避让）。
-      hooks: { density: density.desired },
-      setDensity: (tier) => { density.setMode(tier) },
-    }),
-  }, DensitySeg))
+  // Q2 用户 2026-12-26 拍板：顶栏右侧**只放恒显轨迹钮**，密度 seg 移出顶栏 ——
+  // 原先挂 `conversation.session.header.utilities` 的 `density-seg` 注册已移除。
+  // `DensityPolicy` / chat 内 `useDensity` / 持久化逻辑保留不动；密度改由设置中心
+  // 「外观与通知 → 会话流信息密度」控制（写同一 `corum-chat` ns 的 `density` 字段）。
 
   ctx.slots.inject('conversation.view', () => {
     const disposeView = ctx.slots.register({

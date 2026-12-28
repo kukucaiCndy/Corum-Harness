@@ -18,7 +18,10 @@
   width: 150px;
   height: 60px;
   pointer-events: none;
-  z-index: 2;
+  /* 必须盖在角封展开卡（SealCard `.card` z-index 6）与共享边折痕（`.crease` z-index 7）
+     之上：否则卡 1 左下角的咬口黑扇形会把币右上 1/4 盖掉（实机 4x 截图复现）。
+     仍低于全局弹窗 ctxPopup 的 z-index 30。 */
+  z-index: 12;
 }
 
 /* 1/4 徽轨：44×44 铺在 seal (0,0)（= 卡 -22,-22，圆心 = 卡左上角） */
@@ -40,6 +43,10 @@
   padding: 0;
   border: none;
   border-radius: 999px;
+  /* 官方 dsh 主题给元素注入了 `corner-shape: var(--dsw-corner-shape, superellipse(1.5))`
+     （实测 computed = superellipse(1.5)），只写 border-radius 会被画成超椭圆「方圆形」；
+     币设计上是正圆，必须显式归 round（官方圆点/knob 写法一致）。 */
+  corner-shape: round;
   background: var(--corum-mark-cream, #F2EFE5);
   box-shadow: 0 3px 8px #00000040;
   display: flex;
@@ -53,6 +60,14 @@
 .coin:hover {
   /* 设计稿未给 hover 态：轻微提亮，不改变几何 */
   filter: brightness(1.04);
+}
+
+/* 空态纯视觉角封：币本身可 hover 提亮但不点弹卡，光标 default。 */
+.coin[data-seal-coin-bare='true'],
+.seal[data-seal-bare='true'] .coin:hover {
+  cursor: default;
+  filter: none;
+  transition: none;
 }
 
 .markWrap {

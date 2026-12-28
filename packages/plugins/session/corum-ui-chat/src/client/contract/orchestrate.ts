@@ -522,7 +522,7 @@ export interface OrchestrateSummary {
 }
 
 /**
- * 折叠 head 摘要（设计稿 `编排工作流 · 3 任务并行`
+ * 折叠 head 摘要（设计稿 `并行工作流 · 3 任务并行`
  * + 状态 chip `并行执行中 · 0/3` / `3/3 完成` / `1/3 · 1 失败`）。
  *
  * ⚠️ 只有标题 + 计数，**没有副标题**（#96）：原先标题下方还有一行小字
@@ -544,7 +544,7 @@ export function summarize(data: OrchestrateChatData): OrchestrateSummary {
   const aborted = [...data.outcomes.values()].filter(o => o.kind === 'aborted').length
   const failed = [...data.outcomes.values()].filter(o => o.kind === 'failed').length
   return {
-    title: `编排工作流 · ${total} 任务并行`,
+    title: `并行工作流 · ${total} 任务并行`,
     done, aborted, failed, total,
   }
 }

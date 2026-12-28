@@ -27,7 +27,7 @@
 //   「结尾节点」不再由「模型声明了 merge」决定，而是**并行编排恒渲染**，其态读
 //   `data.closer`（报告正文也来自 `closer.report`）。详见下面 closeStage 的注释。
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowRight, Ban, BookOpen, Check, ChevronDown, ChevronUp, Clock, Cpu, FileText, GitBranch, GitMerge, Info, Layers, Loader, X } from 'lucide-react'
+import { Activity, ArrowRight, ArrowUpRight, Ban, BookOpen, Check, ChevronDown, ChevronUp, Clock, Cpu, FileText, GitBranch, GitMerge, Info, Layers, Loader, Search, Wrench, X } from 'lucide-react'
 import { subagentOutcomeOf, subagentOutcomeChipTone } from '@corum/corum-api-remotes/corum-events'
 import type { SubagentStopReason } from '@corum/corum-api-remotes/corum-events'
 import type { ChatNodeViewProps } from '../contract/slots.ts'
@@ -88,32 +88,29 @@ function branchState(data: OrchestrateChatData, index: number, stopReason?: Suba
   return 'running'
 }
 
-/** 分支副行（设计稿 sub）。
+type OrchestrateT = ChatNodeViewProps<'orchestrate-call'>['t']
+
+/** 分支副行（ww6wW `stepRow`：git-branch + `{slug} · 隔离分支` / book-open + `只读 · 不隔离 · 无改动`）。
  *
- *  ★ 2026-10-19 用户定调：副行**不再出现 `worktree` 这个词**，改成「图标 + slug」——
- *  分支图标 = 隔离写任务，书图标 = 只读调研，图标本身就承担类型信号，文字只留目录名。
  *  判定对齐**机制不变式**：readonly research 不隔离；`isolation === 'main'` 不隔离；
- *  其余写任务**恒隔离**（`worktree` / `always` / `write-tasks` / 未声明，含旧值 `off`
- *  兜底——机制已无 off 逃生口）。
- *  隔离任务的 slug 三层兜底：① 实时台账（推送帧，按 spawn 顺序对齐）→
- *  ② 结果里的 `results[].worktreeSlug`（2026-10 起的可寻址字段，刷新后耐久）→
- *  ③ 泛化文案「隔离运行」。
- *  background 修饰不单独成行（副行保持单行）。
- * @param task - 任务声明。
- * @param worktrees - 当前会话的隔离台账条目。
- * @param slugFallback - 结果里的 slug 兜底。
- * @returns 副行图标语义（kind）与文本（text）。
+ *  其余写任务**恒隔离**（`worktree` / `always` / `write-tasks` / 未声明）。
+ *  隔离任务的 slug 两层兜底：① 实时台账（推送帧，按 spawn 顺序对齐）→
+ *  ② 结果里的 `results[].worktreeSlug`（耐久字段）；都缺时只写「隔离分支」不编 slug。
+ *  失败态：调用方可传 `failureReason` 替换副行文字（副行图标仍按类型与状态着色）。
  */
 function branchSubtitle(
   task: OrchestrateTask,
   worktrees: readonly { readonly slug: string; readonly branch: string }[],
   slugFallback: string | undefined,
+  t: OrchestrateT,
+  failureReason?: string,
 ): { kind: 'branch' | 'book' | 'plain'; text: string } {
-  if (task.research === true) return { kind: 'book', text: '只读调研' }
-  if (task.isolation === 'main') return { kind: 'plain', text: '主树直跑' }
-  const entry = worktrees[task.index]
-  const slug = entry?.slug ?? slugFallback
-  return { kind: 'branch', text: slug === undefined ? '隔离运行' : slug }
+  const reason = failureReason !== undefined && failureReason.trim() !== '' ? failureReason.trim() : undefined
+  if (task.research === true) return { kind: 'book', text: reason ?? t('orchestrate.sub.readonly') }
+  if (task.isolation === 'main') return { kind: 'plain', text: reason ?? t('orchestrate.sub.mainTree') }
+  const slug = worktrees[task.index]?.slug ?? slugFallback
+  const base = slug === undefined ? t('orchestrate.sub.isolatedFallback') : t('orchestrate.sub.isolated', { slug })
+  return { kind: 'branch', text: reason ?? base }
 }
 
 /** chip 语义色键的并集（分支 chip / 卡头 chip / 收尾 chip 共用）。 */
@@ -148,7 +145,7 @@ function chipOf(state: BranchState, t: ChatNodeViewProps<'orchestrate-call'>['t'
  * @param tone - chip 语义色键。
  * @returns 图标元素。
  */
-function ChipIcon({ tone }: { tone: ChipTone }) {
+function ChipIcon({ tone, integrated }: { tone: ChipTone; integrated?: boolean }) {
   const size = 12
   switch (tone) {
     case 'queued':
@@ -157,7 +154,7 @@ function ChipIcon({ tone }: { tone: ChipTone }) {
     case 'pending':
       return <Loader size={size} strokeWidth={2.5} className={css.chipSpin} />
     case 'done':
-      return <Check size={size} strokeWidth={3} />
+      return integrated ? <GitMerge size={size} strokeWidth={2.5} /> : <Check size={size} strokeWidth={3} />
     case 'aborted':
       return <Ban size={size} strokeWidth={2.5} />
     case 'failed':
@@ -321,7 +318,7 @@ function BranchRow({ callId, task, data, onLiveSettled, worktrees, fallbackChild
   slugFallback: string | undefined
   /** 结果里的 `results[].branch`（台账缺失时的耐久兜底）。 */
   branchFallback: string | undefined
-  t: ChatNodeViewProps<'orchestrate-call'>['t']
+  t: OrchestrateT
 }) {
   const child = useChildOfTask(callId, task.label, task.index, fallbackChildId)
   /**
@@ -349,12 +346,18 @@ function BranchRow({ callId, task, data, onLiveSettled, worktrees, fallbackChild
   const childModel = useChildModel(child)
   const model = task.model ?? childModel
   // 改动区需要的 worktree 三件套：slug 可得才给（SubagentChanges 缺 summary 时自返 null）。
-  // branch 三层同 slug：实时台账 → 结果里的 `results[].branch` → 空串（SubagentChanges 自兜底）。
   const slug = worktrees[task.index]?.slug ?? slugFallback
   const worktreeForChanges = slug === undefined
     ? undefined
     : { slug, branch: worktrees[task.index]?.branch ?? branchFallback ?? '' }
-  const sub = branchSubtitle(task, worktrees, slugFallback)
+  const outcomeEntry = data.outcomes.get(task.index)
+  const failureReason = outcomeEntry?.kind === 'failed' ? outcomeEntry.error : undefined
+  const sub = branchSubtitle(task, worktrees, slugFallback, t, failureReason)
+  // 设计稿 ww6wW：复用 subagent-card，两类子 Agent 只改 4 处（头像+角色图标、modeChip、stepRow、展开体）。
+  // `research === true` 为只读调研；其余按写任务（隔离分支目录）。
+  const isReadonly = task.research === true
+  const RoleIcon = isReadonly ? Search : Wrench
+  const titlePrefix = isReadonly ? t('subagent.title.research') : t('subagent.title.worker')
   return (
     <div className={css.branchRowWrap} data-state={state} data-expanded={expanded || undefined}>
       <div className={css.branchRow}>
@@ -365,52 +368,67 @@ function BranchRow({ callId, task, data, onLiveSettled, worktrees, fallbackChild
         </span>
         {/* ★ 锚点（2026-09-18）：分支行就是该子会话在瀑布里的「卡片」——详情卡的跳转按钮按
             `data-child-session-id` 定位，缺了它就只对 SubagentCard 生效、对编排模式失效。 */}
-        <div className={css.branchCard} data-child-session-id={child || undefined}>
-          <span className={css.branchTx}>
-            <span className={css.branchLabel}>{task.label}</span>
-            {/* 副行 = 图标 + 文本：分支图标（隔离写任务，按状态着色）/ 书图标（只读调研，
-                保持中性灰）。文字里不再出现 `worktree` 这个词。 */}
-            <span className={css.branchSub} data-kind={sub.kind} data-tone={chip.tone}>
-              {sub.kind === 'branch' && <GitBranch size={11} strokeWidth={2.5} className={css.branchSubIcon} />}
-              {sub.kind === 'book' && <BookOpen size={11} strokeWidth={2.5} className={css.branchSubIcon} />}
-              <span className={css.branchSubText}>{sub.text}</span>
+        <div className={css.branchCard} data-child-session-id={child || undefined} data-kind={isReadonly ? 'research' : 'worker'}>
+          <span className={css.branchHead}>
+            <span className={css.branchAvatar} data-role={isReadonly ? 'research' : 'worker'}>
+              <RoleIcon size={16} strokeWidth={2} className={css.branchAvatarIcon} />
             </span>
-            {model !== undefined && (
-              <span className={css.branchModel}>
-                <Cpu size={11} strokeWidth={2} />
-                <span className={css.branchModelText}>{model}</span>
-              </span>
-            )}
-          </span>
-          <span className={css.branchChip} data-tone={chip.tone}>
-            <ChipIcon tone={chip.tone} />
-            {chip.text}
-          </span>
-          <button
-            type="button"
-            className={css.gotoBtn}
-            aria-expanded={expanded}
-            aria-label={expanded ? t('subagent.collapse') : t('subagent.expand')}
-            title={expanded ? t('subagent.collapse') : t('subagent.expand')}
-            onClick={() => { setExpanded(open => !open) }}
-          >
-            {expanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-          </button>
-          {child !== undefined && (
+            <span className={css.branchTx}>
+              <span className={css.branchLabel}>{titlePrefix}· {task.label}</span>
+              {model !== undefined && (
+                <span className={css.branchModel}>
+                  <Cpu size={13} strokeWidth={2} className={css.branchModelIcon} />
+                  <span className={css.branchModelText}>{model}</span>
+                </span>
+              )}
+            </span>
+            <span className={css.modeChip} data-kind={isReadonly ? 'readonly' : 'write'}>
+              {isReadonly ? t('orchestrate.mode.readonly') : t('orchestrate.mode.write')}
+            </span>
+            <span className={css.branchChip} data-tone={chip.tone}>
+              <ChipIcon tone={chip.tone} />
+              {chip.text}
+            </span>
+            <button
+              type="button"
+              className={`${css.gotoBtn} ${css.actionBtn}`}
+              aria-label={`${t('subagent.replay')} ${task.label}`}
+              title={t('subagent.replay')}
+              disabled={child === undefined}
+              onClick={() => { if (child !== undefined) chatRuntimeRef.current?.openChildInSplit(child, 'trajectory') }}
+            >
+              <Activity size={17} strokeWidth={2} />
+            </button>
+            <button
+              type="button"
+              className={`${css.gotoBtn} ${css.actionBtn}`}
+              aria-expanded={expanded}
+              aria-label={expanded ? t('subagent.collapse') : t('subagent.expand')}
+              title={expanded ? t('subagent.collapse') : t('subagent.expand')}
+              onClick={() => { setExpanded(open => !open) }}
+            >
+              {expanded ? <ChevronUp size={17} /> : <ChevronDown size={17} />}
+            </button>
             <button
               type="button"
               className={css.gotoBtn}
-              aria-label={`进入子会话 ${task.label}`}
-              title={`进入子会话 ${child}`}
-              onClick={() => { chatRuntimeRef.current?.openChildInSplit(child) }}
+              aria-label={t('subagent.goto')}
+              title={t('subagent.goto')}
+              disabled={child === undefined}
+              onClick={() => { if (child !== undefined) chatRuntimeRef.current?.openChildInSplit(child) }}
             >
-              <ArrowRight size={16} />
+              <ArrowRight size={17} strokeWidth={2} />
             </button>
-          )}
+          </span>
+          <span className={css.branchSub} data-kind={sub.kind} data-tone={chip.tone}>
+            {sub.kind === 'branch' && <GitBranch size={15} strokeWidth={2} className={css.branchSubIcon} />}
+            {sub.kind !== 'branch' && <BookOpen size={15} strokeWidth={2} className={css.branchSubIcon} />}
+            <span className={css.branchSubText}>{sub.text}</span>
+          </span>
         </div>
       </div>
       {expanded && (
-        <div className={css.branchDetail}>
+        <div className={css.branchDetail} data-detail-indent>
           <div className={css.branchDetailSection}>
             <div className={css.branchDetailHead}>
               <FileText size={13} strokeWidth={2} className={css.branchDetailIcon} />
@@ -419,23 +437,39 @@ function BranchRow({ callId, task, data, onLiveSettled, worktrees, fallbackChild
             <div className={css.branchDetailBody}>
               {task.prompt ?? t('subagent.noTaskDetail')}
             </div>
-            {/* 设计稿 Dt4fG（pending-hint）：执行中时在任务详情下方给一条 `$orch-code` 底的
-                提示，说明结果/改动要等终态才出现。**只在 running 渲染**——终态后它还挂着
-                会误导（用户以为数据没到）。以前这段只在设计稿里有、实现里缺。 */}
+            {/* 设计稿 Dt4fG（pending-hint）：执行中时在任务详情下方给 `$orch-code` 底提示。
+                **只在 running 渲染**——终态后挂着会误导。 */}
             {state === 'running' && (
               <div className={css.branchPendingHint}>
-                <Loader size={12} strokeWidth={2.5} className={css.branchPendingIcon} />
+                <Loader size={12} strokeWidth={2.5} className={`${css.branchPendingIcon} ${css.chipSpin}`} />
                 <span className={css.branchPendingText}>{t('orchestrate.pendingHint')}</span>
               </div>
             )}
+            {child !== undefined && (
+              <div className={css.panelActions}>
+                <button
+                  type="button"
+                  className={css.enterChildBtn}
+                  onClick={() => { chatRuntimeRef.current?.openChildInSplit(child) }}
+                >
+                  <ArrowUpRight size={11} strokeWidth={2.5} />
+                  {t('orchestrate.enterChild')}
+                </button>
+              </div>
+            )}
           </div>
-          {/* 结果区（#98）：这条分支的子 Agent **最终返回**了什么。
-              与任务详情（父注入的指令）分两段，用户不必点进子会话。
-              与子 Agent 卡共用 ./SubagentResult.tsx，样式与子 Agent 卡统一（card 变体）。
-              `settled` = 该分支已到终态：running→done 翻转时自动重拉一次，
-              否则展开那一刻（子 Agent 还在跑）拉到的空结果会一直挂在卡上。 */}
-          <SubagentResult childSessionId={child} t={t} settled={state !== 'running'} />
-          <SubagentChanges childSessionId={child} worktree={worktreeForChanges} t={t} />
+          {/* 结果区 + 改动区（设计稿 ww6wW 三段各自带框：`$glass-2` 底 + `$glass-border` 1px · pad 10 · gap 6）。
+              `variant="branch"` 传共用组件。 */}
+          <SubagentResult childSessionId={child} t={t} settled={state !== 'running'} variant="branch" runningHint />
+          <SubagentChanges
+            childSessionId={child}
+            worktree={worktreeForChanges}
+            t={t}
+            variant="branch"
+            readonly={isReadonly}
+            settled={state !== 'running'}
+            worktreeTone={chip.tone}
+          />
         </div>
       )}
     </div>
@@ -498,7 +532,9 @@ function closeStageCopy(
     return { title, sub: t('orchestrate.close.closingSub'), chip: t('orchestrate.close.closing'), tone: 'running' }
   }
   if (state === 'failed') {
-    return { title, sub: detail ?? t('orchestrate.close.failedSub'), chip: t('orchestrate.close.failed'), tone: 'failed' }
+    // 设计稿 oFDOF：失败分支导致收尾未启动时，副行给「存在失败任务 · 合并与验证均未启动」；
+    // 若 closer 自身带 `closer.error`，仍优先展示它的原文原因。
+    return { title, sub: detail ?? t('orchestrate.close.failSub'), chip: t('orchestrate.close.failed'), tone: 'failed' }
   }
   if (state === 'pending') {
     return { title, sub: detail ?? t('orchestrate.close.pendingSub'), chip: t('orchestrate.close.pending'), tone: 'pending' }
@@ -654,15 +690,15 @@ function OrchestrateCardImpl({ node, t }: ChatNodeViewProps<'orchestrate-call'>)
   const allSettledWithAborted = failedCount === 0 && summary.total > 0 && (doneCount + abortedCount) === summary.total
   const overall: 'running' | 'done' | 'aborted' | 'failed' = failed ? 'failed' : allSettled ? 'done' : allSettledWithAborted ? 'aborted' : 'running'
   const overallText = overall === 'done'
-    ? `${doneCount}/${summary.total} 完成`
+    ? t('orchestrate.header.done', { done: doneCount, total: summary.total })
     : overall === 'failed'
-      // ⚠️ 2026-11-17：`failedCount === 0` 时不能渲染「0 失败」（自相矛盾的文案）。
-      // 这种形态来自「工具本身报错、但没有任何分支失败」——典型是宿主重启后合成的
-      // `TOOL_OUTCOME_UNKNOWN`。此时该说的是「编排中断」，不是「N 个失败」。
-      ? (failedCount > 0 ? `${doneCount}/${summary.total} · ${failedCount} 失败` : `${doneCount}/${summary.total} 完成 · 编排中断`)
+      // `failedCount === 0` 时不渲染「0 失败」，改说「编排中断」（工具报错但分支未报 failed）。
+      ? (failedCount > 0
+          ? t('orchestrate.header.failed', { done: doneCount, total: summary.total, failed: failedCount })
+          : t('orchestrate.header.failedNoBranch', { done: doneCount, total: summary.total }))
       : overall === 'aborted'
-        ? `${doneCount}/${summary.total} 完成 · ${abortedCount} 已终止`
-        : `并行执行中 · ${doneCount}/${summary.total}`
+        ? t('orchestrate.header.aborted', { done: doneCount, total: summary.total, aborted: abortedCount })
+        : t('orchestrate.header.running', { done: doneCount, total: summary.total })
 
   /**
    * fork（corum）2026-11-17（**N3**）：停止入口 —— 用户定调的**两段语义**。
@@ -835,7 +871,7 @@ function OrchestrateCardImpl({ node, t }: ChatNodeViewProps<'orchestrate-call'>)
       <div className={css.head}>
         <span className={css.avatar}><Layers size={13} className={css.avatarIcon} /></span>
         <span className={css.meta}>
-          <span className={css.name}>{summary.title}</span>
+          <span className={css.name} data-card-title="true">{t('orchestrate.cardTitle', { count: summary.total })}</span>
         </span>
         <span className={css.chip} data-tone={overall}>
           <ChipIcon tone={overall} />
@@ -909,16 +945,32 @@ function OrchestrateCardImpl({ node, t }: ChatNodeViewProps<'orchestrate-call'>)
         <div className={css.stopNote} data-phase={stopPhase}>{stopNote}</div>
       )}
       {expanded && (
-        <div className={css.flow}>
-          {/* 导轨列（设计稿 x=4）：node-start + trunk 虚线主干向下延伸。
-              ★ 2026-10-19 结构变更：收尾节点**不再在导轨列**——收尾行已移出 flow
-              改通栏（用户定调：收尾卡 x=0，不内缩到 60）。trunk 仍延伸到底部
-              视觉上引导到下方的收尾行。 */}
-          <div className={css.rail}>
+        <div className={css.flow} data-flow>
+          {/* 导轨列 gutter：width 64 · node-start 22×22 (x=4) + trunk 2px 竖线（x=14）。
+              收尾节点（mergeNode）在 gutter 内 bottom 对齐 trunk 末端（设计稿 `close-node-wrap`）。 */}
+          <div className={css.rail} data-gutter="true">
             <span className={css.startNode}><span className={css.startDot} /></span>
-            <span className={css.trunk} data-extend={showCloseStage || undefined} />
+            <span className={css.trunk} />
+            {showCloseStage && (
+              <span className={css.closeNodeWrap}>
+                <span className={css.closeSeg} />
+                <span className={css.mergeNode} data-state={
+                  closeStage === 'done' ? 'done'
+                  : closeStage === 'failed' ? 'failed'
+                  : closeStage === 'closing' ? 'closing'
+                  : closeStage === 'queued' ? 'queued'
+                  : closeStage === 'pending' ? 'pending' : 'idle'
+                }>
+                  {closeStage === 'failed'
+                    ? <X size={8} strokeWidth={3} />
+                    : closeStage === 'done' ? <Check size={8} strokeWidth={3} />
+                    : closeStage === 'closing' ? <Loader size={6} strokeWidth={2.5} className={css.chipSpin} />
+                    : <GitMerge size={8} />}
+                </span>
+              </span>
+            )}
           </div>
-          {/* 分支列（仅并行分支行，不含收尾节点）。 */}
+          {/* 分支列 body（gutter 右侧，宽 fill）：分支行 + 收尾 close-stage（x=64 起，与分支行 line 左缘对齐）。 */}
           <div className={css.flowBody}>
             <div className={css.branches}>
               {data.tasks.map(task => (
@@ -936,153 +988,111 @@ function OrchestrateCardImpl({ node, t }: ChatNodeViewProps<'orchestrate-call'>)
                 />
               ))}
             </div>
-          </div>
-        </div>
-      )}
-      {/* 收尾行（2026-10-19 用户定调）——**外层结构**，不与 work 项平级。
-          已移出 flow：通栏宽（x=0，不内缩到 60）。
-          收尾节点（mergeNode）与收尾卡（mergeCard）在同一行垂直居中。
-          ★ 2026-10 编排黑盒化：并行编排恒有收尾节点，三场景由机制判定。
-          五态见 closeStage 状态表。 */}
-      {expanded && showCloseStage && (
-        <div className={css.mergeStage} data-close-stage>
-          <div className={css.mergeRow}>
-            <span className={css.mergeNode} data-state={
-              closeStage === 'done' ? 'done'
-              : closeStage === 'failed' ? 'failed'
-              : closeStage === 'closing' ? 'closing'
-              : closeStage === 'queued' ? 'queued'
-              : closeStage === 'pending' ? 'pending' : 'idle'
-            }>
-              {closeStage === 'failed'
-                ? <X size={8} strokeWidth={3} />
-                : closeStage === 'done' ? <Check size={8} strokeWidth={3} />
-                : closeStage === 'closing' ? <Loader size={6} strokeWidth={2.5} className={css.chipSpin} />
-                : <GitMerge size={8} />}
-            </span>
-            <div className={css.mergeCard} data-closer
-              data-child-session-id={integratorChild || undefined}
-              data-scenario={closeScenario}
-              data-state={closeStage}>
-              <span className={css.mergeIcon}>
-                {closeStage === 'closing'
-                  ? <Loader size={16} className={css.spin} />
-                  : closeStage === 'failed' ? <X size={16} /> : <GitMerge size={16} />}
-              </span>
-              <span className={css.branchTx}>
-                <span className={css.branchLabel}>{closeCopy.title}</span>
-                <span className={css.branchSub}>{closeCopy.sub}</span>
-                {closerModel !== undefined && (
-                  <span className={css.branchModel}>
-                    <Cpu size={11} strokeWidth={2} />
-                    <span className={css.branchModelText}>{closerModel}</span>
+            {showCloseStage && (
+              <div className={css.mergeStage} data-close-stage>
+                <div className={css.mergeCard} data-closer
+                  data-child-session-id={integratorChild || undefined}
+                  data-scenario={closeScenario}
+                  data-state={closeStage}>
+                  <span className={css.mergeIcon}>
+                    {closeStage === 'closing'
+                      ? <Loader size={16} className={css.spin} />
+                      : closeStage === 'failed' ? <X size={16} /> : <GitMerge size={16} />}
                   </span>
+                  <span className={css.branchTx}>
+                    <span className={css.branchLabel} data-close-title>{closeCopy.title}</span>
+                    <span className={css.mergeSub} data-close-sub data-state={closeStage}>{closeCopy.sub}</span>
+                    {closerModel !== undefined && (
+                      <span className={css.branchModel}>
+                        <Cpu size={11} strokeWidth={2} className={css.branchModelIcon} />
+                        <span className={css.branchModelText}>{closerModel}</span>
+                      </span>
+                    )}
+                  </span>
+                  {/* 控件顺序与子 Agent 行严格一致：状态 chip → chevron（收尾报告）→ arrow-right（进收尾者会话）。
+                      成功态与失败态都保留 chevron 与 arrow-right（失败也能进收尾者会话看它为什么没收尾）；
+                      arrow-right 常显占位（子会话 id 未解析到时 disabled），保证右侧按钮列与分支行右缘对齐。 */}
+                  <span className={css.branchChip} data-close-chip data-tone={closeCopy.tone}>
+                    <ChipIcon tone={closeCopy.tone} integrated={closeStage === 'done' && closeScenario === 'merge'} />
+                    {closeCopy.chip}
+                  </span>
+                  <button
+                    type="button"
+                    className={`${css.gotoBtn} ${css.actionBtn}`}
+                    aria-expanded={reportOpen}
+                    aria-label={reportOpen ? t('orchestrate.close.reportCollapse') : t('orchestrate.close.reportExpand')}
+                    title={reportOpen ? t('orchestrate.close.reportCollapse') : t('orchestrate.close.reportExpand')}
+                    onClick={() => { setReportOpen(open => !open) }}
+                  >
+                    {reportOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                  </button>
+                  <button
+                    type="button"
+                    className={css.gotoBtn}
+                    title={integratorChild !== undefined ? t('orchestrate.close.gotoTitle', { session: integratorChild }) : t('subagent.goto')}
+                    aria-label={t('orchestrate.close.gotoAria')}
+                    disabled={integratorChild === undefined}
+                    onClick={() => { if (integratorChild !== undefined) chatRuntimeRef.current?.openChildInSplit(integratorChild) }}
+                  >
+                    <ArrowRight size={16} strokeWidth={2.5} />
+                  </button>
+                </div>
+                {report !== undefined ? (
+                  reportOpen ? (
+                    <div className={css.reportBox} data-report>
+                      <div className={css.reportBody} data-expanded>
+                        {report}
+                      </div>
+                      {closer?.childSessionId !== undefined && (
+                        <span className={css.reportHint}>{t('orchestrate.close.reportFullHint')}</span>
+                      )}
+                    </div>
+                  ) : reportPreview?.truncated === true ? (
+                    <span className={css.reportHint} data-collapsed-hint>
+                      {t('orchestrate.close.collapsedReportHint')}
+                    </span>
+                  ) : null
+                ) : closeStage === 'failed' ? (
+                  reportOpen ? (
+                    <div className={css.reportBox} data-report data-failure>
+                      <span className={css.reportAbsentTag}>{t('orchestrate.close.failReportAbsent')}</span>
+                      <div className={css.reportBody} data-expanded>
+                        {t('orchestrate.close.failReportBody')}
+                      </div>
+                      <div className={css.reportDivider} />
+                      <span className={css.reportSectionTitle} data-tone="failed">{t('orchestrate.close.failReasonsTitle')}</span>
+                      <div className={css.reportList}>
+                        {(closeDetail !== undefined && closeDetail !== '' ? [closeDetail] : failedReasons).map((reason, index) => (
+                          <div key={index} className={css.reportListItem}>{reason}</div>
+                        ))}
+                        {closeDetail === undefined && failedReasons.length === 0 && (
+                          <div className={css.reportListItem}>{t('orchestrate.close.failReasonDefault')}</div>
+                        )}
+                      </div>
+                      <div className={css.reportDivider} />
+                      <span className={css.reportSectionTitle} data-tone="brand">{t('orchestrate.close.nextStepsTitle')}</span>
+                      <div className={css.reportList}>
+                        <div className={css.reportListItem}>{t('orchestrate.close.nextStepInspect')}</div>
+                        <div className={css.reportListItem}>{t('orchestrate.close.nextStepRedispatch')}</div>
+                      </div>
+                    </div>
+                  ) : (
+                    <span className={css.reportHint} data-collapsed-hint>{t('orchestrate.close.collapsedFailHint')}</span>
+                  )
+                ) : null}
+                {closer?.internalNotes !== undefined && closer.internalNotes.length > 0 && (
+                  <div className={css.reportBox} data-notes>
+                    <span className={css.notesTitle}>{t('orchestrate.close.notesTitle', { count: closer.internalNotes.length })}</span>
+                    {closer.internalNotes.map((note, index) => (
+                      <div key={index} className={css.notesItem}>{note}</div>
+                    ))}
+                  </div>
                 )}
-              </span>
-              {/* 控件顺序与子 Agent 行**严格一致**（2026-10-19 用户定调）：
-                  状态 chip → chevron（展开收尾报告）→ arrow-right（进收尾者会话）。
-                  旧顺序是 chevron → 箭头 → chip，导致两行的按钮组落不到同一列。
-                  chevron 在**没有报告可展开**时也保留（disabled 语义换成「展开失败原因」），
-                  这样右侧按钮组的位置在两态之间不会跳动。 */}
-              <span className={css.branchChip} data-close-chip data-tone={closeCopy.tone}>
-                <ChipIcon tone={closeCopy.tone} />
-                {closeCopy.chip}
-              </span>
-              <button
-                type="button"
-                className={css.gotoBtn}
-                aria-expanded={reportOpen}
-                aria-label={reportOpen ? t('orchestrate.close.reportCollapse') : t('orchestrate.close.reportExpand')}
-                title={reportOpen ? t('orchestrate.close.reportCollapse') : t('orchestrate.close.reportExpand')}
-                onClick={() => { setReportOpen(open => !open) }}
-              >
-                {reportOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-              </button>
-              {/* 进入收尾者子会话看详情：closer 就是一次普通子会话，运行中即可点进去
-                  看它到底在干什么。刷新后靠 `closer.childSessionId`（durable）。
-                  **失败态也保留**——那时用户正需要看它为什么没收尾。 */}
-              {integratorChild !== undefined && (
-                <button
-                  type="button"
-                  className={css.gotoBtn}
-                  title={t('orchestrate.close.gotoTitle', { session: integratorChild })}
-                  aria-label={t('orchestrate.close.gotoAria')}
-                  onClick={() => { chatRuntimeRef.current?.openChildInSplit(integratorChild) }}
-                >
-                  <ArrowRight size={16} strokeWidth={2.5} />
-                </button>
-              )}
-            </div>
+              </div>
+            )}
           </div>
-          {/* 展开区（2026-10-19 用户拍板）：**失败时保留 chevron，但给「有内容的
-              空态」而不是空壳**。报告确实没有产出，所以：
-                · 标题不叫「收尾报告」，改叫「收尾结果」（不能对不存在的字段撒谎）；
-                · 右侧等宽 tag 标明真实字段状态 `closer.report 未产出`；
-                · 第一段解释「为什么这里是空的」；
-                · 再把「失败原因」与「下一步」分成两段（原因=事实，下一步=行动）。
-              成功态仍是原先的报告正文（截断摘要 → 全文）。 */}
-          {report !== undefined ? (
-            // 默认收起 = 什么都不渲染（用户要的「默认就是一张矩形卡」）；
-            // 点卡头 chevron 才把摘要展出来。
-            reportOpen ? (
-              <div className={css.reportBox} data-report>
-                <div className={css.reportBody} data-expanded>
-                  {report}
-                </div>
-                {closer?.childSessionId !== undefined && (
-                  <span className={css.reportHint}>{t('orchestrate.close.reportFullHint')}</span>
-                )}
-              </div>
-            ) : (
-              <span className={css.reportHint} data-collapsed-hint>
-                {reportPreview?.truncated === true
-                  ? t('orchestrate.close.reportTruncated')
-                  : t('orchestrate.close.reportExpand')}
-              </span>
-            )
-          ) : closeStage === 'failed' ? (
-            // 失败态同样**默认收起**：卡头 chevron 是唯一的展开开关，
-            // 展开后才出「为什么空 / 失败原因 / 下一步」三段。
-            reportOpen ? (
-              <div className={css.reportBox} data-report data-failure>
-                <span className={css.reportAbsentTag}>{t('orchestrate.close.failReportAbsent')}</span>
-                <div className={css.reportBody} data-expanded>
-                  {t('orchestrate.close.failReportBody')}
-                </div>
-                <div className={css.reportDivider} />
-                <span className={css.reportSectionTitle} data-tone="failed">{t('orchestrate.close.failReasonsTitle')}</span>
-                <div className={css.reportList}>
-                  {/* closer 自报的错误优先；没有则用本轮失败任务的理由；再没有给一句兜底。 */}
-                  {(closeDetail !== undefined && closeDetail !== '' ? [closeDetail] : failedReasons).map((reason, index) => (
-                    <div key={index} className={css.reportListItem}>{reason}</div>
-                  ))}
-                  {closeDetail === undefined && failedReasons.length === 0 && (
-                    <div className={css.reportListItem}>{t('orchestrate.close.failReasonDefault')}</div>
-                  )}
-                </div>
-                <div className={css.reportDivider} />
-                <span className={css.reportSectionTitle} data-tone="brand">{t('orchestrate.close.nextStepsTitle')}</span>
-                <div className={css.reportList}>
-                  <div className={css.reportListItem}>{t('orchestrate.close.nextStepInspect')}</div>
-                  <div className={css.reportListItem}>{t('orchestrate.close.nextStepRedispatch')}</div>
-                </div>
-              </div>
-            ) : null
-          ) : null}
-          {/* 机制在编排期间收拢的内部说明（原本会以 notice 注入父会话的那些）——
-              黑盒化后它们是**唯一**能告诉用户「子 Agent 的 settle 被谁吞了」的线索。 */}
-          {closer?.internalNotes !== undefined && closer.internalNotes.length > 0 && (
-            <div className={css.reportBox} data-notes>
-              <span className={css.notesTitle}>{t('orchestrate.close.notesTitle', { count: closer.internalNotes.length })}</span>
-              {closer.internalNotes.map((note, index) => (
-                <div key={index} className={css.notesItem}>{note}</div>
-              ))}
-            </div>
-          )}
         </div>
       )}
-      {/* 折叠态弱提示（设计稿 J6SbNw 的 collapsed-note Z0FTFz）：
-          折叠态只保留卡头：标题 + 状态 chip + 计数，点击 chevron 展开完整流程。 */}
       {!expanded && (
         <div className={css.collapsedNote}>
           <Info size={11} strokeWidth={2.5} />

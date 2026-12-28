@@ -65,6 +65,7 @@ export function PermissionSelect({ value, locked, command, t }: PermissionSelect
   const currentValue = pick ?? value.currentValue
   const options = value.options ?? []
   const current = options.find(option => option.value === currentValue)
+  const currentLabel = current === undefined ? displayName(currentValue) : optionLabel(current, t)
   const busy = pick !== null || confirmation !== null
 
   const items: MenuEntry[] = options
@@ -117,15 +118,15 @@ export function PermissionSelect({ value, locked, command, t }: PermissionSelect
           <button
             type="button"
             className={css.trigger}
-            aria-label={t('input.accessMode', { name: current === undefined ? displayName(currentValue) : optionLabel(current, t) })}
-            title={current?.description}
+            aria-label={t('input.accessMode', { name: currentLabel })}
+            title={current?.description ?? currentLabel}
             disabled={locked || busy}
             onClick={() => { setOpen(!open) }}
           >
             {permissionGlyph(currentValue) !== undefined && (
               <span className={css.triggerIcon} aria-hidden>{permissionGlyph(currentValue)}</span>
             )}
-            <span className={css.triggerLabel}>{current === undefined ? displayName(currentValue) : optionLabel(current, t)}</span>
+            <span className={css.triggerLabel}>{currentLabel}</span>
             <span className={clsx(css.chevron, open && css.chevronOpen)} aria-hidden>
               <IconChevronDownOutlineMedium />
             </span>

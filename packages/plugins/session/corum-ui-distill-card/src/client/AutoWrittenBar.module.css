@@ -38,7 +38,7 @@
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
-  border-radius: 10px;
+  border-radius: 0;
   border: 1px solid var(--corum-glass-border, var(--dsw-alias-border-l1));
   background: var(--corum-glass-1, var(--dsw-alias-bg-layer-1));
   box-sizing: border-box;
@@ -86,7 +86,7 @@
   flex: none;
   border: 0;
   padding: 2px 6px;
-  border-radius: 6px;
+  border-radius: 0;
   background: transparent;
   color: var(--corum-brand-accent, var(--dsw-alias-brand-primary));
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
@@ -115,7 +115,7 @@
   height: 18px;
   padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: 0;
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;

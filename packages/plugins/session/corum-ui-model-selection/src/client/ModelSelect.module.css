@@ -51,6 +51,15 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+/* D7 定稿：520 档短名（默认隐藏，仅 520 档显示 —— 见文件尾「主栏降档」）。 */
+.triggerLabelShort {
+  display: none;
+  white-space: nowrap;
+  font-size: calc(14px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  color: var(--dsw-alias-label-secondary);
+}
+
 /* Effort value beside the model name (设计稿 htxWi：fontSize 13，$label-tertiary). */
 .triggerEffort {
   flex: 0 0 auto;
@@ -266,9 +275,10 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-/* ── 主栏降档（设计稿 `Ey88X` D 板）────────────────────────────────────
+/* ── 主栏降档（设计稿 `Ey88X` D 板 / `hVsk1` D7 定稿）────────────────────
    620 档：模型按钮去掉 effort 副标（「· 深度思考」）；
-   520 档（精简）：模型名截断（设计稿写「V4-Flash」）。
+   520 档（精简）：换成**短名**（「V4-Flash」）+ chevron，tooltip 给完整名；
+   **禁止** `max-width: 6ch` 省略号截断（D7 偏离清单第 ② 条）。
    档位属性由 celer 壳写在 `<main data-composer-tier>` 上。 */
 :global([data-composer-tier='620']) .triggerEffort,
 :global([data-composer-tier='520']) .triggerEffort {
@@ -276,8 +286,9 @@
 }
 
 :global([data-composer-tier='520']) .triggerLabel {
-  max-width: 6ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: none;
+}
+
+:global([data-composer-tier='520']) .triggerLabelShort {
+  display: inline;
 }

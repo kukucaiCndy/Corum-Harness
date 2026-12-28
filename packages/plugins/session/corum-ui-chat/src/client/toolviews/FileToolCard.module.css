@@ -1,109 +1,110 @@
-/* fork（corum）：文件工具卡统一玻璃壳（2026-09-14）。
+/* fork（corum）：文件工具卡 —— 无壳单行 24px（2026-12-27）。
  *
- * 唯一权威 = doc/UXDesign/design.pen「★ 四族工具卡 · 统一折叠骨架 40px
- * （2026-10-22 定稿）」。2026-10-22 修订（折叠态减半 + 四族统一）：
- *   radius      14 → 12           → 12px
- *   padding     12 → 8            → 8px（折叠态 = 8 + 24 头行 + 8 = 40px）
- *   卡内 gap    8                 → 8px
- *   头行 gap    8  → 6
- *   标题        15 → 13
- * 与终端卡（TerminalCard.module.css）同骨架：glass-1 + glass-border + r12 + pad 8。
+ * 唯一权威 = `doc/UXDesign/AI 会话.pen` `F6rEs`（六态 `tqUpj` / `i4SFFU` / `WeG8a` /
+ * `QVKwY` / `gJMMf` / `KA6hq`）与展开块 `lfpf6`：
+ *   根 padding [2,0]、gap 6（展开态 gap 6）、head 高 20（iconbox 16 / 按钮 20 撑高）
+ *   ⇒ 折叠态精确 2 + 20 + 2 = **24px**；fill/stroke 全透明，无玻璃壳、无外边距。
  *
- * 头行布局 = **右侧成组对齐**：图标盒 + 标题 + 路径（fit_content，长路径尾部省略）
- *   + spacer（吸收全部剩余）+ 度量 chip 组 + 状态 chip + 24px 按钮。
- * 右边缘严格对齐，且「无内容即删」——失败态没有行数可显示时整个度量槽位删除，
- * 不用「—」占位（占位符是伪装成信息的空白）。
+ * 六态右侧槽位严格按各态节点子树：
+ *   read-ok    → range（L1–60）+ state「● 成功」
+ *   read-fail  → state「● 失败」
+ *   edit-ok    → stats（+N −N）
+ *   edit-miss  → state「● 未命中」→ flag「文件未改动」（无 stats）
+ *   write-ok   → mode「覆盖」→ stats（无 state）
+ *   write-fail → state「● 失败」（icon `shield-alert`，无 mode / stats）
  *
- * 颜色**全部**取既有变量（--corum-* / --dsw-alias-*），本文件不写死任何色值；
- * diff 增删行取状态色**低透明度**（design.pen 的 fill opacity 0.14，取舍点 A），
- * 用 color-mix() 表达，深浅双主题同一口径。
- *
- * 关于 `[class*='_xxx_']`：官方积木（ReadBlock / DiffBlock）的 CSS module 类名带
- * 构建期作用域后缀，且它是**官方源码**（不改、不 fork），所以只能按「类名含稳定
- * 词干」选择来调它的外壳。这不复制官方实现，只调其公开外观。
+ * chip 全部去壳（透明底、无边框、pad 0）；圆点一律 `corner-shape: round` 防官方
+ * `corner-shape: superellipse(1.5)` 把圆点画成方圆点。
  */
 
-/* ── 统一壳（六态完全一致，只有内容与状态色不同）───────────────────── */
+/* ── 无壳根容器 ──────────────────────────────────────────────────── */
 .card {
   display: flex;
   flex-direction: column;
-  gap: calc(8px * var(--corum-density-scale, 1));
-  padding: calc(8px * var(--corum-density-scale, 1));
-  margin: calc(4px * var(--corum-density-scale, 1)) 0 calc(4px * var(--corum-density-scale, 1)) calc(4px * var(--corum-density-scale, 1));
+  gap: calc(6px * var(--corum-density-scale, 1));
+  padding: calc(2px * var(--corum-density-scale, 1)) 0;
+  margin: 0;
+  width: 100%;
+  box-sizing: border-box;
   min-width: 0;
-  overflow: hidden;
-  background: var(--corum-glass-1);
-  border: 1px solid var(--corum-glass-border);
-  border-radius: 12px;
-  backdrop-filter: var(--corum-glass-blur, blur(20px) saturate(140%));
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  backdrop-filter: none;
 }
 
-/* ── 第一段 head ─────────────────────────────────────────────────── */
+/* ── 第一段 head（20px 单行）──────────────────────────────────────── */
 .head {
   display: flex;
   align-items: center;
+  width: 100%;
+  height: calc(20px * var(--corum-density-scale, 1));
   gap: calc(6px * var(--corum-density-scale, 1));
   min-width: 0;
 }
 
-/* 头行中段的弹性空白：吸收全部剩余宽度，把右侧那一组（度量 / 状态 / 按钮）
-   整体推到卡片右端 —— 这是「右侧成组对齐」的唯一机制。
-   路径 chip 自身不设 flex，靠它的 fit_content 宽度自然占位；spacer 吃掉的
-   剩余越多，右侧组就越靠右，但右边缘坐标恒定不变。 */
+.card[data-expanded] .head {
+  gap: calc(8px * var(--corum-density-scale, 1));
+}
+
+/* 弹性空白：吸收全部剩余宽度，把右侧度量 / 状态 / 按钮组整体推到行尾。 */
 .spacer {
   flex: 1 1 auto;
   min-width: 0;
 }
 
-/* 24×24 图标盒（与 subagent-card 的 act-expand/act-goto 同规格）。 */
+/* 16×16 透明图标位（内部 icon 14×14）；成功/普通态 $label-tertiary，失败 $state-error。 */
 .iconBox {
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
-  background: var(--corum-glass-2);
-  border: 1px solid var(--corum-glass-border);
-  border-radius: 7px;
-  color: var(--dsw-alias-brand-text);
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .iconBox[data-tone='error'] { color: var(--dsw-alias-state-error-primary); }
-.iconBox[data-tone='success'] { color: var(--dsw-alias-state-success-primary); }
+.iconBox[data-tone='success'] { color: var(--dsw-alias-label-tertiary); }
 
 .title {
   flex: none;
-  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-family: var(--corum-ui-font-family, Inter, sans-serif);
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
   font-weight: 600;
-  color: var(--dsw-alias-label-primary);
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
   white-space: nowrap;
 }
 
-/* 行尾操作按钮（24×24，与图标盒同规格）。 */
+/* 行尾展开 / 收起按钮：20×20 透明无框，icon 14×14 $label-secondary。 */
 .action {
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 20px;
+  height: 20px;
   padding: 0;
-  background: var(--corum-glass-2);
-  border: 1px solid var(--corum-glass-border);
-  border-radius: 7px;
+  margin: 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
 }
 
-.action:hover { color: var(--dsw-alias-label-primary); }
+.action:hover { color: var(--dsw-alias-label-primary); background: transparent; }
 
-/* ── chip 族（design.pen 的 path/range/state/mode/stats/flag/cause/sim 同底）──
+/* ── chip 族：全部去壳 ──────────────────────────────────────────────
  *
- * 写法说明：一律用 `.chip.chip` 双类提高特异性。官方 `Pill` 的 `.pill` 与 `.chip`
- * 同为单类选择器，胜负取决于样式表注入顺序（本插件的样式由 inline-css 在运行时
- * append 到 head，晚于静态 CSS）。双类让「设计稿的 chip 规格」**不依赖加载顺序**
- * 地稳定生效——这是消除一类脆弱性的显式手段，不是 hack。
+ * 一律用双类提高特异性压住官方 `Pill` 单类（pill 默认 r999 + glass 底 + pad），
+ * 不依赖样式表注入顺序。
  */
 .chip.chip {
   box-sizing: border-box;
@@ -112,17 +113,19 @@
   align-items: center;
   gap: calc(5px * var(--corum-density-scale, 1));
   height: auto;
-  padding: calc(3px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
-  background: var(--corum-glass-2);
-  border: 1px solid var(--corum-glass-border);
-  border-radius: 8px;
+  min-width: 0;
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  font-family: var(--corum-ui-font-family, Inter, sans-serif);
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
   line-height: 16px;
   font-weight: 600;
   color: var(--dsw-alias-label-tertiary);
 }
 
-/* 状态色档（state / sim / cause / mode 的值随档位走）。 */
 .chip.chip[data-tone='success'] { color: var(--dsw-alias-state-success-primary); }
 .chip.chip[data-tone='error'] { color: var(--dsw-alias-state-error-primary); }
 .chip.chip[data-tone='warn'] { color: var(--dsw-alias-state-warn-primary); }
@@ -130,12 +133,35 @@
 
 .chipLabel { white-space: nowrap; }
 
-/* 路径 chip：等宽。长路径保尾部省略 + tooltip 给全路径（见实现报告 G 项）。 */
+/* 5×5 状态圆点（StateDot 的 ::after inset:20% 在 5px 盒下只剩 3px，故自绘精确圆点）。 */
+.stateDot {
+  flex: none;
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  corner-shape: round;
+}
+
+.stateDot[data-state='done'] { background: var(--dsw-alias-state-success-primary); }
+.stateDot[data-state='warning'] { background: var(--dsw-alias-state-warn-primary); }
+.stateDot[data-state='error'] { background: var(--dsw-alias-state-error-primary); }
+.stateDot[data-state='ongoing'] { background: var(--dsw-alias-label-tertiary); }
+
+/* state chip：内 gap 5，自然宽（右缘由行尾按钮对齐，不写死 62px）。 */
+.chipState.chipState {
+  gap: calc(5px * var(--corum-density-scale, 1));
+}
+
+/* 路径：等宽 12 / 500 $label-tertiary，尾部省略（全路径靠 title / Tooltip）。 */
 .chipPath.chipPath {
   flex: 0 1 auto;
   min-width: 0;
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  overflow: hidden;
+  font-family: var(--ds-font-family-code, 'JetBrains Mono', ui-monospace, monospace);
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 500;
+  line-height: 16px;
   color: var(--dsw-alias-label-tertiary);
 }
 
@@ -146,114 +172,110 @@
   min-width: 0;
 }
 
-/* 路径 chip 的可点形态：button 复位（保留 chip 外观）。 */
 button.chipButton {
-  font: inherit;
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-family: var(--ds-font-family-code, 'JetBrains Mono', ui-monospace, monospace);
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 500;
   cursor: pointer;
+  text-align: left;
 }
 
-button.chipButton:hover { border-color: var(--corum-glass-border-active); }
+button.chipButton:hover { background: transparent; color: var(--dsw-alias-label-secondary); }
 
-/* 范围 / 行号 chip：等宽 + 品牌色。 */
-.chipMono.chipMono {
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
+/* 读取区间 L1–60：等宽 12 / 500 $label-dimmed（#6E6960）。 */
+.chipRange.chipRange {
+  font-family: var(--ds-font-family-code, 'JetBrains Mono', ui-monospace, monospace);
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
-  font-weight: 600;
-  color: var(--dsw-alias-brand-text);
+  font-weight: 500;
+  color: var(--dsw-alias-label-dimmed, var(--dsw-alias-label-tertiary));
 }
 
-/* ±统计 chip：加绿删红，等宽。 */
+/* ±统计：mono 11 / 500，加绿删红，内 gap 6。 */
 .chipStats.chipStats {
   gap: calc(6px * var(--corum-density-scale, 1));
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-family: var(--ds-font-family-code, 'JetBrains Mono', ui-monospace, monospace);
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 500;
 }
 
-.statAdd { color: var(--dsw-alias-state-success-primary); }
-.statDel { color: var(--dsw-alias-state-error-primary); }
+.statAdd { font-weight: 500; color: var(--dsw-alias-state-success-primary); }
+.statDel { font-weight: 500; color: var(--dsw-alias-state-error-primary); }
 
-/* mode 徽标（write 的「新建 / 覆盖」）。 */
-.chipMode.chipMode { font-weight: 600; }
+/* mode 徽标（write 的「覆盖」）：mono 11 / 600 $state-warn。 */
+.chipMode.chipMode {
+  font-family: var(--ds-font-family-code, 'JetBrains Mono', ui-monospace, monospace);
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+}
 
-/* flag 徽标（edit 未命中的「文件未改动」、重复行标签）。 */
-.chipFlag.chipFlag { font-size: calc(11px * var(--corum-ui-font-scale, 1)); font-weight: 500; color: var(--dsw-alias-label-tertiary); }
+/* flag 徽标（edit 未命中的「文件未改动」）：11 / 600 $label-tertiary。 */
+.chipFlag.chipFlag {
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-tertiary);
+}
 
-/* 相似度徽标（design.pen 的 `sim`）：默认琥珀，相同文本转成功色。 */
+/* 相似度徽标（未命中展开体内部）：保留轻提示。 */
 .chipSim.chipSim { font-weight: 600; }
 
-/* 失败原因标签：default 中性，首行红描边。 */
+/* 失败原因标签（展开体内面板）：去底无框。 */
 .chipCause.chipCause {
-  padding: calc(2px * var(--corum-density-scale, 1)) calc(6px * var(--corum-density-scale, 1));
-  border-radius: 6px;
+  padding: 0;
   color: var(--dsw-alias-label-tertiary);
 }
 
 .chipCause.chipCause[data-tone='error'] {
-  border-color: var(--dsw-alias-state-error-primary);
   color: var(--dsw-alias-state-error-primary);
 }
 
-/* ── 第二段 content ──────────────────────────────────────────────── */
+/* ── 第二段 content（展开态内衬 #FFFFFF08，padding [8,10]，gap 2）────── */
 .content {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--corum-density-scale, 1));
   min-width: 0;
-  padding: calc(8px * var(--corum-density-scale, 1));
-  background: var(--corum-glass-2);
-  border-radius: 10px;
-  /* 卡内滚动（2026-09-15 用户要求「可卡片内滚动」）：展开后内容**在卡片内部**滚动，
-     不再把整条会话撑长（与「默认收起」配套，解决「占的高度太高」）。
-     max-height 用 **vh 相对**而非固定 px：不同窗口高度下都留出上下文余量，
-     同时避免「在小窗口里滚动条本身占满卡片」的反直觉表现。 */
+  box-sizing: border-box;
+  width: 100%;
+  padding: calc(8px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+  background: rgba(255, 255, 255, 0.031); /* 设计 #FFFFFF08 */
+  border: none;
+  border-radius: 0;
+  backdrop-filter: none;
+  /* 卡内滚动 ≤46vh（保留） */
   max-height: 46vh;
   overflow-y: auto;
   overflow-x: hidden;
-  /* 滚动区域内的长行（diff/代码）不换行挤压，改由内部纵向滚动承接。 */
   overscroll-behavior: contain;
-  /* 轻微内缩滚动条，避免与玻璃圆角相切处裁掉首末行。 */
   scrollbar-gutter: stable;
 }
 
-/* 滚动条走 corum 玻璃token，避免默认亮色滚动条在深色玻璃上刺眼。 */
-.content::-webkit-scrollbar {
-  width: 8px;
-}
+.content::-webkit-scrollbar { width: 8px; }
+.content::-webkit-scrollbar-thumb { background: var(--corum-glass-border); border-radius: 4px; }
+.content::-webkit-scrollbar-thumb:hover { background: var(--corum-glass-border-active); }
+.content::-webkit-scrollbar-track { background: transparent; }
 
-.content::-webkit-scrollbar-thumb {
-  background: var(--corum-glass-border);
-  border-radius: 4px;
-}
-
-.content::-webkit-scrollbar-thumb:hover {
-  background: var(--corum-glass-border-active);
-}
-
-.content::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-/* content 里的官方积木：只调它公开的 CSS 变量与外壳，不复制其实现。
-   这些选择器带祖先 `.content`，特异性已高于官方单类规则，无需双类。 */
+/* content 里的官方积木：只调外壳与行样式，不复制官方实现。 */
 .content [data-read],
 .content [data-diff] {
   margin: 0;
   background: transparent;
-  border-radius: 10px;
+  border: none;
+  border-radius: 0;
   color: var(--dsw-alias-label-primary);
 }
 
 .content [data-read] {
-  --dsl-read-radius: 10px;
+  --dsl-read-radius: 0px;
   --dsl-read-line-height: 18px;
-  --dsl-read-gutter: 44px;
+  --dsl-read-gutter: 22px;
 }
 
 .content [data-diff] {
-  --dsl-diff-radius: 10px;
-  --dsl-diff-line-height: 18px;
+  --dsl-diff-radius: 0px;
+  --dsl-diff-line-height: 17px;
 }
 
-/* ReadBlock 的 banner：路径 / 行范围 / 语言已上移到 head 的 chip，这里不再重复；
-   只保留复制按钮（行为等价清单的「复制」不得回退）。 */
+/* ReadBlock banner：路径 / 行范围已上移到 head，只保留复制按钮。 */
 .content [data-read] > [class*='_banner_'] {
   justify-content: flex-end;
   padding: 0 0 calc(2px * var(--corum-density-scale, 1));
@@ -271,48 +293,109 @@ button.chipButton:hover { border-color: var(--corum-glass-border-active); }
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
 }
 
-/* diff 本体：等宽三列（design.pen 的 no / sign / code），去掉官方 code-block 底色。 */
-.content [data-diff] [class*='_body_'] {
+/* DiffBlock / ReadBlock 行：padding [0,4]、gap 8、mono 11.5、行高 17。 */
+.content [data-diff] [class*='_body_'],
+.content [data-read] [class*='_body_'] {
   padding: 0;
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: calc(12px * var(--corum-ui-font-scale, 1));
-}
-
-.content [data-diff] [class*='_line_'] {
-  padding: 0 calc(6px * var(--corum-density-scale, 1));
-  border-radius: 4px;
-}
-
-/* hunk 头（design.pen 的 `hunk`）：$label-dimmed 11px，不再是官方 primary 600 路径行。 */
-.content [data-diff] [class*='_path_'] {
-  color: var(--dsw-alias-label-dimmed);
-  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  gap: 2px;
+  font-family: var(--ds-font-family-code, 'JetBrains Mono', ui-monospace, monospace);
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
   font-weight: 400;
-  padding: 0 calc(6px * var(--corum-density-scale, 1)) calc(4px * var(--corum-density-scale, 1));
+  line-height: 17px;
+  background: transparent;
 }
 
-.content [data-diff] [class*='_gap_'] { color: var(--dsw-alias-label-dimmed); }
-
-/* 取舍点 A（**不得改**）：diff 增删行 = 低透明度状态色条，
- * 代码字保持 $label-primary，只有符号（::before 的 +/−）上状态色。
- * 取 design.pen 的 fill opacity 0.14，用 color-mix() 表达 → 深浅同口径。 */
-.content [data-diff] [class*='_del_'],
-.content [data-diff] [class*='_add_'] {
+.content [data-diff] [class*='_line_'],
+.content [data-read] [class*='_line_'],
+.content [data-read] [class*='_row_'] {
+  display: flex;
+  align-items: baseline;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  min-height: 17px;
+  padding: 0 calc(4px * var(--corum-density-scale, 1));
+  border-radius: 0;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
   color: var(--dsw-alias-label-primary);
 }
 
+/* 若行内有独立行号节点（官方部分版本用 _gutter_ / _lineNo_ / _ln_）按 22 宽对齐。 */
+.content [data-diff] [class*='_gutter_'],
+.content [data-diff] [class*='_lineNo_'],
+.content [data-diff] [class*='_ln_'],
+.content [data-read] [class*='_gutter_'],
+.content [data-read] [class*='_lineNo_'] {
+  flex: none;
+  width: 22px;
+  min-width: 22px;
+  font-family: var(--ds-font-family-code, 'JetBrains Mono', ui-monospace, monospace);
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-dimmed, var(--dsw-alias-label-tertiary));
+}
+
+/* hunk 头：$label-dimmed 11px。 */
+.content [data-diff] [class*='_path_'] {
+  color: var(--dsw-alias-label-dimmed, var(--dsw-alias-label-tertiary));
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  padding: 0 calc(4px * var(--corum-density-scale, 1)) calc(2px * var(--corum-density-scale, 1));
+}
+
+.content [data-diff] [class*='_gap_'] { color: var(--dsw-alias-label-dimmed, var(--dsw-alias-label-tertiary)); }
+
+/* 增/删行：纯色平铺（#5FD3A614 / #FF7B6E14）不用渐变、去官方左侧 box-shadow 红绿条；
+ * 代码字保持 $label-primary，符号（::before +/−）上状态色。 */
+.content [data-diff] [class*='_del_'],
+.content [data-diff] [class*='_add_'] {
+  color: var(--dsw-alias-label-primary);
+  border-radius: 0;
+  box-shadow: none;
+}
+
 .content [data-diff] [class*='_del_'] {
-  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 14%, transparent);
+  background: rgba(255, 123, 110, 0.08); /* #FF7B6E14 */
 }
 
 .content [data-diff] [class*='_add_'] {
-  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, transparent);
+  background: rgba(95, 211, 166, 0.08); /* #5FD3A614 */
 }
 
-.content [data-diff] [class*='_del_']::before { color: var(--dsw-alias-state-error-primary); }
-.content [data-diff] [class*='_add_']::before { color: var(--dsw-alias-state-success-primary); }
+.content [data-diff] [class*='_del_']::before,
+.content [data-diff] [class*='_add_']::before,
+.content [data-diff] [class*='_context_']::before {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  margin-right: calc(8px * var(--corum-density-scale, 1));
+  white-space: pre;
+  text-align: center;
+}
 
-/* DiffBlock 悬浮复制按钮：收紧到玻璃块内（复制能力保留）。 */
+.content [data-diff] [class*='_del_']::before {
+  color: var(--dsw-alias-state-error-primary);
+  content: '−';
+}
+
+.content [data-diff] [class*='_add_']::before {
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.content [data-diff] [class*='_context_'] {
+  color: var(--dsw-alias-label-primary);
+}
+
+.content [data-diff] [class*='_context_']::before {
+  color: var(--dsw-alias-label-dimmed, var(--dsw-alias-label-tertiary));
+  content: ' ';
+}
+
+/* ReadBlock 的 gutter 宽度按设计 no 列对齐（22px，右间距由 line gap 8 承接）。 */
+.content [data-read] [class*='_line_'] [class*='_gutter_'] {
+  width: 22px;
+  margin-right: 0;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-dimmed, var(--dsw-alias-label-tertiary));
+}
+
 .content [data-diff] [class*='_copyButton_'] {
   top: 0;
   right: 0;
@@ -320,29 +403,28 @@ button.chipButton:hover { border-color: var(--corum-glass-border-active); }
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
 }
 
-/* 官方 `└ +N -M · N 个文件` 底栏：设计稿的 data 段只有 hunk 头 + 行，
- * 增删统计已上移到 head 的 stats chip → 这里不重复渲染（缺段即删不留空）。 */
 .content [data-diff] > [class*='_footer_'] { display: none; }
 
-/* 折叠控件：可见、键盘可达（aria-expanded / 键控由官方 FoldToggle 提供）。 */
 .content [data-read] [class*='_expand_'],
 .content [data-diff] [class*='_expand_'] {
   width: 100%;
-  padding: calc(2px * var(--corum-density-scale, 1)) calc(6px * var(--corum-density-scale, 1));
+  padding: 0 calc(4px * var(--corum-density-scale, 1));
+  background: transparent;
+  border: none;
   color: var(--dsw-alias-label-tertiary);
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
   text-align: left;
 }
 
-/* ── 失败原因面板（read 失败 / write 失败共用，取舍点 D）────────────── */
+/* ── 展开体内：失败原因面板 / 候选表 / 失配块（同走 #FFFFFF08 内衬）───── */
 .reasonPanel {
   display: flex;
   flex-direction: column;
   gap: calc(6px * var(--corum-density-scale, 1));
   min-width: 0;
-  padding: calc(10px * var(--corum-density-scale, 1));
-  background: var(--corum-glass-2);
-  border-radius: 10px;
+  padding: calc(8px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+  background: rgba(255, 255, 255, 0.031); /* #FFFFFF08 */
+  border-radius: 0;
 }
 
 .reasonRow {
@@ -352,26 +434,24 @@ button.chipButton:hover { border-color: var(--corum-glass-border-active); }
   min-width: 0;
 }
 
-/* 原因原文：等宽、可读（**绝不吞错**）。 */
 .reasonText {
   flex: 1 1 auto;
   min-width: 0;
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-family: var(--ds-font-family-code, 'JetBrains Mono', ui-monospace, monospace);
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
   line-height: 18px;
   color: var(--dsw-alias-label-secondary);
   word-break: break-word;
 }
 
-/* ── 候选表 / 失配块（edit 未命中：能力不回归；取舍点 B 默认展开）────── */
 .panel {
   display: flex;
   flex-direction: column;
   gap: calc(6px * var(--corum-density-scale, 1));
   min-width: 0;
-  padding: calc(8px * var(--corum-density-scale, 1));
-  background: var(--corum-glass-2);
-  border-radius: 10px;
+  padding: calc(8px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+  background: rgba(255, 255, 255, 0.031); /* #FFFFFF08 */
+  border-radius: 0;
 }
 
 .candidateRow {
@@ -387,28 +467,27 @@ button.chipButton:hover { border-color: var(--corum-glass-border-active); }
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-family: var(--ds-font-family-code, 'JetBrains Mono', ui-monospace, monospace);
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
   line-height: 18px;
   color: var(--dsw-alias-label-primary);
 }
 
-/* 行号跳转：可点 chip（品牌色），键盘可达。 */
 .lineLink {
   flex: none;
-  padding: calc(3px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
-  background: var(--corum-glass-2);
-  border: 1px solid var(--corum-glass-border);
-  border-radius: 8px;
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  font-family: var(--ds-font-family-code, 'JetBrains Mono', ui-monospace, monospace);
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
   font-weight: 600;
   line-height: 16px;
-  color: var(--dsw-alias-brand-text);
+  color: var(--dsw-alias-label-secondary);
   cursor: pointer;
 }
 
-.lineLink:hover { border-color: var(--corum-glass-border-active); }
+.lineLink:hover { color: var(--dsw-alias-label-primary); text-decoration: underline; }
 
 .mismatchRow {
   display: flex;
@@ -424,32 +503,35 @@ button.chipButton:hover { border-color: var(--corum-glass-border-active); }
   color: var(--dsw-alias-label-tertiary);
 }
 
-/* ── 第三段 note / foot ──────────────────────────────────────────── */
+/* ── 第三段 note / foot（展开态脚注 11px normal $label-tertiary）─────── */
 .note {
   display: flex;
   align-items: center;
-  gap: calc(8px * var(--corum-density-scale, 1));
+  gap: calc(6px * var(--corum-density-scale, 1));
   min-width: 0;
-  font-size: calc(12px * var(--corum-ui-font-scale, 1));
-  line-height: 18px;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  line-height: 16px;
   color: var(--dsw-alias-state-warn-primary);
 }
 
 .note[data-tone='muted'] { color: var(--dsw-alias-label-tertiary); }
+.note[data-tone='warn'] { font-weight: 400; }
 
 .noteIcon { flex: none; display: inline-flex; }
 
-/* 降级段：结构化解析给不出时，原文照旧可见（不崩、不吞错）。 */
+/* 降级原文：与 content 同一 #FFFFFF08 内衬，绝不吞错。 */
 .fallbackText {
-  max-height: 140px;
+  max-height: 46vh;
   overflow-y: auto;
-  padding: calc(8px * var(--corum-density-scale, 1));
-  background: var(--corum-glass-2);
-  border-radius: 10px;
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: calc(11px * var(--corum-ui-font-scale, 1));
-  line-height: 17px;
-  color: var(--dsw-alias-label-tertiary);
+  padding: calc(8px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+  background: rgba(255, 255, 255, 0.031); /* #FFFFFF08 */
+  border: none;
+  border-radius: 0;
+  font-family: var(--ds-font-family-code, 'JetBrains Mono', ui-monospace, monospace);
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  line-height: 18px;
+  color: var(--dsw-alias-label-primary);
   white-space: pre-wrap;
   word-break: break-word;
 }

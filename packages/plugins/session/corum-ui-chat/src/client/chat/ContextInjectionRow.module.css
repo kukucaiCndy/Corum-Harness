@@ -1,6 +1,9 @@
 /* Figma 10:2482: 24px Tool calls header, 4px gap, 141px code block cap.
    SystemPromptRow reuses this sheet so both disclosures share one body. */
 
+/* 系统提示词 / 上下文注入行（用户 Q8 拍板保留；设计稿无节点 ⇒ 轻量元信息行规格）：
+   11.5–12px `$label-tertiary` · icon 14–16 · 行高 24 · 容器 r0 · 间距紧凑。 */
+
 .root {
   min-width: 0;
 }
@@ -10,7 +13,15 @@
 }
 
 .chevron {
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* 标题/角色名：压到 12px 低调元信息（原继承 secondary 档 = 实机 15px 大字号）。 */
+.title {
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  line-height: 24px;
+  color: var(--dsw-alias-label-tertiary);
 }
 
 /* Separator and producer name beside the role title: ToolRow's summary geometry,
@@ -29,8 +40,8 @@
   min-width: 0;
   overflow: hidden;
   color: var(--dsw-alias-label-tertiary);
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  line-height: 24px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -41,8 +52,8 @@
   min-width: 0;
   overflow: hidden;
   color: var(--dsw-alias-label-tertiary);
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  line-height: 24px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -54,10 +65,10 @@
   max-height: 141px;
   margin: calc(4px * var(--corum-density-scale, 1)) 0 0 calc(22px + var(--dsh-content-font-delta, 0px));
   overflow: auto;
-  padding: calc(10px * var(--corum-density-scale, 1)) calc(16px * var(--corum-density-scale, 1)) calc(12px * var(--corum-density-scale, 1)) calc(12px * var(--corum-density-scale, 1));
-  /* fork（corum 液态玻璃）：上下文卡体 glass-2 浅底 + 玻璃光边 + r12。 */
+  padding: calc(8px * var(--corum-density-scale, 1)) calc(12px * var(--corum-density-scale, 1));
+  /* 轻量行展开体：glass-2 浅底 + 玻璃光边，**直角 r0**（用户 Q8）。 */
   border: 1px solid var(--corum-glass-border);
-  border-radius: 12px;
+  border-radius: 0;
   background: var(--corum-glass-2);
   color: var(--dsw-alias-label-tertiary);
   /* Figma 10:2482 code text: the form bodies inherit it from the scrollport. */

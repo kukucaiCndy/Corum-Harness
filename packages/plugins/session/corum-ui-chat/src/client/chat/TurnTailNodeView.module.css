@@ -1,7 +1,7 @@
 .root {
   display: flex;
   flex-direction: column;
-  gap: calc(16px * var(--corum-density-scale, 1));
+  gap: 10px;
 }
 
 /* fork（corum）：隐藏官方 ui-plan PlanCards（它调 sidebarRight.openResource，
@@ -18,6 +18,23 @@
   gap: calc(4px * var(--corum-density-scale, 1));
 }
 
+/* 设计稿 `YwZBQ` turn-tail：gap 4 · 按钮 **25×25 r0** · icon 14 `$label-secondary`
+   · 右侧「耗时」JetBrains Mono 13 `$label-tertiary`。 */
 .actions {
-  margin-left: -6px;
+  gap: 4px;
+  height: 25px;
+  margin-left: 0;
+}
+
+.actions button {
+  width: 25px;
+  height: 25px;
+  padding: 0;
+  border-radius: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.actions button svg {
+  width: 14px;
+  height: 14px;
 }

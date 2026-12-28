@@ -74,13 +74,33 @@ export function parsePolishEnvelope(raw: string): PolishConversationResult | nul
   }
 }
 
-/** 取润色配置；未配置时抛错（客户端把错误显示成「请先配置润色模型」）。 */
-export function requirePolishConfig(): PolishConfig {
+interface AgentDefaultModelFace {
+  currentSelection?: () => { provider?: string; model?: string; reasoningEffort?: string } | undefined
+}
+
+/**
+ * 解析润色配置：显式配置的 `_polish.json` 优先；未配置时回落当前默认模型
+ * （celer 没有 IDE 扩展设置页，不能因缺 `_polish.json` 就让润色断链）。
+ * 回落时不带 `reasoningEffort` 强覆盖，保持该模型自身默认档位。
+ */
+export function resolvePolishConfig(ctx?: Context): PolishConfig {
   const config = loadPolishConfig()
-  if (config === undefined) {
-    throw new Error('未配置 AI 润色模型：请在「设置 → 扩展 → AI 润色」选择引擎与模型')
+  if (config !== undefined) return config
+  const defaultModel = ctx?.get('agentDefaultModel' as never) as unknown as AgentDefaultModelFace | undefined
+  const selection = defaultModel?.currentSelection?.()
+  if (
+    selection !== undefined
+    && typeof selection.provider === 'string' && selection.provider !== ''
+    && typeof selection.model === 'string' && selection.model !== ''
+  ) {
+    return { engine: 'online', provider: selection.provider, model: selection.model }
   }
-  return config
+  throw new Error('未找到可用模型：请先选择模型后再使用 AI 润色')
+}
+
+/** 取润色配置；显式配置优先，否则从 ctx 的默认模型兜底，仍无可用模型时抛错。 */
+export function requirePolishConfig(ctx?: Context): PolishConfig {
+  return resolvePolishConfig(ctx)
 }
 
 /** 本地 LLM 服务的能力面（只取本模块用到的三个方法）。 */

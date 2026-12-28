@@ -34,7 +34,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactElement, ReactNode } from 'react'
-import { Minus, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, Search, Square, X } from 'lucide-react'
+import { ArrowLeft, Minus, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, Search, Square, X } from 'lucide-react'
 import {
   BODY_HEIGHT, PANEL_TOGGLE, RIGHT_WIDTH,
   SEPARATOR_WIDTH, SIDEBAR_HOTZONE_WIDTH, TAB_STRIP_OFFSET, TITLEBAR_HEIGHT,
@@ -301,31 +301,76 @@ export function CelerFrame({
 
   /**
    * 窄窗降级（设计稿 `Ey88X` P6.10：<1200 不并排）：会话块窄到放不下两栏时**不硬挤**
-   * —— 单栏显示子会话 + 一条「‹ 返回」面包屑；否则副栏会被夹成 0 宽（右区打开时
-   * 会话块 508，实测挤出来主栏 499 + 副栏 0）。
+   * —— 单栏显示子会话（D5 G 板：44 顶栏面包屑 + 只读说明行）；否则副栏会被夹成 0 宽
+   * （右区打开时会话块 508，实测挤出来主栏 499 + 副栏 0）。
    */
   const narrowSplit = splitOpen && isNarrowSplit(blockWidth)
   const sideBySide = splitOpen && !narrowSplit
   /**
-   * 合栏 180ms 向右滑出（设计稿 `Ey88X` P6.8）：副栏宽 > 0 时记下最后一刻的宽度，
-   * 合栏后 180ms 内渲一块**只做视觉的滑出壳**（不含子会话内容 —— 内容本来就在
-   * 淡出，重挂一次会话视图会白拉一遍数据）。滑完即摘。
+   * 窄窗 G 板「返回」钮：点击 = 关闭窄窗子会话视图回父会话，**不销毁副栏状态**
+   * （store 保持打开、副栏会话组件仍挂载；回到并排 / 换人 / 合栏自动复位）。
    */
-  const [closingWidth, setClosingWidth] = useState<number | undefined>(undefined)
-  const lastSideBySideWidth = useRef<number | undefined>(undefined)
+  const [narrowDismissedId, setNarrowDismissedId] = useState<string | undefined>(undefined)
+  const narrowChildHidden = narrowSplit
+    && narrowDismissedId !== undefined
+    && narrowDismissedId === splitState.sessionId
+  const splitNarrow = narrowSplit && !narrowChildHidden
   useEffect(() => {
-    if (sideBySide) {
-      lastSideBySideWidth.current = clampedSecondary
-      setClosingWidth(undefined)
+    if (!splitOpen || !narrowSplit) setNarrowDismissedId(undefined)
+  }, [splitOpen, narrowSplit])
+  // 再点卡片（store `open` 强制广播新快照）⇒ 窄窗「返回」后重新拉出子会话视图。
+  useEffect(() => { setNarrowDismissedId(undefined) }, [splitState])
+  /**
+   * 开栏 / 合栏动效（设计稿 `Ey88X` P6.8 / D11 定稿）：
+   * - 开栏 220ms `cubic-bezier(.16, 1, .3, 1)`：副栏宽度 0 → 目标宽（主栏 flex 余量
+   *   同曲线同步插值，不再瞬时跳变）；
+   * - 合栏 180ms `cubic-bezier(.4, 0, 1, 1)`：**保留副栏组件实例不卸载**（含内容的
+   *   DOM 容器 `translateX(0 → 100%)` + 淡出 + 宽度收到 0，主栏同曲线同步插值），
+   *   180ms 后才真正卸载。
+   */
+  const [opening, setOpening] = useState(false)
+  const [closing, setClosing] = useState<{
+    readonly sessionId: string
+    readonly title: string
+    readonly mode: 'stream' | 'trajectory'
+    readonly width: number
+  } | undefined>(undefined)
+  const lastOpenSplit = useRef<{
+    readonly sessionId: string
+    readonly title: string
+    readonly mode: 'stream' | 'trajectory'
+  } | undefined>(undefined)
+  const prevSplitOpen = useRef(false)
+  const splitWidthRef = useRef(clampedSecondary)
+  splitWidthRef.current = clampedSecondary
+  // 保持「最后一次打开的副栏信息」新鲜（换人 / 切二态时不重播开栏动效）。
+  useEffect(() => {
+    if (!splitOpen || splitState.sessionId === undefined) return
+    lastOpenSplit.current = {
+      sessionId: splitState.sessionId,
+      title: splitState.title,
+      mode: splitState.mode,
+    }
+  }, [splitOpen, splitState.sessionId, splitState.title, splitState.mode])
+  useEffect(() => {
+    if (splitOpen) {
+      setClosing(undefined)
+      if (!prevSplitOpen.current) {
+        prevSplitOpen.current = true
+        setOpening(true)
+        const timer = window.setTimeout(() => { setOpening(false) }, 220)
+        return () => { window.clearTimeout(timer) }
+      }
       return undefined
     }
-    const width = lastSideBySideWidth.current
-    if (width === undefined) return undefined
-    lastSideBySideWidth.current = undefined
-    setClosingWidth(width)
-    const timer = window.setTimeout(() => { setClosingWidth(undefined) }, 180)
+    prevSplitOpen.current = false
+    const last = lastOpenSplit.current
+    if (last === undefined) return undefined
+    lastOpenSplit.current = undefined
+    setClosing({ ...last, width: splitWidthRef.current })
+    const timer = window.setTimeout(() => { setClosing(undefined) }, 180)
     return () => { window.clearTimeout(timer) }
-  }, [sideBySide, clampedSecondary])
+  }, [splitOpen])
   const mainPaneWidth = sideBySide ? blockWidth - SPLIT_DIVIDER - clampedSecondary : blockWidth
   const composerTier = composerTierOf(mainPaneWidth)
   /**
@@ -376,7 +421,7 @@ export function CelerFrame({
    * 吸附合栏预览（设计稿 `Ey88X` E 板）：拖到「副栏宽 < 380」时进入预览 ——
    * 分隔条转靛蓝、副栏压到 45% 透明、浮出「松手即合栏」；**松手才真合**。
    */
-  const snapPreview = splitOpen && clampedSecondary < SPLIT_SNAP_CLOSE
+  const snapPreview = splitOpen && !narrowSplit && clampedSecondary < SPLIT_SNAP_CLOSE
   const onSplitDragStart = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     event.preventDefault()
     const startX = event.clientX
@@ -556,19 +601,15 @@ export function CelerFrame({
   )
 
   /**
-   * 主栏内容（会话顶栏 + 对话视图）。分栏/不分栏都用它 —— 分栏时它进主栏，
+   * 主栏内容（纯对话视图）。分栏/不分栏都用它 —— 分栏时它进主栏，
    * 不重复一份 JSX（避免两处渲染不同步）。
+   *
+   * Q1 用户 2026-12-26 拍板：原 44px `sessionTopbar` 独立行已删除（会话顶栏内嵌进
+   * 40px 窗口标题栏会话段，见 `<header>` 的 `.sessionHeaderSlot`）—— body 从 y=40
+   * 直接是消息流。
    */
   const sessionChrome = (
     <>
-      {/* 会话顶栏 44（设计稿 `AI 会话.pen` → `pg00524`：会话标题 + 右侧轨迹按钮；
-          子 Agent 走面包屑）。occupant = ConversationSessionHeader（conversation fork
-          注册在 `corum.titlebar.session` 槽）。无会话时它自己 `display:none` 不占位。 */}
-      {sessionHeader !== undefined && (
-        <div className={css.sessionTopbar} data-celer-session-topbar="true">
-          {sessionHeader}
-        </div>
-      )}
       {/* 接上 conversation fork 后渲染真实对话视图；未接时保留设计稿的居中
           slot-hint（fs10 · $label-tertiary · opacity .6），文案按状态取设计稿原文：
           ① 已钉住 / ② 右关闭 / ③ 消息中心。 */}
@@ -589,13 +630,25 @@ export function CelerFrame({
   /** 副栏只读提示（设计稿 Ey88X B 板副栏流首行原文）。 */
   const SPLIT_READONLY_NOTE = '只读 · 子 Agent 独立上下文，无需人工干预；要调整请在主栏继续。'
 
-  /** 窄窗单栏的返回面包屑文案（设计稿 P6.10「分隔条变「‹ 返回」」）。 */
-  const SPLIT_BACK_LABEL = '返回会话'
+  /** 窄窗 G 板只读说明行原文（D5：要调整请回父会话继续）。 */
+  const SPLIT_READONLY_NOTE_NARROW = '只读 · 子 Agent 独立上下文，无需人工干预；要调整请回父会话继续。'
 
-  /** `uiRenderer` 服务面收窄成副栏需要的那两个组件（缺失时副栏只渲染壳）。 */
-  const scopedRenderer = scopedSlots?.SessionScopeOverride !== undefined && scopedSlots.SlotView !== undefined
-    ? scopedSlots as unknown as Parameters<typeof SplitSecondaryPane>[0]['renderer']
+  /** `uiRenderer` 服务面收窄成副栏 / 窄窗需要的那两个组件（缺失时只渲染壳）。 */
+  const ScopeOverride = scopedSlots?.SessionScopeOverride as
+    ((props: { sessionId: string; children: ReactNode }) => ReactNode) | undefined
+  const SlotOutletView = scopedSlots?.SlotView as
+    ((props: { slotKey: string; ownerProps?: object; opts?: object | undefined }) => ReactNode) | undefined
+  const scopedRenderer = ScopeOverride !== undefined && SlotOutletView !== undefined
+    ? { SessionScopeOverride: ScopeOverride, SlotView: SlotOutletView }
     : undefined
+
+  /**
+   * 副栏有效子会话信息：分栏态取 store 快照；合栏 180ms 滑出期间取 `closing` 快照
+   * （副栏组件实例保持挂载、内容仍是原会话 —— D11）。
+   */
+  const splitChildId = splitOpen ? (splitState.sessionId ?? '') : (closing?.sessionId ?? '')
+  const splitChildTitle = splitOpen ? splitState.title : (closing?.title ?? '')
+  const splitChildMode: 'stream' | 'trajectory' = splitOpen ? splitState.mode : (closing?.mode ?? 'stream')
 
   return (
     <div
@@ -710,9 +763,23 @@ export function CelerFrame({
                 {unifiedButtons}
               </div>
             )}
+            {/* Q1 用户 2026-12-26 拍板：会话顶栏**内嵌进 40px 标题栏会话段**
+                （设计源 `AI 会话.pen` → `J0yqo` a3qTaS/PloiH）—— occupant 是
+                `corum.titlebar.session` 槽的 `ConversationSessionHeader`（会话标题 /
+                父›子面包屑 + 右侧 `conversation.session.header.utilities` 里的恒显轨迹钮）。
+                它 `flex: 1` 占满到面板开关之前 ⇒ 轨迹钮恒在会话段右侧、面板开关左边，
+                位置恒定不跳动。无会话时它自己 `display:none` 不占位（会话段保持拖动区）。
+                左块（macOS 红绿灯/按钮）与右块（TAB 条）不动。 */}
+            {sessionHeader !== undefined && (
+              <div className={css.sessionHeaderSlot} data-celer-session-header="true">
+                {sessionHeader}
+              </div>
+            )}
             {!rightOpen && (
               <>
-                <span className={css.dragGap} />
+                {/* 无会话顶栏时保留空白拖动占位（titlebar 整条 drag，可点元素各自
+                    no-drag）；有会话顶栏时会话段内的空白由 header 承担拖动。 */}
+                {sessionHeader === undefined && <span className={css.dragGap} />}
                 <button
                   type="button"
                   className={css.panelToggle}
@@ -770,7 +837,8 @@ export function CelerFrame({
                   data-panel-tab-add="true"
                   onClick={() => { setPickerOpen(v => !v) }}
                 >
-                  <Plus size={15} strokeWidth={2} color="var(--celer-label-secondary)" />
+                  {/* Q3 / 轨道 A D5：tab-add 的 plus 尺寸 14 · $label-tertiary。 */}
+                  <Plus size={14} strokeWidth={2} color="var(--celer-label-tertiary)" />
                 </button>
               </div>
               <span className={css.dragGap} />
@@ -888,79 +956,116 @@ export function CelerFrame({
             data-split-open={splitOpen || undefined}
             data-composer-tier={composerTier}
           >
-            {narrowSplit
+            {splitOpen || closing !== undefined
               ? (
-                /* 窄窗降级（`Ey88X` P6.10：<1200 不并排）：单栏显示子会话 + 面包屑
-                   「‹ 返回 · 父会话」；不硬挤两栏。 */
-                <div className={css.narrowPane} data-celer-split-narrow="true">
-                  <button
-                    type="button"
-                    className={css.narrowBack}
-                    onClick={() => { splitPane?.close() }}
+                /* 会话分栏（设计源 `AI 会话.pen` → Ey88X B 板 + D5/D8/D11 定稿）：
+                   主栏（对话）| 分隔 9 | 副栏 566 只读。只有主栏保留输入框。
+                   **窄窗单栏（D5 G 板）与并排共用这一棵子树**（只切外层 data 属性 +
+                   CSS）⇒ 副栏会话组件实例在窄窗 ↔ 并排间**不卸载**，滚动位置保留（G③）。
+                   合栏 180ms 期间 `closing` 仍保留同一棵子树（副栏实例不销毁），
+                   滑出动画结束后才卸载（D11）。 */
+                <div
+                  className={css.splitBody}
+                  data-celer-split={splitOpen && !splitNarrow ? 'true' : undefined}
+                  data-celer-split-narrow={splitNarrow ? 'true' : undefined}
+                  data-narrow-dismissed={narrowSplit && narrowChildHidden ? 'true' : undefined}
+                  data-closing={closing !== undefined ? 'true' : undefined}
+                  style={{
+                    ['--celer-split-open-w' as string]: `${clampedSecondary}px`,
+                    ['--celer-split-w' as string]: `${closing?.width ?? clampedSecondary}px`,
+                  }}
+                >
+                  <div
+                    className={css.splitMain}
+                    data-celer-split-main="true"
+                    data-hidden={splitNarrow ? 'true' : undefined}
+                    tabIndex={-1}
                   >
-                    <span aria-hidden>‹</span>
-                    <span>{SPLIT_BACK_LABEL}</span>
-                  </button>
-                  <SplitSecondaryPane
-                    sessionId={splitState.sessionId ?? ''}
-                    title={splitState.title}
-                    onClose={() => { splitPane?.close() }}
-                    renderer={scopedRenderer}
-                    readonlyNote={SPLIT_READONLY_NOTE}
-                    closeLabel="合栏"
-                    peers={subagentPeers}
-                    currentId={splitState.sessionId}
-                    onSwitch={(id, title) => { splitPane?.open(id, title) }}
-                    canReplay={scopedRenderer !== undefined}
-                    mode={splitState.mode}
-                    onModeChange={(next) => { splitPane?.setMode(next) }}
-                  />
-                </div>
-              )
-              : splitOpen
-              ? (
-                /* 会话分栏（设计源 `AI 会话.pen` → Ey88X B 板）：主栏（顶栏 + 对话）
-                   | 分隔 9 | 副栏 566 只读。只有主栏保留输入框。 */
-                <div className={css.splitBody} data-celer-split="true">
-                  <div className={css.splitMain} data-celer-split-main="true" tabIndex={-1}>
                     {sessionChrome}
                   </div>
-                  <div
-                    className={css.splitDivider}
-                    role="separator"
-                    aria-orientation="vertical"
-                    aria-label="调整分栏宽度"
-                    data-celer-split-divider="true"
-                    data-snap={snapPreview ? 'true' : undefined}
-                    onPointerDown={onSplitDragStart}
-                    onDoubleClick={() => {
-                      // 双击分隔条回 50/50（设计稿 P6.2）。
-                      setSecondaryWidth(Math.floor(blockWidth / 2))
-                    }}
-                  />
+                  {!splitNarrow && !narrowChildHidden && (
+                    <div
+                      className={css.splitDivider}
+                      role="separator"
+                      aria-orientation="vertical"
+                      aria-label="调整分栏宽度"
+                      data-celer-split-divider="true"
+                      data-snap={snapPreview ? 'true' : undefined}
+                      onPointerDown={onSplitDragStart}
+                      onDoubleClick={() => {
+                        // 双击分隔条回 50/50（设计稿 P6.2）。
+                        setSecondaryWidth(Math.floor(blockWidth / 2))
+                      }}
+                    />
+                  )}
                   <div
                     className={css.splitSecondary}
-                    style={{ width: clampedSecondary }}
+                    style={splitNarrow ? undefined : (splitOpen ? { width: clampedSecondary } : undefined)}
                     data-celer-split-secondary="true"
+                    data-narrow={splitNarrow ? 'true' : undefined}
+                    data-narrow-dismissed={narrowSplit && narrowChildHidden ? 'true' : undefined}
                     data-snap={snapPreview ? 'true' : undefined}
+                    data-opening={opening && splitOpen && !splitNarrow ? 'true' : undefined}
+                    data-closing={closing !== undefined ? 'true' : undefined}
                   >
+                    {/* 窄窗 G 板 44 顶栏：返回钮 24×24（lucide arrow-left 16）+ 父›子面包屑
+                        （复用 ConversationSessionHeader 的面包屑，`SlotView` 在子会话作用域里
+                        渲染 `corum.titlebar.session` ⇒ 该 header 的当前会话 id 指向子会话，
+                        自然带出父 crumb → chevron → 当前 crumb 链）+ 右侧恒显轨迹钮。 */}
+                    <div
+                      className={css.narrowHead}
+                      data-celer-split-narrow-head="true"
+                      data-open={splitNarrow ? 'true' : 'false'}
+                    >
+                      {/* 只在窄窗单栏态挂内容：并排态不额外挂一份子会话 header
+                          （避免多一份 scoped 会话顶栏 / 重复的 data-trajectory-button）。 */}
+                      {splitNarrow && (
+                        <>
+                          <button
+                            type="button"
+                            className={css.narrowBack}
+                            aria-label="返回父会话"
+                            title="返回父会话"
+                            onClick={() => { setNarrowDismissedId(splitState.sessionId) }}
+                          >
+                            <ArrowLeft size={16} strokeWidth={2} />
+                          </button>
+                          <div className={css.narrowHeaderSlot}>
+                            {ScopeOverride !== undefined && SlotOutletView !== undefined
+                              && splitChildId !== ''
+                              ? (
+                                <ScopeOverride sessionId={splitChildId}>
+                                  <SlotOutletView slotKey="corum.titlebar.session" ownerProps={{}} />
+                                </ScopeOverride>
+                              )
+                              : <span className={css.narrowHeaderFallback}>{splitChildTitle}</span>}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                    <div className={css.splitPaneHost} data-celer-split-pane-host="true">
+                      <SplitSecondaryPane
+                        sessionId={splitChildId}
+                        title={splitChildTitle}
+                        onClose={() => { splitPane?.close() }}
+                        renderer={scopedRenderer}
+                        readonlyNote={splitNarrow ? SPLIT_READONLY_NOTE_NARROW : SPLIT_READONLY_NOTE}
+                        closeLabel="合栏"
+                        peers={subagentPeers}
+                        currentId={splitOpen ? splitState.sessionId : splitChildId}
+                        onSwitch={(id, title) => { splitPane?.open(id, title) }}
+                        canReplay={scopedRenderer !== undefined}
+                        mode={splitChildMode}
+                        onModeChange={(next) => { splitPane?.setMode(next) }}
+                        narrow={splitNarrow}
+                      />
+                    </div>
+                    {/* 吸附提示徽标：放在副栏槽里、`.splitPaneHost` 之外 ⇒ 不被
+                        45% 压暗（z-index 高于副栏内容）；位置由 CSS 给（距副栏左缘 12 /
+                        距底 12，D8 定稿）。 */}
                     {snapPreview && (
                       <span className={css.snapTip} data-celer-split-snap-tip="true">松手即合栏</span>
                     )}
-                    <SplitSecondaryPane
-                      sessionId={splitState.sessionId ?? ''}
-                      title={splitState.title}
-                      onClose={() => { splitPane?.close() }}
-                      renderer={scopedRenderer}
-                      readonlyNote={SPLIT_READONLY_NOTE}
-                      closeLabel="合栏"
-                      peers={subagentPeers}
-                      currentId={splitState.sessionId}
-                      onSwitch={(id, title) => { splitPane?.open(id, title) }}
-                      canReplay={scopedRenderer !== undefined}
-                      mode={splitState.mode}
-                      onModeChange={(next) => { splitPane?.setMode(next) }}
-                    />
                   </div>
                 </div>
               )
@@ -984,15 +1089,6 @@ export function CelerFrame({
           <div className={css.distillHost} data-celer-distill-host="true">
             {distillArchive}
           </div>
-
-          {closingWidth !== undefined && !sideBySide && (
-            <div
-              className={css.splitClosing}
-              style={{ width: closingWidth }}
-              data-celer-split-closing="true"
-              aria-hidden
-            />
-          )}
 
           {rightOpen && (
             <section className={css.right}>

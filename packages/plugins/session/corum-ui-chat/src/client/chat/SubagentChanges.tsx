@@ -22,7 +22,7 @@
 //   revertFile → corumReview/rollback { sessionId: childSessionId, path }
 
 import { useEffect, useState } from 'react'
-import { FileDiff, GitBranch, GitMerge, Loader, RotateCcw } from 'lucide-react'
+import { FileDiff, FilePen, FilePlus, GitBranch, GitMerge, Loader, RotateCcw } from 'lucide-react'
 import { resolveWorkspacePath } from '@deepseek-ai/dsh-util-workspace-path'
 import type { SubagentChangeSummary } from '@corum/corum-api-remotes/corum-events'
 import type { ChatNodeViewProps } from '../contract/slots.ts'
@@ -217,31 +217,62 @@ function useIntegratedStatus(
  * 当有文件 → 逐条列出 path + ±N + 打开 diff + 撤销。
  */
 export function SubagentChanges({
-  childSessionId, worktree, t, variant = 'card',
+  childSessionId, worktree, t, variant = 'card', readonly = false, settled = false, worktreeTone,
 }: {
   childSessionId: string | undefined
   worktree: { readonly slug: string; readonly branch: string } | undefined
   t: ChatNodeViewProps<'subagent-call'>['t']
   /** `card` = 子 Agent 卡展开区；`branch` = 编排卡分支行展开区（样式族不同）。 */
   variant?: 'card' | 'branch'
+  /** 只读调研分支：无分支目录、无改动，恒渲染「改动 / 无改动」段（设计稿 fZawR）。 */
+  readonly?: boolean
+  /** 子会话是否已终态：终态后即使 changeSummary 尚未到也渲染段头与「无改动」，不再整段隐藏。 */
+  settled?: boolean
+  /** worktree slug 前分支图标的状态色（设计稿 oQlCO：跟着改动/分支状态走）。 */
+  worktreeTone?: 'running' | 'done' | 'failed' | 'aborted'
 }) {
   const summary = useChangeSummary(childSessionId)
   // 非隔离时 diff 打开的绝对路径解析基准：当前（父）会话 cwd，照 ReviewDock
-  // 的 apply.ts 写法（resolveWorkspacePath(cwd, path)）。旧实现直接把快照里的
-  // 相对路径当绝对路径传给 editor，必然报「路径不在当前工作区根下」（问题 1-③）。
+  // 的 apply.ts 写法（resolveWorkspacePath(cwd, path)）。
   const sessionCwd = useSessionCwd()
   // 台账 integrated 实时更新（终态帧快照值 + 推送帧增量）。
-  // ⚠️ hooks 必须无条件调用（React #310）：slug 在 summary 到达前取 worktree 兜底。
   const slug = summary?.worktreeSlug ?? worktree?.slug
   const ledgerIntegrated = useIntegratedStatus(slug)
-  // 终态帧尚未到达（子 Agent 还在跑）→ 不渲染改动区（与展开区的 prompt 区共存）。
-  if (summary === undefined) return null
+  if (readonly) {
+    return (
+      <div className={css.branchSection} data-readonly-changes="true">
+        <div className={css.branchHead}>
+          <FileDiff size={13} strokeWidth={2} className={css.branchHeadIcon} />
+          <span className={css.branchHeadTitle}>{t('subagent.changes')}</span>
+          <span className={css.branchSpacer} />
+          <span className={css.branchNote}>{t('orchestrate.changes.readonlyNote')}</span>
+        </div>
+        <div className={css.branchEmpty}>{t('subagent.noChanges')}</div>
+      </div>
+    )
+  }
+  if (summary === undefined && !settled) return null
 
-  const integrated = summary.integrated ?? ledgerIntegrated
+  const integrated = summary?.integrated ?? ledgerIntegrated
+  const summaryFiles = summary?.files ?? []
+  const summaryCount = summary?.filesChanged ?? summaryFiles.length
+  const summarySlug = summary?.worktreeSlug ?? worktree?.slug
+  if (summary === undefined) {
+    return (
+      <div className={css.branchSection} data-changes-pending="true">
+        <div className={css.branchHead}>
+          <FileDiff size={13} strokeWidth={2} className={css.branchHeadIcon} />
+          <span className={css.branchHeadTitle}>{t('subagent.changes')}</span>
+        </div>
+        <div className={css.branchEmpty}>{t('subagent.noChanges')}</div>
+      </div>
+    )
+  }
 
-  const files = summary.files ?? []
-  const hasChanges = files.length > 0 || summary.filesChanged > 0
-  const classes = variant === 'branch'
+  const files = summaryFiles
+  const hasChanges = files.length > 0 || summaryCount > 0
+  const branchVariant = variant === 'branch'
+  const classes = branchVariant
     ? {
         section: css.branchSection,
         head: css.branchHead,
@@ -253,8 +284,8 @@ export function SubagentChanges({
         committedChip: css.branchCommittedChip,
         integratedChip: css.branchIntegratedChip,
         empty: css.branchEmpty,
-        fileList: css.fileList,
-        fileRow: css.fileRow,
+        fileList: css.branchFileList,
+        fileRow: css.branchFileRow,
         fileRowFallback: css.fileRowFallback,
         filePath: css.filePath,
         filePathButton: css.filePathButton,
@@ -294,24 +325,31 @@ export function SubagentChanges({
   return (
     <div className={classes.section}>
       <div className={classes.head}>
-        <FileDiff size={14} strokeWidth={2} className={classes.headIcon} />
+        <FileDiff size={branchVariant ? 13 : 14} strokeWidth={2} className={classes.headIcon} />
         <span className={classes.headTitle}>{t('subagent.changes')}</span>
-        {/* 隔离 worktree slug/branch + 已提交/已集成 状态行。 */}
-        {(summary.worktreeSlug ?? worktree?.slug) !== undefined && (
-          <span className={classes.worktreeRow} title={t('subagent.worktreeTitle')}>
-            <GitBranch size={12} strokeWidth={2} className={classes.worktreeIcon} />
-            <span className={classes.worktreeText}>
-              {summary.worktreeSlug ?? worktree?.slug}
-            </span>
-            {integrated ? (
+        {summarySlug !== undefined && (
+          <span
+            className={classes.worktreeRow}
+            title={t('subagent.worktreeTitle')}
+            {...(branchVariant && worktreeTone !== undefined ? { 'data-tone': worktreeTone } : {})}
+          >
+            <GitBranch size={branchVariant ? 11 : 12} strokeWidth={2} className={classes.worktreeIcon} />
+            <span className={classes.worktreeText}>{summarySlug}</span>
+            {!branchVariant && (integrated ? (
               <span className={classes.integratedChip}>
                 <GitMerge size={11} strokeWidth={2.5} />
                 {t('subagent.integrated')}
               </span>
             ) : summary.committed ? (
               <span className={classes.committedChip}>{t('subagent.committed')}</span>
-            ) : null}
+            ) : null)}
           </span>
+        )}
+        {branchVariant && (
+          <>
+            <span className={css.branchSpacer} />
+            <span className={css.branchNote}>{t('subagent.filesChanged', { count: summaryCount })}</span>
+          </>
         )}
       </div>
       {!hasChanges ? (
@@ -329,12 +367,12 @@ export function SubagentChanges({
               worktreePath={summary.worktreePath}
               sessionCwd={sessionCwd}
               t={t}
+              variant={variant}
             />
           ))}
-          {/* 有 count 但无逐文件详情时（host 取不到 diff）→ 显示总数。 */}
-          {files.length === 0 && summary.filesChanged > 0 && (
+          {files.length === 0 && summaryCount > 0 && (
             <li className={classes.fileRowFallback}>
-              <span className={classes.filePath}>{t('subagent.filesChanged', { count: summary.filesChanged })}</span>
+              <span className={classes.filePath}>{t('subagent.filesChanged', { count: summaryCount })}</span>
             </li>
           )}
         </ul>
@@ -351,7 +389,7 @@ export function SubagentChanges({
  * 行不可点、不可撤销——旧实现把它们当「改前为空」开出假 diff / 假撤销。
  */
 function FileRow({
-  path, added, removed, status, childSessionId, worktreePath, sessionCwd, t,
+  path, added, removed, status, childSessionId, worktreePath, sessionCwd, t, variant = 'card',
 }: {
   path: string
   added: number
@@ -361,6 +399,7 @@ function FileRow({
   worktreePath: string | undefined
   sessionCwd: string | undefined
   t: ChatNodeViewProps<'subagent-call'>['t']
+  variant?: 'card' | 'branch'
 }) {
   const [busy, setBusy] = useState(false)
   // 改前内容不可得（过大/二进制/轮末兜底补入但影子仓库里没有改前版本）→ 整行置灰。
@@ -461,8 +500,17 @@ function FileRow({
     })()
   }
 
+  const branchVariant = variant === 'branch'
   return (
-    <li className={css.fileRow} {...unavailable ? { 'data-unavailable': '' } : {}}>
+    <li
+      className={branchVariant ? css.branchFileRow : css.fileRow}
+      {...unavailable ? { 'data-unavailable': '' } : {}}
+    >
+      {branchVariant && (
+        added > 0
+          ? <FilePlus size={12} strokeWidth={2} className={css.branchFileIcon} />
+          : <FilePen size={12} strokeWidth={2} className={css.branchFileIcon} />
+      )}
       {unavailable ? (
         <span
           className={css.filePathDisabled}
@@ -470,6 +518,8 @@ function FileRow({
         >
           {displayPath(path)}
         </span>
+      ) : branchVariant ? (
+        <span className={css.branchFilePath} title={path}>{displayPath(path)}</span>
       ) : (
         <button
           type="button"
@@ -480,21 +530,35 @@ function FileRow({
           {displayPath(path)}
         </button>
       )}
+      {branchVariant && <span className={css.branchSpacer} />}
       <span className={css.fileDiff}>
         <span className={css.added}>+{added}</span>
-        <span className={css.removed}>−{removed}</span>
+        <span className={css.removed}>-{removed}</span>
       </span>
-      <span className={css.fileActions}>
+      <span className={branchVariant ? css.branchFileActions : css.fileActions}>
+        {branchVariant && (
+          <button
+            type="button"
+            className={css.branchLinkBtn}
+            disabled={busy || unavailable || childSessionId === undefined}
+            title={unavailable ? t('subagent.diffUnavailable') : t('orchestrate.changes.diff')}
+            aria-label={`${t('orchestrate.changes.diff')} ${displayPath(path)}`}
+            onClick={openDiff}
+          >
+            <FileDiff size={11} strokeWidth={2} />
+            {t('orchestrate.changes.diff')}
+          </button>
+        )}
         <button
           type="button"
-          className={css.fileActionButton}
-          disabled={busy || unavailable}
-          title={unavailable ? t('subagent.revertUnavailable') : t('subagent.revert')}
+          className={branchVariant ? `${css.branchLinkBtn} ${css.branchLinkBtnMuted}` : css.fileActionButton}
+          disabled={busy || unavailable || childSessionId === undefined}
+          title={unavailable ? t('subagent.revertUnavailable') : (branchVariant ? t('orchestrate.changes.revert') : t('subagent.revert'))}
           aria-label={`${t('subagent.revert')} ${displayPath(path)}`}
           onClick={revertFile}
         >
-          {busy ? <Loader size={12} strokeWidth={2} className={css.actionIconSpin} /> : <RotateCcw size={12} strokeWidth={2} />}
-          {t('subagent.revert')}
+          {busy ? <Loader size={11} strokeWidth={2} className={css.actionIconSpin} /> : <RotateCcw size={11} strokeWidth={2} />}
+          {branchVariant ? t('orchestrate.changes.revert') : t('subagent.revert')}
         </button>
       </span>
     </li>

@@ -7,8 +7,8 @@
   height: 28px;
   padding: 0 calc(4px * var(--corum-density-scale, 1)) 0 calc(8px * var(--corum-density-scale, 1));
   border: none;
-  /* Rounded chip chrome, matching the sibling model trigger. */
-  border-radius: 24px;
+  /* 设计稿 `ei62g` `tbtn-access`：节点无 cornerRadius ⇒ 直角 0（Q7）。 */
+  border-radius: 0;
   outline: none;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
@@ -76,8 +76,23 @@
   transform: rotate(180deg);
 }
 
-/* 主栏 520 档（精简，设计稿 `Ey88X` D 板）：权限胶囊收成盾图标 15×15（去掉文字与
-   chevron）。档位属性由 celer 壳写在 `<main data-composer-tier>` 上。 */
+/* 主栏 620 档（D7）：权限胶囊高 26，字号 12（盾 14 + 字 12 + ⌄；放不下字时按窄宽收）。 */
+:global([data-composer-tier='620']) .trigger {
+  height: 26px;
+  padding: 0 4px 0 6px;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+}
+
+/* 主栏 520 档（精简，D7）：权限胶囊 **26×26** 只剩盾图标 15×15（去掉文字与
+   chevron；title 提示权限名）。档位属性由 celer 壳写在 `<main data-composer-tier>` 上。 */
+:global([data-composer-tier='520']) .trigger {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  justify-content: center;
+  flex: none;
+}
+
 :global([data-composer-tier='520']) .triggerLabel,
 :global([data-composer-tier='520']) .chevron {
   display: none;
