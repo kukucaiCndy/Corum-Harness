@@ -171,7 +171,7 @@
   width: 16px;
   height: 16px;
   flex: none;
-  color: var(--dsw-alias-label-primary, #F2EFE5);
+  color: var(--dsw-alias-brand-text, #F2EFE5);
 }
 .shortcutIcon svg {
   width: 16px;

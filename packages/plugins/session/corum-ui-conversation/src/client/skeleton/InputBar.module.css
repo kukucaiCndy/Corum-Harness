@@ -17,15 +17,15 @@
   padding: 0 var(--dsh-composer-side-clearance);
 }
 
-/* 空态（`vqdIs` / `ei62g`）：输入卡外框精确 720×112 r0（blank 会话也用 `.hero` 档
-   行高 52 保证 112 闭合；`.hero` 单独作用域不影响非空态其它 CSS 级联）。 */
+/* 空态（`vqdIs` / `ei62g`）：输入卡外框精确 720×114 r0（blank 会话也用 `.hero` 档
+   行高 52；底 pad 按稿取 10，含 2px 边框外框高为 114，用户已拍板接受；`.hero` 单独作用域不影响非空态其它 CSS 级联）。 */
 .heroSealRoot {
   width: 720px;
   max-width: 100%;
   padding: 0 !important;
 }
 .heroCard {
-  height: 112px;
+  height: 114px;
   max-width: 720px;
 }
 .heroCard .scroll {
@@ -151,15 +151,15 @@
   gap: calc(10px * var(--corum-density-scale, 1));
   width: 100%;
   max-width: var(--dsh-composer-card-max-width);
-  /* 设计 pad [12,12,10,14]，但 CSS 1px 边框占布局（pen 的 stroke 是内描边不占位）
-     ⇒ 下内边距取 8 让**外框**精确闭合 112（12+52+10+28+8+2 = 112）；
-     520 档同理 12+46+10+28+8+2 = 106。 */
-  padding: calc(12px * var(--corum-density-scale, 1)) calc(12px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1)) calc(14px * var(--corum-density-scale, 1));
+  /* 下内边距按稿取 10（用户拍板方案 A）：pad [12,12,10,14] 全量对齐稿值，不再为闭合 112 压成 8。
+     CSS 1px 边框占布局（pen 的 stroke 是内描边不占位）⇒ 外框高 = 12+52+10+28+10+2 = 114（用户已接受）；
+     520 档同理 12+46+10+28+10+2 = 108。 */
+  padding: calc(12px * var(--corum-density-scale, 1)) calc(12px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1)) calc(14px * var(--corum-density-scale, 1));
   /* Input stroke: black/0.10 light, white/0.06 dark (figma darkmode note says
      the input border is one notch weaker than buttons) — exactly the
      l2-darkmode-thin pair. Fill: the input surface token (elevated in dark). */
   /* 设计稿 `ei62g` Chat Input：$glass-2 + $glass-border/1、**无 cornerRadius（直角 0）**、
-     pad [12,12,10,14] · gap 10 · 高 112（input-line 52 + toolbar 28 + 间隙与边距）。 */
+     pad [12,12,10,14] · gap 10 · 稿标高 112（CSS 含 2px 边框实际外框高 114，已拍板）。 */
   border: 1px solid var(--corum-glass-border);
   border-radius: 0;
   background: var(--corum-glass-2);
@@ -726,7 +726,7 @@
   color: var(--dsw-alias-label-secondary);
 }
 
-/* D7 520 档：input-line 收成 46 高 ⇒ 整卡 112 → 106（12+46+10+28+10 = 106）。 */
+/* D7 520 档：input-line 收成 46 高 ⇒ 含 2px 边框外框高 114 → 108（12+46+10+28+10+2 = 108）。 */
 :global([data-composer-tier='520']) .scroll {
   min-height: 46px;
 }

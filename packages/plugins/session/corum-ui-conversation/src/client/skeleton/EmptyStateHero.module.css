@@ -1,4 +1,4 @@
-/* EmptyStateHero —— 无会话草稿输入卡（`vqdIs` `w9Ht4` / `ei62g` 1:1，720×112 r0）。 */
+/* EmptyStateHero —— 无会话草稿输入卡（`vqdIs` `w9Ht4` / `ei62g`，720×114 r0；底 pad 按稿取 10，含 2px 边框外框 114 已拍板）。 */
 
 .inputGroup {
   display: flex;
@@ -15,9 +15,9 @@
   display: flex;
   flex-direction: column;
   width: 100%;
-  height: 112px;
+  height: 114px;
   gap: 10px;
-  padding: 12px 12px 8px 14px;
+  padding: 12px 12px 10px 14px;
   border: 1px solid var(--corum-glass-border, rgba(242, 239, 229, 0.18));
   border-radius: 0;
   background: var(--corum-glass-2, rgba(33, 33, 49, 0.62));

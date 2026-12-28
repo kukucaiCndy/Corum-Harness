@@ -14,7 +14,7 @@
    ③ 状态色 markPreview/markActive/focus-visible 用 label-secondary/label-primary，无光晕
    ④ .preview  left:calc(100%+8px) 翻到右侧 + 玻璃化
    ⑤ previewResponse 颜色 label-tertiary + 入场动画方向取反
-   ⑥ `@container` 隐藏阈值 900px → 72px（见文件末尾该规则处的说明）
+   ⑥ `@container` 隐藏阈值 900px → 1000px（见文件末尾该规则处的说明）
    官方同名文件在 /Users/kukucai/dsh/packages/client/ui-chat/src/client/chat/
    TurnNavigator.module.css，逐块对照只贴回这 6 处即可。 */
 .slot {
@@ -254,9 +254,12 @@
    2026-11-19 用户报障「分栏后左侧快速导航圆点没了」：分栏每栏必然 < 900px ⇒
    这条规则**无条件命中** ⇒ 刻度全灭。
 
-   新阈值 = **72px**：低于它 gutter 才真的装不下 rail（再留呼吸位）。这条规则
-   只在「窄到连正文都没有」时才生效。 */
-@container (max-width: 72px) {
+   新阈值 = **1000px**（2026-11-19 曾收窄到 72px，导致分栏 508px 下导轨仍展示）。
+   查询容器是 `.scroll`（container-type: inline-size），实测满栏会话区宽 1458px、
+   分栏会话栏宽 508px；1000px 介于两者之间：满栏 1458 > 1000 展示（且满栏导轨距消息列
+   有 269px 余量），分栏 508 < 1000 隐藏。不能回到 900px 的旧理由正是「900px 会误伤
+   接近满栏的宽度档」，而 1000px 避开 1458 满栏档、精准命中分栏档。 */
+@container (max-width: 1000px) {
   .slot {
     display: none;
   }
