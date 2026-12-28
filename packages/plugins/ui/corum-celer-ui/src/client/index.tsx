@@ -538,6 +538,7 @@ function CelerFrameSubscribed({
       // 实际打开行为由父 Agent 在实机验收时决定是否接 window.corumDesktop 的文件系统桥）。
     },
     onCreateSessionInWorkspace: (workspaceId: string) => { void sidebarSessions.createSession(workspaceId) },
+    onSetWorkspaceFocus: (workspaceId: string | undefined) => { sidebarSessions.setFocusedWorkspaceId(workspaceId) },
     onSetSortMode: (mode: SortMode, target: SortTarget) => { sidebarSessions.setSortMode(mode, target) },
     onSaveManualOrder: (workspaceId: string, order: string[]) => { sidebarSessions.saveManualOrder(workspaceId, order) },
     onSaveWorkspaceListOrder: (order: string[]) => { sidebarSessions.saveWorkspaceListOrder(order) },
@@ -834,6 +835,19 @@ export function apply(ctx: ClientContext): void {
     const distillArchive = createDistillArchiveStore()
     const disposeLayout = ctx.reflect.provide('layout', createCelerLayout(splitPane, distillArchive))
 
+    // `sidebarWorkspaceFocus`：跨 bundle 共享的侧栏工作区焦点面（红线 1，供 corum-ui-conversation
+    // 空态工作区胶囊读焦点与订阅变更）。与 layout 同处根同步 apply 体内 provide（兄弟 bundle 可见）。
+    const disposeWorkspaceFocus = ctx.reflect.provide('sidebarWorkspaceFocus', {
+      getFocusedWorkspaceId: () => sidebarSessions?.expandedWorkspace(),
+      subscribe: (listener: () => void): (() => void) => {
+        if (sidebarSessions === undefined) return () => {}
+        return sidebarSessions.subscribe(listener)
+      },
+      setFocusedWorkspaceId: (id: string | undefined): void => {
+        sidebarSessions?.setFocusedWorkspaceId(id)
+      },
+    })
+
     /**
      * 副栏切换器（设计源 `AI 会话.pen` → `Ey88X` C 板「最多两栏，并行靠换人不加栏」）
      * 的数据面：读父会话的**直接子会话目录**（rc3 在 `sessions.list` 的
@@ -968,6 +982,7 @@ export function apply(ctx: ClientContext): void {
       offTheme()
       disposeTokens()
       void disposeLayout()
+      void disposeWorkspaceFocus()
       void disposeRegistry()
     }
   }, 'celer-shell: tokens + panel registry + root frame')

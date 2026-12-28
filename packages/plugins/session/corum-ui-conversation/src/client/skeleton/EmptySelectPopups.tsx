@@ -16,10 +16,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  Bot, Check, CheckCheck, ChevronDown, Compass, EyeOff, Search, Shield, Terminal, Zap,
+  Bot, Check, CheckCheck, ChevronDown, Compass, EyeOff, Folder, FolderOpen, Lock, Search, Shield, Terminal, Zap,
 } from 'lucide-react'
 import { RiskConfirmation } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { AgentOption, ComposerBarProps } from '../contract/slots.ts'
+import type { AgentOption, ComposerBarProps, WorkspaceOption } from '../contract/slots.ts'
 import { permissionGlyph } from './permission-glyphs.tsx'
 import css from './EmptySelectPopups.module.css'
 
@@ -227,6 +227,140 @@ export function HeroAgentSelect({ agents, value, onChange, defaultOption = '默�
                 </button>
               )
             })}
+          </div>
+        </div>,
+        document.body,
+      )}
+    </div>
+  )
+}
+
+/**
+ * 空态工作区胶囊 + `menu · 工作区` 330 浮层（`AI 会话.pen` → `pg00474` `devtQ` S1b / S1c / S1d）。
+ *
+ * - S1c 可选（`jTmpJ`）：folder 14 `$label-secondary` + 13/500 + chevron-down 14 `$label-tertiary`，
+ *   默认「无工作区」，点开浮层选「无工作区」或已加进侧栏的工作区；
+ * - S1b 锁定（`MFlf5`）：folder-open 14 `$brand-text` + 工作区名 13/500 `$label-primary` + lock 11
+ *   `$label-tertiary`，无 chevron、点击不弹浮层（不可改）；
+ * - 首条消息发出后本组件随空态工具排自然退场，不存在激活会话的锁定态。
+ */
+export function HeroWorkspaceSelect({ workspaces, selectedPath, lockedWorkspace = null, onChange }: {
+  workspaces: readonly WorkspaceOption[]
+  /** 可选态当前选中的 cwd（'' = 无工作区）。 */
+  selectedPath: string
+  /** 非 null 时渲染 S1b 锁定态胶囊。 */
+  lockedWorkspace?: { readonly id: string; readonly title: string; readonly path: string } | null
+  onChange: (cwd: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const popupRef = useRef<HTMLDivElement>(null)
+  const pos = usePopupAnchor(open && lockedWorkspace === null, triggerRef)
+
+  useEffect(() => {
+    if (!open) return
+    const onDown = (e: MouseEvent): void => {
+      const target = e.target as Node
+      if (popupRef.current?.contains(target) === true || rootRef.current?.contains(target) === true) return
+      setOpen(false)
+    }
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
+  if (lockedWorkspace !== null) {
+    return (
+      <div className={css.wrap}>
+        <button
+          type="button"
+          className={`${css.wsTrigger} ${css.wsTriggerLocked}`}
+          disabled
+          aria-label="选择工作区"
+          data-locked="true"
+          title={lockedWorkspace.title}
+        >
+          <FolderOpen size={14} className={css.wsLockedIcon} />
+          <span className={`${css.triggerName} ${css.wsLockedLabel}`}>{lockedWorkspace.title}</span>
+          <Lock size={11} className={css.wsLock} />
+        </button>
+      </div>
+    )
+  }
+
+  const selected = workspaces.find(w => w.path === selectedPath)
+  const triggerLabel = selected?.title ?? '无工作区'
+  // 防御层：selectedPath 不命中任何已注册工作区时视同 ''（无工作区），保证高亮/勾选与触发文案一致。
+  const effectiveSelectedPath = selected !== undefined ? selectedPath : ''
+
+  return (
+    <div className={css.wrap} ref={rootRef}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className={css.wsTrigger}
+        data-open={open ? 'true' : undefined}
+        data-locked="false"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label="选择工作区"
+        title={triggerLabel}
+        onClick={() => { setOpen(o => !o) }}
+      >
+        <Folder size={14} className={css.wsIcon} />
+        <span className={css.triggerName}>{triggerLabel}</span>
+        <ChevronDown size={14} className={css.wsChevron} />
+      </button>
+      {open && pos !== null && typeof document !== 'undefined' && createPortal(
+        <div
+          ref={popupRef}
+          className={css.wsPopup}
+          style={{ left: pos.left, bottom: pos.bottom, '--ws-popup-bottom': `${pos.bottom}px` } as React.CSSProperties}
+          role="menu"
+          aria-label="工作区"
+          data-empty-workspace-popup=""
+        >
+          <button
+            type="button"
+            className={`${css.wsOpt} ${effectiveSelectedPath === '' ? css.wsOptActive : ''}`}
+            role="menuitemradio"
+            aria-checked={effectiveSelectedPath === '' || undefined}
+            data-workspace-cwd=""
+            onClick={() => { onChange(''); setOpen(false) }}
+          >
+            <Folder size={15} className={effectiveSelectedPath === '' ? css.wsOptIconActive : css.wsOptIcon} />
+            <span className={css.wsOptLabel}>{'无工作区'}</span>
+            {effectiveSelectedPath === '' && <Check size={13} className={css.wsOptCheck} />}
+          </button>
+          <div className={css.wsDivider}><div className={css.wsDividerLine} /></div>
+          {workspaces.map((w) => {
+            const active = w.path === effectiveSelectedPath
+            return (
+              <button
+                key={w.id}
+                type="button"
+                className={`${css.wsOpt} ${active ? css.wsOptActive : ''}`}
+                role="menuitemradio"
+                aria-checked={active || undefined}
+                data-workspace-cwd={w.path}
+                onClick={() => { onChange(w.path); setOpen(false) }}
+              >
+                {active ? <FolderOpen size={15} className={css.wsOptIconActive} /> : <Folder size={15} className={css.wsOptIcon} />}
+                <span className={css.wsOptLabel}>{w.title}</span>
+                {active && <Check size={13} className={css.wsOptCheck} />}
+              </button>
+            )
+          })}
+          <div className={css.wsFootDiv} />
+          <div className={css.wsFoot}>
+            <span className={css.wsFootText}>{'只列已加进侧栏的工作区 · 选「无工作区」= 散会话'}</span>
           </div>
         </div>,
         document.body,

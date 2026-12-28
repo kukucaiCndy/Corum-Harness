@@ -464,6 +464,8 @@ export interface SidebarSessionsFace {
   readonly expandedWorkspace: () => string | undefined
   /** 展开 / 收起工作区（展开新的自动收起旧的）。 */
   readonly toggleWorkspace: (id: string) => void
+  /** 显式写入工作区焦点（点行内 ⊕ 新建会话时置为焦点；undefined 清除焦点），不改变手风琴以外的状态。 */
+  readonly setFocusedWorkspaceId: (id: string | undefined) => void
   /** 新建工作区（选目录）。失败返回错误文案，成功返回 null。 */
   readonly createWorkspace: () => Promise<string | null>
   /** 重命名工作区。失败返回错误文案，成功返回 null。 */
@@ -857,6 +859,8 @@ export function createSidebarSessionsFace(
     createSession: async (workspaceId?: string) => {
       if (typeof sessions?.create !== 'function') return '当前组合未提供新建会话能力'
       try {
+        // S1b / S1c：指定工作区建会话 ⇒ 焦点落在该工作区；点「新会话」（无参）⇒ 焦点离开工作区。
+        expandedWs = workspaceId
         const opts = workspaceId !== undefined ? { workspaceId } : {}
         // 在对象上调用（保 this）：解绑会丢 this（`sessions.create` / `navigation.openSession`）。
         const id = await sessions.create(opts)
@@ -888,6 +892,11 @@ export function createSidebarSessionsFace(
     expandedWorkspace: () => expandedWs,
     toggleWorkspace: (id) => {
       expandedWs = expandedWs === id ? undefined : id
+      notify()
+    },
+    setFocusedWorkspaceId: (id) => {
+      if (expandedWs === id) return
+      expandedWs = id
       notify()
     },
     createWorkspace: async () => {

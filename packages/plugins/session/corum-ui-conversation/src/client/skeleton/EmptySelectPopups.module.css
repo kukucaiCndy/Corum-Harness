@@ -233,6 +233,167 @@ body:not([data-ds-dark-theme]) .warnTag {
   color: var(--celer-state-warn, #8A5A12);
 }
 
+/* ── 工作区胶囊（`jTmpJ` 可选 / `MFlf5` 锁定）与浮层（`p2SP6A`）───────────────── */
+
+/* 高 28 · gap 4 · pad [0,8] · r0 */
+.wsTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, #A7A299);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.wsTrigger:hover:not(:disabled) {
+  background: var(--corum-glass-2);
+}
+.wsTrigger[data-open='true'] {
+  background: rgba(169, 172, 255, 0.12);
+}
+.wsIcon {
+  flex: none;
+  color: var(--dsw-alias-label-secondary, #A7A299);
+}
+.wsChevron {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary, #969188);
+}
+.wsTriggerLocked {
+  cursor: default;
+}
+.wsTriggerLocked:disabled {
+  opacity: 1;
+  cursor: default;
+}
+.wsLockedIcon {
+  flex: none;
+  color: var(--dsw-alias-brand-text, #F2EFE5);
+}
+.wsLockedLabel {
+  color: var(--dsw-alias-label-primary, #F2EFE5);
+}
+.wsLock {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary, #969188);
+}
+
+/* 浮层 `p2SP6A`：宽 330 · 底 $glass-1 · 纵向 gap 2 · padding 6 · r0（用户 2026-12-28 裁决未标圆角一律 r0）。 */
+.wsPopup {
+  position: fixed;
+  z-index: 3000;
+  box-sizing: border-box;
+  width: 330px;
+  max-width: calc(100vw - 16px);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  background: var(--corum-glass-1, #1919249E);
+  backdrop-filter: var(--corum-glass-blur, blur(20px) saturate(140%));
+  border: none;
+  border-radius: 0;
+  box-shadow: 0 10px 24px #00000099;
+  color: var(--dsw-alias-label-primary, #F2EFE5);
+  text-align: left;
+  /* 底边固定在输入卡顶上方 12px（bottom = 100vh - cardTop + 12），故 top = cardTop - 12 - height。
+     上限取 100dvh - bottom - 16px 会随 bottom 实时收缩，保证 cardTop ≥ 16 时顶部恒 ≥ 0。 */
+  max-height: max(120px, calc(100dvh - var(--ws-popup-bottom, 120px) - 16px));
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+}
+.wsPopup::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+/* 行高 34 · gap 9 · pad [0,8]；选中行底 #A9ACFF1F。 */
+.wsOpt {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 34px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-primary, #F2EFE5);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 16px;
+  text-align: left;
+  cursor: pointer;
+}
+.wsOpt:hover {
+  background: rgba(169, 172, 255, 0.08);
+}
+.wsOptActive,
+.wsOptActive:hover {
+  background: #A9ACFF1F;
+}
+.wsOptIcon {
+  flex: none;
+  color: var(--dsw-alias-label-secondary, #A7A299);
+}
+.wsOptIconActive {
+  flex: none;
+  color: #A9ACFF;
+}
+.wsOptLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wsOptCheck {
+  flex: none;
+  margin-left: auto;
+  color: #A9ACFF;
+}
+/* `fzUs2` divider：高 9 容器内嵌 1px 线。 */
+.wsDivider {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  height: 9px;
+}
+.wsDividerLine {
+  width: 100%;
+  height: 1px;
+  background: #F2EFE51F;
+}
+/* `FYydY` foot-div 高 1 + `Z0NXlV` foot。 */
+.wsFootDiv {
+  flex: none;
+  width: 100%;
+  height: 1px;
+  background: #F2EFE524;
+}
+.wsFoot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 4px 8px;
+}
+.wsFootText {
+  color: #7C776E;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 14px;
+}
+
 /* 未接入提示的内置轻量 toast（仅在调用方未传 onNotify 时使用）。 */
 .localToast {
   position: fixed;

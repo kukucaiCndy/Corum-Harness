@@ -10,18 +10,18 @@
  * - 角封：只画币 34 + 1/4 徽轨（18.6% 示例弧），**无轮步字**、不可展开卡 1；
  * - 权限与 Agent 胶囊弹出 S2 浮层（`G7DHGm` 372 宽 / `f4BGfX` 330 宽，向上开、底边距输入框顶 12px、左缘对齐触发器）。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import {
   ArrowUp, Mic, Plus, Sparkles,
 } from 'lucide-react'
 import type {
-  AgentOption, ConversationInjected, ModelProviderGroup, NewTaskOptions, PermissionOption,
+  AgentOption, ConversationInjected, ModelProviderGroup, NewTaskOptions, PermissionOption, WorkspaceOption,
 } from '../contract/slots.ts'
 import { ModelSelectWithEffort, type ModelRouteSelection } from './ModelSelectWithEffort.tsx'
 import { NewChatPage } from './NewChatPage.tsx'
 import { DEFAULT_SEAL_PERCENT, Seal } from './Seal.tsx'
-import { HeroAgentSelect, HeroPermissionSelect } from './EmptySelectPopups.tsx'
+import { HeroAgentSelect, HeroPermissionSelect, HeroWorkspaceSelect } from './EmptySelectPopups.tsx'
 import { ContextPlusMenu } from './ContextPlusMenu.tsx'
 import popupsCss from './EmptySelectPopups.module.css'
 import css from './EmptyStateHero.module.css'
@@ -49,8 +49,19 @@ export function EmptyStateHero({ emptyActions, newTaskForm, polishPrompt }: {
   const [globalModel, setGlobalModel] = useState<ModelRouteSelection | null>(null)
   const [profileId, setProfileId] = useState('')
   const [permission, setPermission] = useState('')
-  /** 工作区归属：S4 不单独选工作区（默认无工作区由 host 分配目录）。 */
-  const cwd = ''
+  // 工作区归属（S1b / S1c / S1d）：侧栏焦点在工作区 ⇒ S1b 锁定该工作区；否则 S1c 可选（默认「无工作区」）。
+  const [workspaces, setWorkspaces] = useState<readonly WorkspaceOption[]>([])
+  const [pickedCwd, setPickedCwd] = useState('')
+  const focusSource = useMemo(() => emptyActions.getWorkspaceFocus?.() ?? null, [emptyActions])
+  const subscribeFocus = useCallback(
+    (listener: () => void) => focusSource?.subscribe(listener) ?? (() => {}),
+    [focusSource],
+  )
+  const focusedWsId = useSyncExternalStore(subscribeFocus, () => focusSource?.getSnapshot())
+  const focusedWorkspace = focusedWsId === undefined
+    ? undefined
+    : workspaces.find(w => w.id === focusedWsId)
+  const cwd = focusedWorkspace?.path ?? pickedCwd
   /** 用户显式选择（provider/model/reasoningEffort）；null = 尚未选择。 */
   const [modelSel, setModelSel] = useState<ModelRouteSelection | null>(null)
   const modelTouched = useRef(false)
@@ -79,6 +90,9 @@ export function EmptyStateHero({ emptyActions, newTaskForm, polishPrompt }: {
         setPermission((cur) => cur === '' ? fallback : cur)
       })
       .catch(() => { /* 权限档位拉取失败：提交时沿用全局默认 */ })
+    emptyActions.listWorkspaces()
+      .then((list) => { if (alive) setWorkspaces(list) })
+      .catch(() => { /* 工作区列表拉取失败：胶囊浮层仅保留「无工作区」 */ })
     return () => { alive = false }
   }, [emptyActions])
 
@@ -249,6 +263,12 @@ export function EmptyStateHero({ emptyActions, newTaskForm, polishPrompt }: {
                 document.body,
               )}
               <HeroAgentSelect agents={agents.filter(a => a.source !== 'official')} value={profileId} onChange={setProfileId} defaultOption="默认 Agent（跟随设置）" />
+              <HeroWorkspaceSelect
+                workspaces={workspaces}
+                selectedPath={cwd}
+                lockedWorkspace={focusedWorkspace ?? null}
+                onChange={setPickedCwd}
+              />
               <span className={css.toolSpacer} />
               {modelGroups.length === 0
                 ? <span className={css.permEmpty}>加载中…</span>

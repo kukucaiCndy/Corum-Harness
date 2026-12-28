@@ -2,7 +2,7 @@
 // chain, AND the composer bar (session-maybe slot) stay mounted across
 // no-session/session transitions — the bar renders inert via owner props.
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import clsx from 'clsx'
 import { ArrowLeft } from 'lucide-react'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
@@ -12,7 +12,7 @@ import { conversationPhase } from '../contract/snapshot.ts'
 import { WorkspaceChip, workspaceLabel } from './EmptyHero.tsx'
 import { EmptyStateHero } from './EmptyStateHero.tsx'
 import { NewChatPage } from './NewChatPage.tsx'
-import { HeroAgentSelect } from './EmptySelectPopups.tsx'
+import { HeroAgentSelect, HeroWorkspaceSelect } from './EmptySelectPopups.tsx'
 import css from './ConversationRoot.module.css'
 
 /** Full props composed from the slot contract. */
@@ -421,6 +421,42 @@ export function ConversationRoot({
     return () => { alive = false }
   }, [summaryBlank, sessionId, emptyActions])
   const currentBlankAgentId = summaryPresetId ?? agentProfileId
+
+  // blank 会话（`heroSeal`）工作区胶囊：S1b 侧栏焦点锁定 / S1c 可选默认无工作区（S1d 浮层可改）。
+  const [wsOptions, setWsOptions] = useState<readonly { id: string; title: string; path: string }[]>([])
+  const [pickedWsPath, setPickedWsPath] = useState<string | null>(null)
+  useEffect(() => {
+    if (summaryBlank !== true) return undefined
+    let alive = true
+    emptyActions.listWorkspaces()
+      .then((list) => { if (alive) setWsOptions(list) })
+      .catch(() => { if (alive) setWsOptions([]) })
+    return () => { alive = false }
+  }, [summaryBlank, emptyActions])
+  const wsFocusSource = useMemo(() => emptyActions.getWorkspaceFocus?.() ?? null, [emptyActions])
+  const subscribeWsFocus = useCallback(
+    (listener: () => void) => wsFocusSource?.subscribe(listener) ?? (() => {}),
+    [wsFocusSource],
+  )
+  const focusedWsId = useSyncExternalStore(subscribeWsFocus, () => wsFocusSource?.getSnapshot())
+  const focusedWs = focusedWsId === undefined ? undefined : wsOptions.find(w => w.id === focusedWsId)
+  // 已归组（cwd 命中某工作区 path）的 blank 会话锁定在该工作区；否则可选。
+  const owningWs = focusedWs ?? (cwd !== undefined && cwd !== '' ? wsOptions.find(w => w.path === cwd) : undefined)
+  // selectedPath 只认「用户显式选中的工作区 path」（'' = 无工作区）：cwd 会话目录不等于已选工作区，
+  // 未选中时不回落 cwd（cwd 命中已注册工作区的情形已由 owningWs 走锁定态）。
+  const selectedWsPath = pickedWsPath ?? ''
+  const handleBlankWorkspacePick = useCallback((path: string): void => {
+    setPickedWsPath(path)
+    if (sessionId === undefined || emptyActions.selectSessionWorkspace === undefined) return
+    const target = path === ''
+      ? null
+      : (() => {
+        const hit = wsOptions.find(w => w.path === path)
+        return hit !== undefined ? { workspaceId: hit.id } : { path }
+      })()
+    emptyActions.selectSessionWorkspace(String(sessionId), target)
+      .catch((e: unknown) => { console.warn('[conversation] switch blank workspace failed', e) })
+  }, [sessionId, emptyActions, wsOptions])
   const switchBlankAgent = useCallback((presetId: string) => {
     if (sessionId === undefined || presetId === '' || presetId === currentBlankAgentId) return
     const run = async (): Promise<void> => {
@@ -498,13 +534,21 @@ export function ConversationRoot({
     // InputBar 自渲染；corum 工具栏内定制经 toolbarLeading 渲染在 accessSelect 后）。
     toolbarLeading: summaryBlank === true
       ? (
-        <HeroAgentSelect
-          agents={agentOptions}
-          value={currentBlankAgentId}
-          onChange={switchBlankAgent}
-          defaultOption={null}
-          disabled={agentOptions.length === 0}
-        />
+        <>
+          <HeroAgentSelect
+            agents={agentOptions}
+            value={currentBlankAgentId}
+            onChange={switchBlankAgent}
+            defaultOption={null}
+            disabled={agentOptions.length === 0}
+          />
+          <HeroWorkspaceSelect
+            workspaces={wsOptions}
+            selectedPath={selectedWsPath}
+            lockedWorkspace={owningWs ?? null}
+            onChange={handleBlankWorkspacePick}
+          />
+        </>
       )
       : undefined,
   })

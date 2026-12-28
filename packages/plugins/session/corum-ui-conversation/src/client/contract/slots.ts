@@ -311,6 +311,13 @@ export interface ConversationInjected {
     selectAgentPreset?: (sessionId: string, presetId: string) => Promise<void>
     /** 已注册的工作区列表（官方 ctx.workspaces 快照）——新建任务在**已有列表里选**。 */
     listWorkspaces: () => Promise<readonly WorkspaceOption[]>
+    /** 侧栏工作区焦点源（由壳经 cordis `sidebarWorkspaceFocus` 提供；缺面时返回 null = 无焦点 S1c 可选态）。 */
+    getWorkspaceFocus?: () => WorkspaceFocusSource | null
+    /** blank 会话（首条消息前）切换工作区归属：按目标工作区（或 null = 无工作区）新建并迁移草稿、打开新会话。 */
+    selectSessionWorkspace?: (
+      sessionId: string,
+      target: { workspaceId: string } | { path: string } | null,
+    ) => Promise<void>
   }
   /**
    * 会话内提示词润色（corumAgent/polishConversation）：结合当前 session 最近
@@ -425,6 +432,12 @@ export interface WorkspaceOption {
   title: string
   /** 绝对目录路径。 */
   path: string
+}
+
+/** 侧栏工作区焦点订阅源（窄能力面，`getSnapshot` 返回工作区 id 原始值或 undefined，保证引用稳定）。 */
+export interface WorkspaceFocusSource {
+  readonly getSnapshot: () => string | undefined
+  readonly subscribe: (listener: () => void) => () => void
 }
 
 export interface NewTaskOptions {

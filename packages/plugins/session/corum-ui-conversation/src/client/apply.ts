@@ -5,6 +5,7 @@ import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import { createSnapshotStore, type BoundActions } from '@deepseek-ai/dsh-client-store'
 import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 // Type-only service and declaration merges used by this assembly.
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
@@ -39,7 +40,7 @@ import type { ViewTab } from './contract/views.ts'
 import type {
   ComposerBarInjected, ConversationInjected, ConversationSessionHeaderInjected,
   ConversationSessionInjected, DraftFileUploads, NewTaskOptions,
-  PermissionSelect as PermissionPresetCatalog,
+  PermissionSelect as PermissionPresetCatalog, WorkspaceFocusSource,
 } from './contract/slots.ts'
 import type { InputNotice } from './contract/input.ts'
 import { createConversationStore, readConversationViewPreference } from './stores.ts'
@@ -198,6 +199,29 @@ function sidebarModeLayout(ctx: Context): SidebarModeCapableLayout {
     return { setSidebarMode() { /* shell has no sidebar mode face */ } }
   }
   return layout as unknown as SidebarModeCapableLayout
+}
+
+/** 侧栏工作区焦点的局部窄能力接口（celer 壳在根同步 apply 里 provide）。 */
+interface SidebarWorkspaceFocusCapable {
+  getFocusedWorkspaceId(): string | undefined
+  subscribe?(listener: () => void): () => void
+}
+
+/**
+ * 回调期延迟取 `sidebarWorkspaceFocus`（红线 3 能力探测 + 红线 4 可选 `false` 口径）。
+ * **不**写进本包 `inject` 数组：IDE 壳（`cordis.ide.patch.yml`）不 provide 该服务，
+ * 硬 inject 会让本包永久 pending；缺面时返回 undefined（消费方按无焦点 S1c 处理）。
+ */
+function sidebarWorkspaceFocusCapable(ctx: Context): SidebarWorkspaceFocusCapable | undefined {
+  try {
+    const svc = ctx.get('sidebarWorkspaceFocus', false) as
+      | { getFocusedWorkspaceId?: unknown; subscribe?: unknown }
+      | undefined
+    if (svc === undefined || svc === null || typeof svc.getFocusedWorkspaceId !== 'function') return undefined
+    return svc as SidebarWorkspaceFocusCapable
+  } catch {
+    return undefined
+  }
 }
 
 /** Resolve the session-scoped Conversation action face, failing loud. */
@@ -709,6 +733,82 @@ export function apply(ctx: Context, config: Config = Config({})): void {
             return items
               .filter((w) => !isHostAllocatedSessionDir(w.path))
               .map((w) => ({ id: String(w.workspaceId), title: w.title, path: w.path }))
+          },
+          getWorkspaceFocus: (): WorkspaceFocusSource | null => {
+            const svc = sidebarWorkspaceFocusCapable(ctx)
+            if (svc === undefined) return null
+            return {
+              getSnapshot: () => {
+                try {
+                  const id = svc.getFocusedWorkspaceId()
+                  return typeof id === 'string' && id !== '' ? id : undefined
+                } catch {
+                  return undefined
+                }
+              },
+              subscribe: (listener) => {
+                if (typeof svc.subscribe !== 'function') return () => {}
+                try {
+                  const off = svc.subscribe(listener)
+                  return typeof off === 'function' ? off : () => {}
+                } catch {
+                  return () => {}
+                }
+              },
+            }
+          },
+          selectSessionWorkspace: async (sessionId, target) => {
+            // blank 会话首条消息前换工作区：host 的 session cwd 在建会话时写死不可改，
+            // 故按目标位置新建会话并迁移草稿 / 附件 / Agent 预设 / 模型选择后切过去（原 blank 未发消息，留在后台无影响）。
+            const from = inputHub.shell(sessionId as SessionId)
+            const draft = from.snapshot.draft
+            const attachmentIds = from.snapshot.attachmentIds
+            const projValues = sessions.list.getSnapshot().projectionsBySession?.[sessionId as SessionId]?.values as
+              | { agentPreset?: unknown; modelSelection?: { next?: { provider: string; model: string; reasoningEffort?: string } | null } }
+              | undefined
+            const currentPreset = typeof projValues?.agentPreset === 'string' ? projValues.agentPreset : undefined
+            const currentModel = projValues?.modelSelection?.next ?? undefined
+            const createOpts = target === null
+              ? {}
+              : 'workspaceId' in target
+                ? { workspaceId: target.workspaceId as WorkspaceId }
+                : { cwd: target.path }
+            const nextId = await sessions.create(createOpts)
+            if (currentPreset !== undefined) {
+              try {
+                await connection.rpc.call('/api', 'agentPresets/select', { args: { agentId: nextId, agentPreset: currentPreset } })
+              } catch { /* 预设继承失败不阻断切换 */ }
+            }
+            if (currentModel != null) {
+              try {
+                await connection.rpc.call('/api', 'session/selectModel', {
+                  args: {
+                    request: {
+                      sessionId: nextId,
+                      provider: currentModel.provider,
+                      model: currentModel.model,
+                      ...(currentModel.reasoningEffort === undefined ? {} : { reasoningEffort: currentModel.reasoningEffort }),
+                    },
+                  },
+                })
+              } catch { /* 模型继承失败不阻断切换 */ }
+            }
+            const next = inputHub.shell(nextId)
+            let carryFiles = attachmentIds.length === 0
+            if (!carryFiles) {
+              carryFiles = next.addAttachments(attachmentIds)
+              if (carryFiles && sessions.binding(nextId) !== undefined) {
+                concreteConversation(ctx).rebindDraftFiles(nextId, attachmentIds)
+              }
+            }
+            if (draft !== '') {
+              next.setDraft(draft)
+              from.setDraft('')
+            }
+            if (carryFiles && attachmentIds.length > 0) {
+              for (const id of attachmentIds) from.removeAttachment(id)
+            }
+            corumNavigation.openSession(nextId)
           },
         }
       })(),

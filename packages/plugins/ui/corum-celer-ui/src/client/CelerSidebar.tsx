@@ -1358,6 +1358,8 @@ export interface SidebarActions {
   onOpenWorkspaceFolder?: (workspaceId: string, path: string) => void
   /** 在工作区内新建会话。 */
   onCreateSessionInWorkspace?: (workspaceId: string) => void
+  /** 写入侧栏工作区焦点（点工作区行 ⊕ 时先于建会话调用，S1b）。 */
+  onSetWorkspaceFocus?: (workspaceId: string | undefined) => void
   /** 切排序模式（`target` 决定是「任务」还是「工作区」那份排序）。 */
   onSetSortMode?: (mode: SortMode, target: SortTarget) => void
   /** 保存某工作区的手动顺序（落 `desktop-settings.json`）。 */
@@ -1551,6 +1553,8 @@ export function CelerSidebar({
   }
 
   const handlePlusInWorkspace = (workspaceId: string): void => {
+    // S1b：点该行 ⊕ 也算工作区获得焦点 —— 先写焦点再建会话（原建会话行为不变）。
+    actions?.onSetWorkspaceFocus?.(workspaceId)
     actions?.onCreateSessionInWorkspace?.(workspaceId)
   }
 

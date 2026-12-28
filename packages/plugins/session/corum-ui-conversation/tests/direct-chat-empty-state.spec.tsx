@@ -140,7 +140,7 @@ describe('空态直接对话（`vqdIs` S1/S4）', () => {
         return btn?.getAttribute('aria-label') ?? ''
       })
       .filter(Boolean)
-    expect(order).toEqual(['添加上下文 / 命令 / 图片', '选择访问权限', '选择执行 Agent', '选择模型与推理等级', '语音输入', '发送'])
+    expect(order).toEqual(['添加上下文 / 命令 / 图片', '选择访问权限', '选择执行 Agent', '选择工作区', '选择模型与推理等级', '语音输入', '发送'])
     expect(container.querySelector('textarea')!.placeholder).toBe('描述一个开发任务，用 @ 添加上下文，/ 使用命令')
     // 角封纯视觉：无轮步字
     expect(container.querySelector('[data-seal-rounds]') ?? null).toBeNull()
