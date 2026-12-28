@@ -160,6 +160,8 @@ export const zh = {
   'message.turnProcess.subagents.other': '{count} 个 subagent',
   'message.turnProcess.thoughtForAWhile': '已思考',
   'message.turnProcess.separator': ' · ',
+  /* 同类连续合并行（设计源 AI 会话.pen → KbNB5 / O1XavJ，本片只合并 read）。 */
+  'message.toolMerge.readFiles': '读取 {count} 个文件',
   /* 折叠组行（设计源 AI 会话.pen → LnRWd collapsed-group + ndYun 策略表）：
      文案形如「12 个步骤已折叠（思考 4 步 · 读文件 5 步 · 改动 3 步 · 运行 2 步）」。 */
   'message.turnProcess.collapsed': '{count} 个步骤已折叠',
@@ -624,6 +626,8 @@ export const en = {
   'message.turnProcess.subagents.other': '{count} subagents',
   'message.turnProcess.thoughtForAWhile': 'Thought for a while',
   'message.turnProcess.separator': ' · ',
+  /* Consecutive-read merge row (AI 会话.pen → KbNB5 / O1XavJ; read-only in this slice). */
+  'message.toolMerge.readFiles': 'Read {count} files',
   'message.turnProcess.collapsed': '{count} steps collapsed',
   'message.turnProcess.collapsedWithParts': '{count} steps collapsed ({parts})',
   'message.turnProcess.part.reasoning': 'thinking {count}',

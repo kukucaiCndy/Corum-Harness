@@ -6,7 +6,7 @@ import type { ChatNode } from '../contract/chat-nodes.ts'
 import type { StandardFold } from './standard-fold.ts'
 import type { DensityTier } from '../../chat-settings.ts'
 import type { TurnCompactFoldSummary } from './turn-fold-summary.ts'
-import { turnProcessActionAnswerStep, type TurnFoldPlan } from './live-fold.ts'
+import type { TurnFoldPlan } from './live-fold.ts'
 import { useSearchableHidden } from './searchable-hidden.ts'
 import { isRenderableStreamNode } from './stream-visibility.ts'
 import css from './ChatView.module.css'
@@ -64,14 +64,12 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
   const processPresentation = useChatNodeProcess(nodeKey)
   const processSpec = processPresentation?.spec
 
-  const turnClosed = foldPlan?.turnClosed ?? processPresentation?.turnClosed ?? false
-  const actionAnswerStep = turnProcessActionAnswerStep(turnClosed, processSpec?.answerStep ?? null)
   const processOpen = foldPlan?.manualOpen ?? false
   const setOpen = useCallback((open: boolean) => {
-    if (processSpec !== undefined && actionAnswerStep !== null) {
-      actions.setTurnProcessOpen(processSpec.turn, actionAnswerStep, open)
+    if (processSpec !== undefined) {
+      actions.setTurnProcessOpen(processSpec.turn, processSpec.controlAnchorSeq, open)
     }
-  }, [actionAnswerStep, actions, processSpec])
+  }, [actions, processSpec])
 
   const groupRow = foldPlan?.groupRow ?? false
   const processHidden = foldPlan?.hiddenKeys.has(nodeKey) ?? false

@@ -29,8 +29,13 @@ import { anchorHrefForExternalOpen } from '../open-external.ts'
 import { imageSlotOf } from './image-slot.ts'
 import type { DensityTier } from '../../chat-settings.ts'
 import { effectiveTierOf } from '../density.ts'
-import { buildStandardFolds, type StandardFold } from './standard-fold-build.ts'
+import { buildStandardFolds, foldPartOfNode, type StandardFold } from './standard-fold-build.ts'
 import { groupToolRuns, type ToolRunSegment } from './tool-run-groups.ts'
+import { mergeReadToolRuns, type ToolMergeEntry, type ToolMergeGroup } from './tool-run-merge.ts'
+import { ToolRunMergeRow } from './ToolRunMergeRow.tsx'
+import { toolFailed } from './turn-fold-summary.ts'
+import { basenameOf } from '@corum/corum-ui-base/client'
+import { filePathFromArgs } from '../toolviews/file-tool-card.ts'
 import {
   filterChatStreamOrder, formatMessageTime, hasRenderableAssistantBlocks, isRenderableStreamNode,
 } from './stream-visibility.ts'
@@ -340,7 +345,7 @@ function computeAgentTurnHeads(
 }
 
 const ChatNodeList = memo(function ChatNodeList({
-  order, nodeStore, snapshot, historyIncomplete, tierOfTurn, standardFold, useStore, ...seatProps
+  order, nodeStore, snapshot, historyIncomplete, tierOfTurn, standardFold, useStore, cwd, t, ...seatProps
 }: ChatNodeListProps) {
   const turnProcesses = useStore(s => s.turnProcesses)
   // 闭轮标准档判决：`snapshot` 入依赖确保运行中每步状态变化（tool-call → tool-result）都会刷新。
@@ -423,6 +428,7 @@ const ChatNodeList = memo(function ChatNodeList({
           standardFold={effectiveStandardFold}
           foldPlan={turn === undefined ? undefined : foldPlans.get(turn)}
           useStore={useStore}
+          t={t}
           {...seatProps}
         />
       </Fragment>
@@ -430,16 +436,67 @@ const ChatNodeList = memo(function ChatNodeList({
   }
 
   return segments.map((segment) => {
-    const seats = segment.keys.map(renderSeat)
-    if (segment.type === 'run') {
-      const toolCount = segment.keys.filter(key => visibility.get(key)?.groupableTool).length
-      return (
-        <div key={segment.key} className={css.toolRun} data-tool-run={toolCount}>
-          {seats}
-        </div>
-      )
+    if (segment.type !== 'run') {
+      return segment.keys.map(renderSeat)
     }
-    return seats
+    const toolCount = segment.keys.filter(key => visibility.get(key)?.groupableTool).length
+    // T3 `KbNB5`：段内连续、都成功的可见 read ≥ 2 合成一行，放在被合并成员的原位置；
+    // 透明节点仍按原位渲染（自身 `hidden="until-found"` 不占高度，并保住 find-in-page 揭示）。
+    const isTransparentInSegment = (key: string): boolean => {
+      const vis = visibility.get(key)
+      return vis?.processHidden === true || vis?.renderable === false
+    }
+    const entryOf = (key: string): ToolMergeEntry | undefined => {
+      const node = nodeStore.get(key)
+      if (node === undefined || node.kind !== 'tool-call') return undefined
+      const root = (node.data as { root?: { name?: unknown; argsRaw?: unknown; call?: { name?: unknown; argsRaw?: string } } } | undefined)?.root
+      const argsRaw = root === undefined || root === null
+        ? ''
+        : 'kind' in root && root.kind === 'tool-result'
+          ? (root.call?.argsRaw ?? '')
+          : (typeof root.argsRaw === 'string' ? root.argsRaw : '')
+      const filePath = filePathFromArgs(argsRaw)
+      return {
+        key,
+        part: foldPartOfNode('tool-call', node.data),
+        isTool: true,
+        failed: toolFailed(node.data),
+        // 副文案用纯 basename（对齐设计稿 O1XavJ 的 `INDEX.md · Header.tsx · AGENTS.md`），
+        // 不用 cwd 相对化 —— cwd 常是会话子目录，外部文件会原样留下完整绝对路径挤爆 ellipsis。
+        fileName: filePath === undefined ? undefined : basenameOf(filePath),
+      }
+    }
+    const merges = mergeReadToolRuns(segment.keys, entryOf, isTransparentInSegment)
+    const mergeAtAnchor = new Map<number, ToolMergeGroup>()
+    const mergedMemberKeys = new Set<string>()
+    for (const group of merges) {
+      mergeAtAnchor.set(group.anchorIndex, group)
+      for (const key of group.memberKeys) mergedMemberKeys.add(key)
+    }
+    const children = []
+    for (let i = 0; i < segment.keys.length; i++) {
+      const merge = mergeAtAnchor.get(i)
+      if (merge !== undefined) {
+        children.push(
+          <ToolRunMergeRow
+            key={merge.key}
+            count={merge.count}
+            fileNames={merge.fileNames}
+            anchorKey={merge.memberKeys[0] ?? merge.key}
+            t={t}
+          />,
+        )
+        continue
+      }
+      const key = segment.keys[i]
+      if (key === undefined || mergedMemberKeys.has(key)) continue
+      children.push(renderSeat(key))
+    }
+    return (
+      <div key={segment.key} className={css.toolRun} data-tool-run={toolCount}>
+        {children}
+      </div>
+    )
   })
 })
 

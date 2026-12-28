@@ -16,10 +16,14 @@ export interface SelectionTarget {
   toolName?: string
 }
 
-/** One manually expanded Turn answer generation. */
+/**
+ * 手动展开的轮次过程组记录。
+ * 键为稳定 stepId：本轮首个过程证据的 durable seq，运行中与闭轮同值
+ * （`T6gd1` R2/D1：展开集合按 stepId 记忆，切档后自动还原）。
+ */
 export interface TurnProcessViewEntry {
   readonly turn: number
-  readonly answerStep: number
+  readonly controlAnchorSeq: number
 }
 
 /** 一个 Turn 被「钉住」的密度档（`T6gd1` D1=A：切密度只影响后续轮次）。 */

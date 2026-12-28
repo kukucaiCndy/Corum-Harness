@@ -6,7 +6,7 @@
  * - 「步骤一结束就折叠；错误与关键产物永不折叠」
  * - 「刚开始 · 思考实时展开 → 结束后自己收起成一行」
  * - 「正在跑的那一步始终单独成行，已完成的立刻并上一行」
- * - 「失败、超时、被拒绝的步骤保持展开；手动展开 = sticky」
+ * - 「失败、超时、被拒绝的步骤保持展开；手动展开 = sticky（按稳定 stepId 即 controlAnchorSeq 记忆）」
  *
  * 本模块是 `ChatNodeList`（`seatVisibilityOf` / `groupToolRuns` / `headInsertion`）与
  * `ChatNodeSeat`（`.flowItem` 隐藏 / `turnProcess` owner）的**唯一事实源**：座位与
@@ -26,11 +26,8 @@ import {
 } from './turn-fold-summary.ts'
 import { isRenderableStreamNode } from './stream-visibility.ts'
 
-/** 运行中手动展开在 `turnProcesses` 里的占位 `answerStep`（终态 `answerStep` 恒 >= 1，不会冲突）。 */
-export const RUNNING_TURN_PROCESS_ANSWER_STEP = -1
-
 export interface TurnFoldPlan {
-  /** 本轮是否被用户手动展开（sticky：保持到手动收起或本轮终态换代）。 */
+  /** 本轮是否被用户手动展开（sticky：按稳定 controlAnchorSeq 记忆，保持到手动收起）。 */
   readonly manualOpen: boolean
   /** 是否渲染 `turn-process` 折叠组行（手动展开时仍保留组行以便收起；空内容不显示）。 */
   readonly groupRow: boolean
@@ -98,23 +95,10 @@ export function isLiveKeptVisible(key: string, node: { readonly kind: string; re
 
 function storedOpenForTurn(
   turn: number,
-  turnClosed: boolean,
-  answerStep: number | null,
-  turnProcesses: ReadonlyArray<{ readonly turn: number; readonly answerStep: number }>,
+  controlAnchorSeq: number,
+  turnProcesses: ReadonlyArray<{ readonly turn: number; readonly controlAnchorSeq: number }>,
 ): boolean {
-  if (turnClosed) {
-    if (answerStep === null) return false
-    return turnProcesses.some(entry => entry.turn === turn && entry.answerStep === answerStep)
-  }
-  // 运行中：使用运行期占位 answerStep（-1）；若终态已产生真实 answerStep，闭轮判据接管。
-  const expected = answerStep ?? RUNNING_TURN_PROCESS_ANSWER_STEP
-  return turnProcesses.some(entry => entry.turn === turn && entry.answerStep === expected)
-}
-
-/** 点击组行 / 内联思考「查看」时写入 store 的 answerStep（与读取判据严格对称）。 */
-export function turnProcessActionAnswerStep(turnClosed: boolean, answerStep: number | null): number | null {
-  if (turnClosed) return answerStep
-  return answerStep ?? RUNNING_TURN_PROCESS_ANSWER_STEP
+  return turnProcesses.some(entry => entry.turn === turn && entry.controlAnchorSeq === controlAnchorSeq)
 }
 
 function summarizeHidden(
@@ -159,7 +143,7 @@ export function computeTurnFoldPlan(
   historyIncomplete: boolean,
   tierOfTurn: (turn: number | undefined) => DensityTier,
   standardFold: ReadonlyMap<number, StandardFold> | undefined,
-  turnProcesses: ReadonlyArray<{ readonly turn: number; readonly answerStep: number }>,
+  turnProcesses: ReadonlyArray<{ readonly turn: number; readonly controlAnchorSeq: number }>,
 ): ReadonlyMap<number, TurnFoldPlan> {
   const out = new Map<number, TurnFoldPlan>()
   const tpByTurn = new Map<number, { key: string; closed: boolean; spec: TurnProcessSpec }>()
@@ -187,7 +171,7 @@ export function computeTurnFoldPlan(
   for (const [turn, tp] of tpByTurn) {
     const { closed, spec, key: tpKey } = tp
     const tier = tierOfTurn(turn)
-    const manualOpen = storedOpenForTurn(turn, closed, spec.answerStep, turnProcesses)
+    const manualOpen = storedOpenForTurn(turn, spec.controlAnchorSeq, turnProcesses)
     const base = {
       manualOpen,
       turnClosed: closed,

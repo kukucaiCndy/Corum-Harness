@@ -12,7 +12,7 @@ type ChatActions = {
   setTurnProcessOpen: (
     draft: ChatStoreState,
     turn: number,
-    answerStep: number,
+    controlAnchorSeq: number,
     open: boolean,
   ) => void
 }
@@ -47,13 +47,13 @@ export function createChatStore(): EngineStoreHandle<ChatStoreState, ChatActions
         }
       },
       clearDensityPins: (draft) => { draft.densityPins = [] },
-      setTurnProcessOpen: (draft, turn, answerStep, open) => {
+      setTurnProcessOpen: (draft, turn, controlAnchorSeq, open) => {
         const index = draft.turnProcesses.findIndex(entry => entry.turn === turn)
         if (!open) {
           if (index >= 0) draft.turnProcesses.splice(index, 1)
           return
         }
-        const next = { turn, answerStep } satisfies TurnProcessViewEntry
+        const next = { turn, controlAnchorSeq } satisfies TurnProcessViewEntry
         if (index < 0) draft.turnProcesses.push(next)
         else draft.turnProcesses[index] = next
       },

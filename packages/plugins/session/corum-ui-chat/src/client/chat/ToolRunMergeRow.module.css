@@ -1,0 +1,61 @@
+/* 同类连续合并行（设计源 `AI 会话.pen` → `ndYun` → T3 `KbNB5` 的合并行 `O1XavJ`）。
+ *
+ * 精确参数（`O1XavJ`）：
+ * 高 36 · pad [0,10] · gap 8 · ai=center · fill $glass-2（仓内映射 `--corum-glass-2` = `#2121319E`）·
+ * 无描边 · r0（用户 2026-12-28 全局裁决：未标圆角一律 r0）· 宽撑满 `.toolRun`；
+ * 左 chevron-right 12×12 `$label-tertiary`；主文案 fs12.5 / fw400 `$label-primary`；
+ * 副文案文件名 fs10 / fw400 `$label-tertiary`、占满剩余宽度、超长单行 ellipsis；
+ * 右侧计数「×N」JetBrains Mono fs10 / fw400 `$label-tertiary`。
+ *
+ * 本片为纯底色（无 blur），**不写任何 backdrop-filter**，规避前缀版覆盖红线。
+ * 全部规则用 `.root > <child>` 直系限定（与 TurnProcessNodeView.module.css 同风格）。 */
+
+.root {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 0;
+  background: var(--corum-glass-2, #2121319E);
+}
+
+.root > .icon {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--dsw-alias-label-tertiary, #969188);
+}
+
+.root > .label {
+  flex: none;
+  white-space: nowrap;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  color: var(--dsw-alias-label-primary, #F2EFE5);
+}
+
+.root > .files {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  color: var(--dsw-alias-label-tertiary, #969188);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.root > .count {
+  /* JetBrains Mono 未随包内置 @font-face 时回退系统等宽字族，避免退成非等比默认字体。 */
+  flex: none;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  color: var(--dsw-alias-label-tertiary, #969188);
+  white-space: nowrap;
+}

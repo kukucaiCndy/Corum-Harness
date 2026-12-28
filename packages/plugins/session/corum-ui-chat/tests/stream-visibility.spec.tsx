@@ -115,7 +115,9 @@ function buildFixture() {
     provenance: { role: 'skill', label: 'Skills' },
     form: null,
   })
-  const tool2 = makeNode('tool-call:8', 'tool-call', 8, { root: { name: 'grep' } })
+  // 第二个工具用非 read 的 bash：避免与上面的 read_file 触发新增的「连续 read 合并行」
+  // 把两个座位都收进合并行，干扰本用例「非 context 工具座位原样挂载」的断言焦点。
+  const tool2 = makeNode('tool-call:8', 'tool-call', 8, { root: { name: 'bash' } })
   const assistant = makeNode('assistant-step:9', 'assistant-step', 9, {
     step: 1,
     blocks: [{ type: 'text', text: 'ASSISTANT_REAL_REPLY_TEXT' }],

@@ -224,7 +224,7 @@ describe('ChatView 集成 — Agent 头每轮 1 个置顶不折叠 + 折叠计�
       const loc = node.location as { turn: { turn: number } }
       return loc.turn.turn === spec.turn ? presentation : undefined
     }
-    const turnProcesses = opts.open ? [{ turn: spec.turn, answerStep: spec.answerStep, open: true }] : []
+    const turnProcesses = opts.open ? [{ turn: spec.turn, controlAnchorSeq: spec.controlAnchorSeq }] : []
     const storeState = { selection: null, turnProcesses, densityPins: [] }
     const chatState = {
       order: opts.nodes.map(n => n.key),

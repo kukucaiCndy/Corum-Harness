@@ -42,7 +42,7 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', () => {
   }
 })
 
-const { computeTurnFoldPlan, RUNNING_TURN_PROCESS_ANSWER_STEP } =
+const { computeTurnFoldPlan } =
   await import('../src/client/chat/live-fold.ts')
 const { buildStandardFolds } = await import('../src/client/chat/standard-fold-build.ts')
 const { createChatStore, storedTurnProcessEntry } = await import('../src/client/stores.ts')
@@ -145,9 +145,10 @@ describe('computeTurnFoldPlan — 运行中「边跑边收」', () => {
 
   it('手动展开 sticky：真实 store setTurnProcessOpen 写入后新跑完的工具 D 也不隐藏；手动收起后恢复自动折叠', () => {
     const instance = createChatStore().create('live-fold-test')
-    instance.actions.setTurnProcessOpen(1, RUNNING_TURN_PROCESS_ANSWER_STEP, true)
+    const controlAnchorSeq = Number(makeRunningSpec().controlAnchorSeq)
+    instance.actions.setTurnProcessOpen(1, controlAnchorSeq, true)
     const entry = storedTurnProcessEntry(instance.getSnapshot(), 1)
-    expect(entry).toMatchObject({ turn: 1, answerStep: RUNNING_TURN_PROCESS_ANSWER_STEP })
+    expect(entry).toMatchObject({ turn: 1, controlAnchorSeq })
 
     const nodesBefore = runningFixture()
     const planOpen1 = computeTurnFoldPlan(
@@ -168,7 +169,7 @@ describe('computeTurnFoldPlan — 运行中「边跑边收」', () => {
     expect(planAfterD.foldedSummary.foldedCount).toBe(3) // 计数反映当前组内可折成员总数（展开后可见这 3 项）
 
     // 手动收起后恢复折叠，新工具 D 一并折入
-    instance.actions.setTurnProcessOpen(1, RUNNING_TURN_PROCESS_ANSWER_STEP, false)
+    instance.actions.setTurnProcessOpen(1, controlAnchorSeq, false)
     const planClosedAgain = computeTurnFoldPlan(
       nodesAfterD.map(n => n.key), makeStoreOf(nodesAfterD), false, () => 'compact', undefined,
       instance.getSnapshot().turnProcesses,
@@ -233,7 +234,7 @@ describe('ChatView 运行中集成 — Agent 头 → 折叠组行 → 正在跑�
     const nodes = runningFixture()
     const spec = nodes[1]!.data as Record<string, unknown>
     const nodeStore = makeStoreOf(nodes)
-    const turnProcesses = opts.open ? [{ turn: 1, answerStep: RUNNING_TURN_PROCESS_ANSWER_STEP }] : []
+    const turnProcesses = opts.open ? [{ turn: 1, controlAnchorSeq: Number(spec.controlAnchorSeq) }] : []
     const chatState = {
       order: nodes.map(n => n.key),
       nodes: nodeStore,
@@ -320,9 +321,85 @@ describe('ChatView 运行中集成 — Agent 头 → 折叠组行 → 正在跑�
     expect(open.html).not.toContain('data-turn-process-hidden="true"')
   })
 
-  it('点击组行触发 setTurnProcessOpen(turn=1, answerStep=-1, true) — 与运行中 store 读取 key 一致', () => {
-    // 直接验证 View 的 setOpen 回调用 -1：从 ChatNodeSeat 渲染出的 button onClick 调用 setOpen(true)
-    // 此处已通过 compact/standard/open 的 key 对称性覆盖；再断言 actionAnswerStep 规则。
-    expect(RUNNING_TURN_PROCESS_ANSWER_STEP).toBe(-1)
+  it('运行中写入的展开键与闭轮后读到的键相同（稳定 stepId = controlAnchorSeq）', () => {
+    const instance = createChatStore().create('live-fold-stable-key')
+    const runningSpec = makeRunningSpec()
+    instance.actions.setTurnProcessOpen(Number(runningSpec.turn), Number(runningSpec.controlAnchorSeq), true)
+    const written = instance.getSnapshot().turnProcesses
+    expect(written).toEqual([{ turn: 1, controlAnchorSeq: 2 }])
+
+    // 同一轮闭轮：answerStep 定值为 4、controlAnchorSeq 保持 2 不变
+    const closedNodes = [
+      ...runningFixture().map(n => n.kind === 'turn-process'
+        ? { ...n, data: makeRunningSpec({ answerAnchorSeq: 30, answerStep: 4 }) }
+        : { ...n, location: turnLocation(1, true) }),
+      node('answer', 'assistant-step', 30, { step: 4, status: 'settled', blocks: [{ kind: 'text', text: '最终结论' }] }, true),
+    ]
+    closedNodes[1]!.location = turnLocation(1, true)
+    const planClosed = computeTurnFoldPlan(
+      closedNodes.map(n => n.key), makeStoreOf(closedNodes, true), false, () => 'compact', undefined, written,
+    ).get(1)!
+    expect(planClosed.turnClosed).toBe(true)
+    expect(planClosed.manualOpen).toBe(true)
+  })
+
+  it('展开按 stepId 记忆（T6gd1 R2/D1）：运行中展开 → 闭轮后不失效 → 切档后自动还原', () => {
+    const instance = createChatStore().create('live-fold-step-id')
+    const runningNodes = runningFixture()
+    const runningTp = runningNodes.find(n => n.kind === 'turn-process')!
+    const runningSpecData = runningTp.data as unknown as { answerStep: number | null; controlAnchorSeq: number }
+    expect(runningSpecData.answerStep).toBeNull()
+
+    // 1. 运行中（answerStep === null）手动展开一组
+    instance.actions.setTurnProcessOpen(1, runningSpecData.controlAnchorSeq, true)
+    const openEntries = instance.getSnapshot().turnProcesses
+    const planRunning = computeTurnFoldPlan(
+      runningNodes.map(n => n.key), makeStoreOf(runningNodes), false, () => 'compact', undefined, openEntries,
+    ).get(1)!
+    expect(planRunning.manualOpen).toBe(true)
+
+    // 2. 同一轮随后关闭（answerStep 变成具体数字、turnClosed === true）→ manualOpen 仍为 true
+    const closedNodes = [
+      ...runningNodes.map(n => n.kind === 'turn-process'
+        ? { ...n, data: makeRunningSpec({ answerAnchorSeq: 30, answerStep: 4 }) }
+        : { ...n, location: turnLocation(1, true) }),
+      node('answer', 'assistant-step', 30, { step: 4, status: 'settled', blocks: [{ kind: 'text', text: '最终结论' }] }, true),
+    ]
+    closedNodes[1]!.location = turnLocation(1, true)
+    const closedStore = makeStoreOf(closedNodes, true)
+    const closedOrder = closedNodes.map(n => n.key)
+    const planClosedCompact = computeTurnFoldPlan(
+      closedOrder, closedStore, false, () => 'compact', undefined, openEntries,
+    ).get(1)!
+    expect(planClosedCompact.turnClosed).toBe(true)
+    expect(planClosedCompact.manualOpen).toBe(true)
+
+    // 3. 切换密度档（tierOfTurn 从 'compact' 换成 'standard' / 'full' 再切回）→ 展开记忆还原
+    // 注：闭轮分支的 manualOpen 与 groupRow 相与（`live-fold.ts` 既有口径，不在本片改动范围）：
+    // compact / standard 有折叠组行时 manualOpen 直接为 true；full 档不折过程、不渲染组行，
+    // 但 store 中的 stepId 记录保留，切回 compact / standard 后 manualOpen 自动恢复 true。
+    const standardFold = buildStandardFolds(closedOrder, closedStore)
+    const planStandard = computeTurnFoldPlan(
+      closedOrder, closedStore, false, () => 'standard', standardFold, openEntries,
+    ).get(1)!
+    expect(planStandard.tier).toBe('standard')
+    expect(planStandard.groupRow).toBe(true)
+    expect(planStandard.manualOpen).toBe(true)
+
+    const planFull = computeTurnFoldPlan(
+      closedOrder, closedStore, false, () => 'full', standardFold, openEntries,
+    ).get(1)!
+    expect(planFull.tier).toBe('full')
+    expect(planFull.groupRow).toBe(false)
+    expect(planFull.hiddenKeys.size).toBe(0)
+    expect(storedTurnProcessEntry(instance.getSnapshot(), 1)).toEqual({ turn: 1, controlAnchorSeq: runningSpecData.controlAnchorSeq })
+
+    for (const tier of ['compact', 'standard'] as const) {
+      const planBack = computeTurnFoldPlan(
+        closedOrder, closedStore, false, () => tier, standardFold, instance.getSnapshot().turnProcesses,
+      ).get(1)!
+      expect(planBack.tier).toBe(tier)
+      expect(planBack.manualOpen).toBe(true)
+    }
   })
 })
