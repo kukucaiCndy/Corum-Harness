@@ -51,7 +51,7 @@ import { applyCorumTheme, corumThemeName, defineCorumThemes } from './monaco-the
 import { installMonacoWorkerEnvironment } from './worker.ts'
 import { setCorumMonacoInstance, type CorumMonacoInstance } from './monaco-bridge.ts'
 import { DEFAULT_EDITOR, getFontPrefsInstance } from './font-prefs.ts'
-import { countWordOccurrencesInModel, readSymbolAtCursor, type WordOccurrenceCount } from './breadcrumb-nav.ts'
+import { countWordOccurrencesInModel, readSymbolWithBodyAtCursor, readWordOccurrencesInModel, type SymbolBodySnapshot, type WordOccurrenceCount, type WordOccurrenceItem } from './breadcrumb-nav.ts'
 import { DEFAULT_DISPLAY_PREFS, displayOptions, getDisplayPrefsInstance } from './display-prefs.ts'
 
 /** One code file shown in the editor. */
@@ -81,8 +81,8 @@ export interface MonacoEditorProps {
   onCursorChange?: (pos: { line: number; column: number }) => void
   /** Fired when the model / line-ending changes (status bar `LF` / `CRLF`). */
   onLineEndingChange?: (eol: 'LF' | 'CRLF') => void
-  /** Fired after a debounce on cursor move with symbol & current-file reference count (达到上限时 `truncated: true` ⇒ `999+`)。 */
-  onSymbolInfo?: (info: { symbol: { name: string; line: number } | null; refCount: WordOccurrenceCount | null } | null) => void
+  /** Fired after a debounce on cursor move with symbol & current-file reference count (达到上限时 `truncated: true` ⇒ `999+`)、整词位置与函数体快照。 */
+  onSymbolInfo?: (info: { symbol: { name: string; line: number } | null; refCount: WordOccurrenceCount | null; occurrences: WordOccurrenceItem[]; body: SymbolBodySnapshot | null; word: string | null } | null) => void
   /** Fired when TS diagnostics for the current model are published. */
   onDiagnosticsCount?: (count: number) => void
   /** Paths whose models should be disposed (closed tabs). */
@@ -337,9 +337,11 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
           }
           const seq = ++symbolSeq
           const refCount = countWordOccurrencesInModel(model, pos)
-          void readSymbolAtCursor(model, pos).then(
-            (symbol) => { if (seq === symbolSeq && instance.getModel() === model) onSymbolInfoRef.current?.({ symbol, refCount }) },
-            () => { if (seq === symbolSeq) onSymbolInfoRef.current?.({ symbol: null, refCount }) },
+          const occurrences = readWordOccurrencesInModel(model, pos)
+          const wordAt = model.getWordAtPosition(pos)?.word ?? null
+          void readSymbolWithBodyAtCursor(model, pos).then(
+            (r) => { if (seq === symbolSeq && instance.getModel() === model) onSymbolInfoRef.current?.({ symbol: r.symbol, refCount, occurrences, body: r.body, word: wordAt }) },
+            () => { if (seq === symbolSeq) onSymbolInfoRef.current?.({ symbol: null, refCount, occurrences, body: null, word: wordAt }) },
           )
         }, 120)
       }

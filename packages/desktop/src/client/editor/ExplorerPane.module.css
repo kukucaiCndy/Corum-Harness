@@ -91,14 +91,14 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-/* git 徽标：`kwoiK`（6×6 `$state-warn`，稿面 type=ellipse 未标 `cornerRadius` ⇒ 按 Q7 一律 r0 直角块）。 */
+/* git 徽标：`kwoiK`（6×6 `$state-warn`，稿面 `type: "ellipse"`；按 `X6Timl` 圆点口径豁免，ellipse 一律圆形出图）。 */
 .gitBadgeDot {
   position: absolute;
   left: 16px;
   top: 4px;
   width: 6px;
   height: 6px;
-  border-radius: 0;
+  border-radius: 50%;
   background: var(--dsw-alias-state-warn-primary);
   pointer-events: none;
 }

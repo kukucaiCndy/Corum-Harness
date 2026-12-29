@@ -23,6 +23,11 @@ export interface CursorSymbolInfo {
   line: number
 }
 
+/** 带结束行号的符号范围（底部上下文窗取完整函数体用）。 */
+export interface CursorSymbolRange extends CursorSymbolInfo {
+  endLine: number
+}
+
 /** 回溯历史项（一次真实落点）。 */
 export interface NavHistoryEntry {
   path: string
@@ -72,6 +77,21 @@ export function findDeepestSymbol(symbols: readonly SymbolLike[], line: number):
   return best
 }
 
+/** 在嵌套符号树里找包含光标的**最深**符号（带结束行号，供上下文窗截取函数体）。 */
+export function findDeepestSymbolRange(symbols: readonly SymbolLike[], line: number): CursorSymbolRange | null {
+  let best: CursorSymbolRange | null = null
+  const visit = (sym: SymbolLike): void => {
+    const range = sym.range
+    if (range === undefined || line < range.startLineNumber || line > range.endLineNumber) return
+    if (typeof sym.name === 'string' && sym.name.trim() !== '' && sym.name !== '<module>') {
+      best = { name: sym.name, line: range.startLineNumber, endLine: range.endLineNumber }
+    }
+    for (const child of sym.children ?? []) visit(child)
+  }
+  for (const sym of symbols) visit(sym)
+  return best
+}
+
 /** TS worker `getNavigationTree` 节点（spans 是字符偏移区间，转为行号后复用同一查找）。 */
 interface TsNavTreeNode {
   text?: unknown
@@ -105,6 +125,58 @@ export async function readSymbolAtCursor(model: editor.ITextModel, position: IPo
   const tree = (await worker.getNavigationTree(model.uri.toString())) as TsNavTreeNode | undefined
   if (tree?.childItems === undefined) return null
   return findDeepestSymbol(convertTsTree(model, tree.childItems), position.lineNumber)
+}
+
+/** 当前符号的函数体快照（底部上下文窗数据；行号从 `startLine` 起连续）。 */
+export interface SymbolBodySnapshot {
+  name: string
+  startLine: number
+  endLine: number
+  lines: string[]
+}
+
+/**
+ * 单次 `getNavigationTree` 同时取光标所在符号 + 完整函数体行（底部上下文窗用，避免两次 worker 往返）。
+ * 非 TS/JS 或取不到符号范围时 `body` 为 null ⇒ 不显示上下文窗（如实降级，绝不拿附近行冒充函数体）。
+ */
+export async function readSymbolWithBodyAtCursor(
+  model: editor.ITextModel,
+  position: IPosition,
+): Promise<{ symbol: CursorSymbolInfo | null; body: SymbolBodySnapshot | null }> {
+  const languageId = model.getLanguageId()
+  if (languageId !== 'typescript' && languageId !== 'javascript') return { symbol: null, body: null }
+  const { typescript } = await import('monaco-editor')
+  const getWorker = languageId === 'typescript' ? typescript.getTypeScriptWorker : typescript.getJavaScriptWorker
+  const worker = await (await getWorker())(model.uri)
+  const tree = (await worker.getNavigationTree(model.uri.toString())) as TsNavTreeNode | undefined
+  if (tree?.childItems === undefined) return { symbol: null, body: null }
+  const symbols = convertTsTree(model, tree.childItems)
+  const symbol = findDeepestSymbol(symbols, position.lineNumber)
+  const range = findDeepestSymbolRange(symbols, position.lineNumber)
+  if (range === null || range.endLine < range.line || range.line < 1) return { symbol, body: null }
+  const endLine = Math.min(range.endLine, model.getLineCount())
+  const lines: string[] = []
+  for (let l = range.line; l <= endLine; l++) lines.push(model.getLineContent(l))
+  return { symbol, body: { name: range.name, startLine: range.line, endLine, lines } }
+}
+
+/** 当前文件内一次整词出现的位置与该行文本（参考浏览器 `loc` 行数据）。 */
+export interface WordOccurrenceItem {
+  line: number
+  column: number
+  /** 该行原文（去掉首尾空白后作为代码片段展示，不改语义）。 */
+  snippet: string
+}
+
+/** 光标处标识符在当前模型内的整词出现列表（与 `countWordOccurrencesInModel` 同一 `findMatches` 参数，保证「N 处」同源）。 */
+export function readWordOccurrencesInModel(model: editor.ITextModel, position: IPosition): WordOccurrenceItem[] {
+  const word = model.getWordAtPosition(position)
+  if (word === null || word.word.trim() === '') return []
+  const matches = model.findMatches(word.word, false, false, true, USUAL_WORD_SEPARATORS, false, WORD_OCCURRENCE_LIMIT)
+  return matches.map((m) => {
+    const line = m.range.startLineNumber
+    return { line, column: m.range.startColumn, snippet: model.getLineContent(line).trim() }
+  })
 }
 
 /**

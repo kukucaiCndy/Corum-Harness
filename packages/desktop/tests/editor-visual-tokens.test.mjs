@@ -51,12 +51,14 @@ test('符号查找取包含光标行的最深符号，跳过 <module>', () => {
   assert.equal(findDeepestSymbol(tree, 99), null)
 })
 
-test('CSS 对账：圆角只保留 tab dirty 点（bP99F cr=999），其余非零圆角清零', () => {
+test('CSS 对账：圆角只保留圆点口径（tab dirty 999px + git 徽标圆点 50% + dirtyDot 999px），其余一律 r0', () => {
   for (const file of ['src/client/editor/EditorColumn.module.css', 'src/client/editor/ExplorerPane.module.css']) {
     const css = read(file).replace(/\/\*[\s\S]*?\*\//g, '')
     const nonZero = [...css.matchAll(/border-radius\s*:\s*([^;]+);/g)].map(m => m[1].replace('!important', '').trim()).filter(v => v !== '0' && v !== '0px')
-    assert.deepEqual(nonZero, file.includes('EditorColumn') ? ['999px'] : [], `${file} 存在非稿面圆角: ${nonZero.join(', ')}`)
+    assert.deepEqual(nonZero, file.includes('EditorColumn') ? ['999px', '999px'] : ['50%'], `${file} 存在非稿面圆角: ${nonZero.join(', ')}`)
   }
+  const explorerCssAll = read('src/client/editor/ExplorerPane.module.css')
+  assert.match(explorerCssAll, /\.gitBadgeDot\s*\{[^}]*width:\s*6px[^}]*height:\s*6px[^}]*border-radius:\s*(?:50%|999px)/, '.gitBadgeDot 必须是圆形')
   const editorCss = read('src/client/editor/EditorColumn.module.css')
   assert.match(editorCss, /\.tabs\s*\{[^}]*height:\s*36px/)
   assert.match(editorCss, /\.crumb\s*\{[^}]*height:\s*24px/)
@@ -166,4 +168,66 @@ test('面包屑位置与窄栏守卫：nav-history 为最后子节点、crumbNav
 
   const columnTsx = read('src/client/editor/EditorColumn.tsx')
   assert.match(columnTsx, /<EditorBreadcrumb\b/)
+})
+
+test('回溯箭头 disabled 分态 CSS：底色透明 + 图标 $label-dimmed + opacity:1（不靠 opacity 单独变淡）', () => {
+  const editorCss = read('src/client/editor/EditorColumn.module.css')
+  const disabledBlock = editorCss.match(/\.navBtn:disabled,\s*\.navBtnBack:disabled\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.notEqual(disabledBlock, '', '缺少 .navBtn:disabled, .navBtnBack:disabled 规则')
+  assert.match(disabledBlock, /background:\s*transparent/)
+  assert.match(disabledBlock, /color:\s*var\(--dsw-alias-label-dimmed\)/)
+  assert.match(disabledBlock, /opacity:\s*1/)
+  assert.doesNotMatch(disabledBlock, /opacity:\s*0/)
+  assert.match(editorCss, /\.navBtnBack\s*\{[^}]*background:\s*var\(--corum-glass-3\)[^}]*color:\s*var\(--dsw-alias-label-primary\)/)
+  const navBtnBackBlock = editorCss.match(/\.navBtnBack\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(navBtnBackBlock, /background:\s*var\(--corum-glass-3\)/)
+  assert.match(navBtnBackBlock, /color:\s*var\(--dsw-alias-label-primary\)/)
+  // enabled 的下一条也必须是亮图标 `$label-primary`：否则「上一条 disabled（透明+dimmed）」与「下一条 enabled（透明+dimmed）」无法区分。
+  assert.match(editorCss, /\.navBtn\s*\{[^}]*background:\s*transparent[^}]*color:\s*var\(--dsw-alias-label-primary\)/)
+  const navBtnBlock = editorCss.match(/\.navBtn\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.notEqual(navBtnBlock, '', '缺少 .navBtn 规则')
+  assert.match(navBtnBlock, /background:\s*transparent/)
+  assert.match(navBtnBlock, /color:\s*var\(--dsw-alias-label-primary\)/)
+  assert.doesNotMatch(navBtnBlock, /color:\s*var\(--dsw-alias-label-dimmed\)/)
+})
+
+test('参考浏览器 / 底部上下文窗结构 CSS 守卫：head 24/26、symbol 34、file 24、loc 22、dot 5×5 圆形、ctx 高 225', () => {
+  const css = read('src/client/editor/SymbolSurfaces.module.css')
+  assert.match(css, /\.refBrowser\s*\{[^}]*border-top:\s*1px solid var\(--corum-glass-border\)/)
+  assert.match(css, /\.refHead\s*\{[^}]*height:\s*24px/)
+  assert.match(css, /\.refSymbol\s*\{[^}]*height:\s*34px[^}]*background:\s*var\(--corum-glass-2\)/)
+  assert.match(css, /\.refFile\s*\{[^}]*height:\s*24px/)
+  assert.match(css, /\.refLoc\s*\{[^}]*height:\s*22px/)
+  assert.match(css, /\.refDot\s*\{[^}]*width:\s*5px[^}]*height:\s*5px[^}]*border-radius:\s*(?:999px|50%)[^}]*background:\s*var\(--corum-brand-accent\)/)
+  assert.match(css, /\.ctxWindow\s*\{[^}]*height:\s*225px[^}]*background:\s*var\(--corum-bg-deep\)[^}]*border-top:\s*1px solid var\(--corum-glass-border\)/)
+  assert.match(css, /\.ctxHead\s*\{[^}]*height:\s*26px[^}]*background:\s*var\(--corum-glass-1\)/)
+  assert.match(css, /\.ctxLine\s*\{[^}]*height:\s*21px/)
+  const symTsx = read('src/client/editor/SymbolSurfaces.tsx')
+  assert.ok(symTsx.indexOf('className={css.refHead}') < symTsx.indexOf('className={css.refSymbol}') && symTsx.indexOf('className={css.refSymbol}') < symTsx.indexOf('data-ref-groups=""'), '参考浏览器 DOM 顺序必须是 head → symbol → references')
+  const ctxHeadIdx = symTsx.indexOf('className={css.ctxHead}')
+  const ctxCodeIdx = symTsx.indexOf('data-ctx-code=""')
+  assert.ok(ctxHeadIdx !== -1 && ctxCodeIdx !== -1 && ctxHeadIdx < ctxCodeIdx, '上下文窗 DOM 顺序必须是 head → code-scroll')
+})
+
+test('收起/展开资源管理器位置守卫：收起在 ExplorerPane 头内末位，唤出仅收起态在 tab 动作组第 3 位', () => {
+  const expTsx = read('src/client/editor/ExplorerPane.tsx')
+  const actionsStart = expTsx.indexOf('data-explorer-actions=""')
+  const actionsEnd = expTsx.indexOf('</div>\n      </div>', actionsStart)
+  const actionsSrc = expTsx.slice(actionsStart, actionsEnd)
+  const collapseIdx = actionsSrc.indexOf('data-explorer-collapse=""')
+  assert.ok(collapseIdx !== -1, '资源管理器头内必须有收起按钮')
+  assert.ok(collapseIdx > actionsSrc.indexOf('Ellipsis'), '收起按钮必须在 ellipsis 之后（头内末位）')
+  assert.ok(!actionsSrc.slice(collapseIdx).includes('<button'), '收起按钮之后不能再有其它按钮')
+  assert.match(expTsx, /PanelRightClose size=\{14\}/)
+
+  const colTsx = read('src/client/editor/EditorColumn.tsx')
+  assert.doesNotMatch(colTsx, /aria-label="收起资源管理器"/, 'tab 动作组不应再有收起资源管理器按钮')
+  assert.match(colTsx, /\{explorerCollapsed && \(\s*<button[^>]*aria-label="唤出资源管理器"/)
+  assert.match(colTsx, /btnOpenExplorer/)
+  const actionGroupStart = colTsx.lastIndexOf('<div className={css.editorActions}>')
+  const groupSrc = colTsx.slice(actionGroupStart, colTsx.indexOf('</div>', actionGroupStart))
+  const splitIdx = groupSrc.indexOf('aria-label={splitEditor')
+  const termIdx = groupSrc.indexOf('aria-label="终端面板"')
+  const openIdx = groupSrc.indexOf('aria-label="唤出资源管理器"')
+  assert.ok(splitIdx !== -1 && termIdx > splitIdx && openIdx > termIdx, 'tab 动作组顺序必须是 拆分 → 终端 →（收起态）唤出')
 })

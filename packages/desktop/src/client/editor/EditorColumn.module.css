@@ -2,7 +2,7 @@
    宽度分配：编辑器列 545（在 826 面板内由 flex:1 吸收剩余，面板宽时填满 545，窄面板不挤压）｜
    1px `$glass-border` 分隔（sash 悬浮命中区，非可视 gutter）｜资源管理器 280（可拖 160–360）。
    底部状态栏（HcE1P）横贯整列底部 22px（与稿内 HcE1P 位于 row 之外一致）。
-   圆角裁决（用户 Q7）：只画稿面明确标 `cornerRadius` 的元素（tab 6×6 dirty 点 `bP99F` cr=999），其余一律 r0。 */
+   圆角裁决（`X6Timl` 圆点口径）：ellipse / dot / dirty / indicator 一律圆形，容器 / 按钮 / tab / 菜单仍 r0。 */
 
 .column {
   display: flex;
@@ -73,11 +73,31 @@
   background: var(--corum-brand-accent);
 }
 
+/* 右列 `GhvQO`：资源管理器 + 参考上下两段时作纵向 flex 容器。 */
 .explorerPane {
   flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   min-width: 0;
   overflow: hidden;
   background: var(--corum-glass-1);
+}
+/* 有参考时的上段资源管理器 `PbLto`：固定高 353。 */
+.explorerPaneSplit > .explorerFixed {
+  flex: none;
+  height: 353px;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.explorerFull {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 /* ── jg7WK 文件 tab 条（36 · $glass-1 · bottom 1px $glass-border · gap 1） ──
@@ -144,6 +164,17 @@
   opacity: 0.4;
   cursor: default;
 }
+/* 唤出资源管理器 `JZbkt`（仅收起态渲染）：24×24 · `$glass-3` 底 · 图标 15×15 `$label-primary`。 */
+.btnOpenExplorer,
+.btnOpenExplorer:not(:disabled) {
+  background: var(--corum-glass-3);
+  color: var(--dsw-alias-label-primary);
+}
+.btnOpenExplorer svg {
+  width: 15px;
+  height: 15px;
+}
+
 .editorAction:focus-visible,
 .tabCloseBtn:focus-visible,
 .tabViewModeBtn:focus-visible {
@@ -221,7 +252,7 @@
   color: var(--dsw-alias-label-primary);
 }
 
-/* dirty 点 `bP99F`：稿面明确标 `cornerRadius: 999`（6×6 `$brand-accent`）——本文件唯一保留圆角处。 */
+/* dirty 点 `bP99F`：稿面 `dirty` 6×6 `$brand-accent`（`cornerRadius: 999`）——圆点按 `X6Timl` 口径保留圆形。 */
 .tabDirty {
   flex: none;
   width: 6px;
@@ -295,6 +326,7 @@
 .crumb[data-narrow='true'] .crumbDir,
 .crumb[data-narrow='true'] .crumbCurrent,
 .crumb[data-narrow='true'] .crumbSymbol,
+.crumb[data-narrow='true'] .crumbSymbolLink,
 .crumb[data-narrow='true'] .crumbLine {
   min-width: 0;
   max-width: 72px;
@@ -325,10 +357,18 @@
   color: var(--dsw-alias-label-secondary);
 }
 /* 符号 `WQr0c`：JetBrains Mono 11 `$brand-accent`。 */
-.crumbSymbol {
+.crumbSymbol,
+.crumbSymbolLink {
   font-family: 'JetBrains Mono', 'SFMono-Regular', 'Menlo', monospace;
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
   color: var(--corum-brand-accent);
+}
+.crumbSymbolLink {
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
 }
 /* 行 `mPt0y`：JetBrains Mono 10.5 `$label-dimmed`。 */
 .crumbLine {
@@ -359,20 +399,23 @@
   border: none;
   border-radius: 0;
   background: transparent;
-  color: var(--dsw-alias-label-dimmed);
+  color: var(--dsw-alias-label-primary);
   cursor: pointer;
 }
 .navBtn svg {
   width: 12px;
   height: 12px;
 }
-/* 上条 `eKgXi` fill `$glass-3` / icon `$label-primary`（当前态有 `glass-3` 底）。 */
+/* 可用态两枚图标统一 `$label-primary`（上条保留 `$glass-3` 底、下条透明底）；disabled 两枚统一透明底 + `$label-dimmed`。 */
 .navBtnBack {
   background: var(--corum-glass-3);
   color: var(--dsw-alias-label-primary);
 }
-.navBtn:disabled {
-  opacity: 0.6;
+.navBtn:disabled,
+.navBtnBack:disabled {
+  background: transparent;
+  color: var(--dsw-alias-label-dimmed);
+  opacity: 1;
   cursor: default;
 }
 .crumbCount {
@@ -637,10 +680,10 @@
 .statusDirty {
   color: var(--dsw-alias-state-warn-primary);
 }
-/* 以下类名保留兼容（保存反馈小圆点也按 Q7 改 r0）。 */
+/* 以下类名保留兼容（保存反馈小圆点名为 dirtyDot，按 X6Timl 圆点口径保持圆形）。 */
 .status { font-family: 'Inter', system-ui, sans-serif; font-size: calc(11px * var(--corum-ui-font-scale, 1)); color: var(--dsw-alias-label-tertiary); }
 .statusSpacer { flex: 1; }
-.dirtyDot { display: none; border-radius: 0; }
+.dirtyDot { display: none; border-radius: 999px; }
 .dirtyText { font-family: inherit; color: var(--dsw-alias-state-warn-primary); }
 .savingText { font-family: inherit; color: var(--dsw-alias-label-tertiary); }
 .savedText { font-family: inherit; color: var(--dsw-alias-state-success-primary); }

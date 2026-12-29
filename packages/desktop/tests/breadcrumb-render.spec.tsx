@@ -112,6 +112,28 @@ describe('面包屑 nav-history 位置与窄栏形态', () => {
     expect(crumb.querySelector('[data-crumb-ref]')?.textContent).toBe('12 处引用')
   })
 
+  it('回溯箭头分态：栈底时上一条 disabled、下一条可用；两枚 class 一致走 CSS 分态', () => {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root: Root = createRoot(container)
+    act(() => {
+      root.render(createElement(EditorBreadcrumb, {
+        projectRoot: '/proj',
+        activePath: '/src/service.ts',
+        activeTitle: 'service.ts',
+        symbol: { name: 'createService', line: 12 },
+        refCount: null,
+        navHistory: { entries: [{ path: '/src/service.ts', line: 3, column: 1 }, { path: '/src/service.ts', line: 12, column: 1 }], index: 0 },
+        onJumpNavHistory: () => {},
+      }))
+    })
+    const buttons = container.querySelectorAll('[data-nav-history] button')
+    expect(buttons[0].getAttribute('aria-label')).toBe('回溯上一条')
+    expect((buttons[0] as HTMLButtonElement).disabled).toBe(true)
+    expect((buttons[1] as HTMLButtonElement).disabled).toBe(false)
+    act(() => root.unmount())
+  })
+
   it('引用计数截断：宽栏 truncated=true 时显示「999+ 处引用」（窄栏隐藏）；无符号/无光标词时省略处引用段', () => {
     const crumb = renderBreadCrumb({ count: 999, truncated: true })
     expect(crumb.getAttribute('data-narrow')).toBe('false')

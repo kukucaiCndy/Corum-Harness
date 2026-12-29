@@ -35,7 +35,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { CircleAlert, Code, Columns2, Eye, FolderTree, GitBranch, Globe, PanelBottom, PanelRightClose, PanelRightOpen, Plus, X } from 'lucide-react'
+import { CircleAlert, Code, Columns2, Eye, FolderTree, GitBranch, Globe, PanelBottom, PanelRightOpen, Plus, X } from 'lucide-react'
 import type {} from '@corum/corum-ide-ui/client'
 import { ConfirmDialog } from '@corum/corum-ui-base/client'
 import { MonacoEditor, languageFromPath, type EditorSelection } from './MonacoEditor.tsx'
@@ -48,8 +48,9 @@ import { BrowserPanel } from './BrowserPanel.tsx'
 import css from './EditorColumn.module.css'
 import { isExternalPreviewPath } from '../../shared/preview-path.ts'
 import { projectKey, type WorkspaceSource } from './project-workspace.ts'
-import { pushNavHistory, stepNavHistory, type NavHistoryState, type WordOccurrenceCount } from './breadcrumb-nav.ts'
+import { pushNavHistory, stepNavHistory, type NavHistoryState, type SymbolBodySnapshot, type WordOccurrenceCount, type WordOccurrenceItem } from './breadcrumb-nav.ts'
 import { EditorBreadcrumb } from './Breadcrumb.tsx'
+import { ContextWindow, ReferenceBrowser } from './SymbolSurfaces.tsx'
 import { fetchGitStatusSummary, type GitStatusSummary } from './git-status.ts'
 
 /** 文件预览类型（HANDOFF §七.6）：md/svg 双模式可切；图片/视频仅预览。 */
@@ -356,11 +357,23 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
    * 光标处符号与当前文件整词出现次数（`breadcrumb-nav.ts` 真数据；仅当前 `inmemory://` 模型内的整词计数，
    * 非跨文件引用投影——跨文件拿不到是因为模型未传 uri 且未开 eager model sync，详见 `breadcrumb-nav.ts`）。
    */
-  const [symbolInfo, setSymbolInfo] = useState<{ symbol: { name: string; line: number } | null; refCount: WordOccurrenceCount | null } | null>(null)
+  const [symbolInfo, setSymbolInfo] = useState<{
+    symbol: { name: string; line: number } | null
+    refCount: WordOccurrenceCount | null
+    occurrences: WordOccurrenceItem[]
+    body: SymbolBodySnapshot | null
+    word: string | null
+  } | null>(null)
+  /** 参考浏览器可见开关（F5 / 面包屑符号切换；稿面：右列出或收起引用列表，不改变编辑器宽度）。 */
+  const [refPanelOpen, setRefPanelOpen] = useState(true)
+  /** 底部上下文窗可见开关（F6 切换；光标进入函数体时自动展开，取不到函数体范围则不显示）。 */
+  const [ctxPanelOpen, setCtxPanelOpen] = useState(true)
   /** 当前模型 Error 级诊断数（Monaco markers）。 */
   const [diagnosticsCount, setDiagnosticsCount] = useState(0)
   /** 面包屑回溯栈（真实光标落点历史）。 */
   const [navHistory, setNavHistory] = useState<NavHistoryState>({ entries: [], index: -1 })
+  /** 最近一次真实入栈的时间戳（上下文窗「回溯 · 最近」时间文案用）。 */
+  const [navLatestAt, setNavLatestAt] = useState<number | null>(null)
   /** git 状态摘要（`gitCore` RPC；拿不到 = null，对应文案降级省略）。 */
   const [gitSummary, setGitSummary] = useState<GitStatusSummary | null>(null)
   /** 稿面右侧动作组：「拆分编辑器」——本地真实并排拆分预览当前文件源码。 */
@@ -553,10 +566,29 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   useEffect(() => {
     if (activePath === null || navSuppressRef.current) return
     const timer = setTimeout(() => {
-      if (!navSuppressRef.current) setNavHistory(prev => pushNavHistory(prev, { path: activePath, line: cursorPos.line, column: cursorPos.column }))
+      if (!navSuppressRef.current) {
+        const at = Date.now()
+        setNavLatestAt(at)
+        setNavHistory(prev => pushNavHistory(prev, { path: activePath, line: cursorPos.line, column: cursorPos.column }))
+      }
     }, 300)
     return () => clearTimeout(timer)
   }, [activePath, cursorPos.line, cursorPos.column])
+
+  // F5 切换参考浏览器、F6 切换底部上下文窗（稿面交互整理：「F5 / F6 切换参考与上下文」）。
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'F5' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault()
+        setRefPanelOpen(v => !v)
+      } else if (e.key === 'F6' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault()
+        setCtxPanelOpen(v => !v)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
   const jumpNavHistory = useCallback((delta: -1 | 1) => {
     const next = stepNavHistory(navHistory, delta)
     if (next === navHistory) return
@@ -842,6 +874,9 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   // activeTab ref（快捷键兜底判空态用，避免闭包捕获陈旧值）
   const activeTabRef = useRef(activeTab)
   activeTabRef.current = activeTab
+
+  // 切文件立即清空上一文件的符号/函数体快照（Monaco 去抖 120ms 内不拿旧文件数据画上下文窗）。
+  useEffect(() => { setSymbolInfo(null) }, [activePath])
 
   // ── fs watch：启动 + 主路径 $on 推送；变更 → 树刷新 + tab 外部变更检测 ──
   // tabsRef 避免闭包捕获陈旧 tabs
@@ -1194,6 +1229,14 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     }
   }, [tabs, activePath, releaseExternalTabs])
 
+  // 参考浏览器（当前文件内整词引用，跨文件拿不到 ⇒ 只有当前文件一组）与底部上下文窗（当前符号完整函数体）派生数据。
+  const refOccurrences = symbolInfo?.occurrences ?? []
+  const refSymbolName = symbolInfo?.word ?? ''
+  const isPlainCodeTab = activeTab !== null && activeTab.diff === undefined && activeTab.kind === undefined && !isExternalPreviewPath(activeTab.path)
+  const showReferenceBrowser = refPanelOpen && isPlainCodeTab && refSymbolName !== '' && refOccurrences.length > 0
+  const contextBody = isPlainCodeTab ? symbolInfo?.body ?? null : null
+  const showContextWindow = ctxPanelOpen && contextBody !== null
+
   return (
     <div className={css.column} data-code-editor-column="" data-editor-project={projectRoot}>
       {browserOpen && <BrowserPanel onClose={onBrowserClose} {...(browserUrl === null ? {} : { initialUrl: browserUrl })} />}
@@ -1313,25 +1356,17 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
             >
               <PanelBottom size={15} strokeWidth={1.8} />
             </button>
-            {explorerCollapsed ? (
+            {/* `JZbkt`：唤出资源管理器只在资源管理器收起态出现在 tab-actions 第 3 位；
+                收起钮按稿面 `w3WL0` 放在资源管理器头内最后一位。 */}
+            {explorerCollapsed && (
               <button
                 type="button"
-                className={css.editorAction}
+                className={`${css.editorAction} ${css.btnOpenExplorer}`}
                 aria-label="唤出资源管理器"
                 title="唤出资源管理器"
                 onClick={() => { onToggleExplorerCollapsed(true) }}
               >
                 <PanelRightOpen size={15} strokeWidth={1.8} />
-              </button>
-            ) : (
-              <button
-                type="button"
-                className={css.editorAction}
-                aria-label="收起资源管理器"
-                title="收起资源管理器"
-                onClick={() => { onToggleExplorerCollapsed() }}
-              >
-                <PanelRightClose size={15} strokeWidth={1.8} />
               </button>
             )}
           </div>
@@ -1359,6 +1394,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
             refCount={symbolInfo?.refCount ?? null}
             navHistory={navHistory}
             onJumpNavHistory={jumpNavHistory}
+            onToggleReferences={() => setRefPanelOpen(v => !v)}
           />
         )}
 
@@ -1484,13 +1520,27 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
         {activeTab?.error !== undefined && activeTab.error !== null && (
           <div className={css.loadError}>加载失败：{activeTab.error}</div>
         )}
+        {/* d6Vs9F 底部上下文窗：位于编辑器列底部（编辑区之下、状态栏之上，横贯编辑器列不压资源管理器）；
+            当前符号函数体取不到时不渲染（如实降级，不编造函数体）。 */}
+        {showContextWindow && contextBody !== null && (
+          <ContextWindow
+            symbolName={contextBody.name}
+            declLine={contextBody.startLine}
+            bodyLines={contextBody.lines}
+            navHistory={navHistory}
+            navLatestAt={navLatestAt}
+            onJumpNavHistory={jumpNavHistory}
+            onClose={() => setCtxPanelOpen(false)}
+          />
+        )}
       </div>
 
       {/* Sash（1px `$glass-border`） + explorer（默认 280，可拖 160–360；hidden when collapsed）。 */}
       {!explorerCollapsed && !browserOpen && (
         <>
           <div className={css.sash} onMouseDown={onSashMouseDown} data-explorer-sash="" />
-          <div className={css.explorerPane} style={{ width: explorerWidth }}>
+          <div className={`${css.explorerPane}${showReferenceBrowser ? ` ${css.explorerPaneSplit}` : ''}`} style={{ width: explorerWidth }} data-explorer-right-pane="">
+            <div className={showReferenceBrowser ? css.explorerFixed : css.explorerFull}>
             {showComparisons && (activeTab?.diff !== undefined || comparisonTabs.length > 0) ? (
               <aside className={css.comparisonSidebar} aria-label="已打开的对比">
                 <div className={css.comparisonHeader}>
@@ -1534,6 +1584,19 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
               onOpenSourceControl={() => { setShowComparisons(true) }}
               createRequestSignal={createRequestSignal}
             />
+            )}
+            </div>
+            {/* xxVBF 参考浏览器：有引用数据时显示在右列下半段（自身 top 1px 边框充当分隔线，右列无 gap）；
+                无引用数据 / F5 收起时隐藏，资源管理器恢复独占 280。 */}
+            {showReferenceBrowser && (
+              <ReferenceBrowser
+                activePath={activeTab!.path}
+                symbolName={refSymbolName}
+                occurrences={refOccurrences}
+                refCount={symbolInfo?.refCount ?? null}
+                onRevealLine={(line) => { getCorumMonacoInstance()?.revealLine?.(line) }}
+                onClose={() => setRefPanelOpen(false)}
+              />
             )}
           </div>
         </>

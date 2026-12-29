@@ -1,0 +1,310 @@
+/* 参考浏览器 `xxVBF` / `WmQHA` + 底部上下文窗 `d6Vs9F`（`编辑器.pen` v1 对账）。
+   圆点口径（`X6Timl`）：`dot` 5×5 `cornerRadius: 999` 画圆；容器 / 按钮 / 行一律 r0。 */
+
+.refBrowser {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--corum-glass-1);
+  border-top: 1px solid var(--corum-glass-border);
+  overflow: hidden;
+  font-family: 'Inter', system-ui, sans-serif;
+}
+
+.refHead {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  background: var(--corum-glass-1);
+  border-bottom: 1px solid var(--corum-glass-border);
+}
+.refTitle {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+.refSpacer {
+  flex: 1;
+  min-width: 0;
+  height: 1px;
+}
+.refIconBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 11px;
+  height: 11px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.refIconTertiary {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* symbol 行 `bVzLr`：h34 · fill `$glass-2` · bottom 1px · pad[0,10] · gap 8。 */
+.refSymbol {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 34px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  background: var(--corum-glass-2);
+  border-bottom: 1px solid var(--corum-glass-border);
+  overflow: hidden;
+}
+.refSymbolName {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.refCount {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+
+/* references 区 `qi9iI`：可滚动列表。 */
+.refGroups {
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+.refGroup {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+/* file 行 `zqcKX`：h24 · fill `$glass-1` · pad[0,10] · gap 6。 */
+.refFile {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  background: var(--corum-glass-1);
+  overflow: hidden;
+  white-space: nowrap;
+}
+.refDir {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.refFileName {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* loc 行 `Nw8KT`：h22 · pad[0,10,0,24] · gap 6 · 左侧 5×5 `$brand-accent` 圆点（cr=999）。 */
+.refLoc {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 10px 0 24px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.refLoc:hover {
+  background: var(--corum-glass-3);
+}
+.refDot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--corum-brand-accent);
+}
+.refSnippet {
+  flex: 1;
+  min-width: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.refLine {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-dimmed);
+}
+.refBodySpacer {
+  flex: 1;
+  min-height: 0;
+}
+
+/* ── 底部上下文窗 `d6Vs9F`：h225（稿名「150」为过时标签） · fill `$bg-deep` · top 1px `$glass-border` ── */
+.ctxWindow {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 225px;
+  box-sizing: border-box;
+  background: var(--corum-bg-deep);
+  border-top: 1px solid var(--corum-glass-border);
+  overflow: hidden;
+  font-family: 'Inter', system-ui, sans-serif;
+}
+
+/* head `w8VGj`：h26 · fill `$glass-1` · bottom 1px · pad[0,8] · gap 8 · align center。 */
+.ctxHead {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  background: var(--corum-glass-1);
+  border-bottom: 1px solid var(--corum-glass-border);
+  overflow: hidden;
+  white-space: nowrap;
+}
+.ctxIconTertiary {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+.ctxTitle {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.ctxAccentIcon {
+  flex: none;
+  color: var(--corum-brand-accent);
+}
+.ctxSymbol {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  color: var(--corum-brand-accent);
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ctxDecl {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-dimmed);
+}
+.ctxNavText {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 24×24 回溯钮：上一条 `$glass-3` 底 + `$label-primary` 图标；disabled 去底色 + `$label-dimmed` 图标（不靠 opacity）。 */
+.ctxNavBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: var(--corum-glass-3);
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+}
+.ctxNavBtnTransparent {
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+}
+.ctxNavBtn:disabled {
+  background: transparent;
+  color: var(--dsw-alias-label-dimmed);
+  opacity: 1;
+  cursor: default;
+}
+.ctxCloseBtn {
+  color: var(--dsw-alias-label-secondary);
+}
+.ctxCloseBtn:hover {
+  color: var(--dsw-alias-label-primary);
+}
+.ctxSep {
+  flex: none;
+  width: 1px;
+  height: 14px;
+  background: var(--corum-glass-border);
+}
+
+/* code-scroll `E2Xg2F`：fill `$bg-deep` · pad[4,0]；cline h21 · pad[0,10] · JetBrains Mono 11.5。 */
+.ctxCode {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 0;
+  background: var(--corum-bg-deep);
+  box-sizing: border-box;
+}
+.ctxLine {
+  height: 21px;
+  line-height: 21px;
+  padding: 0 10px;
+  box-sizing: border-box;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+  white-space: pre;
+  overflow: hidden;
+}

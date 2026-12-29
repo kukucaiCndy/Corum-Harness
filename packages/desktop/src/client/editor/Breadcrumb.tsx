@@ -30,9 +30,11 @@ export interface EditorBreadcrumbProps {
   refCount: WordOccurrenceCount | null
   navHistory: NavHistoryState
   onJumpNavHistory: (delta: -1 | 1) => void
+  /** F5 / 点击符号切换参考浏览器（稿面动作表 `切换参考浏览器`：F5 / 面包屑符号）。 */
+  onToggleReferences?: (() => void) | undefined
 }
 
-export function EditorBreadcrumb({ projectRoot, activePath, activeTitle, symbol, refCount, navHistory, onJumpNavHistory }: EditorBreadcrumbProps): React.ReactElement {
+export function EditorBreadcrumb({ projectRoot, activePath, activeTitle, symbol, refCount, navHistory, onJumpNavHistory, onToggleReferences }: EditorBreadcrumbProps): React.ReactElement {
   const crumbRef = useRef<HTMLDivElement | null>(null)
   const [narrow, setNarrow] = useState(false)
 
@@ -69,7 +71,11 @@ export function EditorBreadcrumb({ projectRoot, activePath, activeTitle, symbol,
           {symbol != null && (
             <>
               <span className={css.crumbSep}><ChevronRight size={11} strokeWidth={1.8} /></span>
-              <span className={css.crumbSymbol}>{symbol.name}</span>
+              {onToggleReferences !== undefined ? (
+                <button type="button" className={css.crumbSymbolLink} title="切换参考浏览器（F5）" onClick={onToggleReferences}>{symbol.name}</button>
+              ) : (
+                <span className={css.crumbSymbol}>{symbol.name}</span>
+              )}
               <span className={css.crumbIcon}><CornerDownRight size={11} strokeWidth={1.8} /></span>
               <span className={css.crumbLine}>行 {symbol.line}</span>
             </>

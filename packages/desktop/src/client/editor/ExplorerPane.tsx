@@ -4,7 +4,7 @@
  * 结构：
  *   - 头 `R8xnk`（h36、bottom 1px `$glass-border`、pad[0,12]、gap 8）：标题「资源管理器」
  *     Inter 11.5/600 `$label-tertiary` + 4 个 26×26 钮（git-branch / refresh-cw / search / ellipsis）。
- *     新建文件/文件夹收进「更多」菜单与右键菜单；「收起资源管理器」由 tab 条动作组承担。
+ *     新建文件/文件夹收进「更多」菜单与右键菜单；「收起资源管理器」为头内最后一位 26×26 钮（w3WL0），「更多」菜单项保留。
  *   - 树 `fOOhE`（h24、gap 4、缩进 0/14/28、chev 与图标 11×11、名字 Inter 12 normal、选中 `$glass-3`、
  *     git A/M 徽标 10.5/600、全 r0）。
  *   - 底部 `O1OqBb`（h28、top 1px、Inter 11 `$label-tertiary`：「N 个改动 · M 个新增」与分支名，取 `gitCore`）。
@@ -18,7 +18,7 @@ import { createPortal } from 'react-dom'
 import type { ConnectionGenerationState } from '@deepseek-ai/dsh-client-connection/client'
 import {
   Braces, ChevronDown, ChevronRight, Ellipsis, FileCode, FileCog, FileText,
-  Folder, FolderOpen, GitBranch, Lock, RefreshCw, Search,
+  Folder, FolderOpen, GitBranch, Lock, PanelRightClose, RefreshCw, Search,
 } from 'lucide-react'
 import css from './ExplorerPane.module.css'
 import { fetchGitStatusSummary, gitBadgeForTreePath, type GitStatusSummary } from './git-status.ts'
@@ -714,11 +714,11 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
 
   return (
     <div className={css.explorer}>
-      {/* R8xnk 头：h36、bottom 1px、pad[0,12]、gap 8；git / refresh / search / ellipsis 四个 26×26。 */}
-      <div className={css.explorerTitlebar}>
+      {/* R8xnk 头：h36、bottom 1px、pad[0,12]、gap 8；git / refresh / search / ellipsis / 收起 五个 26×26（收起恒在头内末位）。 */}
+      <div className={css.explorerTitlebar} data-explorer-header="">
         <span className={css.titlebarTitle}>资源管理器</span>
         <div className={css.titlebarSpacer} />
-        <div className={css.titlebarActions}>
+        <div className={css.titlebarActions} data-explorer-actions="">
           <button
             type="button"
             className={css.tb}
@@ -761,6 +761,17 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
             }}
           >
             <Ellipsis size={14} strokeWidth={1.8} className={css.tbIcon} />
+          </button>
+          {/* w3WL0：收起钮在资源管理器头内最后一位（26×26 透明底，panel-right-close 14 `$label-secondary`）。 */}
+          <button
+            type="button"
+            className={css.tb}
+            title="收起资源管理器"
+            aria-label="收起资源管理器"
+            data-explorer-collapse=""
+            onClick={() => { setMoreMenuOpen(false); onToggleCollapsed() }}
+          >
+            <PanelRightClose size={14} strokeWidth={1.8} className={css.tbIconToggle} />
           </button>
         </div>
       </div>
