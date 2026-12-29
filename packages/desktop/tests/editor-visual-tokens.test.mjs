@@ -385,3 +385,148 @@ test('双栏与右键菜单源码守卫：A/B 两条 tab 条 + 两条 sash、B �
   assert.doesNotMatch(contextMenuBlock, /--corum-popup-bg/)
   assert.match(contextMenuBlock, /background:\s*#FFFFFF/)
 })
+
+test('代码区右键菜单 X1Djho CSS 守卫：200 宽 / item 26 / gap 8 / pad 6 / gap 2 / 两档快捷键字体 / 高亮 brand-accent / 双主题底色', () => {
+  const editorCss = read('src/client/editor/EditorColumn.module.css')
+  const menuBlock = editorCss.match(/\.editorContextMenu\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.notEqual(menuBlock, '', '缺少 .editorContextMenu 规则')
+  assert.match(menuBlock, /width:\s*200px/)
+  assert.match(menuBlock, /padding:\s*6px/)
+  assert.match(menuBlock, /gap:\s*2px/)
+  assert.match(menuBlock, /flex-direction:\s*column/)
+  assert.match(menuBlock, /border:\s*1px solid var\(--corum-glass-border\)/)
+  assert.match(menuBlock, /background:\s*#FFFFFF/)
+  assert.doesNotMatch(menuBlock, /--corum-popup-bg/)
+  // dark 底色 #1B1B27（且不影响既有 tabContextMenu / tabOverflowMenu 规则）
+  assert.match(editorCss, /body\[data-ds-dark-theme\]\s+\.editorContextMenu\s*\{\s*background:\s*#1B1B27/)
+  assert.match(editorCss, /body\[data-ds-dark-theme\]\s+\.tabContextMenu,\s*body\[data-ds-dark-theme\]\s+\.tabOverflowMenu\s*\{\s*background:\s*#1B1B27/)
+
+  const itemBlock = editorCss.match(/\.editorContextMenuItem\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(itemBlock, /height:\s*26px/)
+  assert.match(itemBlock, /width:\s*100%/)
+  assert.match(itemBlock, /gap:\s*8px/)
+  assert.match(itemBlock, /align-items:\s*center/)
+
+  const padBlock = editorCss.match(/\.editorContextMenuPad\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(padBlock, /width:\s*12px/)
+  assert.match(padBlock, /height:\s*1px/)
+
+  const labelBlock = editorCss.match(/^\.editorContextMenuLabel\s*\{([^}]*)\}/m)?.[1] ?? ''
+  assert.match(labelBlock, /font-family:\s*'Inter'/)
+  assert.match(labelBlock, /font-size:\s*calc\(12px\s*\*\s*var\(--corum-ui-font-scale,\s*1\)\)/)
+  assert.match(labelBlock, /font-weight:\s*normal/)
+  assert.match(labelBlock, /color:\s*var\(--dsw-alias-label-primary\)/)
+
+  // 快捷键两档：默认 JetBrains Mono（⌘F / ⌘⌥F），.editorContextMenuShortcutInter 覆盖为 Inter（F8）
+  const shortcutBlock = editorCss.match(/\.editorContextMenuShortcut\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(shortcutBlock, /font-family:\s*'JetBrains Mono',/)
+  assert.doesNotMatch(shortcutBlock, /font-family:[^;]*'Inter'/)
+  assert.match(shortcutBlock, /font-size:\s*calc\(10\.5px\s*\*\s*var\(--corum-ui-font-scale,\s*1\)\)/)
+  assert.match(shortcutBlock, /font-weight:\s*normal/)
+  assert.match(shortcutBlock, /color:\s*var\(--dsw-alias-label-tertiary\)/)
+  const shortcutInterBlock = editorCss.match(/\.editorContextMenuShortcutInter\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(shortcutInterBlock, /font-family:\s*'Inter',/)
+  assert.doesNotMatch(shortcutInterBlock, /'JetBrains Mono'/)
+
+  // 「高亮」项：check 图标 12×12 $brand-accent、文字色 $brand-accent（不是 label-primary）
+  const checkBlock = editorCss.match(/\.editorContextMenuCheck\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(checkBlock, /width:\s*12px/)
+  assert.match(checkBlock, /height:\s*12px/)
+  assert.match(checkBlock, /color:\s*var\(--corum-brand-accent\)/)
+  const highlightLabelBlock = editorCss.match(/\.editorContextMenuItemHighlight\s+\.editorContextMenuLabel\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(highlightLabelBlock, /color:\s*var\(--corum-brand-accent\)/)
+  assert.doesNotMatch(highlightLabelBlock, /--dsw-alias-label-primary/)
+
+  const sepBlock = editorCss.match(/\.editorContextMenuSep\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(sepBlock, /width:\s*100%/)
+  assert.match(sepBlock, /height:\s*1px/)
+  assert.match(sepBlock, /background:\s*var\(--corum-glass-border\)/)
+
+  // 源码守卫：两档快捷键类区分逻辑 + 拦截内置菜单 + F8 快捷键
+  const menuTsx = read('src/client/editor/editor-context-menu.tsx')
+  assert.match(menuTsx, /entry\.shortcutStyle\s*===\s*'inter'\s*\?\s*`\s*\$\{css\.editorContextMenuShortcutInter\}`/)
+  assert.match(menuTsx, /<Check\s+size=\{12\}/)
+  assert.match(menuTsx, /createPortal\(/)
+  const monacoTsx = read('src/client/editor/MonacoEditor.tsx')
+  assert.match(monacoTsx, /contextmenu:\s*false/)
+  assert.match(monacoTsx, /onContextMenuCapture=/)
+  assert.match(monacoTsx, /keybindings:\s*\[KeyCode\.F8\]/)
+  // 不改 tab 菜单样式
+  assert.match(editorCss, /\.tabContextMenu\s*\{[^}]*width:\s*240px/)
+  assert.match(editorCss, /\.tabMenuItem\s*\{[^}]*height:\s*28px/)
+})
+
+test('代码区右键菜单结构守卫：7 item + 2 sep 严格顺序，无书签/断点，含添加选中代码到对话', async () => {
+  const menuTsxSrc = read('src/client/editor/editor-context-menu.tsx')
+  // 菜单顺序块严格 9 行（不含注释行）：每项 1 条 entry，保证 sep 的位置也被锁定
+  const entriesBlock = menuTsxSrc.match(/EDITOR_CONTEXT_MENU_ENTRIES[^=]*=\s*\[([\s\S]*?)\n\]/)?.[1] ?? ''
+  const entriesLines = entriesBlock.split('\n').filter(line => line.trim().startsWith('{ kind:'))
+  assert.equal(entriesLines.length, 9, 'EDITOR_CONTEXT_MENU_ENTRIES 必须恰好 9 个条目')
+  const labelsInOrder = entriesLines.map((line) => {
+    if (line.includes("kind: 'sep'")) return 'sep'
+    return line.match(/label:\s*'([^']+)'/)?.[1] ?? ''
+  })
+  assert.deepEqual(labelsInOrder, [
+    '转到定义', '转到引用', '高亮', 'sep',
+    '查找…', '查找选中', '替换…', 'sep',
+    '添加选中代码到对话',
+  ])
+  assert.equal(labelsInOrder.filter(l => l !== 'sep').length, 7)
+  assert.equal(labelsInOrder.filter(l => l === 'sep').length, 2)
+  assert.ok(!labelsInOrder.includes('书签') && !labelsInOrder.includes('断点'))
+  // JSX 确实遍历 EDITOR_CONTEXT_MENU_ENTRIES 渲染
+  assert.match(menuTsxSrc, /EDITOR_CONTEXT_MENU_ENTRIES\.map\(/)
+  // 逐字段锁定 actionId / 快捷键 / 字体档位
+  const lineOf = (label) => entriesLines.find(l => l.includes(`label: '${label}',`)) ?? ''
+  const actionOf = (label) => lineOf(label).match(/actionId:\s*'([^']+)'/)?.[1]
+  const shortcutOf = (label) => lineOf(label).match(/shortcut:\s*'([^']+)'/)?.[1]
+  const shortcutStyleOf = (label) => lineOf(label).match(/shortcutStyle:\s*'([^']+)'/)?.[1]
+  assert.equal(actionOf('转到定义'), 'editor.action.revealDefinition')
+  assert.equal(actionOf('转到引用'), 'editor.action.goToReferences')
+  assert.equal(shortcutOf('高亮'), 'F8')
+  assert.equal(shortcutStyleOf('高亮'), 'inter')
+  assert.match(lineOf('高亮'), /highlight:\s*true/)
+  assert.equal(shortcutOf('查找…'), '⌘F')
+  assert.equal(shortcutStyleOf('查找…'), 'mono')
+  assert.equal(actionOf('查找…'), 'actions.find')
+  assert.equal(shortcutOf('查找选中'), undefined)
+  assert.equal(actionOf('查找选中'), 'actions.findWithSelection')
+  assert.equal(shortcutOf('替换…'), '⌘⌥F')
+  assert.equal(shortcutStyleOf('替换…'), 'mono')
+  assert.equal(actionOf('替换…'), 'editor.action.startFindReplaceAction')
+  assert.equal(shortcutOf('添加选中代码到对话'), undefined)
+  assert.match(lineOf('添加选中代码到对话'), /actionId:\s*ADD_SELECTION_TO_CHAT_ACTION\b/)
+  assert.match(menuTsxSrc, /export const ADD_SELECTION_TO_CHAT_ACTION\s*=\s*'corum\.add-selection-to-chat'/)
+})
+
+test('高亮开关逻辑：整词高亮范围计算 + toggle 开启/清空装饰集合', async () => {
+  const { computeWordHighlightRanges, WordHighlightController, WORD_HIGHLIGHT_CLASS_NAME } = await import('../lib/types/client/editor/word-highlight.js')
+  const model = createFakeModel('foo bar\nfoo FOOD\nFOO foo')
+  model.getLineContent = line => ('foo bar\nfoo FOOD\nFOO foo').split('\n')[line - 1] ?? ''
+  const ranges = computeWordHighlightRanges(model, { lineNumber: 1, column: 2 })
+  assert.deepEqual(ranges.map(r => [r.startLineNumber, r.startColumn, r.endLineNumber, r.endColumn]), [[1, 1, 1, 4], [2, 1, 2, 4], [3, 5, 3, 8]])
+  assert.deepEqual(computeWordHighlightRanges(model, null), [])
+  assert.deepEqual(computeWordHighlightRanges(createFakeModel('   '), { lineNumber: 1, column: 2 }), [], '纯空白行无词返回空')
+
+  const calls = { set: [], clear: 0 }
+  const instance = {
+    getModel: () => model,
+    getPosition: () => ({ lineNumber: 1, column: 2 }),
+    createDecorationsCollection: () => ({
+      set: (ds) => { calls.set.push(ds) },
+      clear: () => { calls.clear++ },
+    }),
+  }
+  const controller = new WordHighlightController(instance)
+  assert.equal(controller.isEnabled(), false)
+  assert.equal(controller.toggle(), true)
+  assert.equal(controller.isEnabled(), true)
+  assert.equal(calls.set.length, 1)
+  assert.equal(calls.set[0].length, 3)
+  assert.equal(calls.set[0][0].options.className, WORD_HIGHLIGHT_CLASS_NAME)
+  assert.equal(controller.toggle(), false)
+  assert.equal(controller.isEnabled(), false)
+  assert.equal(calls.clear, 1, '关闭时清空一次自有装饰集合')
+  assert.equal(calls.set.length, 1, '关闭后不再写入新高亮')
+  controller.dispose()
+})

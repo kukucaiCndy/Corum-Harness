@@ -799,6 +799,20 @@ export function registerIpc(
     return { path: picked.filePaths[0] }
   })
 
+  // 通用原生保存对话框（编辑器未命名 tab ⌘S）：只让用户选目标路径，不在主进程写盘，
+  // 文件写入仍由渲染层走 corumFs/write（保留项目根防穿越与父目录自动创建）。
+  ipcMain.handle('corum:save-file-dialog', async (_event, request: { title?: string; defaultPath?: string; filters?: Array<{ name: string; extensions: string[] }> }) => {
+    const win = getWindow()
+    if (win === null || win.isDestroyed()) return { path: null, error: 'no window' }
+    const picked = await dialog.showSaveDialog(win, {
+      title: request?.title ?? '保存文件',
+      ...(request?.defaultPath !== undefined && request.defaultPath !== '' ? { defaultPath: request.defaultPath } : {}),
+      ...(request?.filters !== undefined && request.filters.length > 0 ? { filters: request.filters } : {}),
+    })
+    if (picked.canceled || picked.filePath === undefined) return { path: null, cancelled: true }
+    return { path: picked.filePath }
+  })
+
   // ── 应用信息 ──────────────────────────────────────────────────────────
   //
   // 版本号读本包的 package.json，不用 `app.getVersion()`：dev 态主进程由

@@ -112,6 +112,35 @@ function diffTabPath(a: string, b: string): string {
  *  diff tab 分开，避免同文件重叠时误复用内容不同的 tab）。 */
 const REVIEW_DIFF_PREFIX = 'reviewdiff://'
 
+/** 未命名内存 tab 的合成 path 前缀（不落盘、不进资源管理器、不持久化；与 diff:// 同款先例）。 */
+export const UNTITLED_PATH_PREFIX = 'untitled://'
+
+/** 是否为未命名内存 tab 的合成路径。 */
+export function isUntitledPath(path: string): boolean {
+  return path.startsWith(UNTITLED_PATH_PREFIX)
+}
+
+/** 不在项目文件树内的合成/预览路径（diff、Review diff、外部只读预览、未命名内存 tab）。 */
+export function isNonTreeEditorPath(path: string): boolean {
+  return path.startsWith(DIFF_PATH_PREFIX) || path.startsWith(REVIEW_DIFF_PREFIX) || isUntitledPath(path) || isExternalPreviewPath(path)
+}
+
+/**
+ * 分配未命名 tab 序号 N：在 A/B 两组（共用同一序号空间）已存在的 `untitled://N` 中
+ * 取最大序号 + 1；已关闭的号允许复用（取现存最大值 +1 保证绝不与当前打开 tab 撞号）。
+ */
+export function nextUntitledNumber(groups: readonly (readonly { path: string }[])[]): number {
+  let max = 0
+  for (const tabs of groups) {
+    for (const tab of tabs) {
+      if (!tab.path.startsWith(UNTITLED_PATH_PREFIX)) continue
+      const n = Number(tab.path.slice(UNTITLED_PATH_PREFIX.length))
+      if (Number.isInteger(n) && n > max) max = n
+    }
+  }
+  return max + 1
+}
+
 /** diff 布局偏好（并排/内联）的 localStorage key。 */
 const DIFF_SIDE_BY_SIDE_KEY = 'corum.diff.sideBySide'
 
@@ -152,6 +181,8 @@ export interface EditorColumnInjected {
   readBinary: (path: string) => Promise<{ ok: boolean; error?: { message?: string }; value?: { mime: string; base64: string } }>
   /** 写文件内容（corumFs/write RPC，⌘S 保存；自动建父目录）。 */
   writeFile: (path: string, content: string) => Promise<{ ok: boolean; error?: { message?: string } }>
+  /** 原生保存对话框（只选保存路径不写盘；未命名 tab ⌘S 另存用；取消返回 `{ path: null, cancelled: true }`）。 */
+  saveFileDialog?: (options?: { title?: string; defaultPath?: string; filters?: Array<{ name: string; extensions: string[] }> }) => Promise<{ path: string | null; cancelled?: boolean; error?: string }>
   /** 新建目录（corumFs/mkdir RPC，recursive）。 */
   mkdirp: (path: string) => Promise<{ ok: boolean; error?: { message?: string } }>
   /** 删除文件/目录（corumFs/delete RPC，目录递归）。 */
@@ -361,7 +392,7 @@ function EditorTabStrip({
   splitEditor,
   activeTab,
   onToggleSplitEditor,
-  onToggleCreateRequest,
+  onCreateUntitled,
 }: {
   groupId: EditorGroupId
   tabs: EditorTab[]
@@ -380,7 +411,7 @@ function EditorTabStrip({
   splitEditor: boolean
   activeTab: EditorTab | null
   onToggleSplitEditor: () => void
-  onToggleCreateRequest: () => void
+  onCreateUntitled: (groupId: EditorGroupId) => void
 }): React.ReactElement {
   const tabListRef = useRef<HTMLDivElement | null>(null)
   const chipRef = useRef<HTMLButtonElement | null>(null)
@@ -457,9 +488,9 @@ function EditorTabStrip({
       title="新建文件"
       data-tab-add=""
       onClick={() => {
+        // `+` 新建内存未命名 tab（不落盘、不展开资源管理器新建行）。
         onFocusGroup(groupId)
-        if (explorerCollapsed) onToggleExplorerCollapsed(true)
-        onToggleCreateRequest()
+        onCreateUntitled(groupId)
       }}
     >
       <Plus size={13} strokeWidth={1.8} />
@@ -478,7 +509,7 @@ function EditorTabStrip({
               className={`${css.tab}${tab.path === activePath ? ` ${css.tabActive}` : ''}${tab.preview ? ` ${css.tabPreview}` : ''}${dragTabPath === tab.path ? ` ${css.tabDragging}` : ''}`}
               data-tab-active={tab.path === activePath || undefined}
               data-editor-tab={tab.path}
-              title={isExternalPreviewPath(tab.path) ? tab.title : tab.path}
+              title={isExternalPreviewPath(tab.path) || isUntitledPath(tab.path) ? tab.title : tab.path}
               draggable
               onDragStart={(e) => {
                 onDragTabChange(tab.path)
@@ -630,7 +661,7 @@ function EditorTabStrip({
   )
 }
 
-function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi, explorer, readFile, readBinary, writeFile, mkdirp, deletePath, renamePath, absolutePath, revealPath, addToConversation, addSelectionToConversation, releaseExternalPreview, startWatch, onFileChanged, browserOpen, browserUrl, onBrowserOpen, onBrowserClose }: EditorColumnProps & BrowserModeProps & { projectRoot: string }): React.ReactElement {
+function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi, explorer, readFile, readBinary, writeFile, saveFileDialog, mkdirp, deletePath, renamePath, absolutePath, revealPath, addToConversation, addSelectionToConversation, releaseExternalPreview, startWatch, onFileChanged, browserOpen, browserUrl, onBrowserOpen, onBrowserClose }: EditorColumnProps & BrowserModeProps & { projectRoot: string }): React.ReactElement {
   const dark = useDarkTheme()
   const cached = useMemo(() => projectStates.get(projectKey(projectRoot)), [projectStates, projectRoot])
   const persisted = useMemo(() => cached ?? loadPersisted(projectRoot), [cached, projectRoot])
@@ -727,8 +758,8 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   const [navLatestAt, setNavLatestAt] = useState<number | null>(null)
   /** git 状态摘要（`gitCore` RPC；拿不到 = null，对应文案降级省略）。 */
   const [gitSummary, setGitSummary] = useState<GitStatusSummary | null>(null)
-  /** tab 条 `+`（`QLOSG`）触发资源管理器新建输入行的信号。 */
-  const [createRequestSignal, setCreateRequestSignal] = useState(0)
+  /** 资源管理器外部触发根目录新建输入行的信号（tab 条 `+` 已改为新建未命名内存 tab，不再触发它，保留给 ExplorerPane 兼容 prop）。 */
+  const [createRequestSignal] = useState(0)
   /** Models of closed tabs to dispose (consumed once by MonacoEditor). */
   const [disposePaths, setDisposePaths] = useState<string[]>([])
   /**
@@ -767,33 +798,36 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
 
   // 持久化到 projectStates：openTabs/tabs/activePath 为 A 组（与既有脏检查/缓存契约兼容），
   // B 组独立写 openTabsB/tabsB/activePathB/splitEditor/focusedGroup。
+  // 外部只读预览与未命名内存 tab（`untitled://`）都不进持久化缓存（重启后不恢复）。
   useLayoutEffect(() => {
+    const persistable = (t: EditorTab): boolean => !isExternalPreviewPath(t.path) && !isUntitledPath(t.path)
+    const cleanPath = (p: string | null): string | null => p !== null && !isExternalPreviewPath(p) && !isUntitledPath(p) ? p : null
     projectStates.set(projectKey(projectRoot), {
-      openTabs: groupA.tabs,
-      tabs: groupA.tabs.map(t => t.path),
-      activePath: groupA.activePath,
+      openTabs: groupA.tabs.filter(persistable),
+      tabs: groupA.tabs.filter(persistable).map(t => t.path),
+      activePath: cleanPath(groupA.activePath),
       expandedDirs,
       explorerWidth,
       explorerCollapsed,
       splitEditor,
-      openTabsB: groupB.tabs,
-      tabsB: groupB.tabs.filter(t => !isExternalPreviewPath(t.path)).map(t => t.path),
-      activePathB: groupB.activePath !== null && isExternalPreviewPath(groupB.activePath) ? null : groupB.activePath,
+      openTabsB: groupB.tabs.filter(persistable),
+      tabsB: groupB.tabs.filter(persistable).map(t => t.path),
+      activePathB: cleanPath(groupB.activePath),
       focusedGroup: effectiveFocusGroup,
     })
   }, [projectStates, projectRoot, groupA, groupB, effectiveFocusGroup, splitEditor, expandedDirs, explorerWidth, explorerCollapsed])
 
   // ── 持久化（localStorage：A/B 两组 tabs/activePath + splitEditor + 资源管理器状态） ──
   useEffect(() => {
-    const cleanPath = (p: string | null): string | null => p !== null && isExternalPreviewPath(p) ? null : p
+    const cleanPath = (p: string | null): string | null => p !== null && !isExternalPreviewPath(p) && !isUntitledPath(p) ? p : null
     const state: PersistedEditorState = {
-      tabs: groupA.tabs.filter(t => !isExternalPreviewPath(t.path)).map(t => t.path),
+      tabs: groupA.tabs.filter(t => !isExternalPreviewPath(t.path) && !isUntitledPath(t.path)).map(t => t.path),
       activePath: cleanPath(groupA.activePath),
       explorerWidth,
       explorerCollapsed,
       expandedDirs,
       splitEditor,
-      tabsB: groupB.tabs.filter(t => !isExternalPreviewPath(t.path)).map(t => t.path),
+      tabsB: groupB.tabs.filter(t => !isExternalPreviewPath(t.path) && !isUntitledPath(t.path)).map(t => t.path),
       activePathB: cleanPath(groupB.activePath),
       focusedGroup: effectiveFocusGroup,
     }
@@ -832,11 +866,11 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   useEffect(() => {
     if (restoredRef.current) return
     restoredRef.current = true
-    // 合成 tab（对比 diff `diff://…` 与 Review 卡的改动 diff `reviewdiff://…`）都
-    // **不能**持久化：它们的 `diff` 字段（两侧路径/内存原文）没有落盘，重启后按普通
+    // 合成 tab（对比 diff `diff://…`、Review 卡的改动 diff `reviewdiff://…`、未命名 `untitled://…`）
+    // 都**不能**恢复：前两者内容不在普通文件里，未命名 tab 只活在内存中，重启后按普通
     // 文件 tab 恢复会去 readFile 一个假路径，得到一个报错的坏 tab。
     const isRestorablePath = (p: string): boolean =>
-      !p.startsWith(DIFF_PATH_PREFIX) && !p.startsWith(REVIEW_DIFF_PREFIX) && !isExternalPreviewPath(p)
+      !p.startsWith(DIFF_PATH_PREFIX) && !p.startsWith(REVIEW_DIFF_PREFIX) && !isUntitledPath(p) && !isExternalPreviewPath(p)
     const restoreInto = (setter: React.Dispatch<React.SetStateAction<EditorGroupState>>, wantedActive: string | null, rawPaths: string[]): void => {
       const paths = rawPaths.filter(isRestorablePath)
       if (paths.length === 0) return
@@ -944,6 +978,31 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       setter(prev => ({ ...prev, tabs: prev.tabs.map(t => t.path === path ? { ...t, error: msg } : t) }))
     }
   }, [groupA, groupB, readFile, showEditor, releaseExternalTabs])
+
+  /** 新建未命名内存 tab 到指定组并激活、聚焦；不进资源管理器、不落盘、不持久化。 */
+  const createUntitledTab = useCallback((groupId: EditorGroupId) => {
+    const n = nextUntitledNumber([groupA.tabs, groupB.tabs])
+    const path = `${UNTITLED_PATH_PREFIX}${n}`
+    const newTab: EditorTab = {
+      path,
+      title: `未命名-${n}`,
+      content: '',
+      savedContent: '',
+      language: 'plaintext',
+      error: null,
+      externalChanged: false,
+      preview: false,
+    }
+    showEditor()
+    setFocusedGroup(groupId)
+    const setter = groupId === 'B' ? setGroupB : setGroupA
+    setter(prev => ({
+      ...prev,
+      // 新建 tab 是固定 tab（非单击预览位），不挤掉本组已有预览 tab。
+      tabs: prev.tabs.some(t => t.path === path) ? prev.tabs : [...prev.tabs, newTab],
+      activePath: path,
+    }))
+  }, [groupA.tabs, groupB.tabs, showEditor])
 
   /** 当前聚焦组的 openFile（供面包屑跳转 / 资源管理器 / 快捷键 / 服务入口）。 */
   const openFile = useCallback(
@@ -1209,6 +1268,69 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   /** Save the focused active file (⌘S)。 */
   const saveActive = useCallback(async () => {
     if (activeTab === null || activeTab.diff !== undefined || isExternalPreviewPath(activeTab.path)) return
+    // 未命名 tab：即使内容为空（content === savedContent === ''）也走另存为对话框。
+    if (isUntitledPath(activeTab.path)) {
+      if (saveFileDialog === undefined) {
+        flashSaveFeedback({ kind: 'failed', message: '保存对话框不可用' })
+        return
+      }
+      const rootPrefix = projectRoot.replace(/\\/g, '/').replace(/\/+$/, '')
+      flashSaveFeedback({ kind: 'saving' })
+      try {
+        const picked = await saveFileDialog({ title: '保存文件', defaultPath: `${rootPrefix}/${activeTab.title}` })
+        // 用户取消：什么都不做（不报错、不清 dirty）。
+        if (picked.path === null || picked.path === undefined || picked.path === '') {
+          setSaveFeedback(null)
+          return
+        }
+        const pickedNorm = picked.path.replace(/\\/g, '/')
+        const rootCmp = /^[a-z]:/i.test(rootPrefix) ? rootPrefix.toLowerCase() : rootPrefix
+        const pickedCmp = /^[a-z]:/i.test(rootPrefix) ? pickedNorm.toLowerCase() : pickedNorm
+        if (!pickedCmp.startsWith(`${rootCmp}/`)) {
+          flashSaveFeedback({ kind: 'failed', message: '保存路径必须在当前项目目录内' })
+          return
+        }
+        // corumFs/write 吃「相对项目根、以 / 开头」的路径（前导斜杠会被 host 剥掉后 resolve(root, …)）。
+        const relPath = `/${pickedNorm.slice(rootPrefix.length + 1)}`
+        // 若保存目标路径已被另一个已打开 tab 占用，先拦下不写盘，避免两个 tab 指向同一文件互相覆盖。
+        const conflict = [...groupA.tabs, ...groupB.tabs].some(t => t.path === relPath && t.path !== activeTab.path)
+        if (conflict) {
+          flashSaveFeedback({ kind: 'failed', message: '该文件已在另一个标签页中打开' })
+          return
+        }
+        const result = await writeFile(relPath, activeTab.content)
+        if (!result.ok) {
+          const msg = result.error?.message ?? '未知错误'
+          console.error('[editor] 保存失败', relPath, msg)
+          flashSaveFeedback({ kind: 'failed', message: msg })
+          return
+        }
+        const newPath = relPath
+        const newTitle = pickedNorm.split('/').pop() ?? activeTab.title
+        const newLanguage = languageFromPath(newTitle, activeTab.language)
+        const fromPath = activeTab.path
+        const renameSavedTab = (prev: EditorGroupState): EditorGroupState => {
+          const hasSource = prev.tabs.some(t => t.path === fromPath)
+          return {
+            ...prev,
+            activePath: prev.activePath === fromPath ? newPath : prev.activePath,
+            tabs: hasSource
+              ? prev.tabs.map(t => t.path === fromPath ? { ...t, path: newPath, title: newTitle, language: newLanguage, savedContent: activeTab.content, externalChanged: false, preview: false } : t)
+              : prev.tabs,
+          }
+        }
+        // 释放 untitled://N 的模型缓存（Monaco 模型按 modelScope\0path 缓存），后续切回新路径会按新内容建模型。
+        setDisposePaths(prev => prev.includes(fromPath) ? prev : [...prev, fromPath])
+        setGroupA(renameSavedTab)
+        setGroupB(renameSavedTab)
+        setTreeRefreshGen(g => g + 1)
+        flashSaveFeedback({ kind: 'saved' }, 1600)
+      } catch (err) {
+        console.error('[editor] 另存为异常', activeTab.path, err)
+        flashSaveFeedback({ kind: 'failed', message: String(err) })
+      }
+      return
+    }
     if (activeTab.content === activeTab.savedContent) {
       flashSaveFeedback({ kind: 'saved' }, 1600)
       return
@@ -1233,7 +1355,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       console.error('[editor] 保存异常', activeTab.path, err)
       flashSaveFeedback({ kind: 'failed', message: String(err) })
     }
-  }, [activeTab, writeFile, flashSaveFeedback])
+  }, [activeTab, writeFile, saveFileDialog, projectRoot, groupA.tabs, groupB.tabs, flashSaveFeedback])
 
   // ⌘S keyboard shortcut for save. Monaco 编辑器内由 Monaco keybinding service
   // 处理（MonacoEditor 注册 addCommand）；编辑器外（文件树聚焦等）由本 window
@@ -1362,7 +1484,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       lastGeneration = next
       if (disposed) return
       applyChanges(tabsRef.current
-        .filter(t => t.kind !== 'image' && t.kind !== 'video')
+        .filter(t => t.kind !== 'image' && t.kind !== 'video' && !isNonTreeEditorPath(t.path))
         .map(t => ({ path: t.path, kind: 'change' as const })))
     })
 
@@ -1564,7 +1686,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
 
   /** tab 激活 → 文件树自动展开父级目录。 */
   useEffect(() => {
-    if (activePath === null || isExternalPreviewPath(activePath)) return
+    if (activePath === null || isNonTreeEditorPath(activePath)) return
     // 自动展开所有父级目录
     const parts = activePath.split('/').filter(Boolean)
     const parents: string[] = []
@@ -1721,9 +1843,8 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     }).catch(() => {})
   }, [getAbsolutePath])
 
-  /** 判断 tab 路径是否不在项目文件树内（合成 diff / 外部只读预览）。 */
-  const isNonTreePath = (path: string): boolean =>
-    path.startsWith(DIFF_PATH_PREFIX) || path.startsWith(REVIEW_DIFF_PREFIX) || isExternalPreviewPath(path)
+  /** 判断 tab 路径是否不在项目文件树内（合成 diff / 外部只读预览 / 未命名内存 tab）。 */
+  const isNonTreePath = (path: string): boolean => isNonTreeEditorPath(path)
 
   /** tab 右键「在资源管理器中显示」：展开资源管理器与父级目录，激活该 tab 并滚动定位到树中该行。 */
   const revealTabInExplorer = useCallback((groupId: EditorGroupId, path: string) => {
@@ -1919,7 +2040,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
         splitEditor={splitEditor}
         activeTab={g.tabs.find(t => t.path === g.activePath) ?? null}
         onToggleSplitEditor={toggleSplitEditor}
-        onToggleCreateRequest={() => setCreateRequestSignal(n => n + 1)}
+        onCreateUntitled={createUntitledTab}
       />
     )
   }
@@ -2030,7 +2151,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
               workspacePath={projectRoot}
               onToggleCollapsed={() => { onToggleExplorerCollapsed() }}
               onOpenFile={openFile}
-              activeFilePath={activePath}
+              activeFilePath={activePath !== null && isNonTreeEditorPath(activePath) ? null : activePath}
               expandedPaths={expandedDirs}
               onExpandedChange={setExpandedDirs}
               refreshGen={treeRefreshGen}

@@ -227,6 +227,8 @@ export interface CorumDesktopBridge {
   pickDirectory: (options?: { title?: string; defaultPath?: string }) => Promise<{ path: string | null; cancelled?: boolean; error?: string }>
   /** Pick a file via a native open-file dialog (e.g. extension-pack ZIP import). */
   pickFile: (options?: { title?: string; defaultPath?: string; filters?: Array<{ name: string; extensions: string[] }> }) => Promise<{ path: string | null; cancelled?: boolean; error?: string }>
+  /** 原生保存文件对话框（只选保存路径，调用方负责写盘；取消返回 `{ path: null, cancelled: true }`）。 */
+  saveFileDialog: (options?: { title?: string; defaultPath?: string; filters?: Array<{ name: string; extensions: string[] }> }) => Promise<{ path: string | null; cancelled?: boolean; error?: string }>
   /**
    * 在系统文件管理器中**揭示**一个已存在的文件（更新面板「打开所在目录」）。
    * 只揭示、不执行；路径不存在时返回 `{ ok: false }`。
@@ -500,6 +502,9 @@ contextBridge.exposeInMainWorld('corumDesktop', {
   /** Pick a file via a native open-file dialog (e.g. extension-pack ZIP import). */
   pickFile: (options?: { title?: string; defaultPath?: string; filters?: Array<{ name: string; extensions: string[] }> }): Promise<{ path: string | null; cancelled?: boolean; error?: string }> =>
     ipcRenderer.invoke('corum:pick-file', options ?? {}),
+  /** 原生保存文件对话框（编辑器未命名 tab ⌘S 另存为；只选路径不写盘）。 */
+  saveFileDialog: (options?: { title?: string; defaultPath?: string; filters?: Array<{ name: string; extensions: string[] }> }): Promise<{ path: string | null; cancelled?: boolean; error?: string }> =>
+    ipcRenderer.invoke('corum:save-file-dialog', options ?? {}),
   /** 壳层 combo 管理页：读取所有已配置且可用的 combo。 */
   listCombos: (): Promise<unknown[]> =>
     ipcRenderer.invoke('corum:combos-list'),

@@ -24,7 +24,7 @@
  * @module corum-desktop/client/editor/MonacoEditor
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { MessageSquarePlus } from 'lucide-react'
 import { installMinimapViewport } from './minimap-viewport.ts'
 import { readOnlyOptionOf, syncEditableReadOnly } from './editable-readonly.ts'
@@ -45,7 +45,7 @@ import 'monaco-editor/nls/lang/zh-cn.js'
 // side-effect import specifier 会被 bundler 原样保留为运行时 require——dsh
 // 模块表没有这些 seed（「missed the module table」白屏）。主入口是模块表
 // seed（monaco-editor 裸名），其内部依赖全部内联，不产生运行时 require。
-import { editor, MarkerSeverity } from 'monaco-editor'
+import { editor, KeyCode, MarkerSeverity } from 'monaco-editor'
 import type { editor as MonacoEditorApi } from 'monaco-editor'
 import { applyCorumTheme, corumThemeName, defineCorumThemes } from './monaco-theme.ts'
 import { installMonacoWorkerEnvironment } from './worker.ts'
@@ -53,6 +53,8 @@ import { getCorumMonacoInstance, setCorumMonacoInstance, type CorumMonacoInstanc
 import { DEFAULT_EDITOR, getFontPrefsInstance } from './font-prefs.ts'
 import { countWordOccurrencesInModel, readSymbolWithBodyAtCursor, readWordOccurrencesInModel, type SymbolBodySnapshot, type WordOccurrenceCount, type WordOccurrenceItem } from './breadcrumb-nav.ts'
 import { DEFAULT_DISPLAY_PREFS, displayOptions, getDisplayPrefsInstance } from './display-prefs.ts'
+import { EditorContextMenu, type EditorContextMenuState } from './editor-context-menu.tsx'
+import { WordHighlightController } from './word-highlight.ts'
 
 /** One code file shown in the editor. */
 export interface MonacoFileModel {
@@ -180,6 +182,16 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
   const onAddSelectionRef = useRef(onAddSelection)
   onAddSelectionRef.current = onAddSelection
   const [selectedCode, setSelectedCode] = useState<(EditorSelection & { top: number; left: number }) | null>(null)
+  const [editorMenu, setEditorMenu] = useState<EditorContextMenuState | null>(null)
+  const [highlightEnabled, setHighlightEnabled] = useState(false)
+  const wordHighlightRef = useRef<WordHighlightController | null>(null)
+  const closeEditorMenu = useCallback(() => setEditorMenu(null), [])
+  const toggleWordHighlight = useCallback(() => {
+    const controller = wordHighlightRef.current
+    if (controller === null) return
+    const next = controller.toggle()
+    setHighlightEnabled(next)
+  }, [])
   const hostRef = useRef<HTMLDivElement | null>(null)
   const editorRef = useRef<MonacoEditorApi.IStandaloneCodeEditor | null>(null)
   const bridgeInstanceRef = useRef<CorumMonacoInstance | null>(null)
@@ -251,6 +263,10 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
         // widget 渲染进 .shadow-root-host 的 shadow root，document 级玻璃拟态
         // CSS 与 --vscode-menu-* token 覆盖全部失效，菜单退化为暗色原生块。
         useShadowDOM: false,
+        // 右键菜单按稿 `X1Djho` 自建（EditorContextMenu）：关闭 Monaco 内置右键菜单（30 号选项默认 true），
+        // Monaco ContextMenuController 在 `_onContextMenu` 里首判 `getOption(30)`，false 即不弹内置菜单，
+        // 仅把光标移到右键落点；自定义菜单由外层 host 的捕获阶段 onContextMenu 唤起。
+        contextmenu: false,
         // 括号/缩进/折叠/空白字符（VS Code 默认体验对齐）。
         matchBrackets: 'always',
         bracketPairColorization: { enabled: true },
@@ -427,6 +443,31 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
           onContentChangeRef.current?.(model.getValue())
         }
       })
+      // 高亮开关：自建装饰集合 + F8 快捷键（addAction 动态 keybinding weight1=1000，高于 Monaco 内置 F8 跳转下一错误的 weight1=100）。
+      const wordHighlight = new WordHighlightController(instance)
+      wordHighlightRef.current = wordHighlight
+      const highlightCursorListener = instance.onDidChangeCursorPosition(() => {
+        if (wordHighlight.isEnabled()) wordHighlight.refresh()
+      })
+      const highlightContentListener = instance.onDidChangeModelContent(() => {
+        if (wordHighlight.isEnabled()) wordHighlight.refresh()
+      })
+      // 注册 F8 快捷键（不带 contextMenuGroupId 故不会进任何 Monaco 菜单；contextmenu:false 已关掉内置菜单）。
+      const highlightF8Action = instance.addAction({
+        id: 'corum.toggle-word-highlight',
+        label: '切换高亮',
+        keybindings: [KeyCode.F8],
+        keybindingContext: 'editorTextFocus',
+        run: () => { toggleWordHighlight() },
+      })
+      extraDisposablesRef.current.push(() => {
+        highlightCursorListener.dispose()
+        highlightContentListener.dispose()
+        highlightF8Action.dispose()
+        wordHighlight.dispose()
+        wordHighlightRef.current = null
+        setHighlightEnabled(false)
+      })
       instance.onDidChangeCursorPosition((e) => {
         onCursorChangeRef.current?.({ line: e.position.lineNumber, column: e.position.column })
       })
@@ -556,7 +597,27 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
       data-monaco-editor=""
       style={{ height: '100%', minHeight: '0', width: '100%', position: 'relative' }}
     >
-      <div ref={hostRef} style={{ height: '100%', width: '100%' }} />
+      <div
+        ref={hostRef}
+        style={{ height: '100%', width: '100%' }}
+        // 捕获阶段拦截代码区 contextmenu：preventDefault 拦原生菜单；配合 `contextmenu: false` Monaco 内置菜单不弹，
+        // 同时保留冒泡让 Monaco 把焦点与光标移到右键落点（转到定义/高亮等依赖光标位置）。查找框输入区不劫持。
+        onContextMenuCapture={(event) => {
+          const target = event.target as HTMLElement | null
+          if (target !== null && (target.closest('.find-widget') !== null || (target.closest('input, textarea') !== null && target.closest('.inputarea') === null))) return
+          event.preventDefault()
+          setEditorMenu({ x: event.clientX, y: event.clientY })
+        }}
+      />
+      {editorMenu !== null && (
+        <EditorContextMenu
+          state={editorMenu}
+          host={editorRef.current}
+          highlightEnabled={highlightEnabled}
+          onToggleHighlight={toggleWordHighlight}
+          onClose={closeEditorMenu}
+        />
+      )}
       {selectedCode && onAddSelection && <button type="button" className={css.addSelection} style={{ top: selectedCode.top, left: selectedCode.left }}
         onMouseDown={event => event.preventDefault()} onClick={() => { onAddSelection(selectedCode); setSelectedCode(null) }}>
         <MessageSquarePlus size={14} /> 添加到对话 <span>{selectedCode.endLine - selectedCode.startLine + 1} 行</span>

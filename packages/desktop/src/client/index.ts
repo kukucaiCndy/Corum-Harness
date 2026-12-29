@@ -348,6 +348,12 @@ export function apply(ctx: Context): void {
           // 视平面资源卫生：外部只读预览的 tab 关掉后撤销 host 侧登记。
           releaseExternalPreview: async (path) => await corumFs.releaseExternalPreview(path),
           writeFile: async (path, content) => await corumFs.write(path, content),
+          // 原生保存对话框走 window.corumDesktop 桥（红线 1 合法只读挂载；宿主未重启升级前该面缺席 ⇒ 返回明确 error）。
+          saveFileDialog: async (options) => {
+            const bridge = (window as unknown as { corumDesktop?: { saveFileDialog?: (opts?: { title?: string; defaultPath?: string; filters?: Array<{ name: string; extensions: string[] }> }) => Promise<{ path: string | null; cancelled?: boolean; error?: string }> } }).corumDesktop
+            if (typeof bridge?.saveFileDialog !== 'function') return { path: null, error: '保存对话框桥不可用（请重启应用）' }
+            return await bridge.saveFileDialog(options)
+          },
           mkdirp: async (path) => await corumFs.mkdir(path),
           deletePath: async (path) => await corumFs.delete(path),
           renamePath: async (from, to) => await corumFs.rename(from, to),

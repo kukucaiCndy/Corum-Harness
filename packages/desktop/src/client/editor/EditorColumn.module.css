@@ -966,6 +966,101 @@ body[data-ds-dark-theme] .tabOverflowMenu {
   margin: 0;
   background: var(--corum-glass-border);
 }
+
+/* ── 代码区右键菜单 `X1Djho`（200 宽 · item 26 · gap 8 · pad 6 · 容器 gap 2；与 tab 菜单 tyrTp 分开） ── */
+.editorContextMenu {
+  position: fixed;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 200px;
+  padding: 6px;
+  box-sizing: border-box;
+  border-radius: 0;
+  background: #FFFFFF;
+  border: 1px solid var(--corum-glass-border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+body[data-ds-dark-theme] .editorContextMenu {
+  background: #1B1B27;
+}
+.editorContextMenuItem {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 26px;
+  flex: none;
+  gap: 8px;
+  padding: 0;
+  box-sizing: border-box;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.editorContextMenuItem:hover:not(:disabled) { background: var(--corum-glass-3); }
+.editorContextMenuItem:disabled { cursor: default; }
+.editorContextMenuItem:disabled .editorContextMenuLabel { color: var(--dsw-alias-label-dimmed); }
+.editorContextMenuPad {
+  width: 12px;
+  height: 1px;
+  flex: none;
+}
+.editorContextMenuCheck {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--corum-brand-accent);
+  opacity: 0;
+}
+.editorContextMenuCheck svg {
+  width: 12px;
+  height: 12px;
+}
+.editorContextMenuCheckOn { opacity: 1; }
+.editorContextMenuLabel {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+}
+.editorContextMenuItemHighlight .editorContextMenuLabel {
+  color: var(--corum-brand-accent);
+}
+.editorContextMenuShortcut {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+/* `F8` 快捷键走 Inter（稿面 `utlVl` 的 `k` 字体为 Inter 10.5，与 `⌘F`/`⌘⌥F` 的 Mono 区分）。 */
+.editorContextMenuShortcutInter {
+  font-family: 'Inter', system-ui, sans-serif;
+}
+.editorContextMenuSep {
+  width: 100%;
+  height: 1px;
+  flex: none;
+  margin: 0;
+  background: var(--corum-glass-border);
+}
+
+/* 高亮开关的编辑器内高亮块（本轮不接 overviewRuler 滚动条标记）。 */
+:global(.monaco-editor .corum-word-highlight) {
+  background: var(--corum-accent-tint, rgba(58, 62, 168, 0.16));
+  border-radius: 0;
+}
 .crumbLink {
   padding: 0;
   border: none;
