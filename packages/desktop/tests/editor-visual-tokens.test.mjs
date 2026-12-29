@@ -730,3 +730,118 @@ test('S1 tab 条图标守卫（jg7WK）：普通文件 file-code 12×12、图片
   assert.match(colTsx, /<ImageIcon size=\{12\} strokeWidth=\{1\.8\} \/> : <FileCode size=\{12\} strokeWidth=\{1\.8\} \/>/)
   assert.match(colTsx, /<span className=\{css\.tabOverflowItemIcon\}><FileCode size=\{12\} strokeWidth=\{1\.8\} \/><\/span>/)
 })
+
+test('S2 diff 主题对账：增删行前景色 $add-text/$del-text 双值 + 浅色整行底色修复 + 三类语义色与字内底色未改', () => {
+  const themeSrc = read('src/client/editor/monaco-theme.ts')
+  // 三类语义色规则原样保留（keyword accent / string state-success / comment label-tertiary）
+  assert.match(themeSrc, /\{ token: '', foreground: labelPrimary\.slice\(1\) \}/)
+  assert.match(themeSrc, /\{ token: 'keyword', foreground: brandAccent\.slice\(1\) \}/)
+  assert.match(themeSrc, /\{ token: 'string', foreground: stateSuccess\.slice\(1\) \}/)
+  assert.match(themeSrc, /\{ token: 'comment', foreground: labelTertiary\.slice\(1\) \}/)
+  const semanticFn = themeSrc.match(/function semanticRules\([^)]*\):[^\{]+\{[\s\S]*?\n\}/)?.[0] ?? ''
+  assert.doesNotMatch(semanticFn, /add-text|del-text|1F6B4F|B3261E|5FD3A6|FF7B6E/)
+
+  // light 分支（第一个 corum-light 块）
+  const lightBlock = themeSrc.split("'corum-light': {")[1]?.split("'corum-dark': {")[0] ?? ''
+  const darkBlock = themeSrc.split("'corum-dark': {")[1]?.split('/** Registered-once flag')[0] ?? ''
+  assert.notEqual(lightBlock, '', '缺少 corum-light colors 块')
+  assert.notEqual(darkBlock, '', '缺少 corum-dark colors 块')
+  // 浅色整行底色改为 add/del 一族浅色 #1F6B4F14 / #B3261E14（与 light gutter 对齐）；dark 保持 #5FD3A614 / #FF7B6E14
+  assert.match(lightBlock, /'diffEditor\.insertedLineBackground':\s*'#1F6B4F14'/)
+  assert.match(lightBlock, /'diffEditor\.removedLineBackground':\s*'#B3261E14'/)
+  assert.match(darkBlock, /'diffEditor\.insertedLineBackground':\s*'#5FD3A614'/)
+  assert.match(darkBlock, /'diffEditor\.removedLineBackground':\s*'#FF7B6E14'/)
+  // 字内底色与 gutter 原有正确值不变
+  assert.match(lightBlock, /'diffEditor\.insertedTextBackground':\s*'#1F6B4F33'/)
+  assert.match(lightBlock, /'diffEditor\.removedTextBackground':\s*'#B3261E33'/)
+  assert.match(darkBlock, /'diffEditor\.insertedTextBackground':\s*'#5FD3A633'/)
+  assert.match(darkBlock, /'diffEditor\.removedTextBackground':\s*'#FF7B6E33'/)
+  assert.match(lightBlock, /'diffEditorGutter\.insertedLineBackground':\s*'#1F6B4F14'/)
+  assert.match(lightBlock, /'diffEditorGutter\.removedLineBackground':\s*'#B3261E14'/)
+  assert.match(darkBlock, /'diffEditorGutter\.insertedLineBackground':\s*'#5FD3A614'/)
+  assert.match(darkBlock, /'diffEditorGutter\.removedLineBackground':\s*'#FF7B6E14'/)
+
+  // 增删行前景色（CSS 覆盖 inlineClassName + +/- 符号）：$add-text light #1F6B4F / dark #5FD3A6；$del-text light #B3261E / dark #FF7B6E
+  const editorCss = read('src/client/editor/EditorColumn.module.css')
+  assert.match(editorCss, /\.diffView\s+:global\(\.monaco-editor\s+\.diff-fg-added\)\s*\{\s*color:\s*#1F6B4F\s*!important;\s*\}/)
+  assert.match(editorCss, /\.diffView\s+:global\(\.monaco-editor\s+\.diff-fg-removed\)\s*\{\s*color:\s*#B3261E\s*!important;\s*\}/)
+  assert.match(editorCss, /body\[data-ds-dark-theme\]\s+\.diffView\s+:global\(\.monaco-editor\s+\.diff-fg-added\)\s*\{\s*color:\s*#5FD3A6\s*!important;\s*\}/)
+  assert.match(editorCss, /body\[data-ds-dark-theme\]\s+\.diffView\s+:global\(\.monaco-editor\s+\.diff-fg-removed\)\s*\{\s*color:\s*#FF7B6E\s*!important;\s*\}/)
+  // 增删 +/- 符号也走同一组色
+  assert.match(editorCss, /insert-sign\)[\s\S]*?color:\s*#1F6B4F\s*!important/)
+  assert.match(editorCss, /delete-sign\)[\s\S]*?color:\s*#B3261E\s*!important/)
+
+  // DiffViewer 确实挂上 inlineClassName 装饰（不是死 CSS）
+  const diffSrc = read('src/client/editor/DiffViewer.tsx')
+  assert.match(diffSrc, /inlineClassName:\s*'diff-fg-added'/)
+  assert.match(diffSrc, /inlineClassName:\s*'diff-fg-removed'/)
+  assert.match(diffSrc, /createDecorationsCollection\(\)/)
+})
+
+test('S2 diff tab 图标/文案、面包屑 diff 计数与两个按钮规格守卫', () => {
+  const colTsx = read('src/client/editor/EditorColumn.tsx')
+  assert.match(colTsx, /import\s*\{[^}]*\bFileDiff\b[^}]*\}\s*from\s*'lucide-react'/)
+  assert.match(colTsx, /if \(tab\.diff !== undefined\) return <FileDiff size=\{12\} strokeWidth=\{1\.8\} \/>/)
+  // 单文件 diff 加 `diff · ` 前缀，双文件对比保持 `A ↔ B`
+  assert.match(colTsx, /title:\s*`diff · \$\{name\}`/)
+  assert.match(colTsx, /title:\s*`\$\{nameA\} ↔ \$\{nameB\}`/)
+  // 面包屑传入 diffCountLabel（仅 diff tab），引用内容走既有 addSelectionToConversation
+  assert.match(colTsx, /diffCountLabel=\{tab\.diff !== undefined/)
+  assert.match(colTsx, /addSelectionToConversation\(absolute,/)
+  assert.match(colTsx, /formatDiffBreadcrumbCount\(tabDiffSummary\)/)
+
+  const crumbSrc = read('src/client/editor/Breadcrumb.tsx')
+  const spacerIdx = crumbSrc.indexOf('className={css.spacer}')
+  const diffIdx = crumbSrc.indexOf('data-crumb-diff-count=')
+  const navIdx = crumbSrc.indexOf('className={css.crumbNav}')
+  assert.ok(spacerIdx !== -1 && diffIdx > spacerIdx && navIdx > diffIdx, '面包屑顺序必须是 spacer → diffCount → nav-history')
+  const editorCss = read('src/client/editor/EditorColumn.module.css')
+  const crumbDiffBlock = editorCss.match(/\.crumbDiffCount\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(crumbDiffBlock, /font-family:\s*'Inter'/)
+  assert.match(crumbDiffBlock, /font-size:\s*calc\(10\.5px\s*\*\s*var\(--corum-ui-font-scale,\s*1\)\)/)
+  assert.match(crumbDiffBlock, /font-weight:\s*normal/)
+  assert.match(crumbDiffBlock, /color:\s*var\(--dsw-alias-label-tertiary\)/)
+
+  // 两个按钮：CSS r0 / 24 高 / 字号缩放 / 配色；暂存降级 disabled + title
+  const stageBlock = editorCss.match(/\.diffStageBtn\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.notEqual(stageBlock, '', '缺少 .diffStageBtn 规则')
+  assert.match(stageBlock, /height:\s*24px/)
+  assert.match(stageBlock, /border-radius:\s*0/)
+  assert.match(stageBlock, /font-size:\s*calc\(11px\s*\*\s*var\(--corum-ui-font-scale,\s*1\)\)/)
+  assert.match(stageBlock, /border:\s*1px\s+solid\s+var\(--corum-brand-border-30\)/)
+  assert.match(stageBlock, /background:\s*var\(--corum-accent-tint\)/)
+  const stageLabelBlock = editorCss.match(/\.diffStageBtnLabel\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(stageLabelBlock, /font-family:\s*'Inter'/)
+  assert.match(stageLabelBlock, /font-weight:\s*500/)
+  assert.match(stageLabelBlock, /color:\s*var\(--corum-brand-accent\)/)
+  assert.match(stageLabelBlock, /font-size:\s*calc\(11px\s*\*\s*var\(--corum-ui-font-scale,\s*1\)\)/)
+
+  const refBlock = editorCss.match(/\.diffReferenceBtn\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.notEqual(refBlock, '', '缺少 .diffReferenceBtn 规则')
+  assert.match(refBlock, /height:\s*24px/)
+  assert.match(refBlock, /border-radius:\s*0/)
+  assert.match(refBlock, /font-size:\s*calc\(11px\s*\*\s*var\(--corum-ui-font-scale,\s*1\)\)/)
+  assert.match(refBlock, /border:\s*1px\s+solid\s+var\(--corum-glass-border\)/)
+  assert.match(refBlock, /background:\s*var\(--corum-glass-2\)/)
+  assert.match(refBlock, /gap:\s*5px/)
+  const refLabelBlock = editorCss.match(/\.diffReferenceBtnLabel\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(refLabelBlock, /font-family:\s*'Inter'/)
+  assert.match(refLabelBlock, /font-weight:\s*normal/)
+  assert.match(refLabelBlock, /color:\s*var\(--dsw-alias-label-secondary\)/)
+  const refSvgBlock = editorCss.match(/\.diffReferenceBtn\s+svg\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(refSvgBlock, /width:\s*11px/)
+  assert.match(refSvgBlock, /height:\s*11px/)
+  assert.match(refSvgBlock, /color:\s*var\(--dsw-alias-label-secondary\)/)
+
+  const diffSrc = read('src/client/editor/DiffViewer.tsx')
+  assert.match(diffSrc, /import\s*\{[^}]*\bMessageSquarePlus\b[^}]*\}\s*from\s*'lucide-react'/)
+  assert.match(diffSrc, /<MessageSquarePlus size=\{11\}/)
+  // 暂存按钮 disabled + title，不做假按钮
+  assert.match(diffSrc, /disabled\s*\n\s*title="暂存能力尚未接入"/)
+  // 位置顺序：spacer → 暂存 → 引用到上下文 → diffActions
+  const spacerPos = diffSrc.indexOf('<div className={css.spacer} />')
+  const stagePos = diffSrc.indexOf('className={css.diffStageBtn}')
+  const refPos = diffSrc.indexOf('className={css.diffReferenceBtn}')
+  const actionsPos = diffSrc.indexOf('className={css.diffActions}')
+  assert.ok(spacerPos !== -1 && stagePos > spacerPos && refPos > stagePos && actionsPos > refPos, 'diff-head 按钮顺序必须是 spacer → 暂存变更 → 引用到上下文 → 视图动作')
+})

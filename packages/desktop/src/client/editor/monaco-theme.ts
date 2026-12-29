@@ -88,9 +88,10 @@ const CORUM_THEMES: Record<'corum-light' | 'corum-dark', MonacoEditorApi.IStanda
       'editor.selectionHighlightBackground': '#3A3EA822',
       'editorGhostText.foreground': '#67625788',
       // ── diff（影子仓库的改动对比）────────────────────────────────────────
-      // rGMLq：删除 `#FF7B6E14` / 新增 `#5FD3A614`（稿面暗色值；删除/新增文字色见下方 overrides）。
-      'diffEditor.insertedLineBackground': '#5FD3A614',
-      'diffEditor.removedLineBackground': '#FF7B6E14',
+      // rGMLq：light 整行底色走 `$add-text`/`$del-text` 一族的 14 alpha（与同分支 gutter 对齐）；
+      // 增删行前景色在 DiffViewer 用 inlineClassName 装饰 + EditorColumn.module.css 覆盖（理由见 CSS 注释）。
+      'diffEditor.insertedLineBackground': '#1F6B4F14',
+      'diffEditor.removedLineBackground': '#B3261E14',
       'diffEditor.insertedTextBackground': '#1F6B4F33',
       'diffEditor.removedTextBackground': '#B3261E33',
       'diffEditor.diagonalFill': '#0E0E1C0A',

@@ -645,6 +645,15 @@
   font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
   color: var(--dsw-alias-label-tertiary);
 }
+/* S2 稿面 `f1ez7`：Inter 10.5 `$label-tertiary`，位于 sp 之后、nav-history 之前（diff tab 时替代处引用段）。 */
+.crumbDiffCount {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
 .crumbSep {
   display: inline-flex;
   color: var(--dsw-alias-label-tertiary);
@@ -797,6 +806,65 @@
 }
 .diffToggle:hover {
   background: var(--corum-glass-3);
+}
+
+/* S2 `d3fo6j` btn · 暂存此块（文案「暂存变更」）：h24 · r0 · 1px `$brand-border-30` inner · `$accent-tint` · pad[0,8] · 文案 Inter 11/500 `$brand-accent`。
+   仓内尚无 git 暂存 RPC，按钮 disabled 降级，`opacity: 1` 保证稿面配色如实呈现。 */
+.diffStageBtn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--corum-brand-border-30);
+  border-radius: 0;
+  background: var(--corum-accent-tint);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 500;
+  color: var(--corum-brand-accent);
+  opacity: 1;
+  cursor: default;
+  box-sizing: border-box;
+}
+.diffStageBtnLabel {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 500;
+  color: var(--corum-brand-accent);
+}
+
+/* S2 `UzFYH` btn · 引用到上下文：h24 · r0 · 1px `$glass-border` inner · `$glass-2` · gap 5 · pad[0,8]。 */
+.diffReferenceBtn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  box-sizing: border-box;
+}
+.diffReferenceBtn svg {
+  width: 11px;
+  height: 11px;
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+}
+.diffReferenceBtnLabel {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
 }
 
 .comparisonSidebar { height: 100%; padding: 0 8px 10px; overflow-y: auto; }
@@ -1322,6 +1390,46 @@ body[data-ds-dark-theme] .f8Hud {
   box-shadow: none !important;
   font-size: 11.5px;
   line-height: 24px;
+}
+
+/*
+ * S2 增删行前景色（`$add-text` / `$del-text`）：light `#1F6B4F`/`#B3261E`、dark `#5FD3A6`/`#FF7B6E`。
+ * 为什么用 DiffViewer 的 inlineClassName 装饰而不是普通 `.line-insert` CSS 选择器：
+ * Monaco 0.56 把 `line-insert` / `line-delete` 的 `className` 画在 `.view-overlays` 的 `.cdr` 背景层，
+ * 与文本 `.view-line` 是兄弟而非父子（设 color 到背景盒不会传到兄弟文本）；文本 token 是带 `.mtkN` 的 span。
+ * 官方 `inlineClassName` 会把类直接挂到行内 token span（`.mtkN diff-fg-added`），这里用 !important 压过
+ * `.mtkN { color: … }` 语法色；增删行内 keyword/string/comment 也统一呈增删色（对齐稿面整行 `$add-text`/`$del-text`）。
+ * 注意：本 CSS 只作用于 diff 视图，不改 `monaco-theme.ts` 的三类语法语义色规则。
+ * `--corum-add-text` / `--corum-del-text` 未注册在全局 token 表，按稿面 hex 写双主题值（稿面已知形式例外）。
+ */
+.diffView :global(.monaco-editor .diff-fg-added) {
+  color: #1F6B4F !important;
+}
+.diffView :global(.monaco-editor .diff-fg-removed) {
+  color: #B3261E !important;
+}
+body[data-ds-dark-theme] .diffView :global(.monaco-editor .diff-fg-added) {
+  color: #5FD3A6 !important;
+}
+body[data-ds-dark-theme] .diffView :global(.monaco-editor .diff-fg-removed) {
+  color: #FF7B6E !important;
+}
+/* `+` / `-` 增删指示符号（insert-sign / delete-sign）同色。 */
+.diffView :global(.monaco-editor .margin-view-overlays .insert-sign),
+.diffView :global(.monaco-editor .inline-added-margin-view-zone .insert-sign) {
+  color: #1F6B4F !important;
+}
+.diffView :global(.monaco-editor .margin-view-overlays .delete-sign),
+.diffView :global(.monaco-editor .inline-deleted-margin-view-zone .delete-sign) {
+  color: #B3261E !important;
+}
+body[data-ds-dark-theme] .diffView :global(.monaco-editor .margin-view-overlays .insert-sign),
+body[data-ds-dark-theme] .diffView :global(.monaco-editor .inline-added-margin-view-zone .insert-sign) {
+  color: #5FD3A6 !important;
+}
+body[data-ds-dark-theme] .diffView :global(.monaco-editor .margin-view-overlays .delete-sign),
+body[data-ds-dark-theme] .diffView :global(.monaco-editor .inline-deleted-margin-view-zone .delete-sign) {
+  color: #FF7B6E !important;
 }
 
 /* 小地图：按稿代码区没有独立玻璃侧栏底色，融进 `$bg-deep`。 */

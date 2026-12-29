@@ -23,9 +23,9 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import { editor, Uri } from 'monaco-editor'
-import { ArrowDown, ArrowUp, Rows2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, MessageSquarePlus, Rows2 } from 'lucide-react'
 import { applyCorumTheme, defineCorumThemes } from './monaco-theme.ts'
-import { summarizeLineChanges } from './diff-summary.ts'
+import { collectDiffChangeLineRanges, collectModelTextInRanges, summarizeLineChanges } from './diff-summary.ts'
 import { installMinimapViewport } from './minimap-viewport.ts'
 import { installMonacoWorkerEnvironment } from './worker.ts'
 import { DEFAULT_DISPLAY_PREFS, displayOptions, getDisplayPrefsInstance } from './display-prefs.ts'
@@ -59,9 +59,15 @@ export interface DiffViewerProps {
   /** 左右并排（true）还是内联单栏（false）。缺省 true。 */
   sideBySide?: boolean | undefined
   onSideBySideChange: (sideBySide: boolean) => void
+  /** 「引用到上下文」回调：回传该 diff 的变更内容（删除行 + 新增行文本），由调用方走既有选区引用通道。 */
+  onReferenceToContext?: (payload: { text: string; startLine: number; endLine: number }) => void
+  /** 「引用到上下文」完成或失败时的提示（由编辑器列显示）。 */
+  onReferenceFeedback?: (message: string) => void
+  /** 面包屑 diff 计数（`diff · +N −M`）同步回调：同一 `summarizeLineChanges` 数据源。 */
+  onSummaryChange?: (summary: { added: number; removed: number } | null) => void
 }
 
-export function DiffViewer({ original, modified, language, readFile, dark, originalContent, modifiedContent, sideBySide = true, onSideBySideChange }: DiffViewerProps): React.ReactElement {
+export function DiffViewer({ original, modified, language, readFile, dark, originalContent, modifiedContent, sideBySide = true, onSideBySideChange, onReferenceToContext, onReferenceFeedback, onSummaryChange }: DiffViewerProps): React.ReactElement {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const diffRef = useRef<editor.IStandaloneDiffEditor | null>(null)
   const [summary, setSummary] = useState<ReturnType<typeof summarizeLineChanges> | null>(null)
@@ -121,10 +127,37 @@ export function DiffViewer({ original, modified, language, readFile, dark, origi
     }
     applyDisplayPrefs()
     const disposeDisplayPrefs = displayPrefs?.subscribe(applyDisplayPrefs)
-    const diffListener = diff.onDidUpdateDiff(() => {
+    // 增删行前景色装饰集合：inlineClassName 直接挂到行内 token span（见 EditorColumn.module.css 说明）。
+    const addedFgCollection = diff.getModifiedEditor().createDecorationsCollection()
+    const removedFgCollection = diff.getOriginalEditor().createDecorationsCollection()
+    const applyLineForegrounds = (ranges: ReturnType<typeof collectDiffChangeLineRanges>): void => {
+      addedFgCollection.set(ranges.added.map(([startLineNumber, endLineNumber]) => ({
+        range: { startLineNumber, startColumn: 1, endLineNumber, endColumn: 1 },
+        options: {
+          isWholeLine: true,
+          inlineClassName: 'diff-fg-added',
+          inlineClassNameAffectsLetterSpacing: false,
+          description: 'corum-diff-added-fg',
+        },
+      })))
+      removedFgCollection.set(ranges.removed.map(([startLineNumber, endLineNumber]) => ({
+        range: { startLineNumber, startColumn: 1, endLineNumber, endColumn: 1 },
+        options: {
+          isWholeLine: true,
+          inlineClassName: 'diff-fg-removed',
+          inlineClassNameAffectsLetterSpacing: false,
+          description: 'corum-diff-removed-fg',
+        },
+      })))
+    }
+    const publishSummary = (): void => {
       const changes = diff.getLineChanges()
-      setSummary(changes === null ? null : summarizeLineChanges(changes))
-    })
+      const next = changes === null ? null : summarizeLineChanges(changes)
+      applyLineForegrounds(collectDiffChangeLineRanges(changes))
+      setSummary(next)
+      onSummaryChange?.(next === null ? null : { added: next.added, removed: next.removed })
+    }
+    const diffListener = diff.onDidUpdateDiff(publishSummary)
 
     let cancelled = false
     void (async () => {
@@ -154,16 +187,21 @@ export function DiffViewer({ original, modified, language, readFile, dark, origi
       const modelA = editor.createModel(contentA, language, uriA)
       const modelB = editor.createModel(contentB, language, uriB)
       diff.setModel({ original: modelA, modified: modelB })
+      publishSummary()
     })().catch((cause: unknown) => { if (!cancelled) setError(cause instanceof Error ? cause.message : String(cause)) })
 
     return () => {
       cancelled = true
       diffListener.dispose()
+      // 先清装饰集合再销毁 diff/model（EditorDecorationsCollection 无 dispose 方法，模型销毁时也会清装饰）。
+      addedFgCollection.clear()
+      removedFgCollection.clear()
       disposeOriginalViewport()
       disposeModifiedViewport()
       const model = diff.getModel()
       diff.dispose()
       diffRef.current = null
+      onSummaryChange?.(null)
       // diff 模型独立创建（非共享 cache），随视图销毁
       model?.original.dispose()
       model?.modified.dispose()
@@ -186,6 +224,30 @@ export function DiffViewer({ original, modified, language, readFile, dark, origi
     applyCorumTheme(dark)
   }, [dark])
 
+  /** 「引用到上下文」：取该 diff 全部增/删行变更内容，走调用方的既有选区引用通道。 */
+  const referenceChangesToContext = (): void => {
+    const diff = diffRef.current
+    const model = diff?.getModel()
+    if (diff === null || diff === undefined || model == null) {
+      onReferenceFeedback?.('diff 尚未就绪，请稍后再引用')
+      return
+    }
+    const ranges = collectDiffChangeLineRanges(diff.getLineChanges())
+    const removedText = collectModelTextInRanges(model.original, ranges.removed)
+    const addedText = collectModelTextInRanges(model.modified, ranges.added)
+    const parts: string[] = []
+    if (removedText !== '') parts.push(`--- 删除（${modified}）\n${removedText}`)
+    if (addedText !== '') parts.push(`+++ 新增（${modified}）\n${addedText}`)
+    const text = parts.join('\n\n')
+    if (text === '') {
+      onReferenceFeedback?.('当前 diff 没有可引用的变更行')
+      return
+    }
+    const firstAdded = ranges.added[0]?.[0] ?? 1
+    const lastAdded = ranges.added[ranges.added.length - 1]?.[1] ?? firstAdded
+    onReferenceToContext?.({ text, startLine: firstAdded, endLine: Math.max(firstAdded, lastAdded) })
+  }
+
   return (
     <div className={css.diffView} data-diff-viewer="">
       {/* mT30l diff-head：36 高、bottom 1px、pad[0,12]、gap 10；JKLvT 28×28 图标钮 */}
@@ -195,6 +257,26 @@ export function DiffViewer({ original, modified, language, readFile, dark, origi
           {error !== null ? '比较失败' : summary === null ? '正在比较…' : `+${summary.added} 行 · −${summary.removed} 行`}
         </div>
         <div className={css.spacer} />
+        {/* S2 稿面 mT30l 子节点顺序：Eamwb(sp) → d3fo6j(暂存变更) → UzFYH(引用到上下文) → JKLvT(视图模式) */}
+        <button
+          type="button"
+          className={css.diffStageBtn}
+          disabled
+          title="暂存能力尚未接入"
+          data-diff-stage-btn=""
+        >
+          <span className={css.diffStageBtnLabel}>暂存变更</span>
+        </button>
+        <button
+          type="button"
+          className={css.diffReferenceBtn}
+          title="把当前 diff 的变更内容引用到对话上下文"
+          data-diff-reference-btn=""
+          onClick={referenceChangesToContext}
+        >
+          <MessageSquarePlus size={11} strokeWidth={1.8} />
+          <span className={css.diffReferenceBtnLabel}>引用到上下文</span>
+        </button>
         <div className={css.diffActions}>
           <button type="button" className={css.editorAction} aria-label="上一处改动" title="上一处改动" disabled={!summary?.count || error !== null} onClick={() => diffRef.current?.goToDiff('previous')}><ArrowUp size={14} /></button>
           <button type="button" className={css.editorAction} aria-label="下一处改动" title="下一处改动" disabled={!summary?.count || error !== null} onClick={() => diffRef.current?.goToDiff('next')}><ArrowDown size={14} /></button>

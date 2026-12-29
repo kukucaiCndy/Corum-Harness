@@ -40,6 +40,7 @@ afterEach(() => {
 function renderBreadCrumb(
   refCount: { count: number; truncated: boolean } | null = { count: 12, truncated: false },
   navHistory?: { entries: Array<{ path: string; line: number; column: number }>; index: number },
+  diffCountLabel?: string | null,
 ): HTMLElement {
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -51,6 +52,7 @@ function renderBreadCrumb(
       activeTitle: 'service.ts',
       symbol: { name: 'createService', line: 12 },
       refCount,
+      ...(diffCountLabel !== undefined ? { diffCountLabel } : {}),
       navHistory: navHistory ?? { entries: [{ path: '/src/service.ts', line: 12, column: 1 }], index: 0 },
       onJumpNavHistory: () => {},
     }))
@@ -171,5 +173,26 @@ describe('面包屑 nav-history 位置与窄栏形态', () => {
     const noSymbol = renderBreadCrumb(null)
     expect(noSymbol.querySelector('[data-crumb-ref]')).toBeNull()
     expect(noSymbol.lastElementChild).toBe(noSymbol.querySelector('[data-nav-history]'))
+  })
+
+  it('S2 f1ez7 diff 计数段：显示 `diff · +5 −2`（U+2212），位置在 spacer 之后、nav-history 之前；不传则不显示', () => {
+    const crumb = renderBreadCrumb(null, undefined, 'diff · +5 −2')
+    const children = Array.from(crumb.children)
+    const spacer = crumb.querySelector('[data-crumb-spacer]') as HTMLElement
+    const diffNode = crumb.querySelector('[data-crumb-diff-count]') as HTMLElement
+    const nav = crumb.querySelector('[data-nav-history]') as HTMLElement
+    expect(diffNode).not.toBeNull()
+    expect(diffNode.textContent).toBe('diff · +5 −2')
+    // 校验减号字符码是 U+2212（8722），不是 ASCII '-'（45）
+    expect(diffNode.textContent!.codePointAt(diffNode.textContent!.length - 2)).toBe(0x2212)
+    expect(children.indexOf(spacer)).toBeLessThan(children.indexOf(diffNode))
+    expect(children.indexOf(diffNode)).toBeLessThan(children.indexOf(nav))
+    expect(children[children.length - 1]).toBe(nav)
+    // diff 模式下不混出「处引用」
+    expect(crumb.querySelector('[data-crumb-ref]')).toBeNull()
+
+    // 未传 / null（普通代码 tab）不显示 diff 计数段
+    expect(renderBreadCrumb(null).querySelector('[data-crumb-diff-count]')).toBeNull()
+    expect(renderBreadCrumb(null, undefined, null).querySelector('[data-crumb-diff-count]')).toBeNull()
   })
 })

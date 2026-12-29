@@ -36,7 +36,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { ArrowDown, ArrowUp, ChevronUp, CircleAlert, Code, Columns2, CornerDownRight, Eye, FileCode, FolderTree, GitBranch, Globe, Highlighter, Image as ImageIcon, PanelBottom, PanelRightOpen, Plus, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronUp, CircleAlert, Code, Columns2, CornerDownRight, Eye, FileCode, FileDiff, FolderTree, GitBranch, Globe, Highlighter, Image as ImageIcon, PanelBottom, PanelRightOpen, Plus, X } from 'lucide-react'
 import type {} from '@corum/corum-ide-ui/client'
 import { ConfirmDialog } from '@corum/corum-ui-base/client'
 import { MonacoEditor, languageFromPath, type EditorSelection } from './MonacoEditor.tsx'
@@ -48,7 +48,8 @@ import { ImagePreview, MarkdownPreview, SvgPreview, VideoPreview } from './Previ
 import { BrowserPanel } from './BrowserPanel.tsx'
 import { SaveAsPanel, isWorkspaceRelPathSafe } from './SaveAsPanel.tsx'
 import css from './EditorColumn.module.css'
-import { isExternalPreviewPath } from '../../shared/preview-path.ts'
+import { isExternalPreviewPath, workspaceRelativePath } from '../../shared/preview-path.ts'
+import { formatDiffBreadcrumbCount } from './diff-summary.ts'
 import { projectKey, type WorkspaceSource } from './project-workspace.ts'
 import { pushNavHistory, stepNavHistory, type NavHistoryState, type SymbolBodySnapshot, type WordOccurrenceCount, type WordOccurrenceItem } from './breadcrumb-nav.ts'
 import { EditorBreadcrumb } from './Breadcrumb.tsx'
@@ -70,8 +71,9 @@ function previewKindFromPath(path: string): PreviewKind {
   return null
 }
 
-/** tab 条文件图标（稿面 `jg7WK`）：普通文件统一 `file-code` 12×12，图片文件用 `image`（`aX4tP` logo.png）；不走 `soe23` 后缀彩色。 */
+/** tab 条文件图标：diff tab 用 `file-diff` 12×12（S2 `ItHsZ`）；普通文件 `file-code`、图片 `image`（S1 `jg7WK`，不动）。 */
 function TabFileIcon({ tab }: { tab: EditorTab }): React.ReactElement {
+  if (tab.diff !== undefined) return <FileDiff size={12} strokeWidth={1.8} />
   const previewKind = previewKindFromPath(tab.title)
   const isImage = tab.kind === 'image' || tab.kind === 'svg' || previewKind === 'image' || previewKind === 'svg'
   return isImage ? <ImageIcon size={12} strokeWidth={1.8} /> : <FileCode size={12} strokeWidth={1.8} />
@@ -81,7 +83,7 @@ function TabFileIcon({ tab }: { tab: EditorTab }): React.ReactElement {
 interface EditorTab {
   /** Relative path under the project root (e.g. '/src/index.ts'). diff tab 用合成键 'diff://A::B'。 */
   readonly path: string
-  /** Display title (basename；diff tab 用 'A ↔ B')。 */
+  /** Display title (basename；单文件 Review diff 用 'diff · name'，双文件对比 diff 用 'A ↔ B')。 */
   readonly title: string
   /** Current in-editor content (may differ from savedContent while dirty). */
   content: string
@@ -1115,7 +1117,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     const name = path.split('/').pop() ?? path
     const newTab: EditorTab = {
       path: key,
-      title: `${name} ↔`,
+      title: `diff · ${name}`,
       content: '',
       savedContent: '',
       language: languageFromPath(path, 'plaintext'),
@@ -1189,6 +1191,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     const nameB = modified.split('/').pop() ?? modified
     const newTab: EditorTab = {
       path,
+      // 双文件「与已选项目比较」保留 `A ↔ B`（两个不同文件名），不加 `diff · ` 以免丢失 A 侧信息（S2 稿面无此形态）。
       title: `${nameA} ↔ ${nameB}`,
       content: '',
       savedContent: '',
@@ -2068,6 +2071,20 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     onToggleExplorerCollapsed(true)
   }, [onToggleExplorerCollapsed])
 
+  /** diff tab 的增删行统计（由 DiffViewer 同一 `summarizeLineChanges` 数据源同步给面包屑 `f1ez7`）。 */
+  const [diffSummaries, setDiffSummaries] = useState<Record<string, { added: number; removed: number }>>({})
+
+  /** 「引用到上下文」：把当前 diff 的变更内容经既有 `addSelectionToConversation` 选区引用通道送入当前会话草稿。 */
+  const referenceDiffToConversation = useCallback((modifiedPath: string, payload: { text: string; startLine: number; endLine: number }): void => {
+    const normalized = modifiedPath.replace(/\\/g, '/')
+    const absolute = workspaceRelativePath(projectRoot, normalized) !== null
+      ? normalized
+      : `${projectRoot.replace(/\\/g, '/').replace(/\/+$/, '')}/${normalized.replace(/^\/+/, '')}`
+    void addSelectionToConversation(absolute, { startLine: payload.startLine, endLine: payload.endLine, text: payload.text })
+      .then(result => { if (!result.ok) showError(result.error ?? '无法添加 diff 引用') })
+      .catch(error => showError(String(error)))
+  }, [projectRoot, addSelectionToConversation, showError])
+
   /** 单栏/分栏下某一组（A 或 B）的面包屑 + F8 HUD + 编辑区（普通代码/diff/预览）。 */
   const renderGroupSurface = (groupId: EditorGroupId): React.ReactElement => {
     const g = groupId === 'B' ? groupB : groupA
@@ -2075,6 +2092,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     const file = tab === null ? null : { path: tab.path, value: tab.content, language: tab.language }
     const isFocused = effectiveFocusGroup === groupId
     const groupHighlightHud = isFocused && tab !== null && tab.diff === undefined && tab.kind === undefined && !isExternalPreviewPath(tab.path) ? highlightHud : null
+    const tabDiffSummary = tab?.diff !== undefined ? diffSummaries[tab.path] : undefined
     return (
       <>
         {tab !== null && (
@@ -2082,8 +2100,9 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
             projectRoot={projectRoot}
             activePath={tab.path}
             activeTitle={tab.title}
-            symbol={isFocused ? (symbolInfo?.symbol ?? null) : null}
-            refCount={isFocused ? (symbolInfo?.refCount ?? null) : null}
+            symbol={isFocused && tab.diff === undefined ? (symbolInfo?.symbol ?? null) : null}
+            refCount={isFocused && tab.diff === undefined ? (symbolInfo?.refCount ?? null) : null}
+            diffCountLabel={tab.diff !== undefined ? (tabDiffSummary !== undefined ? formatDiffBreadcrumbCount(tabDiffSummary) : null) : null}
             navHistory={navHistory}
             onJumpNavHistory={jumpNavHistory}
             onToggleReferences={() => {
@@ -2148,6 +2167,21 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
                   dark={dark}
                   sideBySide={diffSideBySide}
                   onSideBySideChange={setDiffSideBySide}
+                  onReferenceToContext={payload => referenceDiffToConversation(tab.diff!.modified, payload)}
+                  onReferenceFeedback={message => showError(message)}
+                  onSummaryChange={summary => {
+                    setDiffSummaries(prev => {
+                      if (summary === null) {
+                        if (!(tab.path in prev)) return prev
+                        const next = { ...prev }
+                        delete next[tab.path]
+                        return next
+                      }
+                      const old = prev[tab.path]
+                      if (old !== undefined && old.added === summary.added && old.removed === summary.removed) return prev
+                      return { ...prev, [tab.path]: summary }
+                    })
+                  }}
                 />
               </>
             )

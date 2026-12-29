@@ -3,7 +3,8 @@
  *
  * 子节点顺序严格对齐稿面：
  * `folder-open` → 目录 → `chevron-right` → 文件名（→ `chevron-right` → 符号 → `corner-down-right` → 行 N）
- * → `sp`（弹性占位）→「N 处引用」（光标在词上时）→ `nav-history`（最后一个子节点，钉在最右缘）。
+ * → `sp`（弹性占位）→「diff · +N −M」（diff tab，`f1ez7`）或「N 处引用」（普通代码 tab，光标在词上时）
+ * → `nav-history`（最后一个子节点，钉在最右缘）。
  *
  * 回溯 `nav-history` 两态（稿面完整形态 4 子节点 vs 窄形态 `nav-history（窄）` 2 子节点）：
  * 用 `ResizeObserver` 观察 `.crumb` 自身容器宽度，≤ `BREADCRUMB_NARROW_MAX_WIDTH` 时切换为窄形态
@@ -28,13 +29,15 @@ export interface EditorBreadcrumbProps {
   activeTitle: string
   symbol: { name: string; line: number } | null
   refCount: WordOccurrenceCount | null
+  /** diff tab 的计数文案（`diff · +N −M`，稿面 `f1ez7`）；非 diff tab 或不传时不显示。 */
+  diffCountLabel?: string | null | undefined
   navHistory: NavHistoryState
   onJumpNavHistory: (delta: -1 | 1) => void
   /** F5 / 点击符号切换参考浏览器（稿面动作表 `切换参考浏览器`：F5 / 面包屑符号）。 */
   onToggleReferences?: (() => void) | undefined
 }
 
-export function EditorBreadcrumb({ projectRoot, activePath, activeTitle, symbol, refCount, navHistory, onJumpNavHistory, onToggleReferences }: EditorBreadcrumbProps): React.ReactElement {
+export function EditorBreadcrumb({ projectRoot, activePath, activeTitle, symbol, refCount, diffCountLabel, navHistory, onJumpNavHistory, onToggleReferences }: EditorBreadcrumbProps): React.ReactElement {
   const crumbRef = useRef<HTMLDivElement | null>(null)
   const [narrow, setNarrow] = useState(false)
 
@@ -83,9 +86,11 @@ export function EditorBreadcrumb({ projectRoot, activePath, activeTitle, symbol,
         </>
       )}
       <div className={css.spacer} data-crumb-spacer="" />
-      {refCount !== null && !narrow && (
+      {diffCountLabel != null ? (
+        <span className={css.crumbDiffCount} data-crumb-diff-count="">{diffCountLabel}</span>
+      ) : refCount !== null && !narrow ? (
         <span className={css.crumbRef} data-crumb-ref="">{refCount.truncated ? `${refCount.count}+` : refCount.count} 处引用</span>
-      )}
+      ) : null}
       <span className={css.crumbNav} data-nav-history="" data-compact={narrow ? 'true' : 'false'}>
         {!narrow && <span>回溯</span>}
         <button
