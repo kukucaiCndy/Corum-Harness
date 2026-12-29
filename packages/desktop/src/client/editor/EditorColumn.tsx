@@ -20,7 +20,7 @@
  * - fs watch：host @Remote watch 启动递归 watch；变更通知走
  *   ctx.remote.$on('corum/file/changed') 推送（统一事件中心二期；三期删
  *   2s poll 兜底——host/renderer 同生同死永不触发）；变更 → 文件树局部刷新；
- *   已打开 tab 内容外部变更 → 未 dirty 自动重载 / 已 dirty 状态栏警告「磁盘已更改」。
+ *   已打开 tab 内容外部变更 → 未 dirty 自动重载 / 已 dirty 标 externalChanged 并弹文档流内嵌冲突横幅 `a57If`。
  * - 新建文件/文件夹：tree-header 两钮 + 右键菜单接通（mkdirp/write 空文件 +
  *   自动刷新 + 新文件直接打开）。
  * - 右键菜单：文件（打开/重命名/删除）+ 目录（新建文件/新建文件夹/重命名/
@@ -36,7 +36,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { ArrowDown, ArrowUp, ChevronUp, CircleAlert, Code, Columns2, CornerDownRight, Eye, FileCode, FileDiff, FolderTree, GitBranch, Globe, Highlighter, Image as ImageIcon, PanelBottom, PanelRightOpen, Plus, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronUp, CircleAlert, Code, Columns2, CornerDownRight, Eye, FileCode, FileDiff, FolderTree, GitBranch, Globe, Highlighter, Image as ImageIcon, PanelBottom, PanelRightOpen, Plus, TriangleAlert, X } from 'lucide-react'
 import type {} from '@corum/corum-ide-ui/client'
 import { ConfirmDialog } from '@corum/corum-ui-base/client'
 import { MonacoEditor, languageFromPath, type EditorSelection } from './MonacoEditor.tsx'
@@ -53,6 +53,7 @@ import { formatDiffBreadcrumbCount } from './diff-summary.ts'
 import { projectKey, type WorkspaceSource } from './project-workspace.ts'
 import { pushNavHistory, stepNavHistory, type NavHistoryState, type SymbolBodySnapshot, type WordOccurrenceCount, type WordOccurrenceItem } from './breadcrumb-nav.ts'
 import { EditorBreadcrumb } from './Breadcrumb.tsx'
+import { EditorInlineBanner } from './EditorInlineBanner.tsx'
 import { ContextWindow, ReferenceBrowser } from './SymbolSurfaces.tsx'
 import { EXPLORER_FIXED_DEFAULT_HEIGHT, clampExplorerFixedHeight, deriveReferenceBrowserView, deriveWordHighlightHudView, pinReferenceBrowser, stepWordHighlightIndex, type PinnedReferenceSnapshot } from './symbol-surfaces-state.ts'
 import { computeTabOverflow, estimateTabWidth, formatOverflowTabLabel, mergeTabGroups, type EditorGroupId, type TabOverflowResult } from './editor-tab-groups.ts'
@@ -95,6 +96,8 @@ interface EditorTab {
   error: string | null
   /** 磁盘上已被外部修改（watch 检测到）；仅在 dirty 时有意义（未 dirty 已自动重载）。 */
   externalChanged: boolean
+  /** 用户点 × 收起过本次外部冲突横幅（仅控制横幅显隐；不清 externalChanged，改代码/存盘/载入磁盘后复位）。 */
+  externalBannerDismissed?: boolean
   /** 预览 tab（VS Code 语义：单击文件打开的临时 tab，斜体显示；双击/编辑/双击 tab 后固定）。
    *  新打开预览 tab 会替换掉已有预览 tab（VS Code 单预览位）。 */
   preview: boolean
@@ -1271,7 +1274,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       ...prev,
       tabs: prev.tabs.map(t => {
         if (t.path !== p || t.content === newContent) return t
-        return { ...t, content: newContent, externalChanged: false, preview: false }
+        return { ...t, content: newContent, externalChanged: false, externalBannerDismissed: false, preview: false }
       }),
     })
     if (groupId === 'B') {
@@ -1519,7 +1522,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   useEffect(() => {
     void startWatch()
     // 变更处理（$on 推送帧）：树局部刷新 + 已打开 tab 的外部变更检测
-    // （未 dirty 自动重载 / 已 dirty 状态栏标「磁盘已更改」）。
+    // （未 dirty 自动重载 / 已 dirty 标 externalChanged 并出内嵌冲突横幅）。
     const applyChanges = (changes: { path: string; kind: 'rename' | 'change' }[]): void => {
       if (changes.length === 0) return
       setTreeRefreshGen(g => g + 1)
@@ -1544,10 +1547,10 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
             }
           }).catch(() => { /* 文件可能已被删除，忽略 */ })
         } else {
-          // dirty → 标记外部变更（状态栏警告，不覆盖用户编辑）
+          // dirty → 标记外部变更并重新展开冲突横幅（不覆盖用户编辑）
           const markExternal = (prev: EditorGroupState): EditorGroupState => ({
             ...prev,
-            tabs: prev.tabs.map(t => t.path === p ? { ...t, externalChanged: true } : t),
+            tabs: prev.tabs.map(t => t.path === p ? { ...t, externalChanged: true, externalBannerDismissed: false } : t),
           })
           setGroupA(markExternal)
           setGroupB(markExternal)
@@ -1656,6 +1659,53 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   }, [])
 
   const activeDirty = activeTab !== null && activeTab.content !== activeTab.savedContent
+
+  /**
+   * 「载入磁盘版本」（稿面 `F2PefX`）：丢弃当前未保存的本地修改、以磁盘内容覆盖 tab。
+   * 危险操作 ⇒ 先弹 ConfirmDialog（tone=danger）；确认后才 readFile，失败走 showError 且不清空用户内容。
+   */
+  const requestLoadDiskVersion = useCallback((tab: EditorTab): void => {
+    setDialog({
+      kind: 'confirm',
+      title: '载入磁盘版本',
+      message: `载入磁盘版本将丢弃你的未保存修改（${tab.title}），是否继续？`,
+      warning: '此操作不可撤销。',
+      confirmLabel: '载入磁盘版本',
+      danger: true,
+      onConfirm: () => {
+        void readFile(tab.path).then(result => {
+          if (!result.ok || result.value === undefined) {
+            showError(`载入磁盘版本失败：${result.error?.message ?? '无法读取文件'}`)
+            return
+          }
+          const diskContent = result.value.content
+          const applyDisk = (prev: EditorGroupState): EditorGroupState => ({
+            ...prev,
+            tabs: prev.tabs.map(t => t.path === tab.path
+              ? { ...t, content: diskContent, savedContent: diskContent, language: result.value!.language || t.language, externalChanged: false, externalBannerDismissed: false, error: null }
+              : t),
+          })
+          // 与 reloadPathsIntoGroups 一致：同一文件同开在 A/B 两组时同步刷新
+          setGroupA(applyDisk)
+          setGroupB(applyDisk)
+        }).catch(error => {
+          showError(`载入磁盘版本失败：${String(error)}`)
+        })
+      },
+    })
+  }, [readFile, showError])
+
+  /** 点 × 收起冲突横幅：只记横幅已收起，保留 externalChanged 状态位（面包屑「磁盘已更改」可再唤出）。 */
+  const dismissExternalBanner = useCallback((groupId: EditorGroupId, path: string): void => {
+    const setter = groupId === 'B' ? setGroupB : setGroupA
+    setter(prev => ({ ...prev, tabs: prev.tabs.map(t => t.path === path ? { ...t, externalBannerDismissed: true } : t) }))
+  }, [])
+
+  /** 面包屑「磁盘已更改 / 磁盘 +N 行」点击：重新展开该 tab 的冲突横幅。 */
+  const reopenExternalBanner = useCallback((groupId: EditorGroupId, path: string): void => {
+    const setter = groupId === 'B' ? setGroupB : setGroupA
+    setter(prev => ({ ...prev, tabs: prev.tabs.map(t => t.path === path ? { ...t, externalBannerDismissed: false } : t) }))
+  }, [])
   const makeAddSelectedCode = useCallback((groupId: EditorGroupId, tab: EditorTab | null) => {
     return (selection: EditorSelection): void => {
       if (tab === null) return
@@ -2093,6 +2143,13 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     const isFocused = effectiveFocusGroup === groupId
     const groupHighlightHud = isFocused && tab !== null && tab.diff === undefined && tab.kind === undefined && !isExternalPreviewPath(tab.path) ? highlightHud : null
     const tabDiffSummary = tab?.diff !== undefined ? diffSummaries[tab.path] : undefined
+    // 冲突横幅只在「dirty + externalChanged + 非 diff + 非预览 tab」出现；焦点组门控与 S19 `groupHighlightHud` 一致（分栏非聚焦栏不重复弹）。
+    const externalConflictTab = isFocused && tab !== null && tab.diff === undefined && tab.preview !== true && !isExternalPreviewPath(tab.path) && tab.externalChanged && tab.content !== tab.savedContent
+      ? tab
+      : null
+    // 稿面 `eWP61`「磁盘 +6 行」：行数差需「本地保存基线 savedContent vs 磁盘当前内容」逐文件差值，现有 RPC 均无此数据
+    // （gitCore/listChanges 的 added/deleted 是工作区相对 HEAD 的 numstat，不是磁盘相对本地基线的行数差）⇒ 诚实显示「磁盘已更改」。
+    const externalChangeLabel = externalConflictTab !== null ? '磁盘已更改' : null
     return (
       <>
         {tab !== null && (
@@ -2103,12 +2160,29 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
             symbol={isFocused && tab.diff === undefined ? (symbolInfo?.symbol ?? null) : null}
             refCount={isFocused && tab.diff === undefined ? (symbolInfo?.refCount ?? null) : null}
             diffCountLabel={tab.diff !== undefined ? (tabDiffSummary !== undefined ? formatDiffBreadcrumbCount(tabDiffSummary) : null) : null}
+            externalChangeLabel={externalChangeLabel}
+            onExternalChangeClick={externalConflictTab !== null ? () => { setFocusedGroup(groupId); reopenExternalBanner(groupId, externalConflictTab.path) } : undefined}
             navHistory={navHistory}
             onJumpNavHistory={jumpNavHistory}
             onToggleReferences={() => {
               setFocusedGroup(groupId)
               toggleReferenceBrowser()
             }}
+          />
+        )}
+        {/* `a57If` 外部改动冲突横幅：文件 tab 条 → 面包屑 → banner → 编辑区（文档流内嵌 `yySHe`/`hJVuh`，将编辑区下推）。 */}
+        {externalConflictTab !== null && externalConflictTab.externalBannerDismissed !== true && (
+          <EditorInlineBanner
+            bannerId="external-conflict"
+            ariaLabel="外部改动冲突"
+            icon={TriangleAlert}
+            iconTone="warn"
+            title="文件已在磁盘上被改动"
+            description="磁盘上的文件已被外部修改，你在编辑器中的未保存改动与之冲突。你可以保存覆盖磁盘，或载入磁盘版本。"
+            actionLabel="载入磁盘版本"
+            onAction={() => requestLoadDiskVersion(externalConflictTab)}
+            onClose={() => dismissExternalBanner(groupId, externalConflictTab.path)}
+            closeAriaLabel="关闭外部改动提示"
           />
         )}
         {/* S19 `h2WChW` F8 高亮导航 HUD：面包屑之后、代码区之前的文档流内嵌横幅（原则 `hJVuh`，将编辑区下推，不悬浮遮挡首行）。 */}
@@ -2492,9 +2566,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
             {saveFeedback?.kind === 'failed' && (
               <span className={css.statusAlert} title={saveFeedback.message}>保存失败：{saveFeedback.message}</span>
             )}
-            {activeTab?.externalChanged === true && activeDirty && (
-              <span className={css.statusDirty} title="磁盘上的文件已被外部修改；保存将覆盖磁盘版本">磁盘已更改</span>
-            )}
+            {/* 稿面 `B8Ilk` 状态栏无冲突文字：`externalChanged` 改由 `a57If` 横幅（及收起后的面包屑 `eWP61` 段）呈现，不在状态栏重复显示。 */}
           </div>
           <div className={css.statusRight}>
             <span>Ln {cursorPos.line}, Col {cursorPos.column}</span>

@@ -257,6 +257,58 @@ test('S19 F8 导航 HUD `h2WChW` CSS 与位置守卫：文档流内嵌 30 高 / 
   assert.match(whSrc, /overviewRuler:\s*\{\s*color:\s*WORD_HIGHLIGHT_OVERVIEW_RULER_COLOR,\s*position:\s*OVERVIEW_RULER_LANE_RIGHT\s*\}/)
 })
 
+test('外部改动冲突横幅 `a57If`（及复用件 S3 `MYnDM`）CSS 与挂载守卫：文档流内嵌 / 只有底边 1px / $menu-bg 双主题 / pad[10,14] / gap 10 / 外阴影 / 子项字号尺寸', () => {
+  const editorCss = read('src/client/editor/EditorColumn.module.css')
+  const bannerBlock = editorCss.match(/\.inlineBanner\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.notEqual(bannerBlock, '', '缺少 .inlineBanner 规则')
+  assert.match(bannerBlock, /flex:\s*none/)
+  assert.doesNotMatch(bannerBlock, /position:\s*(?:absolute|fixed)/)
+  assert.match(bannerBlock, /background:\s*#FFFFFF/)
+  assert.doesNotMatch(bannerBlock, /--corum-popup-bg/)
+  assert.match(bannerBlock, /border:\s*none/)
+  assert.match(bannerBlock, /border-bottom:\s*1px solid var\(--corum-glass-border\)/)
+  // 只画底边：无其它边边框声明
+  assert.doesNotMatch(bannerBlock, /border-(?:top|left|right)\s*:/)
+  assert.match(bannerBlock, /border-radius:\s*0/)
+  assert.match(bannerBlock, /padding:\s*10px 14px/)
+  assert.match(bannerBlock, /gap:\s*10px/)
+  assert.match(bannerBlock, /align-items:\s*center/)
+  assert.match(bannerBlock, /box-shadow:\s*0 12px 32px #00000080/)
+  assert.match(editorCss, /body\[data-ds-dark-theme\]\s+\.inlineBanner\s*\{\s*background:\s*#1B1B27/)
+
+  assert.match(editorCss, /\.inlineBannerIcon\s*\{[^}]*width:\s*14px[^}]*height:\s*14px[^}]*color:\s*var\(--dsw-alias-state-warn-primary\)/)
+  assert.match(editorCss, /\.inlineBannerCol\s*\{[^}]*flex:\s*1[^}]*flex-direction:\s*column[^}]*gap:\s*2px/)
+  assert.match(editorCss, /\.inlineBannerTitle\s*\{[^}]*font-family:\s*'Inter'[^}]*font-size:\s*calc\(12\.5px \* var\(--corum-ui-font-scale, 1\)\)[^}]*font-weight:\s*600[^}]*color:\s*var\(--dsw-alias-label-primary\)/)
+  assert.match(editorCss, /\.inlineBannerDesc\s*\{[^}]*font-family:\s*'Inter'[^}]*font-size:\s*calc\(11\.5px \* var\(--corum-ui-font-scale, 1\)\)[^}]*font-weight:\s*normal[^}]*color:\s*var\(--dsw-alias-label-secondary\)/)
+  assert.match(editorCss, /\.inlineBannerBtn\s*\{[^}]*height:\s*26px[^}]*padding:\s*0 10px[^}]*border:\s*1px solid var\(--corum-glass-border\)[^}]*border-radius:\s*0[^}]*background:\s*var\(--corum-glass-2\)[^}]*font-size:\s*calc\(12px \* var\(--corum-ui-font-scale, 1\)\)[^}]*font-weight:\s*600[^}]*color:\s*var\(--dsw-alias-label-primary\)/)
+  assert.match(editorCss, /\.inlineBannerClose\s*\{[^}]*color:\s*var\(--dsw-alias-label-tertiary\)/)
+  assert.match(editorCss, /\.inlineBannerClose svg\s*\{[^}]*width:\s*13px[^}]*height:\s*13px/)
+
+  // 面包屑外部改动段 `eWP61` 字号颜色
+  assert.match(editorCss, /\.crumbExternal\s*\{[^}]*font-family:\s*'Inter'[^}]*font-size:\s*calc\(10\.5px \* var\(--corum-ui-font-scale, 1\)\)[^}]*font-weight:\s*normal[^}]*color:\s*var\(--dsw-alias-label-tertiary\)/)
+
+  // 挂载位置与组件结构（复用抽象 EditorInlineBanner）
+  const colTsx = read('src/client/editor/EditorColumn.tsx')
+  const crumbIdx = colTsx.indexOf('<EditorBreadcrumb')
+  const bannerIdx = colTsx.indexOf('<EditorInlineBanner')
+  const hudIdx = colTsx.indexOf('data-f8-highlight-hud=""')
+  const codeIdx = colTsx.indexOf('<div className={css.code}>')
+  assert.ok(crumbIdx > 0 && bannerIdx > crumbIdx && codeIdx > bannerIdx, 'a57If banner 必须渲染在面包屑之后、代码区之前')
+  assert.ok(hudIdx > bannerIdx, '冲突 banner 在 F8 HUD 之前')
+  assert.match(colTsx, /bannerId="external-conflict"/)
+  assert.match(colTsx, /title="文件已在磁盘上被改动"/)
+  assert.match(colTsx, /actionLabel="载入磁盘版本"/)
+  // 状态栏不再渲染冲突「磁盘已更改」（仅 banner 与面包屑 eWP61）
+  assert.doesNotMatch(colTsx, /activeTab\?\.externalChanged === true && activeDirty/)
+
+  const bannerSrc = read('src/client/editor/EditorInlineBanner.tsx')
+  assert.match(bannerSrc, /<Icon size=\{14\}[^>]*data-inline-banner-icon=""/)
+  assert.match(bannerSrc, /data-inline-banner-title=""/)
+  assert.match(bannerSrc, /data-inline-banner-desc=""/)
+  assert.match(bannerSrc, /data-inline-banner-action=""/)
+  assert.match(bannerSrc, /<X size=\{13\}/)
+})
+
 test('上下文窗高度拖拽命中区守卫：ns-resize、0 高透明（不新增可见元素）、顶边 8px ::after 热区、默认高 200', () => {
   const css = read('src/client/editor/SymbolSurfaces.module.css')
   assert.match(css, /\.ctxWindow\s*\{[^}]*height:\s*200px/)

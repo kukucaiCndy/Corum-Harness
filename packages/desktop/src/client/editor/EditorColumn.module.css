@@ -654,6 +654,20 @@
   color: var(--dsw-alias-label-tertiary);
   white-space: nowrap;
 }
+/* 外部改动段 `eWP61`：Inter 10.5 / normal `$label-tertiary`（同 `.crumbDiffCount` 规格，作可点再唤出入口）。 */
+.crumbExternal {
+  flex: none;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  cursor: pointer;
+}
 .crumbSep {
   display: inline-flex;
   color: var(--dsw-alias-label-tertiary);
@@ -1328,6 +1342,99 @@ body[data-ds-dark-theme] .f8Hud {
 }
 .crumbLink:hover {
   color: var(--dsw-alias-label-primary);
+}
+
+/* 编辑器列通用「内嵌横幅挂件」（`a57If` 外部改动冲突 / S3 `MYnDM` 只读大文件）：文档流内嵌（flex:none，非 absolute/fixed），将编辑区下推。
+   fill `$menu-bg`（本仓无对应 CSS 变量：light #FFFFFF / dark #1B1B27）· bottom 1px `$glass-border` · pad [10,14] · gap 10 · r0 · 外阴影 0 12 32 #00000080。 */
+.inlineBanner {
+  flex: none;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 14px;
+  border: none;
+  border-bottom: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: #FFFFFF;
+  box-shadow: 0 12px 32px #00000080;
+  font-family: 'Inter', system-ui, sans-serif;
+}
+body[data-ds-dark-theme] .inlineBanner {
+  background: #1B1B27;
+}
+/* 左侧图标 `obt9F`：14×14 `$state-warn`（S3 只读大文件用 `.inlineBannerIconAccent` = `$brand-accent`）。 */
+.inlineBannerIcon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--dsw-alias-state-warn-primary);
+}
+.inlineBannerIconAccent {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--corum-brand-accent);
+}
+/* 文案列 `zNGsl`：width fill_container · vertical · gap 2。 */
+.inlineBannerCol {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+/* 标题 `Bbvx4`：Inter 12.5 / 600 `$label-primary`。 */
+.inlineBannerTitle {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+/* 说明 `pZ5iC`：Inter 11.5 / normal `$label-secondary`。 */
+.inlineBannerDesc {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+/* 按钮 `F2PefX`：高 26 · 1px `$glass-border` · fill `$glass-2` · pad [0,10] · center/center · r0；文字 `stMk8` Inter 12 / 600 `$label-primary`。 */
+.inlineBannerBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+/* 关闭 `W8IouY`：图标 x 13×13 `$label-tertiary`。 */
+.inlineBannerClose {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.inlineBannerClose svg {
+  width: 13px;
+  height: 13px;
 }
 
 /* ── find widget 修复（编辑器列窄时按钮不挤没） ── */

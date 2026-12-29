@@ -41,6 +41,8 @@ function renderBreadCrumb(
   refCount: { count: number; truncated: boolean } | null = { count: 12, truncated: false },
   navHistory?: { entries: Array<{ path: string; line: number; column: number }>; index: number },
   diffCountLabel?: string | null,
+  externalChangeLabel?: string | null,
+  onExternalChangeClick?: () => void,
 ): HTMLElement {
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -53,6 +55,8 @@ function renderBreadCrumb(
       symbol: { name: 'createService', line: 12 },
       refCount,
       ...(diffCountLabel !== undefined ? { diffCountLabel } : {}),
+      ...(externalChangeLabel !== undefined ? { externalChangeLabel } : {}),
+      ...(onExternalChangeClick !== undefined ? { onExternalChangeClick } : {}),
       navHistory: navHistory ?? { entries: [{ path: '/src/service.ts', line: 12, column: 1 }], index: 0 },
       onJumpNavHistory: () => {},
     }))
@@ -194,5 +198,38 @@ describe('面包屑 nav-history 位置与窄栏形态', () => {
     // 未传 / null（普通代码 tab）不显示 diff 计数段
     expect(renderBreadCrumb(null).querySelector('[data-crumb-diff-count]')).toBeNull()
     expect(renderBreadCrumb(null, undefined, null).querySelector('[data-crumb-diff-count]')).toBeNull()
+  })
+
+  it('外部改动段 `eWP61`：位于 spacer 之后、nav-history 之前；与 diffCountLabel / refCount 互斥（diff > external > ref），可点击', () => {
+    let clicked = 0
+    // 同时给 refCount 与 externalChangeLabel：外部改动优先于引用计数
+    const crumb = renderBreadCrumb({ count: 12, truncated: false }, undefined, null, '磁盘已更改', () => { clicked += 1 })
+    const children = Array.from(crumb.children)
+    const spacer = crumb.querySelector('[data-crumb-spacer]') as HTMLElement
+    const ext = crumb.querySelector('[data-crumb-external-change]') as HTMLElement
+    const nav = crumb.querySelector('[data-nav-history]') as HTMLElement
+    expect(ext).not.toBeNull()
+    expect(ext.textContent).toBe('磁盘已更改')
+    // 无行数差数据源时不编造数字
+    expect(ext.textContent).not.toMatch(/\d/)
+    expect(children.indexOf(spacer)).toBeLessThan(children.indexOf(ext))
+    expect(children.indexOf(ext)).toBeLessThan(children.indexOf(nav))
+    expect(children[children.length - 1]).toBe(nav)
+    expect(crumb.querySelector('[data-crumb-ref]')).toBeNull()
+    act(() => { ext.click() })
+    expect(clicked).toBe(1)
+
+    // 若调用方传入真实行数差文案「磁盘 +6 行」也照实渲染（组件本身不编造）
+    expect(renderBreadCrumb(null, undefined, null, '磁盘 +6 行').querySelector('[data-crumb-external-change]')?.textContent).toBe('磁盘 +6 行')
+
+    // diffCountLabel 优先于 externalChangeLabel
+    const both = renderBreadCrumb({ count: 3, truncated: false }, undefined, 'diff · +5 −2', '磁盘已更改')
+    expect(both.querySelector('[data-crumb-diff-count]')?.textContent).toBe('diff · +5 −2')
+    expect(both.querySelector('[data-crumb-external-change]')).toBeNull()
+    expect(both.querySelector('[data-crumb-ref]')).toBeNull()
+
+    // 不传 / 空串时不显示外部改动段
+    expect(renderBreadCrumb(null).querySelector('[data-crumb-external-change]')).toBeNull()
+    expect(renderBreadCrumb(null, undefined, null, '').querySelector('[data-crumb-external-change]')).toBeNull()
   })
 })

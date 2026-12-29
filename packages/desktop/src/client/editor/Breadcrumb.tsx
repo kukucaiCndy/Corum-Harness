@@ -3,7 +3,7 @@
  *
  * 子节点顺序严格对齐稿面：
  * `folder-open` → 目录 → `chevron-right` → 文件名（→ `chevron-right` → 符号 → `corner-down-right` → 行 N）
- * → `sp`（弹性占位）→「diff · +N −M」（diff tab，`f1ez7`）或「N 处引用」（普通代码 tab，光标在词上时）
+ * → `sp`（弹性占位）→「diff · +N −M」（diff tab，`f1ez7`）或外部改动段 `eWP61`（`externalChangeLabel`）或「N 处引用」（普通代码 tab，光标在词上时）
  * → `nav-history`（最后一个子节点，钉在最右缘）。
  *
  * 回溯 `nav-history` 两态（稿面完整形态 4 子节点 vs 窄形态 `nav-history（窄）` 2 子节点）：
@@ -31,13 +31,17 @@ export interface EditorBreadcrumbProps {
   refCount: WordOccurrenceCount | null
   /** diff tab 的计数文案（`diff · +N −M`，稿面 `f1ez7`）；非 diff tab 或不传时不显示。 */
   diffCountLabel?: string | null | undefined
+  /** 外部改动段文案（稿面 `eWP61` 位置：spacer 之后、nav-history 之前）；传入字符串即显示为按钮，不传/空串不显示。 */
+  externalChangeLabel?: string | null | undefined
+  /** 点击外部改动段的回调（用于重新展开已关闭的冲突横幅）。 */
+  onExternalChangeClick?: (() => void) | undefined
   navHistory: NavHistoryState
   onJumpNavHistory: (delta: -1 | 1) => void
   /** F5 / 点击符号切换参考浏览器（稿面动作表 `切换参考浏览器`：F5 / 面包屑符号）。 */
   onToggleReferences?: (() => void) | undefined
 }
 
-export function EditorBreadcrumb({ projectRoot, activePath, activeTitle, symbol, refCount, diffCountLabel, navHistory, onJumpNavHistory, onToggleReferences }: EditorBreadcrumbProps): React.ReactElement {
+export function EditorBreadcrumb({ projectRoot, activePath, activeTitle, symbol, refCount, diffCountLabel, externalChangeLabel, onExternalChangeClick, navHistory, onJumpNavHistory, onToggleReferences }: EditorBreadcrumbProps): React.ReactElement {
   const crumbRef = useRef<HTMLDivElement | null>(null)
   const [narrow, setNarrow] = useState(false)
 
@@ -86,8 +90,17 @@ export function EditorBreadcrumb({ projectRoot, activePath, activeTitle, symbol,
         </>
       )}
       <div className={css.spacer} data-crumb-spacer="" />
+      {/* spacer 之后三选一互斥：diff 计数（`f1ez7`）→ 外部改动段（`eWP61`）→ 引用计数；外部改动是数据冲突状态，优先级高于符号引用计数。 */}
       {diffCountLabel != null ? (
         <span className={css.crumbDiffCount} data-crumb-diff-count="">{diffCountLabel}</span>
+      ) : externalChangeLabel != null && externalChangeLabel !== '' ? (
+        <button
+          type="button"
+          className={css.crumbExternal}
+          data-crumb-external-change=""
+          title="查看外部改动提示"
+          onClick={onExternalChangeClick}
+        >{externalChangeLabel}</button>
       ) : refCount !== null && !narrow ? (
         <span className={css.crumbRef} data-crumb-ref="">{refCount.truncated ? `${refCount.count}+` : refCount.count} 处引用</span>
       ) : null}
