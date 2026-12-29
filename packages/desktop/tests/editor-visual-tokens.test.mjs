@@ -309,6 +309,52 @@ test('外部改动冲突横幅 `a57If`（及复用件 S3 `MYnDM`）CSS 与挂载
   assert.match(bannerSrc, /<X size=\{13\}/)
 })
 
+test('只读大文件屏 `r23edE`：banner `MYnDM` 挂载 Lock+accent 与逐字文案、面包屑 `pfrRj` CSS、状态栏未画锁不加锁', () => {
+  const colTsx = read('src/client/editor/EditorColumn.tsx')
+  const crumbIdx = colTsx.indexOf('<EditorBreadcrumb')
+  const externalBannerIdx = colTsx.indexOf('bannerId="external-conflict"')
+  const readonlyBannerIdx = colTsx.indexOf('bannerId="readonly-large-file"')
+  const hudIdx = colTsx.indexOf('data-f8-highlight-hud=""')
+  const codeIdx = colTsx.indexOf('<div className={css.code}>')
+  assert.ok(crumbIdx > 0 && externalBannerIdx > crumbIdx && readonlyBannerIdx > externalBannerIdx && hudIdx > readonlyBannerIdx && codeIdx > hudIdx,
+    '挂载顺序必须是 面包屑 → a57If 外部冲突 banner → MYnDM 只读大文件 banner → F8 HUD → 代码区')
+
+  assert.match(colTsx, /icon=\{Lock\}/)
+  assert.match(colTsx, /iconTone="accent"/)
+  assert.match(colTsx, /isFileTooLargeError\(tab\.error\)/)
+  assert.match(colTsx, /readonlyBreadcrumbLabel\(\)/)
+  assert.match(colTsx, /actionLabel="在系统中打开"/)
+  assert.match(colTsx, /onAction=\{\(\) => \{ setFocusedGroup\(groupId\); revealInFinder\(tab\.path\) \}\}/)
+
+  // 稿面说明文案与「实际 host 门禁当前是 8MB，见待裁决」注释要求：说明常量在纯模块中定义且注明门禁差异
+  const readonlySrc = read('src/client/editor/readonly-large-file.ts')
+  assert.ok(readonlySrc.includes("export const READONLY_LARGE_FILE_DESCRIPTION = '超过 5 MB 的文件不启用语法高亮与编辑；前 20,000 行可滚动查看。'"), 'description 必须逐字照稿')
+  assert.ok(readonlySrc.includes('稿面文案，实际 host 门禁当前是 8MB，见待裁决'), '代码注释必须标注稿面文案与实际 8MB 门禁差异')
+
+  // 面包屑 `pfrRj`：Inter 10.5 normal `$label-tertiary`（复用 `.crumbExternal` 规格），位于 spacer 之后、nav-history 之前
+  const editorCss = read('src/client/editor/EditorColumn.module.css')
+  assert.match(editorCss, /\.crumbExternal\s*\{[^}]*font-family:\s*'Inter'[^}]*font-size:\s*calc\(10\.5px \* var\(--corum-ui-font-scale, 1\)\)[^}]*font-weight:\s*normal[^}]*color:\s*var\(--dsw-alias-label-tertiary\)/)
+  const crumbSrc = read('src/client/editor/Breadcrumb.tsx')
+  const crumbReadonlyIdx = crumbSrc.indexOf('data-crumb-readonly=""')
+  assert.ok(spacerBefore(crumbSrc, crumbReadonlyIdx) && navAfter(crumbSrc, crumbReadonlyIdx), '面包屑只读段必须在 spacer 之后、nav-history 之前')
+  assert.match(crumbSrc, /data-crumb-readonly=""/)
+
+  // 稿面 `r23edE` 状态栏 `dOkrI` 实读只有 git-branch / circle-alert / Ln / UTF-8 / LF / TypeScript，未画 lock：
+  // 断言状态栏 JSX 区段没有新增 Lock 图标（Lock 仅用于 banner `icon={Lock}`）。
+  const statusStart = colTsx.indexOf('data-editor-statusbar=""')
+  const statusEnd = colTsx.indexOf('</div>\n      )}', statusStart)
+  const statusSrc = colTsx.slice(statusStart, statusEnd > statusStart ? statusEnd : statusStart + 3000)
+  assert.doesNotMatch(statusSrc, /<Lock\b/)
+})
+
+function spacerBefore(src, idx) {
+  return src.lastIndexOf('className={css.spacer}', idx) > -1
+}
+
+function navAfter(src, idx) {
+  return src.indexOf('className={css.crumbNav}', idx) > idx
+}
+
 test('上下文窗高度拖拽命中区守卫：ns-resize、0 高透明（不新增可见元素）、顶边 8px ::after 热区、默认高 200', () => {
   const css = read('src/client/editor/SymbolSurfaces.module.css')
   assert.match(css, /\.ctxWindow\s*\{[^}]*height:\s*200px/)

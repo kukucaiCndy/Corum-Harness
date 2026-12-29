@@ -36,7 +36,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { ArrowDown, ArrowUp, ChevronUp, CircleAlert, Code, Columns2, CornerDownRight, Eye, FileCode, FileDiff, FolderTree, GitBranch, Globe, Highlighter, Image as ImageIcon, PanelBottom, PanelRightOpen, Plus, TriangleAlert, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronUp, CircleAlert, Code, Columns2, CornerDownRight, Eye, FileCode, FileDiff, FolderTree, GitBranch, Globe, Highlighter, Image as ImageIcon, Lock, PanelBottom, PanelRightOpen, Plus, TriangleAlert, X } from 'lucide-react'
 import type {} from '@corum/corum-ide-ui/client'
 import { ConfirmDialog } from '@corum/corum-ui-base/client'
 import { MonacoEditor, languageFromPath, type EditorSelection } from './MonacoEditor.tsx'
@@ -54,6 +54,7 @@ import { projectKey, type WorkspaceSource } from './project-workspace.ts'
 import { pushNavHistory, stepNavHistory, type NavHistoryState, type SymbolBodySnapshot, type WordOccurrenceCount, type WordOccurrenceItem } from './breadcrumb-nav.ts'
 import { EditorBreadcrumb } from './Breadcrumb.tsx'
 import { EditorInlineBanner } from './EditorInlineBanner.tsx'
+import { READONLY_LARGE_FILE_DESCRIPTION, isFileTooLargeError, readonlyBreadcrumbLabel, readonlyLargeFileBannerTitle } from './readonly-large-file.ts'
 import { ContextWindow, ReferenceBrowser } from './SymbolSurfaces.tsx'
 import { EXPLORER_FIXED_DEFAULT_HEIGHT, clampExplorerFixedHeight, deriveReferenceBrowserView, deriveWordHighlightHudView, pinReferenceBrowser, stepWordHighlightIndex, type PinnedReferenceSnapshot } from './symbol-surfaces-state.ts'
 import { computeTabOverflow, estimateTabWidth, formatOverflowTabLabel, mergeTabGroups, type EditorGroupId, type TabOverflowResult } from './editor-tab-groups.ts'
@@ -98,6 +99,8 @@ interface EditorTab {
   externalChanged: boolean
   /** 用户点 × 收起过本次外部冲突横幅（仅控制横幅显隐；不清 externalChanged，改代码/存盘/载入磁盘后复位）。 */
   externalBannerDismissed?: boolean
+  /** 用户点 × 收起过只读大文件横幅 `MYnDM`（仅控制横幅显隐，点面包屑「只读」段或再次读到超限失败时复位）。 */
+  readonlyBannerDismissed?: boolean
   /** 预览 tab（VS Code 语义：单击文件打开的临时 tab，斜体显示；双击/编辑/双击 tab 后固定）。
    *  新打开预览 tab 会替换掉已有预览 tab（VS Code 单预览位）。 */
   preview: boolean
@@ -871,7 +874,11 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       void readFile(path).then(result => {
         const apply = (prev: EditorTab[]): EditorTab[] => prev.map(current => {
           if (current.path !== path) return current
-          if (!result.ok || result.value === undefined) return { ...current, error: result.error?.message ?? '读取失败' }
+          if (!result.ok || result.value === undefined) {
+            const msg = result.error?.message ?? '读取失败'
+            // 再次读到超限失败视为一次新的超限事实：复位收起标记让横幅重新出现（与外部冲突新推送复位一致）。
+            return { ...current, error: msg, ...(isFileTooLargeError(msg) ? { readonlyBannerDismissed: false } : {}) }
+          }
           if (current.content !== current.savedContent) return result.value.content === current.content
             ? { ...current, savedContent: current.content, externalChanged: false, error: null }
             : { ...current, externalChanged: result.value.content !== current.savedContent }
@@ -1549,6 +1556,15 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
               })
               setGroupA(applyReload)
               setGroupB(applyReload)
+            } else if (isFileTooLargeError(r.error?.message)) {
+              // 外部改动后重新读到超限：记录超限 error 并重新展开只读大文件横幅（其它读失败保持既有静默忽略）。
+              const msg = r.error?.message ?? 'file too large'
+              const applyTooLarge = (prev: EditorGroupState): EditorGroupState => ({
+                ...prev,
+                tabs: prev.tabs.map(t => t.path === p ? { ...t, error: msg, readonlyBannerDismissed: false } : t),
+              })
+              setGroupA(applyTooLarge)
+              setGroupB(applyTooLarge)
             }
           }).catch(() => { /* 文件可能已被删除，忽略 */ })
         } else {
@@ -1710,6 +1726,18 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   const reopenExternalBanner = useCallback((groupId: EditorGroupId, path: string): void => {
     const setter = groupId === 'B' ? setGroupB : setGroupA
     setter(prev => ({ ...prev, tabs: prev.tabs.map(t => t.path === path ? { ...t, externalBannerDismissed: false } : t) }))
+  }, [])
+
+  /** 点 × 收起只读大文件横幅：只记 `readonlyBannerDismissed`，超限 error 仍在（面包屑「只读」段可再唤出）。 */
+  const dismissReadonlyBanner = useCallback((groupId: EditorGroupId, path: string): void => {
+    const setter = groupId === 'B' ? setGroupB : setGroupA
+    setter(prev => ({ ...prev, tabs: prev.tabs.map(t => t.path === path ? { ...t, readonlyBannerDismissed: true } : t) }))
+  }, [])
+
+  /** 面包屑「只读」段点击：重新展开该 tab 的只读大文件横幅。 */
+  const reopenReadonlyBanner = useCallback((groupId: EditorGroupId, path: string): void => {
+    const setter = groupId === 'B' ? setGroupB : setGroupA
+    setter(prev => ({ ...prev, tabs: prev.tabs.map(t => t.path === path ? { ...t, readonlyBannerDismissed: false } : t) }))
   }, [])
   const makeAddSelectedCode = useCallback((groupId: EditorGroupId, tab: EditorTab | null) => {
     return (selection: EditorSelection): void => {
@@ -2155,6 +2183,17 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     // 稿面 `eWP61`「磁盘 +6 行」：行数差需「本地保存基线 savedContent vs 磁盘当前内容」逐文件差值，现有 RPC 均无此数据
     // （gitCore/listChanges 的 added/deleted 是工作区相对 HEAD 的 numstat，不是磁盘相对本地基线的行数差）⇒ 诚实显示「磁盘已更改」。
     const externalChangeLabel = externalConflictTab !== null ? '磁盘已更改' : null
+    // `MYnDM` 只读大文件横幅：本轮「只读打开 + 前 20,000 行」尚未实现（待 host 读前 N 行能力，见待裁决），
+    // 挂载判据务实取 `tab.error` 含 `file too large`（host `MAX_TEXT_PREVIEW_BYTES` 实际 8MB 拒开后的 error）。
+    // 与外部冲突横幅互斥：只读大文件本身未打开（content === savedContent 且无 dirty），显式互斥双保险。
+    // 文件大小：当前 host `read` / `list` 均不返回文件大小，真实大小拿不到 ⇒ 标题只显示「以只读方式打开」、面包屑只显示「只读」（绝不拿门禁 >8MB 冒充文件大小）。
+    const isReadonlyLargeFile = isFocused
+      && tab !== null
+      && tab.diff === undefined
+      && !isExternalPreviewPath(tab.path)
+      && isFileTooLargeError(tab.error)
+      && externalConflictTab === null
+    const readonlyLabel = isReadonlyLargeFile ? readonlyBreadcrumbLabel() : null
     return (
       <>
         {tab !== null && (
@@ -2167,6 +2206,8 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
             diffCountLabel={tab.diff !== undefined ? (tabDiffSummary !== undefined ? formatDiffBreadcrumbCount(tabDiffSummary) : null) : null}
             externalChangeLabel={externalChangeLabel}
             onExternalChangeClick={externalConflictTab !== null ? () => { setFocusedGroup(groupId); reopenExternalBanner(groupId, externalConflictTab.path) } : undefined}
+            readonlyLabel={readonlyLabel}
+            onReadonlyClick={isReadonlyLargeFile ? () => { setFocusedGroup(groupId); reopenReadonlyBanner(groupId, tab.path) } : undefined}
             navHistory={navHistory}
             onJumpNavHistory={jumpNavHistory}
             onToggleReferences={() => {
@@ -2188,6 +2229,21 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
             onAction={() => requestLoadDiskVersion(externalConflictTab)}
             onClose={() => dismissExternalBanner(groupId, externalConflictTab.path)}
             closeAriaLabel="关闭外部改动提示"
+          />
+        )}
+        {/* `MYnDM` 只读大文件横幅：同位置复用 `EditorInlineBanner`，icon lock + iconTone accent；「在系统中打开」接既有 `revealInFinder`（corumFs/reveal）。 */}
+        {isReadonlyLargeFile && tab !== null && tab.readonlyBannerDismissed !== true && (
+          <EditorInlineBanner
+            bannerId="readonly-large-file"
+            ariaLabel="只读大文件"
+            icon={Lock}
+            iconTone="accent"
+            title={readonlyLargeFileBannerTitle()}
+            description={READONLY_LARGE_FILE_DESCRIPTION}
+            actionLabel="在系统中打开"
+            onAction={() => { setFocusedGroup(groupId); revealInFinder(tab.path) }}
+            onClose={() => dismissReadonlyBanner(groupId, tab.path)}
+            closeAriaLabel="关闭只读提示"
           />
         )}
         {/* S19 `h2WChW` F8 高亮导航 HUD：面包屑之后、代码区之前的文档流内嵌横幅（原则 `hJVuh`，将编辑区下推，不悬浮遮挡首行）。 */}

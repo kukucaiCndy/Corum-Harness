@@ -29,6 +29,10 @@ export interface EditorInlineBannerProps {
   onClose: () => void
   /** 关闭钮无障碍名（默认「关闭横幅」）。 */
   closeAriaLabel?: string
+  /** 主按钮禁用态（可选；不传 = 可用，外部冲突 `a57If` 行为不变）。 */
+  actionDisabled?: boolean
+  /** 主按钮 title 说明（可选）。 */
+  actionTitle?: string
 }
 
 export function EditorInlineBanner({
@@ -42,6 +46,8 @@ export function EditorInlineBanner({
   onAction,
   onClose,
   closeAriaLabel = '关闭横幅',
+  actionDisabled = false,
+  actionTitle,
 }: EditorInlineBannerProps): React.ReactElement {
   return (
     <div className={css.inlineBanner} role="region" aria-label={ariaLabel} data-inline-banner={bannerId}>
@@ -50,7 +56,7 @@ export function EditorInlineBanner({
         <div className={css.inlineBannerTitle} data-inline-banner-title="">{title}</div>
         <div className={css.inlineBannerDesc} data-inline-banner-desc="">{description}</div>
       </div>
-      <button type="button" className={css.inlineBannerBtn} onClick={onAction} data-inline-banner-action="">{actionLabel}</button>
+      <button type="button" className={css.inlineBannerBtn} onClick={onAction} disabled={actionDisabled} title={actionTitle} data-inline-banner-action="">{actionLabel}</button>
       <button type="button" className={css.inlineBannerClose} aria-label={closeAriaLabel} title={closeAriaLabel} onClick={onClose} data-inline-banner-close="">
         <X size={13} strokeWidth={1.8} />
       </button>

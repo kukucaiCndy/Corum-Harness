@@ -43,6 +43,8 @@ function renderBreadCrumb(
   diffCountLabel?: string | null,
   externalChangeLabel?: string | null,
   onExternalChangeClick?: () => void,
+  readonlyLabel?: string | null,
+  onReadonlyClick?: () => void,
 ): HTMLElement {
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -57,6 +59,8 @@ function renderBreadCrumb(
       ...(diffCountLabel !== undefined ? { diffCountLabel } : {}),
       ...(externalChangeLabel !== undefined ? { externalChangeLabel } : {}),
       ...(onExternalChangeClick !== undefined ? { onExternalChangeClick } : {}),
+      ...(readonlyLabel !== undefined ? { readonlyLabel } : {}),
+      ...(onReadonlyClick !== undefined ? { onReadonlyClick } : {}),
       navHistory: navHistory ?? { entries: [{ path: '/src/service.ts', line: 12, column: 1 }], index: 0 },
       onJumpNavHistory: () => {},
     }))
@@ -231,5 +235,60 @@ describe('面包屑 nav-history 位置与窄栏形态', () => {
     // 不传 / 空串时不显示外部改动段
     expect(renderBreadCrumb(null).querySelector('[data-crumb-external-change]')).toBeNull()
     expect(renderBreadCrumb(null, undefined, null, '').querySelector('[data-crumb-external-change]')).toBeNull()
+  })
+
+  it('只读大文件段 `pfrRj`：文案 `只读 · {大小}`（拿不到只显示「只读」），位置在 spacer 之后、nav-history 之前，窄栏保留', () => {
+    const crumb = renderBreadCrumb({ count: 12, truncated: false }, undefined, null, null, undefined, '只读 · 6.4 MB')
+    const children = Array.from(crumb.children)
+    const spacer = crumb.querySelector('[data-crumb-spacer]') as HTMLElement
+    const node = crumb.querySelector('[data-crumb-readonly]') as HTMLElement
+    const nav = crumb.querySelector('[data-nav-history]') as HTMLElement
+    expect(node).not.toBeNull()
+    expect(node.textContent).toBe('只读 · 6.4 MB')
+    expect(node.className).toContain('crumbExternal')
+    expect(children.indexOf(spacer)).toBeLessThan(children.indexOf(node))
+    expect(children.indexOf(node)).toBeLessThan(children.indexOf(nav))
+    expect(children[children.length - 1]).toBe(nav)
+
+    // 拿不到真实大小：调用方传「只读」→ 只显示「只读」（不含 `·` / `undefined` / `NaN`）
+    const noSize = renderBreadCrumb(null, undefined, undefined, undefined, undefined, '只读').querySelector('[data-crumb-readonly]') as HTMLElement
+    expect(noSize.textContent).toBe('只读')
+    expect(noSize.textContent).not.toMatch(/undefined|NaN|·/)
+
+    // 窄栏（≤340px）：「处引用」隐藏但只读段保留，nav-history 仍最后且紧凑
+    resizeTo(272)
+    expect(crumb.getAttribute('data-narrow')).toBe('true')
+    expect(crumb.querySelector('[data-crumb-ref]')).toBeNull()
+    expect((crumb.querySelector('[data-crumb-readonly]') as HTMLElement).textContent).toBe('只读 · 6.4 MB')
+    expect(crumb.lastElementChild?.getAttribute('data-nav-history')).not.toBeNull()
+    expect(crumb.querySelector('[data-nav-history]')?.children.length).toBe(2)
+    resizeTo(545)
+
+    // 不传 / null / 空串 → 不显示
+    expect(renderBreadCrumb(null).querySelector('[data-crumb-readonly]')).toBeNull()
+    expect(renderBreadCrumb(null, undefined, undefined, undefined, undefined, null).querySelector('[data-crumb-readonly]')).toBeNull()
+    expect(renderBreadCrumb(null, undefined, undefined, undefined, undefined, '').querySelector('[data-crumb-readonly]')).toBeNull()
+  })
+
+  it('只读大文件段 `pfrRj` 与 diff / external / ref 并存（不同维度独立显示，不参与三选一互斥），点击触发再唤出回调', () => {
+    let clicked = 0
+    // 与 refCount 并存（稿面 r23edE 本身就有符号 + 行号，只读段不挤掉其它信息）
+    const withRef = renderBreadCrumb({ count: 12, truncated: false }, undefined, null, null, undefined, '只读 · 6.4 MB')
+    expect(withRef.querySelector('[data-crumb-ref]')?.textContent).toBe('12 处引用')
+    expect(withRef.querySelector('[data-crumb-readonly]')?.textContent).toBe('只读 · 6.4 MB')
+
+    // 与 diffCountLabel / externalChangeLabel 并存（组件层独立渲染；集成层因状态互斥不会同现）
+    const withDiff = renderBreadCrumb(null, undefined, 'diff · +5 −2', null, undefined, '只读 · 6.4 MB')
+    expect(withDiff.querySelector('[data-crumb-diff-count]')?.textContent).toBe('diff · +5 −2')
+    expect(withDiff.querySelector('[data-crumb-readonly]')?.textContent).toBe('只读 · 6.4 MB')
+
+    const withExternal = renderBreadCrumb(null, undefined, null, '磁盘已更改', undefined, '只读 · 6.4 MB')
+    expect(withExternal.querySelector('[data-crumb-external-change]')?.textContent).toBe('磁盘已更改')
+    expect(withExternal.querySelector('[data-crumb-readonly]')?.textContent).toBe('只读 · 6.4 MB')
+
+    // 点击只读段触发再唤出回调
+    const clickable = renderBreadCrumb(null, undefined, undefined, undefined, undefined, '只读', () => { clicked += 1 })
+    act(() => { (clickable.querySelector('[data-crumb-readonly]') as HTMLButtonElement).click() })
+    expect(clicked).toBe(1)
   })
 })
