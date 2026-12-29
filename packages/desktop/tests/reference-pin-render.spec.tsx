@@ -6,7 +6,8 @@
  * - 点参考浏览器 loc 行 → 调用 `revealLine` 且把当前展示符号钉住；
  * - 模拟 `revealLine` 把光标移到行首空白后 Monaco 去抖回传的新 `symbolInfo`（word 变 null 或换词）：
  *   参考面板保持打开且内容不变，而面包屑仍跟随光标变化；
- * - 四种解除钉住时机逐一验证：F5、面包屑符号点击、参考面板 chevron-down 收起、切文件（activePath 变化）。
+ * - 四种解除钉住时机：F5、面包屑符号点击、切文件（activePath 变化）清 pinned；
+ *   chevron-down 改为折叠成底部 24px 标题条（保留 pinned，不清 refPanelOpen）。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createElement, act } from 'react'
@@ -161,6 +162,18 @@ function refBrowser(): HTMLElement | null {
   return container.querySelector<HTMLElement>('[data-reference-browser]')
 }
 
+function collapsedBar(): HTMLElement | null {
+  return container.querySelector<HTMLElement>('[data-ref-collapsed-bar]')
+}
+
+function explorerFixedEl(): HTMLElement {
+  return container.querySelector<HTMLElement>('[data-explorer-fixed]')!
+}
+
+function resizeHandle(): HTMLElement | null {
+  return container.querySelector<HTMLElement>('[data-ref-resize-handle]')
+}
+
 function breadcrumbText(): string {
   return container.querySelector('[data-editor-breadcrumb]')?.textContent ?? ''
 }
@@ -225,7 +238,7 @@ describe('参考浏览器点引用后钉住符号（稿面：跳完不关闭参�
     expect(refBrowser()?.textContent).not.toContain('createService()')
   })
 
-  it('解除时机 3 —— 参考面板 head 的 chevron-down（onClose）：关闭并清 pinned，F5 重开不恢复旧快照', async () => {
+  it('折叠时机 3 —— 参考面板 head 的 chevron-down（onClose）：折叠成底部标题条并保留 pinned，展开后仍是原符号', async () => {
     await mountEditor()
     clickLocAndMoveCursorToBlank()
     pushSymbolInfo(infoOf('otherFn', 88, [{ line: 88, column: 5, snippet: 'function otherFn() {}' }]))
@@ -233,6 +246,11 @@ describe('参考浏览器点引用后钉住符号（稿面：跳完不关闭参�
     const closeBtn = refBrowser()!.querySelector<HTMLButtonElement>('[aria-label="收起参考浏览器"]')!
     act(() => { closeBtn.click() })
     expect(refBrowser()).toBeNull()
+    expect(collapsedBar()).not.toBeNull()
+
+    // 折叠态按 F5 是整体关闭（标题条也消失）；再 F5 重新打开回到光标当前符号。
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F5', bubbles: true })) })
+    expect(collapsedBar()).toBeNull()
 
     act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F5', bubbles: true })) })
     expect(refBrowser()?.textContent).toContain('otherFn()')
@@ -253,5 +271,108 @@ describe('参考浏览器点引用后钉住符号（稿面：跳完不关闭参�
     pushSymbolInfo(infoOf('otherFn', 2, [{ line: 2, column: 17, snippet: 'export function otherFn() {}' }]))
     expect(refBrowser()?.textContent).toContain('otherFn()')
     expect(refBrowser()?.textContent).not.toContain('createService()')
+  })
+})
+
+describe('参考浏览器折叠成底部 24px 标题条', () => {
+  it('点 chevron-down → 底部标题条（高 24）出现、refGroups 不渲染、拖拽柄不渲染、资源管理器吃满剩余高度', async () => {
+    await mountEditor()
+    expect(container.querySelector('[data-ref-groups]')).not.toBeNull()
+    expect(explorerFixedEl().className).toContain('explorerFixed')
+
+    const closeBtn = refBrowser()!.querySelector<HTMLButtonElement>('[aria-label="收起参考浏览器"]')!
+    act(() => { closeBtn.click() })
+
+    const bar = collapsedBar()!
+    expect(bar).not.toBeNull()
+    expect(bar.style.height).toBe('24px')
+    expect(refBrowser()).toBeNull()
+    expect(container.querySelector('[data-ref-groups]')).toBeNull()
+    expect(resizeHandle()).toBeNull()
+    // 资源管理器回到 explorerFull（flex:1 吃满剩余），且不再是固定高。
+    const pane = container.querySelector<HTMLElement>('[data-explorer-right-pane]')!
+    const explorerChild = bar.previousElementSibling as HTMLElement
+    expect(explorerChild.parentElement).toBe(pane)
+    expect(explorerChild.className).toContain('explorerFull')
+    expect(explorerChild.style.height).toBe('')
+
+    // 标题条内容：参考 · 符号() · 计数 + 右侧 chevron-up 唤出钮。
+    expect(bar.textContent).toBe('参考·createService()·2 处')
+    const expandBtn = bar.querySelector<HTMLButtonElement>('button[aria-label="展开参考浏览器"]')!
+    expect(expandBtn).not.toBeNull()
+
+    // 点标题条任意处展开回原样。
+    act(() => { bar.click() })
+    expect(collapsedBar()).toBeNull()
+    expect(refBrowser()).not.toBeNull()
+    expect(container.querySelector('[data-ref-groups]')).not.toBeNull()
+    expect(explorerFixedEl().className).toContain('explorerFixed')
+
+    // 再次折叠后点 chevron-up 唤出。
+    act(() => { refBrowser()!.querySelector<HTMLButtonElement>('[aria-label="收起参考浏览器"]')!.click() })
+    act(() => { collapsedBar()!.querySelector<HTMLButtonElement>('button[aria-label="展开参考浏览器"]')!.click() })
+    expect(collapsedBar()).toBeNull()
+    expect(refBrowser()).not.toBeNull()
+  })
+
+  it('折叠态保留 pinnedReference（光标移走后展开仍是钉住符号）', async () => {
+    await mountEditor()
+    clickLocAndMoveCursorToBlank()
+    act(() => { refBrowser()!.querySelector<HTMLButtonElement>('[aria-label="收起参考浏览器"]')!.click() })
+
+    // 折叠期间光标移到别的词上，展开后仍显示钉住的 createService 而非 otherFn。
+    pushSymbolInfo(infoOf('otherFn', 88, [{ line: 88, column: 5, snippet: 'function otherFn() {}' }]))
+    expect(collapsedBar()!.textContent).toContain('createService()')
+    act(() => { collapsedBar()!.click() })
+    expect(refBrowser()?.textContent).toContain('createService()')
+    expect(refBrowser()?.textContent).not.toContain('otherFn()')
+  })
+
+  it('refView === null（无引用数据）时即使 refCollapsed 为 true 也不渲染标题条', async () => {
+    await mountEditor()
+    act(() => { refBrowser()!.querySelector<HTMLButtonElement>('[aria-label="收起参考浏览器"]')!.click() })
+    expect(collapsedBar()).not.toBeNull()
+
+    // 未钉住且光标离开词 ⇒ refView 为 null ⇒ 标题条与参考栏都不渲染。
+    pushSymbolInfo({ symbol: null, refCount: null, occurrences: [], body: null, word: null })
+    expect(refBrowser()).toBeNull()
+    expect(collapsedBar()).toBeNull()
+  })
+})
+
+describe('资源管理器固定高度拖拽（参考栏顶边分隔线命中区）', () => {
+  it('默认 353；上拖 100 → 453；下拖到超限 → 120；上拖到超限 → 600；双击复位 353；拖拽时 body cursor 切换并恢复', async () => {
+    await mountEditor()
+    const handle = resizeHandle()!
+    expect(handle).not.toBeNull()
+    const fixed = explorerFixedEl()
+    expect(handle.nextElementSibling).toBe(refBrowser())
+    expect(fixed.style.height).toBe('353px')
+
+    // 上拖 100px → 353 + 100 = 453。
+    act(() => { handle.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientY: 400 })) })
+    expect(document.body.style.cursor).toBe('ns-resize')
+    expect(document.body.style.userSelect).toBe('none')
+    act(() => { window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientY: 300 })) })
+    expect(explorerFixedEl().style.height).toBe('453px')
+    act(() => { window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })) })
+    expect(document.body.style.cursor).toBe('')
+    expect(document.body.style.userSelect).toBe('')
+
+    // 大幅下拖 → clamp 下限 120（参考栏吃剩余，不受下拖影响）。
+    act(() => { handle.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientY: 100 })) })
+    act(() => { window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientY: 900 })) })
+    expect(explorerFixedEl().style.height).toBe('120px')
+    act(() => { window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })) })
+
+    // 大幅上拖 → clamp 上限 600。
+    act(() => { handle.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientY: 400 })) })
+    act(() => { window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientY: -500 })) })
+    expect(explorerFixedEl().style.height).toBe('600px')
+    act(() => { window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })) })
+
+    // 双击复位 353。
+    act(() => { handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+    expect(explorerFixedEl().style.height).toBe('353px')
   })
 })

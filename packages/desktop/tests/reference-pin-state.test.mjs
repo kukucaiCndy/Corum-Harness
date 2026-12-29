@@ -4,7 +4,11 @@ import {
   CONTEXT_WINDOW_DEFAULT_HEIGHT,
   CONTEXT_WINDOW_MIN_HEIGHT,
   CONTEXT_WINDOW_MAX_HEIGHT,
+  EXPLORER_FIXED_DEFAULT_HEIGHT,
+  EXPLORER_FIXED_MIN_HEIGHT,
+  EXPLORER_FIXED_MAX_HEIGHT,
   clampContextWindowHeight,
+  clampExplorerFixedHeight,
   deriveReferenceBrowserView,
   pinReferenceBrowser,
 } from '../lib/types/client/editor/symbol-surfaces-state.js'
@@ -59,4 +63,16 @@ test('上下文窗高度 clamp：默认 225、范围 120–480（100→120、600
   assert.equal(clampContextWindowHeight(600), 480)
   assert.equal(clampContextWindowHeight(225), 225)
   assert.equal(clampContextWindowHeight(Number.NaN), 225)
+})
+
+test('资源管理器固定高度 clamp：默认 353、范围 120–600（100→120、700→600、NaN→353、小数取整）', () => {
+  assert.equal(EXPLORER_FIXED_DEFAULT_HEIGHT, 353)
+  assert.equal(EXPLORER_FIXED_MIN_HEIGHT, 120)
+  assert.equal(EXPLORER_FIXED_MAX_HEIGHT, 600)
+  assert.equal(clampExplorerFixedHeight(100), 120)
+  assert.equal(clampExplorerFixedHeight(700), 600)
+  assert.equal(clampExplorerFixedHeight(353), 353)
+  assert.equal(clampExplorerFixedHeight(Number.NaN), 353)
+  assert.equal(clampExplorerFixedHeight(Number.POSITIVE_INFINITY), 353)
+  assert.equal(clampExplorerFixedHeight(400.4), 400)
 })

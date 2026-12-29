@@ -227,6 +227,52 @@ test('上下文窗高度拖拽命中区守卫：ns-resize、0 高透明（不新
   assert.match(symTsx, /try \{[^}]*handle\.setPointerCapture/)
 })
 
+test('参考栏高度拖拽命中区与折叠标题条 CSS 守卫：0 高透明 8px 热区、24 高 $glass-1 top 1px、.explorerFixed 默认 353', () => {
+  const editorCss = read('src/client/editor/EditorColumn.module.css')
+  const fixedBlock = editorCss.match(/\.explorerPaneSplit\s*>\s*\.explorerFixed\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.notEqual(fixedBlock, '', '缺少 .explorerPaneSplit > .explorerFixed 规则')
+  assert.match(fixedBlock, /height:\s*353px/)
+  assert.match(fixedBlock, /flex:\s*none/)
+
+  const handleBlock = editorCss.match(/\.refResizeHandle\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.notEqual(handleBlock, '', '缺少 .refResizeHandle 规则')
+  assert.match(handleBlock, /height:\s*0\b/)
+  assert.match(handleBlock, /cursor:\s*ns-resize/)
+  assert.doesNotMatch(handleBlock, /background(?:-color)?:\s*(?!transparent\b)[^;]+/)
+  assert.doesNotMatch(handleBlock, /border(?:-top|-width)?:\s*[1-9]/)
+  const afterBlock = editorCss.match(/\.refResizeHandle::after\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(afterBlock, /top:\s*-4px/)
+  assert.match(afterBlock, /height:\s*8px/)
+
+  const barBlock = editorCss.match(/\.refCollapsedBar\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.notEqual(barBlock, '', '缺少 .refCollapsedBar 规则')
+  assert.match(barBlock, /height:\s*24px/)
+  assert.match(barBlock, /background:\s*var\(--corum-glass-1\)/)
+  assert.match(barBlock, /border-top:\s*1px solid var\(--corum-glass-border\)/)
+  assert.match(barBlock, /padding:\s*0 10px/)
+  assert.match(barBlock, /gap:\s*8px/)
+  assert.match(barBlock, /align-items:\s*center/)
+  const titleBlock = editorCss.match(/\.refCollapsedTitle\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(titleBlock, /font-family:\s*'Inter',/)
+  assert.match(titleBlock, /font-size:\s*calc\(11px\s*\*\s*var\(--corum-ui-font-scale,\s*1\)\)/)
+  assert.match(titleBlock, /color:\s*var\(--dsw-alias-label-tertiary\)/)
+  const symbolBlock = editorCss.match(/\.refCollapsedSymbol\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(symbolBlock, /font-family:\s*'JetBrains Mono',/)
+  assert.match(symbolBlock, /font-size:\s*calc\(11px\s*\*\s*var\(--corum-ui-font-scale,\s*1\)\)/)
+  assert.match(symbolBlock, /color:\s*var\(--dsw-alias-label-primary\)/)
+  const countBlock = editorCss.match(/\.refCollapsedCount\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(countBlock, /font-family:\s*'Inter',/)
+  assert.match(countBlock, /font-size:\s*calc\(10\.5px\s*\*\s*var\(--corum-ui-font-scale,\s*1\)\)/)
+  assert.match(countBlock, /color:\s*var\(--dsw-alias-label-tertiary\)/)
+
+  const colTsx = read('src/client/editor/EditorColumn.tsx')
+  assert.match(colTsx, /data-ref-resize-handle=""/)
+  assert.match(colTsx, /data-ref-collapsed-bar=""/)
+  assert.match(colTsx, /aria-label="展开参考浏览器"/)
+  assert.match(colTsx, /onClose=\{\(\) => \{ setRefCollapsed\(true\) \}\}/)
+  assert.match(colTsx, /try \{[^}]*handle\.setPointerCapture/)
+})
+
 test('收起/展开资源管理器位置守卫：收起在 ExplorerPane 头内末位，唤出仅收起态在 tab 动作组第 3 位', () => {
   const expTsx = read('src/client/editor/ExplorerPane.tsx')
   const actionsStart = expTsx.indexOf('data-explorer-actions=""')

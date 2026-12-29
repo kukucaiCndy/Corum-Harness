@@ -8,6 +8,8 @@
  *    返回 null（取消）→ 不调 writeFile、不清 dirty。
  * 5. 持久化：未命名 tab 不进 localStorage 与 projectStates 的 tabs/openTabs。
  */
+import { existsSync, readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createElement, act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -287,5 +289,75 @@ describe('编辑器 + 新建未命名内存 tab', () => {
     expect(cached.openTabs.some((t: { path: string }) => t.path.startsWith('untitled://'))).toBe(false)
     expect(cached.openTabsB.some((t: { path: string }) => t.path.startsWith('untitled://'))).toBe(false)
     expect(cached.activePath?.startsWith('untitled://') ?? false).toBe(false)
+  })
+
+  it('⌘S 未命名 tab：saveFileDialog 桥返回 error → 状态栏显示「保存失败」+ 人话，不调 writeFile、保留 dirty 与 tab', async () => {
+    saveFileDialogMock.mockResolvedValueOnce({ path: null, error: '保存对话框桥不可用（请重启应用）' })
+    await mount()
+    clickAdd('A')
+    typeInActiveMonaco('bridge error must not be swallowed')
+
+    pressSave()
+    await flushAsync()
+
+    expect(saveFileDialogMock).toHaveBeenCalledTimes(1)
+    expect(writeFileMock).not.toHaveBeenCalled()
+    const statusbar = container.querySelector('[data-editor-statusbar]')!
+    expect(statusbar.textContent).toContain('保存失败')
+    expect(statusbar.textContent).toContain('保存对话框桥不可用（请重启应用）')
+    expect(container.querySelector('[data-editor-tab="untitled://1"]')).not.toBeNull()
+    expect(container.querySelector('[data-editor-tab="untitled://1"] [aria-label="未保存"]')).not.toBeNull()
+  })
+
+  it('⌘S 未命名 tab：saveFileDialog 桥抛裸 IPC 异常 → 只显示人话失败反馈（不含裸 IPC 串），不调 writeFile、保留 dirty', async () => {
+    saveFileDialogMock.mockRejectedValueOnce(new Error("Error invoking remote method 'corum:save-file-dialog': Error: No handler registered for 'corum:save-file-dialog'"))
+    await mount()
+    clickAdd('A')
+    typeInActiveMonaco('raw ipc error must not leak')
+
+    pressSave()
+    await flushAsync()
+
+    expect(saveFileDialogMock).toHaveBeenCalledTimes(1)
+    expect(writeFileMock).not.toHaveBeenCalled()
+    const statusbar = container.querySelector('[data-editor-statusbar]')!
+    expect(statusbar.textContent).toContain('保存失败')
+    expect(statusbar.textContent).toContain('保存对话框异常，请重试或重启应用')
+    expect(statusbar.textContent).not.toContain('Error invoking remote method')
+    expect(statusbar.textContent).not.toContain('No handler registered')
+    expect(container.querySelector('[data-editor-tab="untitled://1"]')).not.toBeNull()
+    expect(container.querySelector('[data-editor-tab="untitled://1"] [aria-label="未保存"]')).not.toBeNull()
+  })
+
+  it('⌘S 未命名 tab：纯取消 { path: null, cancelled: true }（无 error）→ 静默、不显示保存失败、不调 writeFile、不清 dirty', async () => {
+    saveFileDialogMock.mockResolvedValueOnce({ path: null, cancelled: true })
+    await mount()
+    clickAdd('A')
+    typeInActiveMonaco('cancel stays silent')
+
+    pressSave()
+    await flushAsync()
+
+    expect(saveFileDialogMock).toHaveBeenCalledTimes(1)
+    expect(writeFileMock).not.toHaveBeenCalled()
+    expect(container.querySelector('[data-editor-statusbar]')?.textContent).not.toContain('保存失败')
+    expect(container.querySelector('[data-editor-tab="untitled://1"]')).not.toBeNull()
+    expect(container.querySelector('[data-editor-tab="untitled://1"] [aria-label="未保存"]')).not.toBeNull()
+  })
+
+  it('源码守卫：client/index.ts 的 saveFileDialog wrapper 用 try/catch 包住 bridge.saveFileDialog，catch 里返回 { path: null, error: … } 且不 rethrow', () => {
+    const srcPath = resolve(process.cwd(), 'src/client/index.ts')
+    const src = readFileSync(existsSync(srcPath) ? srcPath : resolve(process.cwd(), 'packages/desktop/src/client/index.ts'), 'utf8')
+    const start = src.indexOf('saveFileDialog: async (options) => {')
+    expect(start).toBeGreaterThanOrEqual(0)
+    const blockEnd = src.indexOf('mkdirp: async', start)
+    expect(blockEnd).toBeGreaterThan(start)
+    const block = src.slice(start, blockEnd)
+
+    expect(block).toMatch(/try\s*\{[\s\S]*return await bridge\.saveFileDialog\(options\)[\s\S]*\}\s*catch\s*\((?:err|error)\)\s*\{/)
+    const catchStart = block.search(/catch\s*\((?:err|error)\)\s*\{/)
+    const catchBody = block.slice(catchStart)
+    expect(catchBody).toContain('return { path: null, error:')
+    expect(catchBody).not.toMatch(/\bthrow\b/)
   })
 })

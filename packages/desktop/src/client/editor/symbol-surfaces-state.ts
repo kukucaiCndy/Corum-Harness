@@ -87,3 +87,14 @@ export function clampContextWindowHeight(height: number): number {
   if (!Number.isFinite(height)) return CONTEXT_WINDOW_DEFAULT_HEIGHT
   return Math.min(CONTEXT_WINDOW_MAX_HEIGHT, Math.max(CONTEXT_WINDOW_MIN_HEIGHT, Math.round(height)))
 }
+
+/** 右列上段资源管理器固定高度边界与默认值（稿面 `PbLto` 默认 353；用户拍板可拖区间 [120, 600]）。 */
+export const EXPLORER_FIXED_DEFAULT_HEIGHT = 353
+export const EXPLORER_FIXED_MIN_HEIGHT = 120
+export const EXPLORER_FIXED_MAX_HEIGHT = 600
+
+/** 资源管理器固定高度 clamp 到 [120, 600]（非有限数回落默认 353，结果取整像素）。 */
+export function clampExplorerFixedHeight(height: number): number {
+  if (!Number.isFinite(height)) return EXPLORER_FIXED_DEFAULT_HEIGHT
+  return Math.min(EXPLORER_FIXED_MAX_HEIGHT, Math.max(EXPLORER_FIXED_MIN_HEIGHT, Math.round(height)))
+}

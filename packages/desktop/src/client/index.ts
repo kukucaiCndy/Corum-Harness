@@ -352,7 +352,13 @@ export function apply(ctx: Context): void {
           saveFileDialog: async (options) => {
             const bridge = (window as unknown as { corumDesktop?: { saveFileDialog?: (opts?: { title?: string; defaultPath?: string; filters?: Array<{ name: string; extensions: string[] }> }) => Promise<{ path: string | null; cancelled?: boolean; error?: string }> } }).corumDesktop
             if (typeof bridge?.saveFileDialog !== 'function') return { path: null, error: '保存对话框桥不可用（请重启应用）' }
-            return await bridge.saveFileDialog(options)
+            try {
+              return await bridge.saveFileDialog(options)
+            } catch (err) {
+              // 常见根因是主进程未重启加载 corum:save-file-dialog handler：裸 IPC 错误只进 console 供排查，给用户看人话。
+              console.error('[corum-desktop] 保存对话框桥调用异常', err)
+              return { path: null, error: '保存对话框不可用：主进程未加载该功能，请重启应用' }
+            }
           },
           mkdirp: async (path) => await corumFs.mkdir(path),
           deletePath: async (path) => await corumFs.delete(path),

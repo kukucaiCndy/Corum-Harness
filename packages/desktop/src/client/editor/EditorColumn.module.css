@@ -100,6 +100,105 @@
   flex-direction: column;
 }
 
+/* 资源管理器与参考栏之间顶边分隔线的透明拖拽命中区：自身 0 高度不占布局、无背景无边框（不新增可见元素），
+   ::after 跨参考栏顶边 1px `$glass-border` 上下各 4px 提供 8px 热区。 */
+.refResizeHandle {
+  flex: none;
+  height: 0;
+  position: relative;
+  z-index: 2;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+}
+.refResizeHandle::after {
+  content: '';
+  position: absolute;
+  top: -4px;
+  left: 0;
+  right: 0;
+  height: 8px;
+}
+
+/* 参考栏折叠态底部标题条（用户拍板，非稿面既有规格）：24 高 · `$glass-1` · top 1px `$glass-border` · pad[0,10] · gap 8。 */
+.refCollapsedBar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  background: var(--corum-glass-1);
+  border-top: 1px solid var(--corum-glass-border);
+  cursor: pointer;
+  overflow: hidden;
+  user-select: none;
+  font-family: 'Inter', system-ui, sans-serif;
+}
+.refCollapsedLabelGroup {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.refCollapsedSep {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+.refCollapsedTitle {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+.refCollapsedSymbol {
+  min-width: 0;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.refCollapsedCount {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+.refCollapsedIcon {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+.refCollapsedSpacer {
+  flex: 1;
+  min-width: 0;
+}
+.refCollapsedBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 11px;
+  height: 11px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
 /* ── jg7WK 文件 tab 条（36 · $glass-1 · bottom 1px $glass-border · gap 1） ──
    说明：旧版曾取 39px 对齐 RegionCard 1px 边框；celer 下无 RegionCard（DOM 从 y=40 起），
    现按新稿 `jg7WK` 统一取 36px。 */

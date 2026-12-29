@@ -36,7 +36,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { CircleAlert, Code, Columns2, Eye, FileCode, FolderTree, GitBranch, Globe, PanelBottom, PanelRightOpen, Plus, X } from 'lucide-react'
+import { ChevronUp, CircleAlert, Code, Columns2, CornerDownRight, Eye, FileCode, FolderTree, GitBranch, Globe, PanelBottom, PanelRightOpen, Plus, X } from 'lucide-react'
 import type {} from '@corum/corum-ide-ui/client'
 import { ConfirmDialog } from '@corum/corum-ui-base/client'
 import { MonacoEditor, languageFromPath, type EditorSelection } from './MonacoEditor.tsx'
@@ -52,7 +52,7 @@ import { projectKey, type WorkspaceSource } from './project-workspace.ts'
 import { pushNavHistory, stepNavHistory, type NavHistoryState, type SymbolBodySnapshot, type WordOccurrenceCount, type WordOccurrenceItem } from './breadcrumb-nav.ts'
 import { EditorBreadcrumb } from './Breadcrumb.tsx'
 import { ContextWindow, ReferenceBrowser } from './SymbolSurfaces.tsx'
-import { deriveReferenceBrowserView, pinReferenceBrowser, type PinnedReferenceSnapshot } from './symbol-surfaces-state.ts'
+import { EXPLORER_FIXED_DEFAULT_HEIGHT, clampExplorerFixedHeight, deriveReferenceBrowserView, pinReferenceBrowser, type PinnedReferenceSnapshot } from './symbol-surfaces-state.ts'
 import { computeTabOverflow, estimateTabWidth, formatOverflowTabLabel, mergeTabGroups, type EditorGroupId, type TabOverflowResult } from './editor-tab-groups.ts'
 import { fetchGitStatusSummary, type GitStatusSummary } from './git-status.ts'
 
@@ -741,13 +741,16 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   } | null>(null)
   /** 参考浏览器可见开关（F5 / 面包屑符号切换；稿面：右列出或收起引用列表，不改变编辑器宽度）。 */
   const [refPanelOpen, setRefPanelOpen] = useState(true)
+  /** 参考栏折叠成右列底部 24px 标题条（chevron-down 折叠、点标题条展开；不清 refPanelOpen 与钉住快照）。 */
+  const [refCollapsed, setRefCollapsed] = useState(false)
   /** 点参考面板 loc 行后钉住的符号快照（仅属于当前 activePath；光标移动不再改变参考面板内容）。 */
   const [pinnedReference, setPinnedReference] = useState<PinnedReferenceSnapshot | null>(null)
-  /** 切换参考浏览器（F5 / 面包屑符号）：同时解除钉住，回到跟随光标语义。 */
+  /** 切换参考浏览器（F5 / 面包屑符号）：关闭整个参考栏；重新打开时展开并解除钉住，回到跟随光标语义。 */
   const toggleReferenceBrowser = useCallback(() => {
     setPinnedReference(null)
+    if (!refPanelOpen) setRefCollapsed(false)
     setRefPanelOpen(v => !v)
-  }, [])
+  }, [refPanelOpen])
   /** 底部上下文窗可见开关（F6 切换；光标进入函数体时自动展开，取不到函数体范围则不显示）。 */
   const [ctxPanelOpen, setCtxPanelOpen] = useState(true)
   /** 当前模型 Error 级诊断数（Monaco markers）。 */
@@ -1278,9 +1281,17 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       flashSaveFeedback({ kind: 'saving' })
       try {
         const picked = await saveFileDialog({ title: '保存文件', defaultPath: `${rootPrefix}/${activeTab.title}` })
-        // 用户取消：什么都不做（不报错、不清 dirty）。
-        if (picked.path === null || picked.path === undefined || picked.path === '') {
+        // 只有「用户取消且无错误」才静默（不报错、不清 dirty）；桥返回 error 或无错误却无路径都要给出失败反馈。
+        if (picked.cancelled === true && (picked.error === undefined || picked.error === '')) {
           setSaveFeedback(null)
+          return
+        }
+        if (picked.error !== undefined && picked.error !== '') {
+          flashSaveFeedback({ kind: 'failed', message: picked.error })
+          return
+        }
+        if (picked.path === null || picked.path === undefined || picked.path === '') {
+          flashSaveFeedback({ kind: 'failed', message: '保存对话框未返回有效路径，请重试' })
           return
         }
         const pickedNorm = picked.path.replace(/\\/g, '/')
@@ -1327,7 +1338,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
         flashSaveFeedback({ kind: 'saved' }, 1600)
       } catch (err) {
         console.error('[editor] 另存为异常', activeTab.path, err)
-        flashSaveFeedback({ kind: 'failed', message: String(err) })
+        flashSaveFeedback({ kind: 'failed', message: '保存对话框异常，请重试或重启应用' })
       }
       return
     }
@@ -1521,6 +1532,46 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     }
     window.addEventListener('mousemove', onMove, true)
     window.addEventListener('mouseup', onUp, true)
+  }, [])
+
+  // 资源管理器固定高度（参考栏展开时生效）：默认 353，叠在参考栏顶边分隔线上的透明命中区可拖，双击复位 353。
+  const [explorerFixedHeight, setExplorerFixedHeight] = useState(EXPLORER_FIXED_DEFAULT_HEIGHT)
+  const explorerFixedHeightRef = useRef(explorerFixedHeight)
+  explorerFixedHeightRef.current = explorerFixedHeight
+  useEffect(() => () => {
+    document.body.style.cursor = ''
+    document.body.style.userSelect = ''
+  }, [])
+  const onExplorerFixedResizeMouseDown = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    const handle = e.currentTarget
+    const startY = e.clientY
+    const startHeight = explorerFixedHeightRef.current
+    // setPointerCapture 在合成事件 / 指针已释放时可能抛 NotFoundError，必须 try/catch；另有 window 级监听兜底。
+    const pointerId = (e.nativeEvent as Partial<PointerEvent>).pointerId
+    try { if (pointerId !== undefined) handle.setPointerCapture(pointerId) } catch { /* 忽略捕获失败，走 window 监听 */ }
+    const prevCursor = document.body.style.cursor
+    const prevUserSelect = document.body.style.userSelect
+    document.body.style.cursor = 'ns-resize'
+    document.body.style.userSelect = 'none'
+    const onMove = (ev: MouseEvent): void => {
+      ev.preventDefault()
+      // 资源管理器在上、参考栏在下：向上拖增高资源管理器，参考栏吃剩余高度。
+      setExplorerFixedHeight(clampExplorerFixedHeight(startHeight + (startY - ev.clientY)))
+    }
+    const onUp = (): void => {
+      window.removeEventListener('mousemove', onMove, true)
+      window.removeEventListener('mouseup', onUp, true)
+      try { if (pointerId !== undefined) handle.releasePointerCapture(pointerId) } catch { /* 已释放时忽略 */ }
+      document.body.style.cursor = prevCursor
+      document.body.style.userSelect = prevUserSelect
+    }
+    window.addEventListener('mousemove', onMove, true)
+    window.addEventListener('mouseup', onUp, true)
+  }, [])
+  const onExplorerFixedResizeDoubleClick = useCallback((): void => {
+    setExplorerFixedHeight(EXPLORER_FIXED_DEFAULT_HEIGHT)
   }, [])
 
   const activeDirty = activeTab !== null && activeTab.content !== activeTab.savedContent
@@ -1891,7 +1942,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     symbolInfo: symbolInfo === null ? null : { word: symbolInfo.word, occurrences: symbolInfo.occurrences, refCount: symbolInfo.refCount },
     pinnedSnapshot: pinnedReference,
   })
-  const showReferenceBrowser = refView !== null
+  const showReferenceSplit = refView !== null && !refCollapsed
   const contextBody = isPlainCodeTab ? symbolInfo?.body ?? null : null
   const showContextWindow = ctxPanelOpen && contextBody !== null
 
@@ -2123,8 +2174,8 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       {!explorerCollapsed && !browserOpen && (
         <>
           <div className={css.sash} onMouseDown={onSashMouseDown} data-explorer-sash="" />
-          <div className={`${css.explorerPane}${showReferenceBrowser ? ` ${css.explorerPaneSplit}` : ''}`} style={{ width: explorerWidth }} data-explorer-right-pane="">
-            <div className={showReferenceBrowser ? css.explorerFixed : css.explorerFull}>
+          <div className={`${css.explorerPane}${showReferenceSplit ? ` ${css.explorerPaneSplit}` : ''}`} style={{ width: explorerWidth }} data-explorer-right-pane="">
+            <div className={showReferenceSplit ? css.explorerFixed : css.explorerFull} style={showReferenceSplit ? { height: explorerFixedHeight } : undefined} data-explorer-fixed={showReferenceSplit ? '' : undefined}>
             {showComparisons && (activeTab?.diff !== undefined || comparisonTabs.length > 0) ? (
               <aside className={css.comparisonSidebar} aria-label="已打开的对比">
                 <div className={css.comparisonHeader}>
@@ -2171,24 +2222,74 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
             )}
             </div>
             {/* xxVBF 参考浏览器：有引用数据时显示在右列下半段（自身 top 1px 边框充当分隔线，右列无 gap）；
-                无引用数据 / F5 收起时隐藏，资源管理器恢复独占 280。 */}
-            {refView !== null && (
-              <ReferenceBrowser
-                activePath={refView.activePath}
-                symbolName={refView.symbolName}
-                occurrences={refView.occurrences}
-                refCount={refView.refCount}
-                onRevealLine={(line) => {
-                  // 点引用跳回定义所在行后钉住当前面板展示的符号：光标落到空白处也不消失、不换内容。
-                  if (!refView.pinned) {
-                    const snapshot = pinReferenceBrowser(refView)
-                    if (snapshot !== null) setPinnedReference(snapshot)
-                  }
-                  getCorumMonacoInstance()?.revealLine?.(line)
-                }}
-                onClose={() => { setPinnedReference(null); setRefPanelOpen(false) }}
-              />
+                F5 / 面包屑符号关闭或无引用数据时隐藏；chevron-down 折叠成底部 24px 标题条。 */}
+            {refView !== null && !refCollapsed && (
+              <>
+                <div
+                  className={css.refResizeHandle}
+                  data-ref-resize-handle=""
+                  role="separator"
+                  aria-orientation="horizontal"
+                  aria-label="调节资源管理器高度（双击复位）"
+                  title="拖拽调节资源管理器高度，双击复位"
+                  onMouseDown={onExplorerFixedResizeMouseDown}
+                  onDoubleClick={onExplorerFixedResizeDoubleClick}
+                />
+                <ReferenceBrowser
+                  activePath={refView.activePath}
+                  symbolName={refView.symbolName}
+                  occurrences={refView.occurrences}
+                  refCount={refView.refCount}
+                  onRevealLine={(line) => {
+                    // 点引用跳回定义所在行后钉住当前面板展示的符号：光标落到空白处也不消失、不换内容。
+                    if (!refView.pinned) {
+                      const snapshot = pinReferenceBrowser(refView)
+                      if (snapshot !== null) setPinnedReference(snapshot)
+                    }
+                    getCorumMonacoInstance()?.revealLine?.(line)
+                  }}
+                  onClose={() => { setRefCollapsed(true) }}
+                />
+              </>
             )}
+            {refView !== null && refCollapsed && (() => {
+              // 计数口径与 ReferenceBrowser 一致（truncated 显示 `999+`）。
+              const countLabel = refView.refCount !== null
+                ? `${refView.refCount.truncated ? `${refView.refCount.count}+` : refView.refCount.count} 处`
+                : `${refView.occurrences.length} 处`
+              const expand = (): void => { setRefCollapsed(false) }
+              return (
+                <div
+                  className={css.refCollapsedBar}
+                  data-ref-collapsed-bar=""
+                  role="button"
+                  tabIndex={0}
+                  aria-label="展开参考浏览器标题条"
+                  style={{ height: 24 }}
+                  onClick={expand}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); expand() } }}
+                >
+                  <CornerDownRight size={11} strokeWidth={1.8} className={css.refCollapsedIcon} />
+                  <div className={css.refCollapsedLabelGroup}>
+                    <span className={css.refCollapsedTitle}>参考</span>
+                    <span className={css.refCollapsedSep}>·</span>
+                    <span className={css.refCollapsedSymbol}>{refView.symbolName}()</span>
+                    <span className={css.refCollapsedSep}>·</span>
+                    <span className={css.refCollapsedCount}>{countLabel}</span>
+                  </div>
+                  <div className={css.refCollapsedSpacer} />
+                  <button
+                    type="button"
+                    className={css.refCollapsedBtn}
+                    aria-label="展开参考浏览器"
+                    title="展开参考浏览器"
+                    onClick={(e) => { e.stopPropagation(); expand() }}
+                  >
+                    <ChevronUp size={11} strokeWidth={1.8} className={css.refCollapsedIcon} />
+                  </button>
+                </div>
+              )
+            })()}
           </div>
         </>
       )}
