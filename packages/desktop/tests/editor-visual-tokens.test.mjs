@@ -585,3 +585,96 @@ test('SaveAsPanel CSS 守卫：圆角 0、--corum-glass-1 底色 token、1px var
   assert.match(panelBlock, /border-radius:\s*0/)
   assert.match(panelBlock, /box-shadow:\s*0 8px 24px rgba\(0, 0, 0, 0\.18\)/)
 })
+
+test('A6 面包屑回溯计数源码守卫：纯数字 entries.length（栈长度），不再输出 `index+1/length`', () => {
+  const crumbSrc = read('src/client/editor/Breadcrumb.tsx')
+  assert.match(crumbSrc, /className=\{css\.crumbCount\}>\{String\(navHistory\.entries\.length\)\}</)
+  assert.doesNotMatch(crumbSrc, /\$\{navHistory\.index\s*\+\s*1\}\/\$\{navHistory\.entries\.length\}/)
+  const crumbCss = read('src/client/editor/EditorColumn.module.css')
+  const countBlock = crumbCss.match(/\.crumbCount\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(countBlock, /font-family:\s*'JetBrains Mono',/)
+  assert.match(countBlock, /font-size:\s*calc\(10px\s*\*\s*var\(--corum-ui-font-scale,\s*1\)\)/)
+  assert.match(countBlock, /color:\s*var\(--dsw-alias-label-tertiary\)/)
+})
+
+test('A7/B3 文件图标 token CSS 守卫：soe23 核心 6 档 token 的 light/dark 稿面值均在，且不改动全局 token 表', () => {
+  const expCss = read('src/client/editor/ExplorerPane.module.css')
+  const sixTokens = [
+    { tone: 'folder-icon', light: '#B07A1F', dark: '#E6B85C' },
+    { tone: 'file-tsx', light: '#0E7490', dark: '#67D8EE' },
+    { tone: 'file-css', light: '#7C3AED', dark: '#C4A5FF' },
+    { tone: 'file-ts', light: '#2B6CB0', dark: '#7CB3FF' },
+    { tone: 'file-json', light: '#B45309', dark: '#F0B25C' },
+    { tone: 'file-md', light: '#2F6F9F', dark: '#8CC8EE' },
+  ]
+  for (const { tone, light, dark } of sixTokens) {
+    assert.match(
+      expCss,
+      new RegExp(`\\.fileIcon\\[data-tone="${tone}"\\][^{]*\\{[^}]*color:\\s*var\\(--corum-${tone},\\s*${light}\\)`),
+      `缺少 ${tone} light 稿面值 ${light}`,
+    )
+    assert.match(
+      expCss,
+      new RegExp(`body\\[data-ds-dark-theme\\][^{]*\\.fileIcon\\[data-tone="${tone}"\\][^{]*\\{[^}]*color:\\s*var\\(--corum-${tone},\\s*${dark}\\)`),
+      `缺少 ${tone} dark 稿面值 ${dark}`,
+    )
+  }
+  // 目录与文件 SVG 默认宽高 11×11
+  assert.match(expCss, /\.dirIcon\s*\{[^}]*width:\s*11px[^}]*height:\s*11px/)
+  assert.match(expCss, /\.fileIcon\s*\{[^}]*width:\s*11px[^}]*height:\s*11px/)
+
+  const expTsx = read('src/client/editor/ExplorerPane.tsx')
+  for (const [iconName, tone] of [
+    ['Atom', 'file-tsx'], ['Palette', 'file-css'], ['FileCode', 'file-ts'],
+    ['Braces', 'file-json'], ['BookOpen', 'file-md'], ['File', 'label-tertiary'],
+  ]) {
+    assert.ok(expTsx.includes(`Icon: ${iconName},`), `缺少映射组件 ${iconName}`)
+    assert.ok(expTsx.includes(`tone: '${tone}'`), `缺少映射 token ${tone}`)
+  }
+  assert.match(expTsx, /data-tone=\{entry\.tone\}/)
+  assert.match(expTsx, /data-icon=\{entry\.icon\}/)
+})
+
+test('B4 树行层级缩进源码守卫：depth 每级 14px（0/14/28 缩进框 + pad-left 6），文件行与稿面一致不留 caret 空位', () => {
+  const expTsx = read('src/client/editor/ExplorerPane.tsx')
+  assert.match(expTsx, /const renderNode = \(path: string, entry: FsEntry, depth: number\)/)
+  assert.match(expTsx, /style=\{\{ paddingLeft: 6 \+ depth \* 14 \}\}/)
+  assert.match(expTsx, /renderNode\(joinPath\(path, child\.name\), child, depth \+ 1\)/)
+  assert.match(expTsx, /rootEntries\?\.map\(entry => renderNode\(joinPath\('\/', entry\.name\), entry, 0\)\)/)
+})
+
+test('B6 菜单底色守卫：$menu-bg light #FFFFFF / dark #1B1B27（tabOverflow / tabContext / editorContext 三处），不用 --corum-popup-bg', () => {
+  const editorCss = read('src/client/editor/EditorColumn.module.css')
+  for (const sel of ['tabOverflowMenu', 'tabContextMenu', 'editorContextMenu']) {
+    const block = editorCss.match(new RegExp(`\\.${sel}\\s*\\{([^}]*)\\}`))?.[1] ?? ''
+    assert.notEqual(block, '', `缺少 .${sel} 规则`)
+    assert.match(block, /background:\s*#FFFFFF/)
+    assert.doesNotMatch(block, /--corum-popup-bg/)
+    assert.match(editorCss, new RegExp(`body\\[data-ds-dark-theme\\]\\s+\\.${sel}[^{]*\\{\\s*background:\\s*#1B1B27`), `缺少 .${sel} dark #1B1B27`)
+  }
+})
+
+test('S1 tab 条图标守卫（jg7WK）：普通文件 file-code 12×12、图片 image 12×12，颜色选中 $label-primary / 非选中 $label-tertiary；溢出菜单项 cF5Mq file-code $label-tertiary', () => {
+  const editorCss = read('src/client/editor/EditorColumn.module.css')
+  const iconBlock = editorCss.match(/\.tabFileIcon\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.notEqual(iconBlock, '', '缺少 .tabFileIcon 规则')
+  assert.match(iconBlock, /color:\s*var\(--dsw-alias-label-tertiary\)/)
+  assert.match(editorCss, /\.tabFileIcon svg\s*\{[^}]*width:\s*12px[^}]*height:\s*12px/)
+
+  const activeBlock = editorCss.match(/\.tabActive\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(activeBlock, /color:\s*var\(--dsw-alias-label-primary\)/)
+  const activeIconBlock = editorCss.match(/\.tabActive\s+\.tabFileIcon\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.notEqual(activeIconBlock, '', '缺少 .tabActive .tabFileIcon 规则')
+  assert.match(activeIconBlock, /color:\s*var\(--dsw-alias-label-primary\)/)
+
+  const overflowIconBlock = editorCss.match(/\.tabOverflowItemIcon\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(overflowIconBlock, /color:\s*var\(--dsw-alias-label-tertiary\)/)
+  assert.match(editorCss, /\.tabOverflowItemIcon svg\s*\{[^}]*width:\s*12px[^}]*height:\s*12px/)
+
+  const colTsx = read('src/client/editor/EditorColumn.tsx')
+  assert.doesNotMatch(colTsx, /<FileTypeIcon\b/, 'EditorColumn 非资源管理器树内不得再使用 FileTypeIcon')
+  assert.doesNotMatch(colTsx, /import\s*\{[^}]*\bFileTypeIcon\b[^}]*\}\s*from\s*'\.\/ExplorerPane\.tsx'/, 'EditorColumn 不应再从 ExplorerPane 引入 FileTypeIcon')
+  assert.match(colTsx, /<span className=\{css\.tabFileIcon\}><TabFileIcon tab=\{tab\} \/><\/span>/)
+  assert.match(colTsx, /<ImageIcon size=\{12\} strokeWidth=\{1\.8\} \/> : <FileCode size=\{12\} strokeWidth=\{1\.8\} \/>/)
+  assert.match(colTsx, /<span className=\{css\.tabOverflowItemIcon\}><FileCode size=\{12\} strokeWidth=\{1\.8\} \/><\/span>/)
+})

@@ -2,7 +2,7 @@
 /**
  * 面包屑真实 DOM 结构守卫（`编辑器.pen` 面包屑）：
  * ① `nav-history` 恒为 `.crumb` 的最后一个子节点（在 spacer 与「N 处引用」之后）；
- * ② 完整形态（545 / 826 宽）`nav-history` 有 4 个子节点：「回溯」+ 两枚箭头钮 + 计数；
+ * ② 完整形态（545 / 826 宽）`nav-history` 有 4 个子节点：「回溯」+ 两枚箭头钮 + 纯数字栈长计数（稿面 `EcFGL` `"12"`）；
  * ③ 窄形态（≤340px，如分栏 272）`nav-history` 只有 2 个 button，无「回溯」文字、无计数；
  * ④ 引用达到 999 上限时显示「999+ 处引用」而非「999 处引用」/ 假数字。
  */
@@ -37,7 +37,10 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function renderBreadCrumb(refCount: { count: number; truncated: boolean } | null = { count: 12, truncated: false }): HTMLElement {
+function renderBreadCrumb(
+  refCount: { count: number; truncated: boolean } | null = { count: 12, truncated: false },
+  navHistory?: { entries: Array<{ path: string; line: number; column: number }>; index: number },
+): HTMLElement {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root: Root = createRoot(container)
@@ -48,7 +51,7 @@ function renderBreadCrumb(refCount: { count: number; truncated: boolean } | null
       activeTitle: 'service.ts',
       symbol: { name: 'createService', line: 12 },
       refCount,
-      navHistory: { entries: [{ path: '/src/service.ts', line: 12, column: 1 }], index: 0 },
+      navHistory: navHistory ?? { entries: [{ path: '/src/service.ts', line: 12, column: 1 }], index: 0 },
       onJumpNavHistory: () => {},
     }))
   })
@@ -78,8 +81,25 @@ describe('面包屑 nav-history 位置与窄栏形态', () => {
 
     // 完整形态 nav-history 4 个子节点：回溯文字 + 2 button + 计数
     expect(Array.from(nav.children).map(el => el.tagName)).toEqual(['SPAN', 'BUTTON', 'BUTTON', 'SPAN'])
-    expect(nav.textContent).toBe('回溯1/1')
+    // A6 稿面 EcFGL：计数为纯数字回溯栈长度（1 条即 "1"），不是 `1/1`
+    expect(nav.textContent).toBe('回溯1')
+    expect(nav.lastElementChild?.textContent).toBe('1')
+    expect(nav.lastElementChild?.textContent).not.toContain('/')
     expect(nav.textContent).toContain('回溯')
+  })
+
+  it('A6 回溯计数：12 条历史栈显示纯数字「12」（不含 `1/12` 形态），空栈显示「0」', () => {
+    const entries = Array.from({ length: 12 }, (_, i) => ({ path: `/src/f${i}.ts`, line: i + 1, column: 1 }))
+    const crumb12 = renderBreadCrumb(null, { entries, index: 3 })
+    const nav12 = crumb12.querySelector('[data-nav-history]') as HTMLElement
+    expect(nav12.lastElementChild?.textContent).toBe('12')
+    expect(nav12.textContent).toBe('回溯12')
+    expect(nav12.textContent).not.toContain('4/12')
+    expect(nav12.textContent).not.toMatch(/\d+\/\d+/)
+
+    const crumb0 = renderBreadCrumb(null, { entries: [], index: -1 })
+    const nav0 = crumb0.querySelector('[data-nav-history]') as HTMLElement
+    expect(nav0.lastElementChild?.textContent).toBe('0')
   })
 
   it('窄栏 ≤340px：nav-history 只含 2 个 button，无「回溯」文字、无计数，且仍是最后子节点', () => {

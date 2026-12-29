@@ -16,9 +16,14 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { ConnectionGenerationState } from '@deepseek-ai/dsh-client-connection/client'
+import type { LucideIcon } from 'lucide-react'
 import {
-  Braces, ChevronDown, ChevronRight, Ellipsis, FileCode, FileCog, FileText,
-  Folder, FolderOpen, GitBranch, Lock, PanelRightClose, RefreshCw, Search,
+  Archive, Atom, Binary, BookOpen, Box, Braces, ChevronDown, ChevronRight, Code, Coffee,
+  Component, Container, Database, Ellipsis, Feather, File, FileCode, FileText, Film, Flame,
+  Folder, FolderOpen, Gem, GitBranch, Globe, Hash, Hexagon, Image, Images, Key, Layers,
+  List, Lock, Music, Orbit, Package, Palette, PanelRightClose, PenTool, Presentation,
+  RefreshCw, Route, Scroll, Search, Settings, Shapes, SlidersHorizontal, SquareTerminal,
+  Table, Terminal, Type, Wrench,
 } from 'lucide-react'
 import css from './ExplorerPane.module.css'
 import { fetchGitStatusSummary, gitBadgeForTreePath, type GitStatusSummary } from './git-status.ts'
@@ -106,33 +111,140 @@ function joinPath(parent: string, name: string): string {
   return parent === '/' ? `/${name}` : `${parent}/${name}`
 }
 
+/** `soe23` 图标条目：lucide 组件 + 稿面轮廓名 + 稿面 token 名（`data-tone`）。 */
+interface FileIconEntry {
+  Icon: LucideIcon
+  icon: string
+  tone: string
+}
+
 /**
- * 文件扩展名 → Lucide 线性着色图标（`编辑器.pen` v1 `soe23` / 树行 11×11 / tab 12×12 两档）。
- * 着色沿用既有 5 档 `data-tone`；尺寸由 `size` 决定（tab 传 12，树与对比列表用缺省 11）。
+ * `编辑器.pen` `soe23`「附录 · 文件后缀图标表」扩展名映射（逐组按稿面图标与 `$file-*` token）。
+ * key 为不带点的扩展名；以点开头的 `.env` / `.gitignore` / `.editorconfig` 为完整文件名后缀键。
+ */
+const FILE_ICON_BY_EXT: Record<string, FileIconEntry> = {
+  ts: { Icon: FileCode, icon: 'file-code', tone: 'file-ts' },
+  tsx: { Icon: Atom, icon: 'atom', tone: 'file-tsx' },
+  js: { Icon: Code, icon: 'code', tone: 'file-js' },
+  jsx: { Icon: Component, icon: 'component', tone: 'file-jsx' },
+  mjs: { Icon: Code, icon: 'code', tone: 'file-js' },
+  cjs: { Icon: Code, icon: 'code', tone: 'file-js' },
+  vue: { Icon: Layers, icon: 'layers', tone: 'file-img' },
+  svelte: { Icon: Flame, icon: 'flame', tone: 'file-rust' },
+  html: { Icon: Globe, icon: 'globe', tone: 'file-jsx' },
+  htm: { Icon: Globe, icon: 'globe', tone: 'file-jsx' },
+  css: { Icon: Palette, icon: 'palette', tone: 'file-css' },
+  scss: { Icon: Palette, icon: 'palette', tone: 'file-pink' },
+  less: { Icon: Palette, icon: 'palette', tone: 'file-violet' },
+  astro: { Icon: Orbit, icon: 'orbit', tone: 'file-rust' },
+  py: { Icon: Terminal, icon: 'terminal', tone: 'file-teal' },
+  rb: { Icon: Gem, icon: 'gem', tone: 'file-red' },
+  php: { Icon: Code, icon: 'code', tone: 'file-violet' },
+  go: { Icon: Route, icon: 'route', tone: 'file-md' },
+  rs: { Icon: Settings, icon: 'settings', tone: 'file-rust' },
+  java: { Icon: Coffee, icon: 'coffee', tone: 'file-json' },
+  c: { Icon: Binary, icon: 'binary', tone: 'file-slate' },
+  cpp: { Icon: Binary, icon: 'binary', tone: 'file-slate' },
+  h: { Icon: Binary, icon: 'binary', tone: 'file-slate' },
+  cs: { Icon: Hash, icon: 'hash', tone: 'file-violet' },
+  swift: { Icon: Feather, icon: 'feather', tone: 'file-jsx' },
+  kt: { Icon: Layers, icon: 'layers', tone: 'file-css' },
+  sh: { Icon: SquareTerminal, icon: 'square-terminal', tone: 'file-slate' },
+  bash: { Icon: SquareTerminal, icon: 'square-terminal', tone: 'file-slate' },
+  zsh: { Icon: SquareTerminal, icon: 'square-terminal', tone: 'file-slate' },
+  ps1: { Icon: SquareTerminal, icon: 'square-terminal', tone: 'file-ts' },
+  json: { Icon: Braces, icon: 'braces', tone: 'file-json' },
+  jsonc: { Icon: Braces, icon: 'braces', tone: 'file-json' },
+  yaml: { Icon: List, icon: 'list', tone: 'file-teal' },
+  yml: { Icon: List, icon: 'list', tone: 'file-teal' },
+  toml: { Icon: SlidersHorizontal, icon: 'sliders-horizontal', tone: 'file-slate' },
+  xml: { Icon: Code, icon: 'code', tone: 'file-md' },
+  sql: { Icon: Database, icon: 'database', tone: 'file-ts' },
+  csv: { Icon: Table, icon: 'table', tone: 'file-img' },
+  '.env': { Icon: Key, icon: 'key', tone: 'file-json' },
+  lock: { Icon: Lock, icon: 'lock', tone: 'file-slate' },
+  ini: { Icon: Settings, icon: 'settings', tone: 'file-slate' },
+  conf: { Icon: Settings, icon: 'settings', tone: 'file-slate' },
+  graphql: { Icon: Hexagon, icon: 'hexagon', tone: 'file-pink' },
+  md: { Icon: BookOpen, icon: 'book-open', tone: 'file-md' },
+  mdx: { Icon: BookOpen, icon: 'book-open', tone: 'file-md' },
+  txt: { Icon: FileText, icon: 'file-text', tone: 'file-slate' },
+  pdf: { Icon: FileText, icon: 'file-text', tone: 'file-red' },
+  doc: { Icon: FileText, icon: 'file-text', tone: 'file-ts' },
+  docx: { Icon: FileText, icon: 'file-text', tone: 'file-ts' },
+  xls: { Icon: Table, icon: 'table', tone: 'file-img' },
+  xlsx: { Icon: Table, icon: 'table', tone: 'file-img' },
+  ppt: { Icon: Presentation, icon: 'presentation', tone: 'file-jsx' },
+  pptx: { Icon: Presentation, icon: 'presentation', tone: 'file-jsx' },
+  pen: { Icon: PenTool, icon: 'pen-tool', tone: 'file-pen' },
+  fig: { Icon: Shapes, icon: 'shapes', tone: 'file-violet' },
+  sketch: { Icon: Shapes, icon: 'shapes', tone: 'file-violet' },
+  psd: { Icon: Layers, icon: 'layers', tone: 'file-ts' },
+  ai: { Icon: Layers, icon: 'layers', tone: 'file-ts' },
+  svg: { Icon: Shapes, icon: 'shapes', tone: 'file-tsx' },
+  ttf: { Icon: Type, icon: 'type', tone: 'file-css' },
+  otf: { Icon: Type, icon: 'type', tone: 'file-css' },
+  woff: { Icon: Type, icon: 'type', tone: 'file-css' },
+  woff2: { Icon: Type, icon: 'type', tone: 'file-css' },
+  png: { Icon: Image, icon: 'image', tone: 'file-img' },
+  jpg: { Icon: Image, icon: 'image', tone: 'file-jsx' },
+  jpeg: { Icon: Image, icon: 'image', tone: 'file-jsx' },
+  gif: { Icon: Images, icon: 'images', tone: 'file-pink' },
+  webp: { Icon: Image, icon: 'image', tone: 'file-teal' },
+  ico: { Icon: Image, icon: 'image', tone: 'file-md' },
+  mp4: { Icon: Film, icon: 'film', tone: 'file-violet' },
+  mov: { Icon: Film, icon: 'film', tone: 'file-violet' },
+  webm: { Icon: Film, icon: 'film', tone: 'file-pen' },
+  mp3: { Icon: Music, icon: 'music', tone: 'file-pink' },
+  wav: { Icon: Music, icon: 'music', tone: 'file-pink' },
+  flac: { Icon: Music, icon: 'music', tone: 'file-pink' },
+  ogg: { Icon: Music, icon: 'music', tone: 'file-pink' },
+  aac: { Icon: Music, icon: 'music', tone: 'file-violet' },
+  m4a: { Icon: Music, icon: 'music', tone: 'file-violet' },
+  zip: { Icon: Archive, icon: 'archive', tone: 'file-json' },
+  tar: { Icon: Archive, icon: 'archive', tone: 'file-teal' },
+  gz: { Icon: Archive, icon: 'archive', tone: 'file-teal' },
+  tgz: { Icon: Archive, icon: 'archive', tone: 'file-teal' },
+  rar: { Icon: Archive, icon: 'archive', tone: 'file-red' },
+  '7z': { Icon: Archive, icon: 'archive', tone: 'file-violet' },
+  wasm: { Icon: Box, icon: 'box', tone: 'file-violet' },
+  exe: { Icon: Package, icon: 'package', tone: 'file-slate' },
+  dll: { Icon: Package, icon: 'package', tone: 'file-slate' },
+  so: { Icon: Package, icon: 'package', tone: 'file-slate' },
+  dylib: { Icon: Package, icon: 'package', tone: 'file-slate' },
+  bin: { Icon: Binary, icon: 'binary', tone: 'file-slate' },
+  dat: { Icon: Binary, icon: 'binary', tone: 'file-slate' },
+  dmg: { Icon: Package, icon: 'package', tone: 'file-md' },
+  pkg: { Icon: Package, icon: 'package', tone: 'file-md' },
+  '.gitignore': { Icon: GitBranch, icon: 'git-branch', tone: 'file-rust' },
+  '.editorconfig': { Icon: Settings, icon: 'settings', tone: 'file-slate' },
+}
+
+/** `soe23` 特殊文件名映射（Dockerfile / Makefile / LICENSE，大小写不敏感）。 */
+const FILE_ICON_BY_FILENAME: Record<string, FileIconEntry> = {
+  dockerfile: { Icon: Container, icon: 'container', tone: 'file-ts' },
+  makefile: { Icon: Wrench, icon: 'wrench', tone: 'file-json' },
+  license: { Icon: Scroll, icon: 'scroll', tone: 'file-slate' },
+}
+
+const FALLBACK_FILE_ICON: FileIconEntry = { Icon: File, icon: 'file', tone: 'label-tertiary' }
+
+/**
+ * 文件扩展名 → Lucide 线性着色图标（`编辑器.pen` `soe23` / 树行 11×11 / tab 12×12 两档）。
+ * `data-tone` 取稿面 token 名（`file-tsx` / `file-css` / `file-ts` / `file-json` / `file-md` 等），
+ * 颜色在 `ExplorerPane.module.css` 按 light/dark 双值绑定（`var(--corum-*, <稿面 hex>)`）；
+ * 尺寸由 `size` 决定（tab 传 12，树与对比列表缺省 11）。未命中回退 `file` + `$label-tertiary`。
  */
 export function FileTypeIcon({ name, size = 11 }: { name: string; size?: number }) {
-  const lower = name.toLowerCase()
+  const lower = (name.split('/').pop() ?? name).toLowerCase()
   const dot = lower.lastIndexOf('.')
-  const base = dot > 0 ? lower.slice(0, dot) : lower
-  const ext = dot >= 0 ? lower.slice(dot) : ''
-  const cls = css.fileIcon
-  if (base === '.env' || ext === '.env' || lower.startsWith('.env')) {
-    return <Lock size={size} strokeWidth={1.8} className={cls} data-tone="env" />
-  }
-  switch (ext) {
-    case '.md':
-    case '.mdx':
-      return <FileText size={size} strokeWidth={1.8} className={cls} data-tone="md" />
-    case '.json':
-    case '.jsonc':
-      return <Braces size={size} strokeWidth={1.8} className={cls} data-tone="json" />
-    case '.yml':
-    case '.yaml':
-    case '.toml':
-      return <FileCog size={size} strokeWidth={1.8} className={cls} data-tone="yml" />
-    default:
-      return <FileCode size={size} strokeWidth={1.8} className={cls} data-tone="code" />
-  }
+  const entry = FILE_ICON_BY_FILENAME[lower]
+    ?? (lower === '.env' || lower.startsWith('.env.') ? FILE_ICON_BY_EXT['.env'] : undefined)
+    ?? FILE_ICON_BY_EXT[lower]
+    ?? (dot > 0 ? FILE_ICON_BY_EXT[lower.slice(dot + 1)] : undefined)
+    ?? FALLBACK_FILE_ICON
+  const { Icon } = entry
+  return <Icon size={size} strokeWidth={1.8} className={css.fileIcon} data-icon={entry.icon} data-tone={entry.tone} />
 }
 
 /** 右键菜单状态。blank=true 表示空白区（tree-body）菜单，无 path。 */
@@ -602,7 +714,7 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
         {isRenaming ? (
           <div className={css.renameRow} style={{ paddingLeft: 6 + depth * 14 }}>
             {isDir
-              ? <Folder size={11} strokeWidth={1.8} className={css.dirIcon} />
+              ? <Folder size={11} strokeWidth={1.8} className={css.dirIcon} data-tone="folder-icon" />
               : <FileTypeIcon name={entry.name} size={11} />}
             <input
               ref={renameInputRef}
@@ -668,8 +780,8 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
             )}
             {isDir
               ? (isExpanded
-                ? <FolderOpen size={11} strokeWidth={1.8} className={css.dirIcon} />
-                : <Folder size={11} strokeWidth={1.8} className={css.dirIcon} />)
+                ? <FolderOpen size={11} strokeWidth={1.8} className={css.dirIcon} data-tone="folder-icon" />
+                : <Folder size={11} strokeWidth={1.8} className={css.dirIcon} data-tone="folder-icon" />)
               : <FileTypeIcon name={entry.name} size={11} />}
             <span className={`${css.name}${isSelected ? ` ${css.nameSelected}` : ''}`}>{entry.name}</span>
             {gitBadge !== null && !isDir && (
@@ -684,8 +796,8 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
             {creating !== null && creating.parentDir === path && (
               <div className={css.renameRow} style={{ paddingLeft: 6 + (depth + 1) * 14 }}>
                 {creating.kind === 'dir'
-                  ? <Folder size={11} strokeWidth={1.8} className={css.dirIcon} />
-                  : <FileCode size={11} strokeWidth={1.8} className={css.fileIcon} data-tone="code" />}
+                  ? <Folder size={11} strokeWidth={1.8} className={css.dirIcon} data-tone="folder-icon" />
+                  : <FileTypeIcon name="untitled" size={11} />}
                 <input
                   ref={createInputRef}
                   className={css.renameInput}
@@ -833,8 +945,8 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
         {creating !== null && creating.parentDir === '/' && (
           <div className={css.renameRow} style={{ paddingLeft: 6 }}>
             {creating.kind === 'dir'
-              ? <Folder size={11} strokeWidth={1.8} className={css.dirIcon} />
-              : <FileCode size={11} strokeWidth={1.8} className={css.fileIcon} data-tone="code" />}
+              ? <Folder size={11} strokeWidth={1.8} className={css.dirIcon} data-tone="folder-icon" />
+              : <FileTypeIcon name="untitled" size={11} />}
             <input
               ref={createInputRef}
               className={css.renameInput}

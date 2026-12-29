@@ -12,8 +12,8 @@
  *   `typescriptDefaults.setEagerModelSync`、未配 moduleResolution，TS 语言服务无法把内存模型映射到项目磁盘文件。
  *   monaco TS worker 本身提供 `getReferencesAtPosition`（跨文件引用），本轮未接入；光标处无词（空行/空白）时
  *   返回 null ⇒ 省略「N 处引用」文本。
- * - 回溯栈：记录真实光标落点（文件 path + 行 + 列），←/→ 在栈内移动并真实调用编辑器跳转；
- *   栈顶/栈底不可走时禁用对应按钮，计数显示 `当前序号/总数`（栈空 `0`），不伪造稿面的 `12`。
+ * - 回溯栈：记录真实光标落点（文件 path + 行 + 列，无合成项），←/→ 在栈内移动并真实调用编辑器跳转；
+ *   栈顶/栈底不可走时禁用对应按钮；计数按稿面 `EcFGL` 显示回溯栈长度 `entries.length`（栈空 `0`），不伪造稿面的 `12`。
  */
 import type { editor, IPosition } from 'monaco-editor'
 

@@ -252,7 +252,8 @@
   line-height: 1;
   color: #000000;
 }
-/* $menu-bg：light #FFFFFF / dark #1B1B27（本仓无 --corum-menu-bg token，--corum-popup-bg 暗色为 #212131 不用） */
+/* $menu-bg（稿面变量 light #FFFFFF / dark #1B1B27）：下方 .tabOverflowMenu 与 .tabContextMenu、
+   .editorContextMenu 三处共用。本仓无对应 CSS 变量（--corum-popup-bg 暗色为 #212131 不可用），保留稿面字面值。 */
 .tabOverflowMenu {
   position: fixed;
   z-index: 1000;
@@ -420,12 +421,13 @@
   color: var(--dsw-alias-label-primary);
 }
 
+/* tab 图标颜色随选中态（稿面 `jg7WK`：选中 `$label-primary`、非选中 `$label-tertiary`）。 */
 .tabFileIcon {
   display: inline-flex;
   flex: none;
   align-items: center;
   justify-content: center;
-  color: inherit;
+  color: var(--dsw-alias-label-tertiary);
 }
 .tabFileIcon svg {
   width: 12px;
@@ -824,7 +826,8 @@
 .comparisonFile:hover { background: var(--corum-glass-3); }
 .comparisonFile[aria-pressed='true'] { background: var(--corum-glass-3); color: var(--dsw-alias-label-primary); }
 .comparisonFile > span { display: flex; align-items: center; gap: 6px; width: 100%; overflow-wrap: anywhere; font-size: calc(12px * var(--corum-ui-font-scale, 1)); }
-.comparisonFile svg { width: 11px; height: 11px; flex: none; }
+.comparisonFile svg { width: 11px; height: 11px; flex: none; color: var(--dsw-alias-label-tertiary); }
+.comparisonFile[aria-pressed='true'] svg { color: var(--dsw-alias-label-primary); }
 .comparisonFile small { font-size: calc(11px * var(--corum-ui-font-scale, 1)); color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
 
 /* Markdown 预览模式切换钮（复用工具钮语言，直角）。 */

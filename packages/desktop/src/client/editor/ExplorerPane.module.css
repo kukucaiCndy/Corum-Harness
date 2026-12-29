@@ -2,7 +2,8 @@
    头 `R8xnk`：h36 · bottom 1px `$glass-border` · pad[0,12] · gap 8 · 标题 Inter 11.5/600 `$label-tertiary`
    · 4 个 26×26 钮（gap 8）：git-branch 14 `$label-secondary` + 6×6 `$state-warn` 徽标(x=16,y=4)、
    refresh-cw / search / ellipsis 14 `$label-tertiary`。
-   树 `fOOhE`：行高 24 · gap 4 · 字号 12 normal · 缩进 0/14/28（+行内 6px）· 选中 `$glass-3` 无边框 · r0。
+   树 `fOOhE`：行高 24 · gap 4 · 字号 12 normal · 缩进 0/14/28（行内 paddingLeft = 6 + depth×14，与稿 indent 框 + pad-left 6 等价）
+   · 文件夹图标 `$folder-icon`、文件图标 `soe23` 后缀色 · 选中 `$glass-3` 无边框 · r0。
    底部 `O1OqBb`：h28 · top 1px `$glass-border` · pad[0,10] · gap 6 · Inter 11 `$label-tertiary`。 */
 
 .explorer {
@@ -192,18 +193,52 @@
   flex: none;
   width: 11px !important;
   height: 11px !important;
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--corum-folder-icon, #B07A1F);
 }
 .fileIcon {
   flex: none;
   width: 11px;
   height: 11px;
 }
-.fileIcon[data-tone="code"] { color: var(--dsw-alias-brand-primary); }
-.fileIcon[data-tone="md"] { color: var(--dsw-alias-state-success-primary); }
-.fileIcon[data-tone="json"] { color: var(--dsw-alias-state-warn-primary); }
-.fileIcon[data-tone="yml"] { color: var(--corum-brand-accent); }
-.fileIcon[data-tone="env"] { color: var(--dsw-alias-label-tertiary); }
+/* 稿面 `soe23` 图标 token：本仓未定义 `--corum-file-*` / `--corum-folder-icon` CSS 变量，
+   故用 var(--corum-*, <稿面 light hex>) + body[data-ds-dark-theme] 覆盖 <稿面 dark hex>，
+   不新增全局 token 名、不改全局 token 表。核心 6 档：$folder-icon / $file-tsx / $file-css / $file-ts / $file-json / $file-md。 */
+.fileIcon[data-tone="folder-icon"], .dirIcon[data-tone="folder-icon"] { color: var(--corum-folder-icon, #B07A1F); }
+.fileIcon[data-tone="file-tsx"] { color: var(--corum-file-tsx, #0E7490); }
+.fileIcon[data-tone="file-css"] { color: var(--corum-file-css, #7C3AED); }
+.fileIcon[data-tone="file-ts"] { color: var(--corum-file-ts, #2B6CB0); }
+.fileIcon[data-tone="file-json"] { color: var(--corum-file-json, #B45309); }
+.fileIcon[data-tone="file-md"] { color: var(--corum-file-md, #2F6F9F); }
+.fileIcon[data-tone="file-js"] { color: var(--corum-file-js, #9A7B0A); }
+.fileIcon[data-tone="file-jsx"] { color: var(--corum-file-jsx, #B84A12); }
+.fileIcon[data-tone="file-img"] { color: var(--corum-file-img, #15803D); }
+.fileIcon[data-tone="file-rust"] { color: var(--corum-file-rust, #A33B0F); }
+.fileIcon[data-tone="file-pink"] { color: var(--corum-file-pink, #BE185D); }
+.fileIcon[data-tone="file-violet"] { color: var(--corum-file-violet, #6D28D9); }
+.fileIcon[data-tone="file-teal"] { color: var(--corum-file-teal, #0F766E); }
+.fileIcon[data-tone="file-red"] { color: var(--corum-file-red, #B3261E); }
+.fileIcon[data-tone="file-slate"] { color: var(--corum-file-slate, #475569); }
+.fileIcon[data-tone="file-pen"] { color: var(--corum-file-pen, #3A3EA8); }
+.fileIcon[data-tone="label-tertiary"] { color: var(--dsw-alias-label-tertiary); }
+
+/* dark 稿面值（对应 `编辑器.pen` variables 的 mode: dark） */
+body[data-ds-dark-theme] .fileIcon[data-tone="folder-icon"],
+body[data-ds-dark-theme] .dirIcon[data-tone="folder-icon"] { color: var(--corum-folder-icon, #E6B85C); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-tsx"] { color: var(--corum-file-tsx, #67D8EE); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-css"] { color: var(--corum-file-css, #C4A5FF); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-ts"] { color: var(--corum-file-ts, #7CB3FF); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-json"] { color: var(--corum-file-json, #F0B25C); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-md"] { color: var(--corum-file-md, #8CC8EE); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-js"] { color: var(--corum-file-js, #F1D45C); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-jsx"] { color: var(--corum-file-jsx, #FF9C7E); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-img"] { color: var(--corum-file-img, #5FD3A6); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-rust"] { color: var(--corum-file-rust, #FFAE8A); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-pink"] { color: var(--corum-file-pink, #FF9BC8); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-violet"] { color: var(--corum-file-violet, #B79CFF); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-teal"] { color: var(--corum-file-teal, #5EEAD4); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-red"] { color: var(--corum-file-red, #FF7B6E); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-slate"] { color: var(--corum-file-slate, #94A3B8); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-pen"] { color: var(--corum-file-pen, #A9ACFF); }
 
 .name {
   flex: 1;

@@ -230,6 +230,16 @@ describe('编辑器 tab 条三项改造渲染验证', () => {
     const labels = items.map(i => i.textContent)
     expect(labels.every(t => t !== undefined && t.includes('/') && !t.startsWith('/'))).toBe(true)
 
+    // 稿面 cF5Mq：溢出菜单项图标统一 file-code 12×12（即便隐藏项里含 .png 也不用 image），颜色走 .tabOverflowItemIcon 的 $label-tertiary
+    for (const item of items) {
+      const iconWrap = item.querySelector('[class*="tabOverflowItemIcon"]')!
+      const svg = iconWrap.querySelector('svg.lucide-file-code') as SVGElement | null
+      expect(svg, `溢出菜单项 ${item.getAttribute('data-overflow-tab-item')} 必须用 file-code`).not.toBeNull()
+      expect(svg!.getAttribute('width')).toBe('12')
+      expect(svg!.getAttribute('height')).toBe('12')
+      expect(svg!.getAttribute('data-tone')).toBeNull()
+    }
+
     // 点击隐藏菜单里第一个带目录前缀的项：菜单关闭、该 tab 成为 active 且在可见 tab 列表内
     const targetPath = items[0].getAttribute('data-overflow-tab-item')!
     act(() => { (items[0] as HTMLButtonElement).click() })
@@ -265,5 +275,52 @@ describe('编辑器 tab 条三项改造渲染验证', () => {
     act(() => { items[7].click() })
     expect(document.querySelector('[data-tab-context-menu]')).toBeNull()
     expect(document.querySelector('[data-explorer-right-pane]')).not.toBeNull()
+  })
+
+  it('tab 条图标按稿面 jg7WK：普通文件统一 file-code 12×12（非 atom/palette/braces/book-open 后缀彩色），图片用 image 12×12，切换选中态同步', async () => {
+    projectStates.set('/proj', {
+      tabs: ['/src/sidebar.tsx', '/src/panel.tsx', '/styles/theme.css', '/docs/README.md', '/assets/logo.png'],
+      activePath: '/src/sidebar.tsx',
+      openTabs: [
+        makeTab('/src/sidebar.tsx'),
+        makeTab('/src/panel.tsx'),
+        makeTab('/styles/theme.css'),
+        makeTab('/docs/README.md'),
+        makeTab('/assets/logo.png'),
+      ],
+      splitEditor: false,
+      focusedGroup: 'A',
+      explorerWidth: 280,
+      explorerCollapsed: false,
+      expandedDirs: [],
+    })
+    await mount()
+
+    const nonImagePaths = ['/src/sidebar.tsx', '/src/panel.tsx', '/styles/theme.css', '/docs/README.md']
+    for (const p of nonImagePaths) {
+      const tab = container.querySelector(`[data-editor-tab="${p}"]`)!
+      const iconWrap = tab.querySelector('[class*="tabFileIcon"]')!
+      const svg = iconWrap.querySelector('svg.lucide-file-code') as SVGElement | null
+      expect(svg, `${p} tab 图标必须是 file-code`).not.toBeNull()
+      expect(svg!.getAttribute('width')).toBe('12')
+      expect(svg!.getAttribute('height')).toBe('12')
+      expect(svg!.getAttribute('data-tone')).toBeNull()
+      for (const colored of ['lucide-atom', 'lucide-palette', 'lucide-braces', 'lucide-book-open']) {
+        expect(iconWrap.querySelector(`svg.${colored}`), `${p} tab 不得用后缀彩色图标 ${colored}`).toBeNull()
+      }
+    }
+
+    const imgTab = container.querySelector('[data-editor-tab="/assets/logo.png"]')!
+    const imgSvg = imgTab.querySelector('[class*="tabFileIcon"] svg.lucide-image') as SVGElement | null
+    expect(imgSvg, 'logo.png tab 图标必须是 image').not.toBeNull()
+    expect(imgSvg!.getAttribute('width')).toBe('12')
+    expect(imgSvg!.getAttribute('height')).toBe('12')
+    expect(imgSvg!.getAttribute('data-tone')).toBeNull()
+
+    // 初始选中 sidebar.tsx；点击 logo.png 后选中态迁移（颜色由 .tabActive .tabFileIcon 驱动）
+    expect(container.querySelector('[data-editor-tab="/src/sidebar.tsx"]')?.hasAttribute('data-tab-active')).toBe(true)
+    act(() => { imgTab.click() })
+    expect(container.querySelector('[data-editor-tab="/assets/logo.png"]')?.hasAttribute('data-tab-active')).toBe(true)
+    expect(container.querySelector('[data-editor-tab="/src/sidebar.tsx"]')?.hasAttribute('data-tab-active')).toBe(false)
   })
 })

@@ -36,13 +36,13 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { ChevronUp, CircleAlert, Code, Columns2, CornerDownRight, Eye, FileCode, FolderTree, GitBranch, Globe, PanelBottom, PanelRightOpen, Plus, X } from 'lucide-react'
+import { ChevronUp, CircleAlert, Code, Columns2, CornerDownRight, Eye, FileCode, FolderTree, GitBranch, Globe, Image as ImageIcon, PanelBottom, PanelRightOpen, Plus, X } from 'lucide-react'
 import type {} from '@corum/corum-ide-ui/client'
 import { ConfirmDialog } from '@corum/corum-ui-base/client'
 import { MonacoEditor, languageFromPath, type EditorSelection } from './MonacoEditor.tsx'
 import { getCorumMonacoInstance } from './monaco-bridge.ts'
 import { hasUnsavedEditorTabs } from './unsaved-changes.ts'
-import { ExplorerPane, FileTypeIcon, type ExplorerPaneInjected } from './ExplorerPane.tsx'
+import { ExplorerPane, type ExplorerPaneInjected } from './ExplorerPane.tsx'
 import { DiffViewer } from './DiffViewer.tsx'
 import { ImagePreview, MarkdownPreview, SvgPreview, VideoPreview } from './PreviewView.tsx'
 import { BrowserPanel } from './BrowserPanel.tsx'
@@ -68,6 +68,13 @@ function previewKindFromPath(path: string): PreviewKind {
   if (['jpg', 'jpeg', 'png', 'bmp', 'gif', 'webp', 'ico'].includes(ext)) return 'image'
   if (['mp4', 'm4v', 'webm', 'mov', 'mkv', 'avi'].includes(ext)) return 'video'
   return null
+}
+
+/** tab 条文件图标（稿面 `jg7WK`）：普通文件统一 `file-code` 12×12，图片文件用 `image`（`aX4tP` logo.png）；不走 `soe23` 后缀彩色。 */
+function TabFileIcon({ tab }: { tab: EditorTab }): React.ReactElement {
+  const previewKind = previewKindFromPath(tab.title)
+  const isImage = tab.kind === 'image' || tab.kind === 'svg' || previewKind === 'image' || previewKind === 'svg'
+  return isImage ? <ImageIcon size={12} strokeWidth={1.8} /> : <FileCode size={12} strokeWidth={1.8} />
 }
 
 /** One open file tab. */
@@ -544,7 +551,7 @@ function EditorTabStrip({
                 onContextMenu(e, groupId, tab.path)
               }}
             >
-              <span className={css.tabFileIcon}><FileTypeIcon name={tab.title} size={12} /></span>
+              <span className={css.tabFileIcon}><TabFileIcon tab={tab} /></span>
               <span className={css.tabTitle}>{tab.title}</span>
               {dirty && <span className={css.tabDirty} aria-label="未保存" />}
               {(tab.kind === 'markdown' || tab.kind === 'svg') && (
@@ -2260,7 +2267,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
                 )}
                 {comparisonTabs.map(tab => (
                   <button key={tab.path} type="button" className={css.comparisonFile} aria-pressed={tab.path === groupA.activePath && effectiveFocusGroup === 'A'} title={tab.diff!.modified} onClick={() => { setFocusedGroup('A'); activateGroupTab('A', tab.path) }}>
-                    <span><FileTypeIcon name={tab.diff!.modified} size={11} />{tab.diff!.modified.split('/').pop()}</span>
+                    <span><FileCode size={11} strokeWidth={1.8} />{tab.diff!.modified.split('/').pop()}</span>
                     <small>{tab.diff!.modified}</small>
                   </button>
                 ))}

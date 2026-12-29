@@ -108,8 +108,9 @@ export function EditorBreadcrumb({ projectRoot, activePath, activeTitle, symbol,
         >
           <ArrowRight size={12} strokeWidth={1.8} />
         </button>
+        {/* 稿面 `EcFGL`：纯数字回溯栈长度（`12`），非 `当前序号/总数`。 */}
         {!narrow && (
-          <span className={css.crumbCount}>{navHistory.index >= 0 ? `${navHistory.index + 1}/${navHistory.entries.length}` : '0'}</span>
+          <span className={css.crumbCount}>{String(navHistory.entries.length)}</span>
         )}
       </span>
     </div>
