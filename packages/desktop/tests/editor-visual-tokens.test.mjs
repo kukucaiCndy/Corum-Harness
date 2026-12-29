@@ -191,27 +191,75 @@ test('回溯箭头 disabled 分态 CSS：底色透明 + 图标 $label-dimmed + o
   assert.doesNotMatch(navBtnBlock, /color:\s*var\(--dsw-alias-label-dimmed\)/)
 })
 
-test('参考浏览器 / 底部上下文窗结构 CSS 守卫：head 24/26、symbol 34、file 24、loc 22、dot 5×5 圆形、ctx 高 225', () => {
+test('参考浏览器 / 底部上下文窗结构 CSS 守卫：refHead 36（S19 `d0GDnl`）/ ctxHead 26、symbol 34、file 24、loc 22、dot 5×5 圆形、ctx 高 200', () => {
   const css = read('src/client/editor/SymbolSurfaces.module.css')
   assert.match(css, /\.refBrowser\s*\{[^}]*border-top:\s*1px solid var\(--corum-glass-border\)/)
-  assert.match(css, /\.refHead\s*\{[^}]*height:\s*24px/)
+  assert.match(css, /\.refHead\s*\{[^}]*height:\s*36px[^}]*padding:\s*0 8px 0 12px[^}]*border-radius:\s*0[^}]*border-bottom:\s*1px solid var\(--corum-glass-border\)/)
+  assert.match(css, /\.refBackBtn\s*\{[^}]*width:\s*24px[^}]*height:\s*24px[^}]*border-radius:\s*0/)
+  assert.match(css, /\.refTitle\s*\{[^}]*font-family:\s*'Inter'[^}]*font-size:\s*calc\(12px \* var\(--corum-ui-font-scale, 1\)\)[^}]*font-weight:\s*500[^}]*color:\s*var\(--dsw-alias-label-primary\)/)
+  assert.match(css, /\.refIconSecondary\s*\{[^}]*color:\s*var\(--dsw-alias-label-secondary\)/)
   assert.match(css, /\.refSymbol\s*\{[^}]*height:\s*34px[^}]*background:\s*var\(--corum-glass-2\)/)
   assert.match(css, /\.refFile\s*\{[^}]*height:\s*24px/)
   assert.match(css, /\.refLoc\s*\{[^}]*height:\s*22px/)
   assert.match(css, /\.refDot\s*\{[^}]*width:\s*5px[^}]*height:\s*5px[^}]*border-radius:\s*(?:999px|50%)[^}]*background:\s*var\(--corum-brand-accent\)/)
-  assert.match(css, /\.ctxWindow\s*\{[^}]*height:\s*225px[^}]*background:\s*var\(--corum-bg-deep\)[^}]*border-top:\s*1px solid var\(--corum-glass-border\)/)
+  assert.match(css, /\.ctxWindow\s*\{[^}]*height:\s*200px[^}]*background:\s*var\(--corum-bg-deep\)[^}]*border-top:\s*1px solid var\(--corum-glass-border\)/)
   assert.match(css, /\.ctxHead\s*\{[^}]*height:\s*26px[^}]*background:\s*var\(--corum-glass-1\)/)
   assert.match(css, /\.ctxLine\s*\{[^}]*height:\s*21px/)
+  assert.match(css, /\.ctxCloseBtn\s*\{[^}]*width:\s*24px[^}]*height:\s*24px[^}]*border-radius:\s*0[^}]*background:\s*transparent/)
+  assert.doesNotMatch(css, /\.ctxNavText\s*\{|\.ctxNavBtn\s*\{|\.ctxSep\s*\{/)
   const symTsx = read('src/client/editor/SymbolSurfaces.tsx')
   assert.ok(symTsx.indexOf('className={css.refHead}') < symTsx.indexOf('className={css.refSymbol}') && symTsx.indexOf('className={css.refSymbol}') < symTsx.indexOf('data-ref-groups=""'), '参考浏览器 DOM 顺序必须是 head → symbol → references')
   const ctxHeadIdx = symTsx.indexOf('className={css.ctxHead}')
   const ctxCodeIdx = symTsx.indexOf('data-ctx-code=""')
   assert.ok(ctxHeadIdx !== -1 && ctxCodeIdx !== -1 && ctxHeadIdx < ctxCodeIdx, '上下文窗 DOM 顺序必须是 head → code-scroll')
+  assert.doesNotMatch(symTsx, /ctxNavText|ctxNavBtn|ctxSep|formatRelativeMinutes/)
 })
 
-test('上下文窗高度拖拽命中区守卫：ns-resize、0 高透明（不新增可见元素）、顶边 8px ::after 热区', () => {
+test('S19 F8 导航 HUD `h2WChW` CSS 与位置守卫：文档流内嵌 30 高 / $menu-bg 双主题 / 1px $glass-border / gap 8 / 各子项尺寸字号', () => {
+  const editorCss = read('src/client/editor/EditorColumn.module.css')
+  const hudBlock = editorCss.match(/\.f8Hud\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.notEqual(hudBlock, '', '缺少 .f8Hud 规则')
+  assert.match(hudBlock, /height:\s*30px/)
+  assert.match(hudBlock, /background:\s*#FFFFFF/)
+  assert.doesNotMatch(hudBlock, /--corum-popup-bg/)
+  assert.doesNotMatch(hudBlock, /position:\s*(?:absolute|fixed)/)
+  assert.match(hudBlock, /border:\s*1px solid var\(--corum-glass-border\)/)
+  assert.match(hudBlock, /border-radius:\s*0/)
+  assert.match(hudBlock, /gap:\s*8px/)
+  assert.match(hudBlock, /align-items:\s*center/)
+  assert.match(hudBlock, /padding:\s*0 12px/)
+  assert.match(editorCss, /body\[data-ds-dark-theme\]\s+\.f8Hud\s*\{\s*background:\s*#1B1B27/)
+
+  assert.match(editorCss, /\.f8HudIcon\s*\{[^}]*color:\s*var\(--dsw-alias-state-warn-primary\)/)
+  assert.match(editorCss, /\.f8HudLabel\s*\{[^}]*font-family:\s*'Inter'[^}]*font-size:\s*calc\(11\.5px \* var\(--corum-ui-font-scale, 1\)\)[^}]*font-weight:\s*600[^}]*color:\s*var\(--dsw-alias-label-primary\)/)
+  assert.match(editorCss, /\.f8HudCount\s*\{[^}]*font-family:\s*'JetBrains Mono'[^}]*font-size:\s*calc\(10\.5px \* var\(--corum-ui-font-scale, 1\)\)[^}]*color:\s*var\(--dsw-alias-state-warn-primary\)/)
+  assert.match(editorCss, /\.f8HudBtn\s*\{[^}]*width:\s*20px[^}]*height:\s*20px[^}]*border-radius:\s*0/)
+  assert.match(editorCss, /\.f8HudBtnPrev\s*\{[^}]*background:\s*var\(--corum-glass-3\)[^}]*color:\s*var\(--dsw-alias-label-primary\)/)
+  assert.match(editorCss, /\.f8HudBtnNext\s*\{[^}]*color:\s*var\(--dsw-alias-label-secondary\)/)
+  assert.match(editorCss, /\.f8HudClose\s*\{[^}]*color:\s*var\(--dsw-alias-label-tertiary\)/)
+
+  // 渲染位置：面包屑 `<EditorBreadcrumb` 之后、代码区 `<div className={css.code}>` 之前
+  const colTsx = read('src/client/editor/EditorColumn.tsx')
+  const crumbIdx = colTsx.indexOf('<EditorBreadcrumb')
+  const hudIdx = colTsx.indexOf('data-f8-highlight-hud=""')
+  const codeIdx = colTsx.indexOf('<div className={css.code}>')
+  assert.ok(crumbIdx > 0 && hudIdx > crumbIdx && codeIdx > hudIdx, 'HUD 必须渲染在面包屑之后、代码区之前')
+  assert.match(colTsx, /className=\{css\.f8HudIcon\}/)
+  assert.match(colTsx, /<Highlighter size=\{13\}/)
+  assert.match(colTsx, /<ArrowUp size=\{11\}/)
+  assert.match(colTsx, /<ArrowDown size=\{11\}/)
+  assert.match(colTsx, /<X size=\{12\}/)
+  assert.doesNotMatch(colTsx, /<span className=\{css\.f8Hud\}/)
+
+  // overviewRuler 装饰选项：$state-warn 暗色 #F0B25C + Right lane
+  const whSrc = read('src/client/editor/word-highlight.ts')
+  assert.match(whSrc, /WORD_HIGHLIGHT_OVERVIEW_RULER_COLOR = '#F0B25C'/)
+  assert.match(whSrc, /overviewRuler:\s*\{\s*color:\s*WORD_HIGHLIGHT_OVERVIEW_RULER_COLOR,\s*position:\s*OVERVIEW_RULER_LANE_RIGHT\s*\}/)
+})
+
+test('上下文窗高度拖拽命中区守卫：ns-resize、0 高透明（不新增可见元素）、顶边 8px ::after 热区、默认高 200', () => {
   const css = read('src/client/editor/SymbolSurfaces.module.css')
-  assert.match(css, /\.ctxWindow\s*\{[^}]*height:\s*225px/)
+  assert.match(css, /\.ctxWindow\s*\{[^}]*height:\s*200px/)
   const handleBlock = css.match(/\.ctxResizeHandle\s*\{([^}]*)\}/)?.[1] ?? ''
   assert.notEqual(handleBlock, '', '缺少 .ctxResizeHandle 规则')
   assert.match(handleBlock, /height:\s*0\b/)
@@ -567,6 +615,10 @@ test('高亮开关逻辑：整词高亮范围计算 + toggle 开启/清空装饰
   assert.equal(calls.set.length, 1)
   assert.equal(calls.set[0].length, 3)
   assert.equal(calls.set[0][0].options.className, WORD_HIGHLIGHT_CLASS_NAME)
+  // overviewRuler 标记：$state-warn 暗色 #F0B25C、Right lane（枚举值 4），不改动高亮开关语义
+  for (const d of calls.set[0]) {
+    assert.deepEqual(d.options.overviewRuler, { color: '#F0B25C', position: 4 })
+  }
   assert.equal(controller.toggle(), false)
   assert.equal(controller.isEnabled(), false)
   assert.equal(calls.clear, 1, '关闭时清空一次自有装饰集合')

@@ -1158,10 +1158,97 @@ body[data-ds-dark-theme] .editorContextMenu {
   background: var(--corum-glass-border);
 }
 
-/* 高亮开关的编辑器内高亮块（本轮不接 overviewRuler 滚动条标记）。 */
+/* 高亮开关的编辑器内高亮块（颜色沿用 accent-tint，稿面口径冲突待裁决；滚动条标记由装饰 overviewRuler 画在 Right lane）。 */
 :global(.monaco-editor .corum-word-highlight) {
   background: var(--corum-accent-tint, rgba(58, 62, 168, 0.16));
   border-radius: 0;
+}
+
+/* S19 F8 导航 HUD `h2WChW`：面包屑与代码区之间的文档流内嵌横幅（非悬浮，将编辑区下推）。
+   高 30 · fill `$menu-bg`（本仓无对应 CSS 变量：light #FFFFFF / dark #1B1B27）· 1px `$glass-border` · pad[0,12] · gap 8 · r0。 */
+.f8Hud {
+  flex: none;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: #FFFFFF;
+  font-family: 'Inter', system-ui, sans-serif;
+}
+body[data-ds-dark-theme] .f8Hud {
+  background: #1B1B27;
+}
+/* highlighter 图标 `qLJ4y`：13×13 `$state-warn`。 */
+.f8HudIcon {
+  flex: none;
+  color: var(--dsw-alias-state-warn-primary);
+}
+/* 文案 `VxmY4`：Inter 11.5 / 600 `$label-primary`。 */
+.f8HudLabel {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+}
+.f8HudSpacer {
+  flex: 1;
+  min-width: 0;
+  height: 1px;
+}
+/* 计数 `Meg4E`：JetBrains Mono 10.5 / normal `$state-warn`。 */
+.f8HudCount {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-state-warn-primary);
+  white-space: nowrap;
+}
+/* 上一个 / 下一个按钮：20×20 · center/center · r0。 */
+.f8HudBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+}
+/* 上一个 `dKVcX`：`$glass-3` 底 + arrow-up 11×11 `$label-primary`。 */
+.f8HudBtnPrev {
+  background: var(--corum-glass-3);
+  color: var(--dsw-alias-label-primary);
+}
+/* 下一个 `BNIva`：透明底 + arrow-down 11×11 `$label-secondary`。 */
+.f8HudBtnNext {
+  color: var(--dsw-alias-label-secondary);
+}
+/* 关闭 `R4bx4`：图标 x 12×12 `$label-tertiary`（按钮框 20×20 对齐相邻按钮）。 */
+.f8HudClose {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
 }
 .crumbLink {
   padding: 0;

@@ -17,7 +17,7 @@ import { createRoot, type Root } from 'react-dom/client'
 
 vi.mock('../src/client/editor/MonacoEditor.tsx', () => ({
   languageFromPath: () => 'typescript',
-  MonacoEditor: (props: { file: { path: string }; onSymbolInfo?: (info: unknown) => void }) => {
+  MonacoEditor: (props: { file: { path: string }; onSymbolInfo?: (info: unknown) => void; onWordHighlightEnabledChange?: (enabled: boolean) => void; onWordHighlightStep?: (delta: -1 | 1) => void }) => {
     mockMonacoProps = props
     return createElement('div', { 'data-mock-monaco': props.file.path })
   },
@@ -39,8 +39,10 @@ vi.mock('@corum/corum-ui-base/client', () => ({ ConfirmDialog: () => null }))
 const { EditorColumn } = await import('../src/client/editor/EditorColumn.tsx')
 const { setCorumMonacoInstance } = await import('../src/client/editor/monaco-bridge.ts')
 
-let mockMonacoProps: { file: { path: string }; onSymbolInfo?: (info: unknown) => void } | null = null
+let mockMonacoProps: { file: { path: string }; onSymbolInfo?: (info: unknown) => void; onWordHighlightEnabledChange?: (enabled: boolean) => void; onWordHighlightStep?: (delta: -1 | 1) => void } | null = null
 let revealLineSpy: ReturnType<typeof vi.fn>
+let revealWordSpy: ReturnType<typeof vi.fn>
+let triggerSpy: ReturnType<typeof vi.fn>
 
 function infoOf(word: string, line: number, occurrences: { line: number; column: number; snippet: string }[]) {
   return {
@@ -64,7 +66,9 @@ let editorApi: { openFile: ((path: string, opts?: { preview?: boolean; pin?: boo
 beforeEach(() => {
   localStorage.clear()
   revealLineSpy = vi.fn()
-  setCorumMonacoInstance({ trigger: () => {}, revealLine: revealLineSpy })
+  revealWordSpy = vi.fn()
+  triggerSpy = vi.fn()
+  setCorumMonacoInstance({ trigger: triggerSpy, revealLine: revealLineSpy, revealWordOccurrence: revealWordSpy })
   mockMonacoProps = null
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false })))
   vi.stubGlobal('ResizeObserver', class {
@@ -374,5 +378,136 @@ describe('资源管理器固定高度拖拽（参考栏顶边分隔线命中区�
     // 双击复位 353。
     act(() => { handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
     expect(explorerFixedEl().style.height).toBe('353px')
+  })
+})
+
+describe('S19 F8 导航 HUD 与参考返回资源管理器（真挂 EditorColumn）', () => {
+  const THREE_OCC_INFO = infoOf('createService', 11, [
+    { line: 1, column: 17, snippet: 'import { createService } from "./service"' },
+    { line: 11, column: 17, snippet: 'export function createService() {' },
+    { line: 42, column: 11, snippet: 'const x = createService()' },
+  ])
+
+  function hud(): HTMLElement | null {
+    return container.querySelector<HTMLElement>('[data-f8-highlight-hud]')
+  }
+
+  it('高亮关闭时不渲染 HUD；开启且存在命中时渲染在面包屑之后、代码区之前；无命中时不渲染', async () => {
+    await mountEditor()
+    // 默认高亮关闭（MonacoEditor 未回传 enabled=true）⇒ 即使有 symbolInfo 也不画 HUD
+    expect(hud()).toBeNull()
+
+    // 高亮开启但光标不在词上（occurrences 为空）⇒ 同样不画 HUD
+    pushSymbolInfo({ symbol: null, refCount: null, occurrences: [], body: null, word: null })
+    act(() => { mockMonacoProps?.onWordHighlightEnabledChange?.(true) })
+    expect(hud()).toBeNull()
+    pushSymbolInfo(THREE_OCC_INFO)
+    const el = hud()!
+    expect(el).not.toBeNull()
+
+    // 位置与文档流内嵌守卫：同一个父容器内 crumb < hud < code，且没有 position absolute/fixed inline style。
+    const parent = el.parentElement!
+    const crumb = parent.querySelector('[data-editor-breadcrumb]')!
+    const codeBox = parent.querySelector('[class*="code"]')!
+    expect(Array.from(parent.children).indexOf(crumb)).toBeLessThan(Array.from(parent.children).indexOf(el))
+    expect(Array.from(parent.children).indexOf(el)).toBeLessThan(Array.from(parent.children).indexOf(codeBox))
+    expect(el.style.position).not.toBe('absolute')
+    expect(el.style.position).not.toBe('fixed')
+
+    // 文案与计数（第 1 行词内 → 1 / 3）
+    expect(el.querySelector('[data-f8-hud-label]')?.textContent).toBe('F8 高亮 · createService')
+    expect(el.querySelector('[data-f8-hud-count]')?.textContent).toBe('1 / 3')
+    // 稿面 `h2WChW` 7 个子节点：highlighter 图标 + 文案 + spacer + 计数 + 上一个钮 + 下一个钮 + 关闭钮（x 图标在钮内）
+    expect(el.children.length).toBe(7)
+    expect(el.children[0].className.baseVal ?? el.children[0].getAttribute('class')).toContain('f8HudIcon')
+    expect(el.children[1].className).toContain('f8HudLabel')
+    expect(el.children[2].className).toContain('f8HudSpacer')
+    expect(el.children[3].className).toContain('f8HudCount')
+
+    const btns = el.querySelectorAll<HTMLButtonElement>('button')
+    expect(btns.length).toBe(3)
+    // 上一个：f8HudBtn + f8HudBtnPrev，图标 11×11 arrow-up
+    expect(btns[0].className).toContain('f8HudBtnPrev')
+    expect(btns[0].firstElementChild?.getAttribute('width')).toBe('11')
+    expect(btns[0].firstElementChild?.getAttribute('height')).toBe('11')
+    // 下一个：f8HudBtn + f8HudBtnNext（无玻璃底类），图标 11×11 arrow-down
+    expect(btns[1].className).toContain('f8HudBtnNext')
+    expect(btns[1].className).not.toContain('f8HudBtnPrev')
+    expect(btns[1].firstElementChild?.getAttribute('width')).toBe('11')
+    expect(btns[1].firstElementChild?.getAttribute('height')).toBe('11')
+    // 关闭钮：图标 x 12×12
+    expect(btns[2].firstElementChild?.getAttribute('width')).toBe('12')
+    expect(btns[2].firstElementChild?.getAttribute('height')).toBe('12')
+  })
+
+  it('点「下一个」/「上一个」→ 真实跳转到对应出现位置并更新计数序号（首尾循环）；F3 步进回调一致', async () => {
+    await mountEditor()
+    act(() => { mockMonacoProps?.onWordHighlightEnabledChange?.(true) })
+    pushSymbolInfo(THREE_OCC_INFO)
+    const nextBtn = hud()!.querySelector<HTMLButtonElement>('button[aria-label="高亮下一个"]')!
+    const prevBtn = hud()!.querySelector<HTMLButtonElement>('button[aria-label="高亮上一个"]')!
+
+    act(() => { nextBtn.click() })
+    expect(revealWordSpy).toHaveBeenLastCalledWith(11, 17)
+    expect(hud()!.querySelector('[data-f8-hud-count]')?.textContent).toBe('2 / 3')
+
+    act(() => { nextBtn.click() })
+    expect(revealWordSpy).toHaveBeenLastCalledWith(42, 11)
+    expect(hud()!.querySelector('[data-f8-hud-count]')?.textContent).toBe('3 / 3')
+
+    // 3 / 3 再下跳循环回 1 / 1
+    act(() => { nextBtn.click() })
+    expect(revealWordSpy).toHaveBeenLastCalledWith(1, 17)
+    expect(hud()!.querySelector('[data-f8-hud-count]')?.textContent).toBe('1 / 3')
+
+    act(() => { prevBtn.click() })
+    expect(revealWordSpy).toHaveBeenLastCalledWith(42, 11)
+    expect(hud()!.querySelector('[data-f8-hud-count]')?.textContent).toBe('3 / 3')
+
+    // F3 透传步进：高亮开启且 HUD 有数据时 EditorColumn 给 MonacoEditor 传了 onWordHighlightStep
+    expect(mockMonacoProps?.onWordHighlightStep).toBeTypeOf('function')
+    act(() => { mockMonacoProps?.onWordHighlightStep?.(1) })
+    expect(revealWordSpy).toHaveBeenLastCalledWith(1, 17)
+    expect(hud()!.querySelector('[data-f8-hud-count]')?.textContent).toBe('1 / 3')
+  })
+
+  it('点 x：调用 corum.toggle-word-highlight 关闭高亮，Monaco 回传关闭后 HUD 消失', async () => {
+    await mountEditor()
+    act(() => { mockMonacoProps?.onWordHighlightEnabledChange?.(true) })
+    pushSymbolInfo(THREE_OCC_INFO)
+    expect(hud()).not.toBeNull()
+
+    const closeBtn = hud()!.querySelector<HTMLButtonElement>('button[aria-label="关闭高亮"]')!
+    act(() => { closeBtn.click() })
+    expect(triggerSpy).toHaveBeenCalledWith('keyboard', 'corum.toggle-word-highlight')
+    expect(hud()).toBeNull()
+    // 若 Monaco 再次回传高亮仍开启但词无命中，同样不渲染
+    pushSymbolInfo({ symbol: null, refCount: null, occurrences: [], body: null, word: null })
+    expect(hud()).toBeNull()
+  })
+
+  it('参考浏览器「返回资源管理器」：关闭参考栏、清折叠态与钉住，资源管理器保持展开（refCollapsed=false 且右栏含 explorerFull）', async () => {
+    await mountEditor()
+    // 先把参考栏折叠成底部标题条（refCollapsed=true），再用 F5 重新展开回参考面板
+    act(() => { refBrowser()!.querySelector<HTMLButtonElement>('[aria-label="收起参考浏览器"]')!.click() })
+    expect(collapsedBar()).not.toBeNull()
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F5', bubbles: true })) })
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F5', bubbles: true })) })
+    expect(refBrowser()).not.toBeNull()
+
+    const backBtn = refBrowser()!.querySelector<HTMLButtonElement>('button[aria-label="返回资源管理器"]')!
+    expect(backBtn.disabled).toBe(false)
+    act(() => { backBtn.click() })
+    expect(refBrowser()).toBeNull()
+    expect(collapsedBar()).toBeNull()
+    // 资源管理器仍展开且占满右列（explorerFull，未被切成 explorerFixed）
+    expect(container.querySelector('[data-explorer-right-pane]')).not.toBeNull()
+    expect(container.querySelector('[data-explorer-fixed]')).toBeNull()
+    const explorerFull = container.querySelector('[class*="explorerFull"]')
+    expect(explorerFull).not.toBeNull()
+
+    // 再按 F5 重开参考栏后仍可正常显示
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F5', bubbles: true })) })
+    expect(refBrowser()).not.toBeNull()
   })
 })

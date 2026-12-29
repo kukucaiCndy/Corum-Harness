@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createElement, act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { ReferenceBrowser, ContextWindow, formatRelativeMinutes } from '../src/client/editor/SymbolSurfaces.tsx'
+import { ReferenceBrowser, ContextWindow } from '../src/client/editor/SymbolSurfaces.tsx'
 import { ExplorerPane } from '../src/client/editor/ExplorerPane.tsx'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -47,7 +47,7 @@ describe('参考浏览器 ReferenceBrowser', () => {
     const kids = Array.from(rootEl.children)
     expect(kids.length).toBe(4)
     expect(kids[0].className).toContain('refHead')
-    expect(kids[0].textContent).toBe('参考')
+    expect(kids[0].textContent).toBe('参考引用')
     expect(kids[1].className).toContain('refSymbol')
     expect(kids[1].textContent).toContain('createService()')
     expect(kids[1].textContent).toContain('2 处')
@@ -82,23 +82,56 @@ describe('参考浏览器 ReferenceBrowser', () => {
     })
     expect(container.querySelector('[data-reference-browser]')!.textContent).toContain('999+ 处')
   })
+
+  it('head `d0GDnl`（S19）：高 36、标题「参考引用」Inter 12/500、最左返回资源管理器钮 24×24 + arrow-left 13×13 可点击', () => {
+    const backCalls: string[] = []
+    act(() => {
+      root.render(createElement(ReferenceBrowser, {
+        activePath: '/src/service.ts',
+        symbolName: 'createService',
+        occurrences: [{ line: 11, column: 17, snippet: 'export function createService(' }],
+        refCount: { count: 1, truncated: false },
+        onRevealLine: () => {},
+        onClose: () => {},
+        onBackToExplorer: () => { backCalls.push('back') },
+      }))
+    })
+    const head = container.querySelector<HTMLElement>('.refHead, [class*="refHead"]')!
+    expect(head).not.toBeNull()
+    expect(head.children.length).toBe(6)
+    const backBtn = head.querySelector<HTMLButtonElement>('button[aria-label="返回资源管理器"]')!
+    expect(backBtn).not.toBeNull()
+    expect(backBtn.disabled).toBe(false)
+    expect(backBtn.className).toContain('refBackBtn')
+    expect(backBtn.children.length).toBe(1)
+    const backIcon = backBtn.firstElementChild as SVGElement
+    expect(backIcon.tagName.toLowerCase()).toBe('svg')
+    expect(backIcon.getAttribute('width')).toBe('13')
+    expect(backIcon.getAttribute('height')).toBe('13')
+    expect(backIcon.getAttribute('class') ?? '').toContain('refIconSecondary')
+
+    const title = head.querySelector<HTMLElement>('[class*="refTitle"]')!
+    expect(title.textContent).toBe('参考引用')
+    expect(head.firstElementChild).toBe(backBtn)
+    expect(backBtn.nextElementSibling?.tagName.toLowerCase()).toBe('svg')
+    expect(backBtn.nextElementSibling?.nextElementSibling).toBe(title)
+    const iconBtns = head.querySelectorAll<HTMLButtonElement>('button')
+    expect(iconBtns.length).toBe(3)
+    expect(iconBtns[1].getAttribute('aria-label')).toBe('收起参考浏览器')
+    expect(iconBtns[2].getAttribute('aria-label')).toBe('在参考中搜索')
+    act(() => { backBtn.click() })
+    expect(backCalls).toEqual(['back'])
+  })
 })
 
 describe('底部上下文窗 ContextWindow', () => {
-  it('DOM 顺序 head（上下文 + 符号 + 声明行 + 回溯 + 3 按钮 + sep）→ code-scroll（完整函数体逐行）', () => {
-    const jumps: number[] = []
+  it('DOM 顺序 head（上下文 + 符号 + 声明行 + 仅关闭钮，无回溯 UI）→ code-scroll（完整函数体逐行）', () => {
     const closed: string[] = []
     act(() => {
       root.render(createElement(ContextWindow, {
         symbolName: 'createService',
         declLine: 11,
         bodyLines: ['export function createService() {', '  return {}', '}'],
-        navHistory: {
-          entries: [{ path: '/src/main.ts', line: 1, column: 1 }, { path: '/src/service.ts', line: 11, column: 1 }],
-          index: 1,
-        },
-        navLatestAt: Date.now(),
-        onJumpNavHistory: (d) => { jumps.push(d) },
         onClose: () => { closed.push('x') },
       }))
     })
@@ -110,16 +143,18 @@ describe('底部上下文窗 ContextWindow', () => {
     expect(head.textContent).toContain('上下文')
     expect(head.textContent).toContain('createService')
     expect(head.textContent).toContain('声明 11')
-    expect(head.textContent).toContain('回溯 · 最近：main.ts ↵ · 刚刚')
+    // 原则 `PPw9H` + 稿面 `JXNL1` / `a9C5Z` / `s7vVk` / `iSKqG` enabled:false：不渲染回溯文案、两枚回溯钮与分隔线。
+    expect(head.textContent).not.toContain('回溯')
+    expect(head.querySelector('[class*="ctxNavText"]')).toBeNull()
+    expect(head.querySelector('[class*="ctxNavBtn"]')).toBeNull()
+    expect(head.querySelector('[class*="ctxSep"]')).toBeNull()
+    expect(head.querySelector('[aria-label="回溯上一条"]')).toBeNull()
+    expect(head.querySelector('[aria-label="回溯下一条"]')).toBeNull()
     const btns = head.querySelectorAll<HTMLButtonElement>('button')
-    expect(btns.length).toBe(3)
-    expect(btns[0].getAttribute('aria-label')).toBe('回溯上一条')
-    expect(btns[0].disabled).toBe(false)
-    expect(btns[1].getAttribute('aria-label')).toBe('回溯下一条')
-    expect(btns[1].disabled).toBe(true)
-    expect(btns[2].getAttribute('aria-label')).toBe('收起上下文')
-    act(() => { btns[0].click(); btns[2].click() })
-    expect(jumps).toEqual([-1])
+    expect(btns.length).toBe(1)
+    expect(btns[0].getAttribute('aria-label')).toBe('收起上下文')
+    expect(btns[0].className).toContain('ctxCloseBtn')
+    act(() => { btns[0].click() })
     expect(closed).toEqual(['x'])
 
     expect(code.getAttribute('data-ctx-code')).toBe('')
@@ -128,15 +163,12 @@ describe('底部上下文窗 ContextWindow', () => {
     expect(code.children[0].textContent).toBe('export function createService() {')
   })
 
-  it('高度拖拽：默认 225，向上拖增高、向下拖降低，clamp 到 [120, 480]，双击复位 225', () => {
+  it('高度拖拽：默认 200，向上拖增高、向下拖降低，clamp 到 [120, 480]，双击复位 200', () => {
     act(() => {
       root.render(createElement(ContextWindow, {
         symbolName: 'createService',
         declLine: 11,
         bodyLines: ['export function createService() {', '  return {}', '}'],
-        navHistory: { entries: [], index: -1 },
-        navLatestAt: null,
-        onJumpNavHistory: () => {},
         onClose: () => {},
       }))
     })
@@ -148,12 +180,12 @@ describe('底部上下文窗 ContextWindow', () => {
     expect(win.parentElement).toBe(container)
     expect(handle.nextElementSibling).toBe(win)
     expect(win.children.length).toBe(2)
-    expect(win.style.height).toBe('225px')
+    expect(win.style.height).toBe('200px')
 
-    // 从 y=400 拖到 y=250（向上 150px）→ 225 + 150 = 375。
+    // 从 y=400 拖到 y=250（向上 150px）→ 200 + 150 = 350。
     act(() => { handle.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientY: 400 })) })
     act(() => { window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientY: 250 })) })
-    expect(win.style.height).toBe('375px')
+    expect(win.style.height).toBe('350px')
     act(() => { window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })) })
     expect(document.body.style.cursor).toBe('')
 
@@ -169,15 +201,9 @@ describe('底部上下文窗 ContextWindow', () => {
     expect(win.style.height).toBe('480px')
     act(() => { window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })) })
 
-    // 双击命中区复位 225。
+    // 双击命中区复位 200。
     act(() => { handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
-    expect(win.style.height).toBe('225px')
-  })
-
-  it('相对时间格式化不伪造分钟数', () => {
-    expect(formatRelativeMinutes(10_000)).toBe('刚刚')
-    expect(formatRelativeMinutes(120_000)).toBe('2 分钟前')
-    expect(formatRelativeMinutes(3_600_000)).toBe('1 小时前')
+    expect(win.style.height).toBe('200px')
   })
 })
 

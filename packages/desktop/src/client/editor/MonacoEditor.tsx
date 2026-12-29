@@ -85,6 +85,10 @@ export interface MonacoEditorProps {
   onLineEndingChange?: (eol: 'LF' | 'CRLF') => void
   /** Fired after a debounce on cursor move with symbol & current-file reference count (达到上限时 `truncated: true` ⇒ `999+`)、整词位置与函数体快照。 */
   onSymbolInfo?: (info: { symbol: { name: string; line: number } | null; refCount: WordOccurrenceCount | null; occurrences: WordOccurrenceItem[]; body: SymbolBodySnapshot | null; word: string | null } | null) => void
+  /** F8 高亮开关状态变化回调（驱动编辑器列文档流内的 F8 导航 HUD 显隐）。 */
+  onWordHighlightEnabledChange?: (enabled: boolean) => void
+  /** F3 在 F8 高亮命中间步进（仅在 F8 高亮开启时接管 F3，高亮关闭时不注册接管回调）。 */
+  onWordHighlightStep?: ((delta: -1 | 1) => void) | undefined
   /** Fired when TS diagnostics for the current model are published. */
   onDiagnosticsCount?: (count: number) => void
   /** Paths whose models should be disposed (closed tabs). */
@@ -176,11 +180,15 @@ function disposeModels(paths: readonly string[]): void {
  * @param props - see {@link MonacoEditorProps}.
  * @returns the host div Monaco mounts into.
  */
-export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = true, className, editable = false, onContentChange, onCursorChange, onLineEndingChange, onSymbolInfo, onDiagnosticsCount, disposePaths, registerBridge = true }: MonacoEditorProps): React.ReactElement {
+export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = true, className, editable = false, onContentChange, onCursorChange, onLineEndingChange, onSymbolInfo, onWordHighlightEnabledChange, onWordHighlightStep, onDiagnosticsCount, disposePaths, registerBridge = true }: MonacoEditorProps): React.ReactElement {
   const modelPath = `${modelScope}\0${file.path}`
   const boundPath = useRef<string | null>(null)
   const onAddSelectionRef = useRef(onAddSelection)
   onAddSelectionRef.current = onAddSelection
+  const onWordHighlightEnabledChangeRef = useRef(onWordHighlightEnabledChange)
+  onWordHighlightEnabledChangeRef.current = onWordHighlightEnabledChange
+  const onWordHighlightStepRef = useRef(onWordHighlightStep)
+  onWordHighlightStepRef.current = onWordHighlightStep
   const [selectedCode, setSelectedCode] = useState<(EditorSelection & { top: number; left: number }) | null>(null)
   const [editorMenu, setEditorMenu] = useState<EditorContextMenuState | null>(null)
   const [highlightEnabled, setHighlightEnabled] = useState(false)
@@ -191,6 +199,7 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
     if (controller === null) return
     const next = controller.toggle()
     setHighlightEnabled(next)
+    onWordHighlightEnabledChangeRef.current?.(next)
   }, [])
   const hostRef = useRef<HTMLDivElement | null>(null)
   const editorRef = useRef<MonacoEditorApi.IStandaloneCodeEditor | null>(null)
@@ -428,6 +437,16 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
           instance.setPosition({ lineNumber: target, column: 1 })
           instance.focus()
         },
+        // F8 HUD 命中跳转：定位到命中行的词起始列（光标落在词上，不再触发列 1 空白导致的引用集清空）。
+        revealWordOccurrence: (line: number, column: number) => {
+          const model = instance.getModel()
+          if (model === null) return
+          const targetLine = Math.max(1, Math.min(line, model.getLineCount()))
+          const targetColumn = Math.max(1, Math.min(column, model.getLineMaxColumn(targetLine)))
+          instance.revealPositionInCenter({ lineNumber: targetLine, column: targetColumn })
+          instance.setPosition({ lineNumber: targetLine, column: targetColumn })
+          instance.focus()
+        },
       } satisfies CorumMonacoInstance
       bridgeInstanceRef.current = bridgeInstance
       if (registerBridge) setCorumMonacoInstance(bridgeInstance)
@@ -460,13 +479,29 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
         keybindingContext: 'editorTextFocus',
         run: () => { toggleWordHighlight() },
       })
+      // 注册 F3 跳 F8 高亮下一个命中（稿面 `GAkOY`「F3 下一个 · F8 高亮」）：addAction 动态键位 weight1=1000，
+      // 高于 Monaco 内置「查找下一个」的 EditorContrib(100)。仅在高亮开启（传了 onWordHighlightStep）时接管；
+      // 高亮关闭时 action 直接调内置 `actions.find.next`（findController `NextMatchFindAction`），保持 F3 查找下一个可用。
+      const highlightF3Action = instance.addAction({
+        id: 'corum.word-highlight-next',
+        label: '高亮下一个',
+        keybindings: [KeyCode.F3],
+        keybindingContext: 'editorTextFocus',
+        run: () => {
+          const step = onWordHighlightStepRef.current
+          if (step !== undefined) step(1)
+          else instance.trigger('keyboard', 'actions.find.next', null)
+        },
+      })
       extraDisposablesRef.current.push(() => {
         highlightCursorListener.dispose()
         highlightContentListener.dispose()
         highlightF8Action.dispose()
+        highlightF3Action.dispose()
         wordHighlight.dispose()
         wordHighlightRef.current = null
         setHighlightEnabled(false)
+        onWordHighlightEnabledChangeRef.current?.(false)
       })
       instance.onDidChangeCursorPosition((e) => {
         onCursorChangeRef.current?.({ line: e.position.lineNumber, column: e.position.column })

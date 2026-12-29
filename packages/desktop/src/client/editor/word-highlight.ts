@@ -1,5 +1,6 @@
 /**
- * 「高亮」开关的词高亮实现（稿面 `utlVl`「高亮 F8」，本轮范围：开关 + 当前文件内高亮，不含浮层导航与滚动条标记）。
+ * 「高亮」开关的词高亮实现（稿面 `utlVl`「高亮 F8」/ S19 `BJTEY`：开关 + 当前文件内高亮 + overviewRuler 标记；
+ * 导航 HUD 在 `EditorColumn` 文档流内嵌渲染）。
  *
  * 为什么不走 Monaco 内置 `editor.action.wordHighlight.trigger`：
  * - 0.56 无 `editor.action.wordHighlight` 这个 action；`wordHighlight.trigger` 只是恢复内部高亮，
@@ -12,6 +13,10 @@ import type { editor } from 'monaco-editor'
 import { readWordOccurrencesInModel } from './breadcrumb-nav.ts'
 
 export const WORD_HIGHLIGHT_CLASS_NAME = 'corum-word-highlight'
+/** overviewRuler 标记色：稿面 `iuwDQ` / `ZK3cE` `$state-warn` 暗色值（S19 屏为 dark 主题）。 */
+export const WORD_HIGHLIGHT_OVERVIEW_RULER_COLOR = '#F0B25C'
+/** Monaco `OverviewRulerLane.Right`（枚举值 4）。本地保留数值而不做运行时 import，保证本模块可在 Node 单测直接加载。 */
+const OVERVIEW_RULER_LANE_RIGHT = 4 as editor.OverviewRulerLane
 
 interface HighlightRange {
   startLineNumber: number
@@ -66,7 +71,10 @@ export class WordHighlightController {
     }
     const ranges = computeWordHighlightRanges(model, this.instance.getPosition()).map(range => ({
       range,
-      options: { className: WORD_HIGHLIGHT_CLASS_NAME },
+      options: {
+        className: WORD_HIGHLIGHT_CLASS_NAME,
+        overviewRuler: { color: WORD_HIGHLIGHT_OVERVIEW_RULER_COLOR, position: OVERVIEW_RULER_LANE_RIGHT },
+      },
     }))
     this.collection.set(ranges)
   }

@@ -25,6 +25,11 @@ export interface CorumMonacoInstance {
    * 对应 monaco revealLineInCenter + setPosition + focus；实例无活动模型时 no-op。
    */
   revealLine?: (line: number) => void
+  /**
+   * 滚动定位到指定行 + 列并选中（F8 高亮 HUD 命中跳转，保持词起始列落在光标处）。
+   * 实例未实现时调用方可回落 `revealLine`。
+   */
+  revealWordOccurrence?: (line: number, column: number) => void
 }
 
 let corumMonacoInstance: CorumMonacoInstance | undefined

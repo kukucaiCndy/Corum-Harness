@@ -1,5 +1,5 @@
 /**
- * 参考浏览器 + 底部上下文窗（`编辑器.pen` v1 `xxVBF` / `WmQHA` 与 `d6Vs9F` / `FH94G` / `hnH6p` 对账）。
+ * 参考浏览器 + 底部上下文窗（`编辑器.pen` v1 `xxVBF` / `WmQHA` 与 S19 `d0GDnl` / `FH94G` / `hnH6p` 对账）。
  *
  * 数据来源与降级（绝不编造跨文件引用或函数体）：
  * - 参考浏览器：当前 Monaco 模型（`inmemory://`）内的整词匹配（`readWordOccurrencesInModel`，
@@ -8,11 +8,12 @@
  *   不伪造其它文件；光标不在词上（引用集为空）⇒ 不显示参考浏览器。
  * - 底部上下文窗：TS worker `getNavigationTree` 拿当前最深符号范围（`readSymbolWithBodyAtCursor`）
  *   截取完整函数体行；拿不到符号范围 ⇒ 不显示上下文窗。
+ * - 回溯 ←/→ 唯一入口在面包屑（原则 `PPw9H`），上下文窗不再重复回溯 UI。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlignLeft, ArrowLeft, ArrowRight, ChevronDown, CornerDownRight, FolderOpen, Search, X } from 'lucide-react'
+import { AlignLeft, ArrowLeft, ChevronDown, CornerDownRight, FolderOpen, Search, X } from 'lucide-react'
 import css from './SymbolSurfaces.module.css'
-import type { NavHistoryState, WordOccurrenceCount, WordOccurrenceItem } from './breadcrumb-nav.ts'
+import type { WordOccurrenceCount, WordOccurrenceItem } from './breadcrumb-nav.ts'
 import { CONTEXT_WINDOW_DEFAULT_HEIGHT, clampContextWindowHeight } from './symbol-surfaces-state.ts'
 
 export interface ReferenceBrowserProps {
@@ -25,9 +26,11 @@ export interface ReferenceBrowserProps {
   onRevealLine: (line: number) => void
   onClose: () => void
   onSearch?: () => void
+  /** 返回资源管理器（关闭参考栏并展开资源管理器）。 */
+  onBackToExplorer?: () => void
 }
 
-export function ReferenceBrowser({ activePath, symbolName, occurrences, refCount, onRevealLine, onClose, onSearch }: ReferenceBrowserProps): React.ReactElement {
+export function ReferenceBrowser({ activePath, symbolName, occurrences, refCount, onRevealLine, onClose, onSearch, onBackToExplorer }: ReferenceBrowserProps): React.ReactElement {
   const normalized = activePath.replace(/\\/g, '/')
   const slash = normalized.lastIndexOf('/')
   const dir = slash >= 0 ? `${normalized.slice(0, slash + 1).replace(/^\/+/, '')}` : ''
@@ -37,10 +40,13 @@ export function ReferenceBrowser({ activePath, symbolName, occurrences, refCount
     : `${occurrences.length} 处`
 
   return (
-    <section className={css.refBrowser} data-reference-browser="" aria-label="参考">
+    <section className={css.refBrowser} data-reference-browser="" aria-label="参考引用">
       <div className={css.refHead}>
+        <button type="button" className={css.refBackBtn} aria-label="返回资源管理器" title="返回资源管理器" onClick={onBackToExplorer}>
+          <ArrowLeft size={13} strokeWidth={1.8} className={css.refIconSecondary} />
+        </button>
         <CornerDownRight size={11} strokeWidth={1.8} className={css.refIconTertiary} />
-        <span className={css.refTitle}>参考</span>
+        <span className={css.refTitle}>参考引用</span>
         <div className={css.refSpacer} />
         <button type="button" className={css.refIconBtn} aria-label="收起参考浏览器" title="收起参考浏览器" onClick={onClose}>
           <ChevronDown size={11} strokeWidth={1.8} className={css.refIconTertiary} />
@@ -83,36 +89,17 @@ export function ReferenceBrowser({ activePath, symbolName, occurrences, refCount
   )
 }
 
-/** 把回溯时间差格式化为中文相对时间（不伪造「2 分钟前」）。 */
-export function formatRelativeMinutes(deltaMs: number): string {
-  if (!Number.isFinite(deltaMs) || deltaMs < 60_000) return '刚刚'
-  const minutes = Math.floor(deltaMs / 60_000)
-  if (minutes < 60) return `${minutes} 分钟前`
-  const hours = Math.floor(minutes / 60)
-  return `${hours} 小时前`
-}
-
 export interface ContextWindowProps {
   symbolName: string
   /** 声明行号（符号起始行）。 */
   declLine: number
   /** 完整函数体代码行（按行切分，不删行）。 */
   bodyLines: readonly string[]
-  navHistory: NavHistoryState
-  /** 最近一次入栈时间戳（ms）；无则省略「N 分钟前」段。 */
-  navLatestAt: number | null
-  onJumpNavHistory: (delta: -1 | 1) => void
   onClose: () => void
 }
 
-export function ContextWindow({ symbolName, declLine, bodyLines, navHistory, navLatestAt, onJumpNavHistory, onClose }: ContextWindowProps): React.ReactElement {
-  // 30s 刷新一次相对时间显示（避免停留页面后时间文案一直停在「刚刚」）。
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 30_000)
-    return () => clearInterval(timer)
-  }, [])
-  // 上下文窗高度：默认 225，顶边透明命中区上下拖拽（只改自身高度，不重排其它节点），双击复位 225。
+export function ContextWindow({ symbolName, declLine, bodyLines, onClose }: ContextWindowProps): React.ReactElement {
+  // 上下文窗高度：默认 200（稿面 `FH94G` 实高），顶边透明命中区上下拖拽（只改自身高度，不重排其它节点），双击复位 200。
   const [height, setHeight] = useState(CONTEXT_WINDOW_DEFAULT_HEIGHT)
   const heightRef = useRef(height)
   heightRef.current = height
@@ -150,13 +137,6 @@ export function ContextWindow({ symbolName, declLine, bodyLines, navHistory, nav
   const onResizeDoubleClick = useCallback((): void => {
     setHeight(CONTEXT_WINDOW_DEFAULT_HEIGHT)
   }, [])
-  const backDisabled = navHistory.index <= 0
-  const forwardDisabled = navHistory.index < 0 || navHistory.index >= navHistory.entries.length - 1
-  // 「最近」指回溯可回到的上一处浏览位置（栈 index-1；栈底时退回当前栈项）。
-  const latest = navHistory.entries[navHistory.index > 0 ? navHistory.index - 1 : navHistory.index]
-  const navText = latest !== undefined
-    ? `回溯 · 最近：${latest.path.split('/').pop() ?? latest.path} ↵${navLatestAt !== null ? ` · ${formatRelativeMinutes(now - navLatestAt)}` : ''}`
-    : '回溯 · 暂无记录'
 
   return (
     <>
@@ -178,29 +158,7 @@ export function ContextWindow({ symbolName, declLine, bodyLines, navHistory, nav
         <span className={css.ctxSymbol}>{symbolName}</span>
         <span className={css.ctxDecl}>声明 {declLine}</span>
         <div className={css.refSpacer} />
-        <span className={css.ctxNavText} title={navText}>{navText}</span>
-        <button
-          type="button"
-          className={css.ctxNavBtn}
-          aria-label="回溯上一条"
-          title="回溯上一条"
-          disabled={backDisabled}
-          onClick={() => onJumpNavHistory(-1)}
-        >
-          <ArrowLeft size={13} strokeWidth={1.8} />
-        </button>
-        <button
-          type="button"
-          className={`${css.ctxNavBtn} ${css.ctxNavBtnTransparent}`}
-          aria-label="回溯下一条"
-          title="回溯下一条"
-          disabled={forwardDisabled}
-          onClick={() => onJumpNavHistory(1)}
-        >
-          <ArrowRight size={13} strokeWidth={1.8} />
-        </button>
-        <div className={css.ctxSep} />
-        <button type="button" className={`${css.ctxNavBtn} ${css.ctxNavBtnTransparent} ${css.ctxCloseBtn}`} aria-label="收起上下文" title="收起上下文" onClick={onClose}>
+        <button type="button" className={css.ctxCloseBtn} aria-label="收起上下文" title="收起上下文" onClick={onClose}>
           <X size={13} strokeWidth={1.8} />
         </button>
       </div>

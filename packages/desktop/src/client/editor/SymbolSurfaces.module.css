@@ -14,24 +14,41 @@
   font-family: 'Inter', system-ui, sans-serif;
 }
 
+/* head `d0GDnl`（稿面节点名「head · 24」过时，实高 36）：fill `$glass-1` · bottom 1px · pad[0,8,0,12] · gap 6 · clip true。 */
 .refHead {
   flex: none;
   display: flex;
   align-items: center;
   gap: 6px;
   width: 100%;
-  height: 24px;
+  height: 36px;
   box-sizing: border-box;
-  padding: 0 8px;
+  padding: 0 8px 0 12px;
+  border-radius: 0;
   background: var(--corum-glass-1);
   border-bottom: 1px solid var(--corum-glass-border);
+  overflow: hidden;
+}
+/* 返回资源管理器按钮 `T89tIT`：24×24 · center/center · 透明底 · 图标 arrow-left 13×13 `$label-secondary`。 */
+.refBackBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
 }
 .refTitle {
   flex: none;
   font-family: 'Inter', system-ui, sans-serif;
-  font-size: calc(11px * var(--corum-ui-font-scale, 1));
-  font-weight: normal;
-  color: var(--dsw-alias-label-tertiary);
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
   white-space: nowrap;
 }
 .refSpacer {
@@ -55,6 +72,10 @@
 .refIconTertiary {
   flex: none;
   color: var(--dsw-alias-label-tertiary);
+}
+.refIconSecondary {
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
 }
 
 /* symbol 行 `bVzLr`：h34 · fill `$glass-2` · bottom 1px · pad[0,10] · gap 8。 */
@@ -180,13 +201,13 @@
   min-height: 0;
 }
 
-/* ── 底部上下文窗 `d6Vs9F`：默认 h225（稿名「150」为过时标签，inline style 驱动拖拽高度） · fill `$bg-deep` · top 1px `$glass-border` ── */
+/* ── 底部上下文窗 `FH94G`：默认 h200（稿名「150」为过时标签，inline style 驱动拖拽高度） · fill `$bg-deep` · top 1px `$glass-border` ── */
 .ctxWindow {
   flex: none;
   display: flex;
   flex-direction: column;
   width: 100%;
-  height: 225px;
+  height: 200px;
   box-sizing: border-box;
   background: var(--corum-bg-deep);
   border-top: 1px solid var(--corum-glass-border);
@@ -259,18 +280,8 @@
   font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
   color: var(--dsw-alias-label-dimmed);
 }
-.ctxNavText {
-  flex: none;
-  font-family: 'Inter', system-ui, sans-serif;
-  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
-  color: var(--dsw-alias-label-tertiary);
-  max-width: 220px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* 24×24 回溯钮：上一条 `$glass-3` 底 + `$label-primary` 图标；disabled 去底色 + `$label-dimmed` 图标（不靠 opacity）。 */
-.ctxNavBtn {
+/* 收起上下文钮 `b7kMa`：24×24 透明底 · 图标 x 13×13 `$label-secondary`（稿面 `JXNL1`/`a9C5Z`/`s7vVk`/`iSKqG` 回溯项均 enabled:false，不渲染）。 */
+.ctxCloseBtn {
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -280,31 +291,12 @@
   padding: 0;
   border: none;
   border-radius: 0;
-  background: var(--corum-glass-3);
-  color: var(--dsw-alias-label-primary);
-  cursor: pointer;
-}
-.ctxNavBtnTransparent {
   background: transparent;
-  color: var(--dsw-alias-label-primary);
-}
-.ctxNavBtn:disabled {
-  background: transparent;
-  color: var(--dsw-alias-label-dimmed);
-  opacity: 1;
-  cursor: default;
-}
-.ctxCloseBtn {
   color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
 }
 .ctxCloseBtn:hover {
   color: var(--dsw-alias-label-primary);
-}
-.ctxSep {
-  flex: none;
-  width: 1px;
-  height: 14px;
-  background: var(--corum-glass-border);
 }
 
 /* code-scroll `E2Xg2F`：fill `$bg-deep` · pad[4,0]；cline h21 · pad[0,10] · JetBrains Mono 11.5。 */

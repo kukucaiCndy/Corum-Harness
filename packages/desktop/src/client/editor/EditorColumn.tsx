@@ -36,7 +36,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { ChevronUp, CircleAlert, Code, Columns2, CornerDownRight, Eye, FileCode, FolderTree, GitBranch, Globe, Image as ImageIcon, PanelBottom, PanelRightOpen, Plus, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronUp, CircleAlert, Code, Columns2, CornerDownRight, Eye, FileCode, FolderTree, GitBranch, Globe, Highlighter, Image as ImageIcon, PanelBottom, PanelRightOpen, Plus, X } from 'lucide-react'
 import type {} from '@corum/corum-ide-ui/client'
 import { ConfirmDialog } from '@corum/corum-ui-base/client'
 import { MonacoEditor, languageFromPath, type EditorSelection } from './MonacoEditor.tsx'
@@ -53,7 +53,7 @@ import { projectKey, type WorkspaceSource } from './project-workspace.ts'
 import { pushNavHistory, stepNavHistory, type NavHistoryState, type SymbolBodySnapshot, type WordOccurrenceCount, type WordOccurrenceItem } from './breadcrumb-nav.ts'
 import { EditorBreadcrumb } from './Breadcrumb.tsx'
 import { ContextWindow, ReferenceBrowser } from './SymbolSurfaces.tsx'
-import { EXPLORER_FIXED_DEFAULT_HEIGHT, clampExplorerFixedHeight, deriveReferenceBrowserView, pinReferenceBrowser, type PinnedReferenceSnapshot } from './symbol-surfaces-state.ts'
+import { EXPLORER_FIXED_DEFAULT_HEIGHT, clampExplorerFixedHeight, deriveReferenceBrowserView, deriveWordHighlightHudView, pinReferenceBrowser, stepWordHighlightIndex, type PinnedReferenceSnapshot } from './symbol-surfaces-state.ts'
 import { computeTabOverflow, estimateTabWidth, formatOverflowTabLabel, mergeTabGroups, type EditorGroupId, type TabOverflowResult } from './editor-tab-groups.ts'
 import { fetchGitStatusSummary, type GitStatusSummary } from './git-status.ts'
 
@@ -761,12 +761,14 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   }, [refPanelOpen])
   /** 底部上下文窗可见开关（F6 切换；光标进入函数体时自动展开，取不到函数体范围则不显示）。 */
   const [ctxPanelOpen, setCtxPanelOpen] = useState(true)
+  /** F8 词高亮开关（由聚焦 MonacoEditor 回传；驱动 F8 导航 HUD 与 F3 步进）。 */
+  const [wordHighlightEnabled, setWordHighlightEnabled] = useState(false)
+  /** 上一个 / 下一个显式跳转后的命中序号（1 起）；光标或命中词变化时清回 null 按光标位置推导。 */
+  const [highlightStepIndex, setHighlightStepIndex] = useState<number | null>(null)
   /** 当前模型 Error 级诊断数（Monaco markers）。 */
   const [diagnosticsCount, setDiagnosticsCount] = useState(0)
-  /** 面包屑回溯栈（真实光标落点历史）。 */
+  /** 面包屑回溯栈（真实光标落点历史；回溯 ←/→ 唯一入口在面包屑）。 */
   const [navHistory, setNavHistory] = useState<NavHistoryState>({ entries: [], index: -1 })
-  /** 最近一次真实入栈的时间戳（上下文窗「回溯 · 最近」时间文案用）。 */
-  const [navLatestAt, setNavLatestAt] = useState<number | null>(null)
   /** git 状态摘要（`gitCore` RPC；拿不到 = null，对应文案降级省略）。 */
   const [gitSummary, setGitSummary] = useState<GitStatusSummary | null>(null)
   /** 资源管理器外部触发根目录新建输入行的信号（tab 条 `+` 已改为新建未命名内存 tab，不再触发它，保留给 ExplorerPane 兼容 prop）。 */
@@ -1032,8 +1034,6 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     if (activePath === null || navSuppressRef.current) return
     const timer = setTimeout(() => {
       if (!navSuppressRef.current) {
-        const at = Date.now()
-        setNavLatestAt(at)
         setNavHistory(prev => pushNavHistory(prev, { path: activePath, line: cursorPos.line, column: cursorPos.column }))
       }
     }, 300)
@@ -2024,12 +2024,57 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   const contextBody = isPlainCodeTab ? symbolInfo?.body ?? null : null
   const showContextWindow = ctxPanelOpen && contextBody !== null
 
-  /** 单栏/分栏下某一组（A 或 B）的面包屑 + 编辑区（普通代码/diff/预览）。 */
+  // 光标位置（行/列）或高亮词变化时清除上一个/下一个手动序号，回到光标当前所在命中。
+  useEffect(() => { setHighlightStepIndex(null) }, [activePath, cursorPos.line, cursorPos.column, symbolInfo?.word])
+
+  const highlightHud = deriveWordHighlightHudView({
+    enabled: wordHighlightEnabled,
+    isPlainCodeTab,
+    word: symbolInfo?.word ?? null,
+    occurrences: symbolInfo?.occurrences ?? [],
+    cursorLine: cursorPos.line,
+    cursorColumn: cursorPos.column,
+    overrideIndex: highlightStepIndex,
+  })
+
+  /** F8 HUD 上一个 / 下一个：循环步进序号并真实跳到对应整词命中（列位置对齐该词起始列）。 */
+  const stepWordHighlight = useCallback((delta: -1 | 1) => {
+    if (highlightHud === null) return
+    const nextIdx = stepWordHighlightIndex(highlightHud.currentIndex, highlightHud.total, delta)
+    const target = highlightHud.occurrences[nextIdx - 1]
+    if (target === undefined) return
+    setHighlightStepIndex(nextIdx)
+    const monaco = getCorumMonacoInstance()
+    if (monaco?.revealWordOccurrence !== undefined) {
+      monaco.revealWordOccurrence(target.line, target.column)
+    } else {
+      monaco?.revealLine?.(target.line)
+    }
+  }, [highlightHud])
+
+  /** F8 HUD 关闭（x）：关闭词高亮（若仍开启）并收起 HUD。 */
+  const closeWordHighlight = useCallback(() => {
+    if (wordHighlightEnabled) getCorumMonacoInstance()?.trigger('keyboard', 'corum.toggle-word-highlight')
+    setWordHighlightEnabled(false)
+    setHighlightStepIndex(null)
+  }, [wordHighlightEnabled])
+
+  /** 返回资源管理器：关闭参考栏（清空折叠态与钉住快照）并展开资源管理器面板。 */
+  const backToExplorer = useCallback(() => {
+    setPinnedReference(null)
+    setRefCollapsed(false)
+    setRefPanelOpen(false)
+    setShowComparisons(false)
+    onToggleExplorerCollapsed(true)
+  }, [onToggleExplorerCollapsed])
+
+  /** 单栏/分栏下某一组（A 或 B）的面包屑 + F8 HUD + 编辑区（普通代码/diff/预览）。 */
   const renderGroupSurface = (groupId: EditorGroupId): React.ReactElement => {
     const g = groupId === 'B' ? groupB : groupA
     const tab = g.tabs.find(t => t.path === g.activePath) ?? null
     const file = tab === null ? null : { path: tab.path, value: tab.content, language: tab.language }
     const isFocused = effectiveFocusGroup === groupId
+    const groupHighlightHud = isFocused && tab !== null && tab.diff === undefined && tab.kind === undefined && !isExternalPreviewPath(tab.path) ? highlightHud : null
     return (
       <>
         {tab !== null && (
@@ -2046,6 +2091,24 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
               toggleReferenceBrowser()
             }}
           />
+        )}
+        {/* S19 `h2WChW` F8 高亮导航 HUD：面包屑之后、代码区之前的文档流内嵌横幅（原则 `hJVuh`，将编辑区下推，不悬浮遮挡首行）。 */}
+        {groupHighlightHud !== null && (
+          <div className={css.f8Hud} data-f8-highlight-hud="" role="region" aria-label="F8 高亮导航">
+            <Highlighter size={13} strokeWidth={1.8} className={css.f8HudIcon} data-f8-hud-icon="highlighter" />
+            <span className={css.f8HudLabel} data-f8-hud-label="">F8 高亮 · {groupHighlightHud.word}</span>
+            <div className={css.f8HudSpacer} />
+            <span className={css.f8HudCount} data-f8-hud-count="">{groupHighlightHud.currentIndex} / {groupHighlightHud.total}</span>
+            <button type="button" className={`${css.f8HudBtn} ${css.f8HudBtnPrev}`} aria-label="高亮上一个" title="高亮上一个" onClick={() => stepWordHighlight(-1)}>
+              <ArrowUp size={11} strokeWidth={1.8} />
+            </button>
+            <button type="button" className={`${css.f8HudBtn} ${css.f8HudBtnNext}`} aria-label="高亮下一个" title="高亮下一个（F3）" onClick={() => stepWordHighlight(1)}>
+              <ArrowDown size={11} strokeWidth={1.8} />
+            </button>
+            <button type="button" className={css.f8HudClose} aria-label="关闭高亮" title="关闭高亮（F8）" onClick={closeWordHighlight}>
+              <X size={12} strokeWidth={1.8} />
+            </button>
+          </div>
         )}
         {tab?.kind === 'markdown' && (
           <div className={css.previewToolbar} role="group" aria-label="Markdown 显示方式">
@@ -2129,7 +2192,12 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
                 onContentChange={(v) => onContentChangeFor(groupId, v)}
                 onCursorChange={(pos) => { if (isFocused) setCursorPos(pos) }}
                 onLineEndingChange={(eol) => { if (isFocused) setLineEnding(eol) }}
-                {...(isFocused ? { onSymbolInfo: setSymbolInfo, onDiagnosticsCount: setDiagnosticsCount } : {})}
+                {...(isFocused ? {
+                  onSymbolInfo: setSymbolInfo,
+                  onDiagnosticsCount: setDiagnosticsCount,
+                  onWordHighlightEnabledChange: (enabled: boolean) => { setWordHighlightEnabled(enabled); if (!enabled) setHighlightStepIndex(null) },
+                  onWordHighlightStep: highlightHud !== null ? stepWordHighlight : undefined,
+                } : {})}
                 disposePaths={disposePaths}
                 registerBridge={isFocused}
               />
@@ -2240,9 +2308,6 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
             symbolName={contextBody.name}
             declLine={contextBody.startLine}
             bodyLines={contextBody.lines}
-            navHistory={navHistory}
-            navLatestAt={navLatestAt}
-            onJumpNavHistory={jumpNavHistory}
             onClose={() => setCtxPanelOpen(false)}
           />
         )}
@@ -2327,6 +2392,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
                     getCorumMonacoInstance()?.revealLine?.(line)
                   }}
                   onClose={() => { setRefCollapsed(true) }}
+                  onBackToExplorer={backToExplorer}
                 />
               </>
             )}
