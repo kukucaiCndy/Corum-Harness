@@ -153,6 +153,7 @@
   line-height: 1;
   color: #000000;
 }
+/* $menu-bg：light #FFFFFF / dark #1B1B27（本仓无 --corum-menu-bg token，--corum-popup-bg 暗色为 #212131 不用） */
 .tabOverflowMenu {
   position: fixed;
   z-index: 1000;
@@ -163,7 +164,7 @@
   padding: 6px;
   box-sizing: border-box;
   border-radius: 0;
-  background: var(--corum-popup-bg, #1b1b27);
+  background: #FFFFFF;
   border: 1px solid var(--corum-glass-border);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
 }
@@ -919,7 +920,7 @@
   width: 240px;
   padding: 6px;
   border-radius: 0;
-  background: var(--corum-popup-bg, #1b1b27);
+  background: #FFFFFF;
   border: 1px solid var(--corum-glass-border);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
 }
@@ -949,10 +950,14 @@
 }
 .tabMenuItem:hover:not(:disabled) { background: var(--corum-glass-3); }
 .tabMenuShortcut {
-  font-family: 'Inter', system-ui, sans-serif;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
   font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
   font-weight: normal;
   color: var(--dsw-alias-label-tertiary);
+}
+body[data-ds-dark-theme] .tabContextMenu,
+body[data-ds-dark-theme] .tabOverflowMenu {
+  background: #1B1B27;
 }
 .tabMenuDivider {
   width: 100%;

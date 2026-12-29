@@ -239,7 +239,7 @@ describe('编辑器 tab 条三项改造渲染验证', () => {
     expect(container.querySelector(`[data-editor-tab="${targetPath}"]`)).not.toBeNull()
   })
 
-  it('tab 右键菜单包含稿面顺序的全部 7 项（在下方拆分 / 在下方打开终端 disabled 如实禁用）', async () => {
+  it('tab 右键菜单包含稿面顺序的全部 8 项（在下方拆分 / 在下方打开终端 disabled 如实禁用）', async () => {
     projectStates.set('/proj', { ...(projectStates.get('/proj') as object), splitEditor: false })
     await mount()
     const tabEl = container.querySelector<HTMLElement>('[data-editor-tab]')!
@@ -250,10 +250,20 @@ describe('编辑器 tab 条三项改造渲染验证', () => {
     expect(menu).not.toBeNull()
     const items = Array.from(menu.querySelectorAll('button'))
     expect(items.map(b => b.querySelector('span')?.textContent)).toEqual([
-      '关闭', '关闭其他', '关闭右侧', '在右侧拆分', '在下方拆分', '在下方打开终端', '复制路径',
+      '关闭', '关闭其他', '关闭右侧', '在右侧拆分', '在下方拆分', '在下方打开终端', '复制路径', '在资源管理器中显示',
     ])
     expect(items[4].disabled).toBe(true)
     expect(items[5].disabled).toBe(true)
+    // 「在资源管理器中显示」（items[7]）：普通文件 tab 可用、无快捷键，紧跟复制路径后无分隔线
+    expect(items[7].disabled).toBe(false)
+    expect(items[7].querySelectorAll('[class*="tabMenuShortcut"]').length).toBe(0)
+    expect(menu.children[menu.children.length - 2]).toBe(items[6])
+    expect(menu.children[menu.children.length - 1]).toBe(items[7])
     expect(menu.querySelectorAll('[class*="tabMenuDivider"]').length).toBe(3)
+
+    // 点击「在资源管理器中显示」：展开资源管理器并激活该 tab、关闭菜单
+    act(() => { items[7].click() })
+    expect(document.querySelector('[data-tab-context-menu]')).toBeNull()
+    expect(document.querySelector('[data-explorer-right-pane]')).not.toBeNull()
   })
 })

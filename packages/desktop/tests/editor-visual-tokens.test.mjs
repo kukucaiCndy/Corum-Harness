@@ -276,6 +276,10 @@ test('tab 溢出折叠 CSS 对账：折叠组 36/$glass-2、⋯ 13、计数 10.5
   assert.match(menuBlock, /gap:\s*2px/)
   assert.match(menuBlock, /flex-direction:\s*column/)
   assert.match(menuBlock, /border:\s*1px solid var\(--corum-glass-border\)/)
+  // 两个菜单底色走稿面 $menu-bg（light #FFFFFF / dark #1B1B27），不用 --corum-popup-bg（暗色 #212131）
+  assert.match(menuBlock, /background:\s*#FFFFFF/)
+  assert.doesNotMatch(menuBlock, /--corum-popup-bg/)
+  assert.match(editorCss, /body\[data-ds-dark-theme\]\s+\.tabContextMenu,\s*body\[data-ds-dark-theme\]\s+\.tabOverflowMenu\s*\{\s*background:\s*#1B1B27/)
   const itemBlock = editorCss.match(/\.tabOverflowItem\s*\{([^}]*)\}/)?.[1] ?? ''
   assert.match(itemBlock, /height:\s*28px/)
   assert.match(itemBlock, /width:\s*100%/)
@@ -335,7 +339,49 @@ test('双栏与右键菜单源码守卫：A/B 两条 tab 条 + 两条 sash、B �
   assert.match(colTsx, /activePathB:/)
   assert.match(colTsx, /tabsB:/)
   assert.match(colTsx, /mergeTabGroups\(groupA\.tabs,\s*groupA\.activePath,\s*groupB\.tabs,\s*groupB\.activePath/)
-  for (const label of ['关闭', '关闭其他', '关闭右侧', '在右侧拆分', '在下方拆分', '在下方打开终端', '复制路径']) {
+  // 稿面 tyrTp 的 11 个子节点：8 个 item（严格顺序）+ 3 条分隔线
+  const contextStart = colTsx.indexOf('data-tab-context-menu=""')
+  assert.ok(contextStart > 0, '缺少 tab 右键菜单容器')
+  const contextEnd = colTsx.indexOf('document.body,', contextStart)
+  assert.ok(contextEnd > contextStart, '右键菜单未 portal 到 body')
+  const contextJsx = colTsx.slice(contextStart, contextEnd)
+  const expectedItems = ['关闭', '关闭其他', '关闭右侧', '在右侧拆分', '在下方拆分', '在下方打开终端', '复制路径', '在资源管理器中显示']
+  const labelsInOrder = [...contextJsx.matchAll(/<span>([^<]+)<\/span>/g)].map(m => m[1])
+  assert.deepEqual(labelsInOrder, expectedItems, '右键菜单文案与顺序必须严格等于稿面 8 项')
+  for (const label of expectedItems) {
     assert.ok(colTsx.includes(`<span>${label}</span>`), `右键菜单缺少「${label}」`)
   }
+  const dividerCount = (contextJsx.match(/className=\{css\.tabMenuDivider\}/g) ?? []).length
+  assert.equal(dividerCount, 3, '右键菜单必须有且仅有 3 条分隔线')
+  // 分隔线位置：第 3 项后、第 6 项后、第 7 项后（复制路径与在资源管理器中显示之间无分隔线）
+  const structure = [...contextJsx.matchAll(/<span>([^<]+)<\/span>|className=\{css\.tabMenuDivider\}/g)]
+    .map(m => (m[1] !== undefined ? m[1] : 'sep'))
+  assert.deepEqual(structure, [
+    '关闭', '关闭其他', '关闭右侧', 'sep',
+    '在右侧拆分', '在下方拆分', 'sep',
+    '在下方打开终端', 'sep', '复制路径', '在资源管理器中显示',
+  ])
+
+  // 「在资源管理器中显示」无快捷键（按钮内不得含 tabMenuShortcut）
+  const revealLabelIdx = contextJsx.indexOf('<span>在资源管理器中显示</span>')
+  const revealBtnStart = contextJsx.lastIndexOf('<button', revealLabelIdx)
+  const revealBtnEnd = contextJsx.indexOf('</button>', revealLabelIdx)
+  assert.ok(revealLabelIdx > 0 && revealBtnStart >= 0 && revealBtnEnd > revealLabelIdx, '缺少「在资源管理器中显示」按钮')
+  const revealButtonJsx = contextJsx.slice(revealBtnStart, revealBtnEnd + '</button>'.length)
+  assert.ok(!revealButtonJsx.includes('tabMenuShortcut'), '「在资源管理器中显示」不应有快捷键')
+
+  // 快捷键字体：JetBrains Mono 10.5 normal $label-tertiary（不是 Inter）
+  const shortcutBlock = editorCss.match(/\.tabMenuShortcut\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.ok(shortcutBlock, '缺少 .tabMenuShortcut 规则')
+  assert.match(shortcutBlock, /font-family:\s*'JetBrains Mono',/)
+  assert.doesNotMatch(shortcutBlock, /font-family:[^;]*'Inter'/)
+  assert.match(shortcutBlock, /font-size:\s*calc\(10\.5px\s*\*\s*var\(--corum-ui-font-scale,\s*1\)\)/)
+  assert.match(shortcutBlock, /font-weight:\s*normal/)
+  assert.match(shortcutBlock, /color:\s*var\(--dsw-alias-label-tertiary\)/)
+
+  // 右键菜单底色：不是 --corum-popup-bg，light #FFFFFF / dark #1B1B27
+  const contextMenuBlock = editorCss.match(/\.tabContextMenu\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.ok(contextMenuBlock, '缺少 .tabContextMenu 规则')
+  assert.doesNotMatch(contextMenuBlock, /--corum-popup-bg/)
+  assert.match(contextMenuBlock, /background:\s*#FFFFFF/)
 })

@@ -1721,6 +1721,45 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     }).catch(() => {})
   }, [getAbsolutePath])
 
+  /** 判断 tab 路径是否不在项目文件树内（合成 diff / 外部只读预览）。 */
+  const isNonTreePath = (path: string): boolean =>
+    path.startsWith(DIFF_PATH_PREFIX) || path.startsWith(REVIEW_DIFF_PREFIX) || isExternalPreviewPath(path)
+
+  /** tab 右键「在资源管理器中显示」：展开资源管理器与父级目录，激活该 tab 并滚动定位到树中该行。 */
+  const revealTabInExplorer = useCallback((groupId: EditorGroupId, path: string) => {
+    setTabMenu(null)
+    if (isNonTreePath(path)) return
+    onToggleExplorerCollapsed(true)
+    setShowComparisons(false)
+    // 与既有 activePath 自动展开同一规则：资源管理器以项目根为 '/'，展开所有父级目录（ExplorerPane 对未缓存目录自动 loadDir）
+    const parts = path.split('/').filter(Boolean)
+    const parents: string[] = []
+    for (let i = 1; i < parts.length; i++) {
+      parents.push('/' + parts.slice(0, i).join('/'))
+    }
+    setExpandedDirs(prev => {
+      const missing = parents.filter(p => !prev.includes(p))
+      return missing.length > 0 ? [...prev, ...missing] : prev
+    })
+    // 选中态由 ExplorerPane 的 activeFilePath 驱动；当该 tab 已是 activeFilePath 时 ExplorerPane 的
+    // activeFilePath effect 不会重跑，故额外兜底把树中该行 scrollIntoView（目录异步加载期间短轮询重试）。
+    activateGroupTab(groupId, path)
+    let attempts = 0
+    const tryScroll = (): void => {
+      const escapedPath = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(path)
+        : path.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+      const row = document.querySelector(`[data-explorer-right-pane] [data-tree-path="${escapedPath}"]`)
+      if (row !== null) {
+        row.scrollIntoView?.({ block: 'nearest' })
+        return
+      }
+      attempts += 1
+      if (attempts < 20) window.setTimeout(tryScroll, 50)
+    }
+    window.setTimeout(tryScroll, 0)
+  }, [onToggleExplorerCollapsed, activateGroupTab])
+
   // 参考浏览器（当前文件内整词引用，跨文件拿不到 ⇒ 只有当前文件一组）与底部上下文窗（当前符号完整函数体）派生数据。
   // 钉住期间（pinnedReference 非空且属于当前 activePath）参考面板内容与显隐只读快照，不随光标 symbolInfo 变化。
   const isPlainCodeTab = activeTab !== null && activeTab.diff === undefined && activeTab.kind === undefined && !isExternalPreviewPath(activeTab.path)
@@ -1901,7 +1940,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
         ) : (
           renderTabStrip('A')
         )}
-        {/* S6 `tyrTp`「menu · tab 右键」：关闭 / 关闭其他 / 关闭右侧 / sep / 在右侧拆分 / 在下方拆分 / sep / 在下方打开终端 / sep / 复制路径 */}
+        {/* S6 `tyrTp`「menu · tab 右键」：关闭 / 关闭其他 / 关闭右侧 / sep / 在右侧拆分 / 在下方拆分 / sep / 在下方打开终端 / sep / 复制路径 / 在资源管理器中显示 */}
         {tabMenu !== null && typeof document !== 'undefined' && createPortal(
           <div className={css.tabContextMenu} style={{ left: tabMenu.x, top: tabMenu.y }} onMouseDown={(e) => e.stopPropagation()} data-tab-context-menu="">
             <button type="button" className={css.tabMenuItem} onClick={() => { closeTab(tabMenu.groupId, tabMenu.path); setTabMenu(null) }}><span>关闭</span><span className={css.tabMenuShortcut}>⌘W</span></button>
@@ -1916,6 +1955,14 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
             <button type="button" className={css.tabMenuItem} disabled title="当前 celer 面板容器未挂载底部终端，暂不可用"><span>在下方打开终端</span><span className={css.tabMenuShortcut}>⌃`</span></button>
             <div className={css.tabMenuDivider} />
             <button type="button" className={css.tabMenuItem} onClick={() => copyTabPathToClipboard(tabMenu.path)}><span>复制路径</span><span className={css.tabMenuShortcut}>⇧⌥⌘C</span></button>
+            {/* 稿面 ECw0I：无快捷键，紧跟复制路径（不加分隔线）；合成 diff / 外部预览不在项目树内 ⇒ 如实禁用 */}
+            <button
+              type="button"
+              className={css.tabMenuItem}
+              disabled={isNonTreePath(tabMenu.path)}
+              title={isNonTreePath(tabMenu.path) ? '该预览文件不在项目文件树内，无法在资源管理器中定位' : undefined}
+              onClick={() => revealTabInExplorer(tabMenu.groupId, tabMenu.path)}
+            ><span>在资源管理器中显示</span></button>
           </div>,
           document.body,
         )}
