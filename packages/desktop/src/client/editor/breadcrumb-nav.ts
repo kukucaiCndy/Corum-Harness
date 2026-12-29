@@ -5,8 +5,12 @@
  * - 符号名与行号：TS/JS 语言服务的 worker `getNavigationTree`（typescript/javascript
  *   contribution 已随 `monaco-editor` 主入口注册）；其它语言若未注册文档符号 provider 则
  *   返回 null ⇒ 面包屑不画符号段与「行 N」段。
- * - 「N 处引用」：读光标处词在当前 Monaco 模型里的真实整词出现次数（`findMatches` 整词匹配）。
- *   注意：这是**当前文件内**的出现次数（基座未挂载跨文件引用索引投影）；光标处无词（空行/空白）时
+ * - 「N 处引用」：读光标处词在当前 Monaco 模型里的真实整词出现次数（`findMatches` 传真实词分隔符做整词匹配，
+ *   上限 999 条，达到上限时 `truncated: true` ⇒ UI 显示 `999+ 处引用` 而非把截断值当成精确数字）。
+ *   注意：这是**当前文件内**的出现次数。跨文件引用拿不到的真实原因在客户端侧：MonacoEditor 用
+ *   `editor.createModel(value, language)` 未传 uri ⇒ 模型是 `inmemory://model/N` 内存文件，且未开
+ *   `typescriptDefaults.setEagerModelSync`、未配 moduleResolution，TS 语言服务无法把内存模型映射到项目磁盘文件。
+ *   monaco TS worker 本身提供 `getReferencesAtPosition`（跨文件引用），本轮未接入；光标处无词（空行/空白）时
  *   返回 null ⇒ 省略「N 处引用」文本。
  * - 回溯栈：记录真实光标落点（文件 path + 行 + 列），←/→ 在栈内移动并真实调用编辑器跳转；
  *   栈顶/栈底不可走时禁用对应按钮，计数显示 `当前序号/总数`（栈空 `0`），不伪造稿面的 `12`。
@@ -104,11 +108,33 @@ export async function readSymbolAtCursor(model: editor.ITextModel, position: IPo
 }
 
 /**
- * 光标处标识符在当前模型内的整词出现次数（真实计数；非全项目引用投影）。
+ * 词分隔符：monaco `ITextModel` 类型面（0.56 `monaco.d.ts` / `editor.api.d.ts`）没有 `getWordSeparators()`，
+ * `TextModelResolvedOptions` 也不含 `wordSeparators`（`wordSeparators` 是编辑器选项而非模型选项，模型层拿不到编辑器配置）。
+ * 这里用 monaco 自身的默认值 `USUAL_WORD_SEPARATORS`（`wordHelper.js` 定义，与 `EditorOption.wordSeparators`
+ * 的默认值一致：`` `~!@#$%^&*()-=+[{]}\\|;:'",.<>/? ``，词高亮 `textualHighlightProvider` 也用它做整词匹配）。
+ */
+const USUAL_WORD_SEPARATORS = '`~!@#$%^&*()-=+[{]}\\|;\'",.<>/?'
+
+/** 引用计数上限（与 monaco `LIMIT_FIND_COUNT` 默认 999 对齐，显式传入避免依赖隐式默认值）。 */
+export const WORD_OCCURRENCE_LIMIT = 999
+
+export interface WordOccurrenceCount {
+  /** 已匹配到的出现次数（不超过 `WORD_OCCURRENCE_LIMIT`）。 */
+  count: number
+  /** 是否触达上限（触达即可能还有更多，UI 显示 `999+` 而非精确的 999）。 */
+  truncated: boolean
+}
+
+/**
+ * 光标处标识符在当前模型内的整词出现次数（大小写敏感整词匹配；统计范围为当前模型全文）。
+ * 上限 `WORD_OCCURRENCE_LIMIT`（999），达到上限时返回 `{ count: 999, truncated: true }` ⇒ UI 显示 `999+ 处引用`。
+ * 注意统计的是**当前内存模型**（`inmemory://` URI，未开 eager model sync / 未配 moduleResolution，
+ * 非项目全量引用；monaco TS worker 的 `getReferencesAtPosition` 虽支持跨文件引用，本轮未接）。
  * 光标不在词上时返回 null，上层省略「N 处引用」。
  */
-export function countWordOccurrencesInModel(model: editor.ITextModel, position: IPosition): number | null {
+export function countWordOccurrencesInModel(model: editor.ITextModel, position: IPosition): WordOccurrenceCount | null {
   const word = model.getWordAtPosition(position)
   if (word === null || word.word.trim() === '') return null
-  return model.findMatches(word.word, false, true, true, null, true).length
+  const matches = model.findMatches(word.word, false, false, true, USUAL_WORD_SEPARATORS, false, WORD_OCCURRENCE_LIMIT)
+  return { count: matches.length, truncated: matches.length >= WORD_OCCURRENCE_LIMIT }
 }

@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 const root = new URL('../', import.meta.url)
 const read = rel => readFileSync(new URL(rel, root), 'utf8')
 
-const { pushNavHistory, stepNavHistory, findDeepestSymbol } = await import('../lib/types/client/editor/breadcrumb-nav.js')
+const { pushNavHistory, stepNavHistory, findDeepestSymbol, countWordOccurrencesInModel, WORD_OCCURRENCE_LIMIT } = await import('../lib/types/client/editor/breadcrumb-nav.js')
 const { DEFAULT_EDITOR } = await import('../lib/types/client/editor/font-prefs.js')
 
 test('font-prefs 编辑器默认字面按编辑器.pen tUcdz 对齐 12.5 / 21（Monaco fallback 共用同一常量）', () => {
@@ -74,4 +74,96 @@ test('CSS 对账：圆角只保留 tab dirty 点（bP99F cr=999），其余非�
   assert.match(columnTsx, /EXPLORER_DEFAULT_WIDTH = 280/)
   assert.match(columnTsx, /EXPLORER_MIN_WIDTH = 160/)
   assert.match(columnTsx, /EXPLORER_MAX_WIDTH = 360/)
+})
+
+const USUAL_SEPARATORS = '`~!@#$%^&*()-=+[{]}\\|;\'",.<>/?'
+
+/** 按 monaco `textModelSearch.js` 的 `isValidMatch` 语义实现最小内存 ITextModel（含 limitResultCount 截断）。 */
+function createFakeModel(text) {
+  const lines = text.split('\n')
+  const isSeparator = (ch) => ch === undefined || ch === '' || /\s/.test(ch) || USUAL_SEPARATORS.includes(ch)
+  let lastFindCall = null
+  return {
+    getLastFindCall: () => lastFindCall,
+    getWordAtPosition(position) {
+      const line = lines[position.lineNumber - 1] ?? ''
+      let start = position.column - 1
+      let end = start
+      while (start > 0 && !isSeparator(line[start - 1])) start--
+      while (end < line.length && !isSeparator(line[end])) end++
+      if (start === end) return null
+      return { word: line.slice(start, end), startColumn: start + 1, endColumn: end + 1 }
+    },
+    findMatches(searchString, searchOnlyEditableRange, isRegex, matchCase, wordSeparators, captureMatches, limitResultCount = 999) {
+      lastFindCall = { searchString, isRegex, matchCase, wordSeparators, captureMatches, limitResultCount }
+      const results = []
+      for (let l = 0; l < lines.length; l++) {
+        const content = lines[l]
+        let idx = content.indexOf(searchString)
+        while (idx !== -1) {
+          const leftOk = wordSeparators === null || isSeparator(content[idx - 1])
+          const rightOk = wordSeparators === null || isSeparator(content[idx + searchString.length])
+          if (leftOk && rightOk) results.push({ range: { startLineNumber: l + 1, startColumn: idx + 1, endLineNumber: l + 1, endColumn: idx + 1 + searchString.length } })
+          if (results.length >= limitResultCount) return results
+          idx = content.indexOf(searchString, idx + searchString.length)
+        }
+      }
+      return results
+    },
+  }
+}
+
+test('面包屑引用计数：光标在 Context 上只算整词 Context，不算 useContext / ContextPlusMenu / createContext', () => {
+  const model = createFakeModel([
+    'const a = Context',
+    'const b = useContext(Context)',
+    'const c = new ContextPlusMenu()',
+    'const d = createContext(null)',
+    'const e = context',
+  ].join('\n'))
+  // 位置 1 行 10 列 = 第一个 `Context` 内部（`const a = ` 占 10 个字符）
+  const result = countWordOccurrencesInModel(model, { lineNumber: 1, column: 11 })
+  assert.deepEqual(result, { count: 2, truncated: false })
+  assert.equal(model.getLastFindCall().isRegex, false)
+  assert.equal(model.getLastFindCall().matchCase, true)
+  assert.equal(model.getLastFindCall().wordSeparators, USUAL_SEPARATORS)
+  // 反向验证夹具有效：若不传词分隔符（旧代码第 5 参 null），会把子串匹配进来得到 5 个（小写 context 不计）
+  assert.equal(model.findMatches('Context', false, false, true, null, true).length, 5)
+  // 光标不在词上（空格处）返回 null ⇒ 省略「N 处引用」
+  assert.equal(countWordOccurrencesInModel(model, { lineNumber: 1, column: 10 }), null)
+})
+
+test('面包屑引用计数：显式传 999 上限，达到上限返回 truncated=true 供 UI 显示 999+', () => {
+  const text = Array.from({ length: 1200 }, (_, i) => `Context ${i}`).join('\n')
+  const model = createFakeModel(text)
+  const result = countWordOccurrencesInModel(model, { lineNumber: 1, column: 3 })
+  assert.equal(WORD_OCCURRENCE_LIMIT, 999)
+  assert.equal(model.getLastFindCall().limitResultCount, 999)
+  assert.deepEqual(result, { count: 999, truncated: true })
+  // 未触达上限时 truncated 必须为 false
+  const small = createFakeModel('Context Context')
+  assert.deepEqual(countWordOccurrencesInModel(small, { lineNumber: 1, column: 3 }), { count: 2, truncated: false })
+})
+
+test('面包屑位置与窄栏守卫：nav-history 为最后子节点、crumbNav 钉右缘、引用文案支持 999+', () => {
+  const editorCss = read('src/client/editor/EditorColumn.module.css')
+  const navBlock = editorCss.match(/\.crumbNav\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(navBlock, /margin-left:\s*auto/)
+  assert.doesNotMatch(navBlock, /margin-left:\s*4px/)
+  assert.match(navBlock, /flex:\s*none/)
+  assert.match(navBlock, /min-width:\s*max-content/)
+  assert.match(editorCss, /\.crumb\[data-narrow='true'\][^{]*\.crumbSymbol/)
+
+  const crumbSrc = read('src/client/editor/Breadcrumb.tsx')
+  assert.match(crumbSrc, /refCount\.truncated\s*\?\s*`\$\{refCount\.count\}\+`\s*:\s*refCount\.count/)
+  assert.match(crumbSrc, /export const BREADCRUMB_NARROW_MAX_WIDTH = 340/)
+  assert.match(crumbSrc, /ResizeObserver/)
+  const navIdx = crumbSrc.indexOf('className={css.crumbNav}')
+  const spacerIdx = crumbSrc.indexOf('className={css.spacer}')
+  const refIdx = crumbSrc.indexOf('data-crumb-ref=')
+  assert.ok(spacerIdx !== -1 && refIdx !== -1 && navIdx !== -1 && spacerIdx < refIdx && refIdx < navIdx, '顺序必须是 spacer → crumbRef → crumbNav')
+  assert.doesNotMatch(crumbSrc.slice(navIdx), /className=\{css\.crumb\}/, 'crumbNav 之后不能再有面包屑直接子节点')
+
+  const columnTsx = read('src/client/editor/EditorColumn.tsx')
+  assert.match(columnTsx, /<EditorBreadcrumb\b/)
 })

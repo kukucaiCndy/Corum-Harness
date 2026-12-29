@@ -1,0 +1,111 @@
+/**
+ * 编辑器面包屑（`编辑器.pen` v1 `AwxGU`）。
+ *
+ * 子节点顺序严格对齐稿面：
+ * `folder-open` → 目录 → `chevron-right` → 文件名（→ `chevron-right` → 符号 → `corner-down-right` → 行 N）
+ * → `sp`（弹性占位）→「N 处引用」（光标在词上时）→ `nav-history`（最后一个子节点，钉在最右缘）。
+ *
+ * 回溯 `nav-history` 两态（稿面完整形态 4 子节点 vs 窄形态 `nav-history（窄）` 2 子节点）：
+ * 用 `ResizeObserver` 观察 `.crumb` 自身容器宽度，≤ `BREADCRUMB_NARROW_MAX_WIDTH` 时切换为窄形态
+ * （只渲染两枚 22×22 箭头钮，不渲染「回溯」文字与计数，并给前面的文字段启用收缩 + ellipsis，
+ * 防止 `.crumb` 的 `overflow: hidden` 裁掉右侧按钮）。
+ */
+import { useEffect, useRef, useState } from 'react'
+import { ArrowLeft, ArrowRight, ChevronRight, CornerDownRight, FolderOpen } from 'lucide-react'
+import css from './EditorColumn.module.css'
+import { isExternalPreviewPath } from '../../shared/preview-path.ts'
+import type { NavHistoryState, WordOccurrenceCount } from './breadcrumb-nav.ts'
+
+/**
+ * 窄形态阈值：稿面窄栏为「分栏 272｜272」（编辑区约 272px 宽），完整形态在 545 与 826。
+ * 取 340px：高于 272 且留有余量（窄栏拖宽到 ~340 仍不会挤掉右侧两钮），又远低于 545（两栏差 >200px）。
+ */
+export const BREADCRUMB_NARROW_MAX_WIDTH = 340
+
+export interface EditorBreadcrumbProps {
+  projectRoot: string
+  activePath: string
+  activeTitle: string
+  symbol: { name: string; line: number } | null
+  refCount: WordOccurrenceCount | null
+  navHistory: NavHistoryState
+  onJumpNavHistory: (delta: -1 | 1) => void
+}
+
+export function EditorBreadcrumb({ projectRoot, activePath, activeTitle, symbol, refCount, navHistory, onJumpNavHistory }: EditorBreadcrumbProps): React.ReactElement {
+  const crumbRef = useRef<HTMLDivElement | null>(null)
+  const [narrow, setNarrow] = useState(false)
+
+  useEffect(() => {
+    const el = crumbRef.current
+    if (el === null || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? el.getBoundingClientRect().width
+      if (width > 0) setNarrow(width <= BREADCRUMB_NARROW_MAX_WIDTH)
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
+  const external = isExternalPreviewPath(activePath)
+  const parts = activePath.split('/').filter(Boolean)
+  const dirs = parts.slice(0, -1)
+  const filePart = parts[parts.length - 1] ?? activeTitle
+  const backDisabled = navHistory.index <= 0
+  const forwardDisabled = navHistory.index < 0 || navHistory.index >= navHistory.entries.length - 1
+
+  return (
+    <div ref={crumbRef} className={css.crumb} data-editor-breadcrumb="" data-narrow={narrow ? 'true' : 'false'}>
+      <span className={css.crumbIcon}><FolderOpen size={11} strokeWidth={1.8} /></span>
+      {external ? (
+        <span className={css.crumbCurrent}>{activeTitle}</span>
+      ) : (
+        <>
+          <span className={css.crumbDir} title={projectRoot}>
+            {dirs.length > 0 ? `${dirs.join('/')}/` : './'}
+          </span>
+          <span className={css.crumbSep}><ChevronRight size={11} strokeWidth={1.8} /></span>
+          <span className={css.crumbCurrent}>{filePart}</span>
+          {symbol != null && (
+            <>
+              <span className={css.crumbSep}><ChevronRight size={11} strokeWidth={1.8} /></span>
+              <span className={css.crumbSymbol}>{symbol.name}</span>
+              <span className={css.crumbIcon}><CornerDownRight size={11} strokeWidth={1.8} /></span>
+              <span className={css.crumbLine}>行 {symbol.line}</span>
+            </>
+          )}
+        </>
+      )}
+      <div className={css.spacer} data-crumb-spacer="" />
+      {refCount !== null && !narrow && (
+        <span className={css.crumbRef} data-crumb-ref="">{refCount.truncated ? `${refCount.count}+` : refCount.count} 处引用</span>
+      )}
+      <span className={css.crumbNav} data-nav-history="" data-compact={narrow ? 'true' : 'false'}>
+        {!narrow && <span>回溯</span>}
+        <button
+          type="button"
+          className={`${css.navBtn} ${css.navBtnBack}`}
+          aria-label="回溯上一条"
+          title="回溯上一条"
+          disabled={backDisabled}
+          onClick={() => onJumpNavHistory(-1)}
+        >
+          <ArrowLeft size={12} strokeWidth={1.8} />
+        </button>
+        <button
+          type="button"
+          className={css.navBtn}
+          aria-label="回溯下一条"
+          title="回溯下一条"
+          disabled={forwardDisabled}
+          onClick={() => onJumpNavHistory(1)}
+        >
+          <ArrowRight size={12} strokeWidth={1.8} />
+        </button>
+        {!narrow && (
+          <span className={css.crumbCount}>{navHistory.index >= 0 ? `${navHistory.index + 1}/${navHistory.entries.length}` : '0'}</span>
+        )}
+      </span>
+    </div>
+  )
+}

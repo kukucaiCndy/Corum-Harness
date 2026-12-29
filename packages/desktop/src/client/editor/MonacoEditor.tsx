@@ -51,7 +51,7 @@ import { applyCorumTheme, corumThemeName, defineCorumThemes } from './monaco-the
 import { installMonacoWorkerEnvironment } from './worker.ts'
 import { setCorumMonacoInstance, type CorumMonacoInstance } from './monaco-bridge.ts'
 import { DEFAULT_EDITOR, getFontPrefsInstance } from './font-prefs.ts'
-import { countWordOccurrencesInModel, readSymbolAtCursor } from './breadcrumb-nav.ts'
+import { countWordOccurrencesInModel, readSymbolAtCursor, type WordOccurrenceCount } from './breadcrumb-nav.ts'
 import { DEFAULT_DISPLAY_PREFS, displayOptions, getDisplayPrefsInstance } from './display-prefs.ts'
 
 /** One code file shown in the editor. */
@@ -81,8 +81,8 @@ export interface MonacoEditorProps {
   onCursorChange?: (pos: { line: number; column: number }) => void
   /** Fired when the model / line-ending changes (status bar `LF` / `CRLF`). */
   onLineEndingChange?: (eol: 'LF' | 'CRLF') => void
-  /** Fired after a debounce on cursor move with symbol & current-file reference count. */
-  onSymbolInfo?: (info: { symbol: { name: string; line: number } | null; refCount: number | null } | null) => void
+  /** Fired after a debounce on cursor move with symbol & current-file reference count (达到上限时 `truncated: true` ⇒ `999+`)。 */
+  onSymbolInfo?: (info: { symbol: { name: string; line: number } | null; refCount: WordOccurrenceCount | null } | null) => void
   /** Fired when TS diagnostics for the current model are published. */
   onDiagnosticsCount?: (count: number) => void
   /** Paths whose models should be disposed (closed tabs). */

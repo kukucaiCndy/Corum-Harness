@@ -35,7 +35,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { ArrowLeft, ArrowRight, ChevronRight, CircleAlert, Code, Columns2, CornerDownRight, Eye, FolderOpen, FolderTree, GitBranch, Globe, PanelBottom, PanelRightClose, PanelRightOpen, Plus, X } from 'lucide-react'
+import { CircleAlert, Code, Columns2, Eye, FolderTree, GitBranch, Globe, PanelBottom, PanelRightClose, PanelRightOpen, Plus, X } from 'lucide-react'
 import type {} from '@corum/corum-ide-ui/client'
 import { ConfirmDialog } from '@corum/corum-ui-base/client'
 import { MonacoEditor, languageFromPath, type EditorSelection } from './MonacoEditor.tsx'
@@ -48,7 +48,8 @@ import { BrowserPanel } from './BrowserPanel.tsx'
 import css from './EditorColumn.module.css'
 import { isExternalPreviewPath } from '../../shared/preview-path.ts'
 import { projectKey, type WorkspaceSource } from './project-workspace.ts'
-import { pushNavHistory, stepNavHistory, type NavHistoryState } from './breadcrumb-nav.ts'
+import { pushNavHistory, stepNavHistory, type NavHistoryState, type WordOccurrenceCount } from './breadcrumb-nav.ts'
+import { EditorBreadcrumb } from './Breadcrumb.tsx'
 import { fetchGitStatusSummary, type GitStatusSummary } from './git-status.ts'
 
 /** 文件预览类型（HANDOFF §七.6）：md/svg 双模式可切；图片/视频仅预览。 */
@@ -351,8 +352,11 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   useEffect(() => { setCursorPos({ line: 1, column: 1 }) }, [activePath, activeTab?.viewMode])
   /** 行尾格式（`LF` / `CRLF`，来自 Monaco model.getEOL()）。 */
   const [lineEnding, setLineEnding] = useState<'LF' | 'CRLF'>('LF')
-  /** 光标处符号与当前文件整词出现次数（`breadcrumb-nav.ts` 真数据）。 */
-  const [symbolInfo, setSymbolInfo] = useState<{ symbol: { name: string; line: number } | null; refCount: number | null } | null>(null)
+  /**
+   * 光标处符号与当前文件整词出现次数（`breadcrumb-nav.ts` 真数据；仅当前 `inmemory://` 模型内的整词计数，
+   * 非跨文件引用投影——跨文件拿不到是因为模型未传 uri 且未开 eager model sync，详见 `breadcrumb-nav.ts`）。
+   */
+  const [symbolInfo, setSymbolInfo] = useState<{ symbol: { name: string; line: number } | null; refCount: WordOccurrenceCount | null } | null>(null)
   /** 当前模型 Error 级诊断数（Monaco markers）。 */
   const [diagnosticsCount, setDiagnosticsCount] = useState(0)
   /** 面包屑回溯栈（真实光标落点历史）。 */
@@ -1343,65 +1347,19 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
           </div>
         )}
 
-        {/* AwxGU 面包屑：目录（folder-open + label-tertiary） › 文件（label-secondary） › 符号（brand-accent Mono 11） · 行 N（label-dimmed Mono 10.5）
-            + GyP7B 回溯（22×22 两钮 + 计数）+ 右侧「N 处引用」（当前文件真实整词计数，拿不到则省略）。 */}
+        {/* AwxGU 面包屑：目录 › 文件 › 符号 · 行 N → spacer（弹性占位）→「N 处引用」（当前模型整词计数，
+            达到 999 上限显示 `999+`，光标不在词上则省略）→ nav-history（最后一个子节点，恒钉最右缘；
+            ≤340px 窄栏切换为无「回溯」文字与计数的窄形态，只留两枚 22×22 按钮）。 */}
         {activeTab !== null && (
-          <div className={css.crumb}>
-            <span className={css.crumbIcon}><FolderOpen size={11} strokeWidth={1.8} /></span>
-            {(() => {
-              if (isExternalPreviewPath(activeTab.path)) {
-                return <span className={css.crumbCurrent}>{activeTab.title}</span>
-              }
-              const parts = activeTab.path.split('/').filter(Boolean)
-              const dirs = parts.slice(0, -1)
-              const filePart = parts[parts.length - 1] ?? activeTab.title
-              return (
-                <>
-                  <span className={css.crumbDir} title={projectRoot}>
-                    {dirs.length > 0 ? `${dirs.join('/')}/` : './'}
-                  </span>
-                  <span className={css.crumbSep}><ChevronRight size={11} strokeWidth={1.8} /></span>
-                  <span className={css.crumbCurrent}>{filePart}</span>
-                  {symbolInfo?.symbol != null && (
-                    <>
-                      <span className={css.crumbSep}><ChevronRight size={11} strokeWidth={1.8} /></span>
-                      <span className={css.crumbSymbol}>{symbolInfo.symbol.name}</span>
-                      <span className={css.crumbIcon}><CornerDownRight size={11} strokeWidth={1.8} /></span>
-                      <span className={css.crumbLine}>行 {symbolInfo.symbol.line}</span>
-                    </>
-                  )}
-                </>
-              )
-            })()}
-            <span className={css.crumbNav}>
-              <span>回溯</span>
-              <button
-                type="button"
-                className={`${css.navBtn} ${css.navBtnBack}`}
-                aria-label="回溯上一条"
-                title="回溯上一条"
-                disabled={navHistory.index <= 0}
-                onClick={() => jumpNavHistory(-1)}
-              >
-                <ArrowLeft size={12} strokeWidth={1.8} />
-              </button>
-              <button
-                type="button"
-                className={css.navBtn}
-                aria-label="回溯下一条"
-                title="回溯下一条"
-                disabled={navHistory.index < 0 || navHistory.index >= navHistory.entries.length - 1}
-                onClick={() => jumpNavHistory(1)}
-              >
-                <ArrowRight size={12} strokeWidth={1.8} />
-              </button>
-              <span className={css.crumbCount}>{navHistory.index >= 0 ? `${navHistory.index + 1}/${navHistory.entries.length}` : '0'}</span>
-            </span>
-            <div className={css.spacer} />
-            {symbolInfo?.refCount != null && (
-              <span className={css.crumbRef}>{symbolInfo.refCount} 处引用</span>
-            )}
-          </div>
+          <EditorBreadcrumb
+            projectRoot={projectRoot}
+            activePath={activeTab.path}
+            activeTitle={activeTab.title}
+            symbol={symbolInfo?.symbol ?? null}
+            refCount={symbolInfo?.refCount ?? null}
+            navHistory={navHistory}
+            onJumpNavHistory={jumpNavHistory}
+          />
         )}
 
         {activeTab?.kind === 'markdown' && (

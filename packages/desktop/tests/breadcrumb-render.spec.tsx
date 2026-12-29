@@ -1,0 +1,133 @@
+// @vitest-environment jsdom
+/**
+ * 面包屑真实 DOM 结构守卫（`编辑器.pen` 面包屑）：
+ * ① `nav-history` 恒为 `.crumb` 的最后一个子节点（在 spacer 与「N 处引用」之后）；
+ * ② 完整形态（545 / 826 宽）`nav-history` 有 4 个子节点：「回溯」+ 两枚箭头钮 + 计数；
+ * ③ 窄形态（≤340px，如分栏 272）`nav-history` 只有 2 个 button，无「回溯」文字、无计数；
+ * ④ 引用达到 999 上限时显示「999+ 处引用」而非「999 处引用」/ 假数字。
+ */
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
+import { createElement, act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { EditorBreadcrumb, BREADCRUMB_NARROW_MAX_WIDTH } from '../src/client/editor/Breadcrumb.tsx'
+
+;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+let mockWidth = 545
+let observers: Array<(entries: Array<{ contentRect: { width: number } }>) => void> = []
+
+beforeEach(() => {
+  mockWidth = 545
+  observers = []
+  vi.stubGlobal('ResizeObserver', class {
+    private readonly cb: (entries: Array<{ contentRect: { width: number } }>) => void
+    constructor(cb: (entries: Array<{ contentRect: { width: number } }>) => void) {
+      this.cb = cb
+      observers.push(cb)
+    }
+    observe(): void {
+      this.cb([{ contentRect: { width: mockWidth } }])
+    }
+    unobserve(): void {}
+    disconnect(): void {}
+  })
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+function renderBreadCrumb(refCount: { count: number; truncated: boolean } | null = { count: 12, truncated: false }): HTMLElement {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root: Root = createRoot(container)
+  act(() => {
+    root.render(createElement(EditorBreadcrumb, {
+      projectRoot: '/proj',
+      activePath: '/src/service.ts',
+      activeTitle: 'service.ts',
+      symbol: { name: 'createService', line: 12 },
+      refCount,
+      navHistory: { entries: [{ path: '/src/service.ts', line: 12, column: 1 }], index: 0 },
+      onJumpNavHistory: () => {},
+    }))
+  })
+  return container.querySelector('[data-editor-breadcrumb]') as HTMLElement
+}
+
+function resizeTo(width: number): void {
+  mockWidth = width
+  act(() => {
+    for (const cb of observers) cb([{ contentRect: { width } }])
+  })
+}
+
+describe('面包屑 nav-history 位置与窄栏形态', () => {
+  it('DOM 顺序：sp → N 处引用 → nav-history，且 nav-history 是最后一个子节点', () => {
+    const crumb = renderBreadCrumb({ count: 12, truncated: false })
+    const children = Array.from(crumb.children)
+    const nav = crumb.querySelector('[data-nav-history]') as HTMLElement
+    expect(nav).not.toBeNull()
+    expect(children[children.length - 1]).toBe(nav)
+    // 顺序：… › spacer → crumbRef → nav-history
+    const spacer = crumb.querySelector('[data-crumb-spacer]') as HTMLElement
+    const ref = crumb.querySelector('[data-crumb-ref]') as HTMLElement
+    expect(children.indexOf(spacer)).toBeLessThan(children.indexOf(ref))
+    expect(children.indexOf(ref)).toBeLessThan(children.indexOf(nav))
+    expect(ref.textContent).toBe('12 处引用')
+
+    // 完整形态 nav-history 4 个子节点：回溯文字 + 2 button + 计数
+    expect(Array.from(nav.children).map(el => el.tagName)).toEqual(['SPAN', 'BUTTON', 'BUTTON', 'SPAN'])
+    expect(nav.textContent).toBe('回溯1/1')
+    expect(nav.textContent).toContain('回溯')
+  })
+
+  it('窄栏 ≤340px：nav-history 只含 2 个 button，无「回溯」文字、无计数，且仍是最后子节点', () => {
+    const crumb = renderBreadCrumb({ count: 12, truncated: false })
+    expect(BREADCRUMB_NARROW_MAX_WIDTH).toBe(340)
+
+    for (const width of [272, 340]) {
+      resizeTo(width)
+      const nav = crumb.querySelector('[data-nav-history]') as HTMLElement
+      expect(crumb.getAttribute('data-narrow')).toBe('true')
+      expect(nav.lastElementChild?.tagName).toBe('BUTTON')
+      expect(crumb.lastElementChild).toBe(nav)
+      expect(nav.children.length).toBe(2)
+      expect(nav.querySelectorAll('button').length).toBe(2)
+      expect(nav.textContent).toBe('')
+      expect(nav.textContent).not.toContain('回溯')
+      expect(nav.querySelectorAll('button')[0].getAttribute('aria-label')).toBe('回溯上一条')
+      expect(nav.querySelectorAll('button')[1].getAttribute('aria-label')).toBe('回溯下一条')
+      // 窄栏稿面只有 folder-open | d | › | f | sp | nav-history（窄），不渲染处引用段
+      expect(crumb.querySelector('[data-crumb-ref]')).toBeNull()
+      expect(crumb.textContent).not.toContain('处引用')
+    }
+
+    // 回到宽栏 545：恢复完整形态（含「回溯」、计数与「N 处引用」）
+    resizeTo(545)
+    const nav = crumb.querySelector('[data-nav-history]') as HTMLElement
+    expect(crumb.getAttribute('data-narrow')).toBe('false')
+    expect(nav.children.length).toBe(4)
+    expect(nav.textContent).toContain('回溯')
+    expect(crumb.querySelector('[data-crumb-ref]')?.textContent).toBe('12 处引用')
+  })
+
+  it('引用计数截断：宽栏 truncated=true 时显示「999+ 处引用」（窄栏隐藏）；无符号/无光标词时省略处引用段', () => {
+    const crumb = renderBreadCrumb({ count: 999, truncated: true })
+    expect(crumb.getAttribute('data-narrow')).toBe('false')
+    expect((crumb.querySelector('[data-crumb-ref]') as HTMLElement).textContent).toBe('999+ 处引用')
+    resizeTo(272)
+    // 窄栏稿面不含处引用段：不渲染 [data-crumb-ref]，nav-history 仍只有 2 个按钮
+    const nav = crumb.querySelector('[data-nav-history]') as HTMLElement
+    expect(nav.textContent).toBe('')
+    expect(nav.querySelectorAll('button').length).toBe(2)
+    expect(crumb.querySelector('[data-crumb-ref]')).toBeNull()
+    expect(crumb.textContent).not.toContain('处引用')
+    resizeTo(545)
+    expect(crumb.querySelector('[data-crumb-ref]')?.textContent).toBe('999+ 处引用')
+
+    const noSymbol = renderBreadCrumb(null)
+    expect(noSymbol.querySelector('[data-crumb-ref]')).toBeNull()
+    expect(noSymbol.lastElementChild).toBe(noSymbol.querySelector('[data-nav-history]'))
+  })
+})

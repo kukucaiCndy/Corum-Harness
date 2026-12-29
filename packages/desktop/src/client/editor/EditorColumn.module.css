@@ -291,6 +291,21 @@
   min-width: 0;
   flex: none;
 }
+/* 窄栏（`nav-history（窄）` 形态）：允许前面的文字段收缩省略，把右侧两枚箭头完整保住（不被 overflow:hidden 裁掉）。 */
+.crumb[data-narrow='true'] .crumbDir,
+.crumb[data-narrow='true'] .crumbCurrent,
+.crumb[data-narrow='true'] .crumbSymbol,
+.crumb[data-narrow='true'] .crumbLine {
+  min-width: 0;
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 0 1 auto;
+}
+.crumb[data-narrow='true'] .crumbSep,
+.crumb[data-narrow='true'] > .crumbIcon {
+  flex: none;
+}
 .crumbIcon {
   display: inline-flex;
   flex: none;
@@ -321,13 +336,14 @@
   font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
   color: var(--dsw-alias-label-dimmed);
 }
-/* 回溯 `GyP7B`：gap 4。 */
+/* 回溯 `GyP7B`：gap 4。作为 `.crumb` 最后一个子节点且 flex:none + margin-left:auto，恒贴最右缘。 */
 .crumbNav {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   flex: none;
-  margin-left: 4px;
+  min-width: max-content;
+  margin-left: auto;
   font-family: 'Inter', system-ui, sans-serif;
   font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
   color: var(--dsw-alias-label-tertiary);
