@@ -19,8 +19,6 @@ import { useEffect, useRef, useState } from 'react'
 import css from './EditorColumn.module.css'
 
 export const EDITOR_CONTEXT_MENU_WIDTH = 200
-/** 「添加选中代码到对话」复用的既有 Monaco action id（`MonacoEditor.tsx` 中 addAction 注册）。 */
-export const ADD_SELECTION_TO_CHAT_ACTION = 'corum.add-selection-to-chat'
 
 export type EditorMenuShortcutStyle = 'inter' | 'mono'
 
@@ -37,7 +35,7 @@ export type EditorContextMenuEntry =
     }
   | { readonly kind: 'sep'; readonly id: string }
 
-/** 菜单项严格顺序：7 item + 2 sep（用户拍板移除「书签」「断点」，末项为「添加选中代码到对话」）。 */
+/** 菜单项严格顺序：6 item + 1 sep（用户拍板移除「书签」「断点」「添加选中代码到对话」，末尾不留悬空分隔线）。 */
 export const EDITOR_CONTEXT_MENU_ENTRIES: readonly EditorContextMenuEntry[] = [
   { kind: 'item', id: 'definition', label: '转到定义', actionId: 'editor.action.revealDefinition', title: '转到定义' },
   { kind: 'item', id: 'references', label: '转到引用', actionId: 'editor.action.goToReferences', title: '转到引用' },
@@ -46,8 +44,6 @@ export const EDITOR_CONTEXT_MENU_ENTRIES: readonly EditorContextMenuEntry[] = [
   { kind: 'item', id: 'find', label: '查找…', shortcut: '⌘F', shortcutStyle: 'mono', actionId: 'actions.find', title: '查找…（⌘F）' },
   { kind: 'item', id: 'find-selection', label: '查找选中', actionId: 'actions.findWithSelection', title: '查找选中内容' },
   { kind: 'item', id: 'replace', label: '替换…', shortcut: '⌘⌥F', shortcutStyle: 'mono', actionId: 'editor.action.startFindReplaceAction', title: '替换…（⌘⌥F）' },
-  { kind: 'sep', id: 'sep-before-add-chat' },
-  { kind: 'item', id: 'add-to-chat', label: '添加选中代码到对话', actionId: ADD_SELECTION_TO_CHAT_ACTION, title: '添加选中代码到对话（需先选中代码）' },
 ]
 
 /** 菜单项最小执行面（真实实例为 `IStandaloneCodeEditor`）。 */
@@ -59,20 +55,13 @@ export interface EditorContextMenuHost {
   trigger: (source: string, handlerId: string, payload: unknown) => void
 }
 
-/** 「添加选中代码到对话」要求非空选区（既有 action precondition 为 `editorHasSelection`）。 */
-export function hasNonEmptySelection(host: EditorContextMenuHost): boolean {
-  const selection = host.getSelection()
-  return selection !== null && !selection.isEmpty()
-}
-
 /** 计算单项是否 disabled 及原因（无原因返回 null）。 */
 export function editorMenuItemDisabledReason(entry: Extract<EditorContextMenuEntry, { kind: 'item' }>, host: EditorContextMenuHost | null): string | null {
   if (host === null || host.getModel() === null) return '编辑器或当前文件模型尚未就绪'
-  if (entry.id === 'add-to-chat' && !hasNonEmptySelection(host)) return '请先选中一段非空代码再添加到对话'
   return null
 }
 
-/** 执行菜单项对应的动作（统一走 Monaco 实例 `trigger`，复用 `corum.add-selection-to-chat` 既有实现）。 */
+/** 执行菜单项对应的动作（统一走 Monaco 实例 `trigger`）。 */
 export function runEditorContextMenuAction(host: EditorContextMenuHost, actionId: string): void {
   host.trigger('corum', actionId, null)
 }
@@ -96,7 +85,7 @@ export function EditorContextMenu({ state, host, highlightEnabled, onToggleHighl
   const [position] = useState(() => {
     const width = typeof window === 'undefined' ? 1024 : window.innerWidth
     const height = typeof window === 'undefined' ? 768 : window.innerHeight
-    // 菜单总高 ≈ 7*26 + 2*1 + 8*2 + 12 + 2 ≈ 228，防底部/右侧越界。
+    // 菜单总高 ≈ 6*26 + 1*1 + 7*2 + 12 + 2 ≈ 185（防越界上限仍留余量取 236）。
     const x = Math.max(0, Math.min(state.x, width - EDITOR_CONTEXT_MENU_WIDTH - 4))
     const y = Math.max(0, Math.min(state.y, height - 236))
     return { x, y }

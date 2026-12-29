@@ -1,10 +1,9 @@
 // @vitest-environment jsdom
 /**
  * 代码区右键菜单（`X1Djho` 按稿自建）行为守卫（vitest jsdom，Monaco 实例用可控桩替换）：
- * 1. contextmenu 被拦截（defaultPrevented），不弹 Monaco 内置菜单，自建菜单 portal 到 document.body，7 item + 2 sep 顺序严格、无书签/断点。
+ * 1. contextmenu 被拦截（defaultPrevented），不弹 Monaco 内置菜单，自建菜单 portal 到 document.body，6 item + 1 sep 顺序严格、无书签/断点/添加到对话。
  * 2. 点各 action 项触发对应 0.56 真实 command id；高亮项切换 check 态（且 F8 快捷键同样切换）。
- * 3. 「添加选中代码到对话」无选区时如实 disabled（带原因 title），有选区时触发既有 action id。
- * 4. Esc / 点外部关闭；host 为 null 时所有项 disabled。
+ * 3. Esc / 点外部关闭；host 为 null 时所有项 disabled。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
@@ -218,7 +217,7 @@ function structureInDom(): string[] {
 }
 
 describe('代码区右键菜单（X1Djho）', () => {
-  it('contextmenu 被 preventDefault 拦截；菜单 portal 到 body，7 item + 2 sep 顺序严格且无书签/断点', () => {
+  it('contextmenu 被 preventDefault 拦截；菜单 portal 到 body，6 item + 1 sep 顺序严格且无书签/断点/添加选中代码到对话', () => {
     const event = rightClickCode(150, 95)
     expect(event.defaultPrevented).toBe(true)
     const menu = menuEl()
@@ -228,13 +227,13 @@ describe('代码区右键菜单（X1Djho）', () => {
     expect(menu!.style.top).toBe('95px')
     expect(structureInDom()).toEqual([
       '转到定义', '转到引用', '高亮', 'sep',
-      '查找…', '查找选中', '替换…', 'sep',
-      '添加选中代码到对话',
+      '查找…', '查找选中', '替换…',
     ])
-    expect(itemButtons()).toHaveLength(7)
-    expect(document.querySelectorAll('[data-editor-context-menu] [data-menu-sep]')).toHaveLength(2)
+    expect(itemButtons()).toHaveLength(6)
+    expect(document.querySelectorAll('[data-editor-context-menu] [data-menu-sep]')).toHaveLength(1)
     expect(document.body.textContent).not.toContain('书签')
     expect(document.body.textContent).not.toContain('断点')
+    expect(document.body.textContent).not.toContain('添加选中代码到对话')
     expect(document.body.textContent).not.toContain('剪切')
     expect(document.body.textContent).not.toContain('重命名符号')
   })
@@ -256,27 +255,6 @@ describe('代码区右键菜单（X1Djho）', () => {
       expect(menuEl()).toBeNull()
       mockApi().trigger.mockClear()
     }
-  })
-
-  it('添加选中代码到对话：无选区时 disabled + 原因 title；有选区时触发 corum.add-selection-to-chat', () => {
-    rightClickCode()
-    const btn = document.querySelector<HTMLButtonElement>('[data-menu-item="add-to-chat"]')!
-    expect(btn.disabled).toBe(true)
-    expect(btn.title).toContain('选中')
-    act(() => { btn.click() })
-    expect(mockApi().trigger).not.toHaveBeenCalledWith('corum', 'corum.add-selection-to-chat', null)
-    expect(menuEl()).not.toBeNull()
-
-    const innerHost = container.querySelector('[data-monaco-editor] > div') as HTMLDivElement
-    const inst = mockApi()
-    act(() => {
-      inst.setSelection({ startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 12 })
-    })
-    expect(btn.disabled).toBe(false)
-    act(() => { btn.click() })
-    expect(mockApi().trigger).toHaveBeenCalledWith('corum', 'corum.add-selection-to-chat', null)
-    expect(menuEl()).toBeNull()
-    expect(innerHost).toBeTruthy()
   })
 
   it('「高亮」项：默认未勾选，点击切换 check 态 + 装饰集合；F8 快捷键同样切换；快捷键两档字体类区分', () => {

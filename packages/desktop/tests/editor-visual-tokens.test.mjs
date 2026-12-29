@@ -456,24 +456,24 @@ test('代码区右键菜单 X1Djho CSS 守卫：200 宽 / item 26 / gap 8 / pad 
   assert.match(editorCss, /\.tabMenuItem\s*\{[^}]*height:\s*28px/)
 })
 
-test('代码区右键菜单结构守卫：7 item + 2 sep 严格顺序，无书签/断点，含添加选中代码到对话', async () => {
+test('代码区右键菜单结构守卫：6 item + 1 sep 严格顺序，无书签/断点/添加选中代码到对话', async () => {
   const menuTsxSrc = read('src/client/editor/editor-context-menu.tsx')
-  // 菜单顺序块严格 9 行（不含注释行）：每项 1 条 entry，保证 sep 的位置也被锁定
+  // 菜单顺序块严格 7 行（不含注释行）：每项 1 条 entry，保证 sep 的位置也被锁定
   const entriesBlock = menuTsxSrc.match(/EDITOR_CONTEXT_MENU_ENTRIES[^=]*=\s*\[([\s\S]*?)\n\]/)?.[1] ?? ''
   const entriesLines = entriesBlock.split('\n').filter(line => line.trim().startsWith('{ kind:'))
-  assert.equal(entriesLines.length, 9, 'EDITOR_CONTEXT_MENU_ENTRIES 必须恰好 9 个条目')
+  assert.equal(entriesLines.length, 7, 'EDITOR_CONTEXT_MENU_ENTRIES 必须恰好 7 个条目')
   const labelsInOrder = entriesLines.map((line) => {
     if (line.includes("kind: 'sep'")) return 'sep'
     return line.match(/label:\s*'([^']+)'/)?.[1] ?? ''
   })
   assert.deepEqual(labelsInOrder, [
     '转到定义', '转到引用', '高亮', 'sep',
-    '查找…', '查找选中', '替换…', 'sep',
-    '添加选中代码到对话',
+    '查找…', '查找选中', '替换…',
   ])
-  assert.equal(labelsInOrder.filter(l => l !== 'sep').length, 7)
-  assert.equal(labelsInOrder.filter(l => l === 'sep').length, 2)
+  assert.equal(labelsInOrder.filter(l => l !== 'sep').length, 6)
+  assert.equal(labelsInOrder.filter(l => l === 'sep').length, 1)
   assert.ok(!labelsInOrder.includes('书签') && !labelsInOrder.includes('断点'))
+  assert.ok(!labelsInOrder.includes('添加选中代码到对话'))
   // JSX 确实遍历 EDITOR_CONTEXT_MENU_ENTRIES 渲染
   assert.match(menuTsxSrc, /EDITOR_CONTEXT_MENU_ENTRIES\.map\(/)
   // 逐字段锁定 actionId / 快捷键 / 字体档位
@@ -494,9 +494,6 @@ test('代码区右键菜单结构守卫：7 item + 2 sep 严格顺序，无书�
   assert.equal(shortcutOf('替换…'), '⌘⌥F')
   assert.equal(shortcutStyleOf('替换…'), 'mono')
   assert.equal(actionOf('替换…'), 'editor.action.startFindReplaceAction')
-  assert.equal(shortcutOf('添加选中代码到对话'), undefined)
-  assert.match(lineOf('添加选中代码到对话'), /actionId:\s*ADD_SELECTION_TO_CHAT_ACTION\b/)
-  assert.match(menuTsxSrc, /export const ADD_SELECTION_TO_CHAT_ACTION\s*=\s*'corum\.add-selection-to-chat'/)
 })
 
 test('高亮开关逻辑：整词高亮范围计算 + toggle 开启/清空装饰集合', async () => {
