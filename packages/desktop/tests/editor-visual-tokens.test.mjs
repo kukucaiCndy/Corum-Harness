@@ -897,3 +897,113 @@ test('S2 diff tab 图标/文案、面包屑 diff 计数与两个按钮规格守�
   const actionsPos = diffSrc.indexOf('className={css.diffActions}')
   assert.ok(spacerPos !== -1 && stagePos > spacerPos && refPos > stagePos && actionsPos > refPos, 'diff-head 按钮顺序必须是 spacer → 暂存变更 → 引用到上下文 → 视图动作')
 })
+
+test('S3 素材预览 CSS 逐值守卫：assetPreviewToolbar 36 / gap 4 / 26 高按钮 / 图标尺寸 / 棋盘格独立层 / info 22', () => {
+  const editorCss = read('src/client/editor/EditorColumn.module.css').replace(/\/\*[\s\S]*?\*\//g, '')
+  const block = selector => {
+    const found = editorCss.match(new RegExp(`${selector.replace('.', '\\.')}\\s*\\{([^}]*)\\}`))
+    assert.notEqual(found, null, `缺少 ${selector} 规则`)
+    return found[1]
+  }
+
+  // 独立类名：绝不能是 Markdown 专用的 .previewToolbar（后者 justify-content: flex-end）
+  const previewToolbarBlock = block('.previewToolbar')
+  assert.match(previewToolbarBlock, /justify-content:\s*flex-end/)
+  const toolbar = block('.assetPreviewToolbar')
+  assert.match(toolbar, /display:\s*flex/)
+  assert.match(toolbar, /align-items:\s*center/)
+  assert.match(toolbar, /height:\s*36px/)
+  assert.match(toolbar, /box-sizing:\s*border-box/)
+  assert.match(toolbar, /gap:\s*4px/)
+  assert.match(toolbar, /padding:\s*0 12px/)
+  assert.match(toolbar, /background:\s*var\(--corum-glass-1\)/)
+  assert.match(toolbar, /border-bottom:\s*1px solid var\(--corum-glass-border\)/)
+  assert.match(toolbar, /border-radius:\s*0/)
+  assert.doesNotMatch(toolbar, /justify-content:\s*flex-end/)
+
+  const fileName = block('.assetPreviewFileName')
+  assert.match(fileName, /font-family:\s*'Inter'/)
+  assert.match(fileName, /font-size:\s*calc\(12px\s*\*\s*var\(--corum-ui-font-scale,\s*1\)\)/)
+  assert.match(fileName, /font-weight:\s*600/)
+  assert.match(fileName, /color:\s*var\(--dsw-alias-label-primary\)/)
+
+  const dims = block('.assetPreviewDims')
+  assert.match(dims, /font-family:\s*'Inter'/)
+  assert.match(dims, /font-size:\s*calc\(11px\s*\*\s*var\(--corum-ui-font-scale,\s*1\)\)/)
+  assert.match(dims, /font-weight:\s*normal/)
+  assert.match(dims, /color:\s*var\(--dsw-alias-label-tertiary\)/)
+
+  const btn = block('.assetPreviewBtn')
+  assert.match(btn, /height:\s*26px/)
+  assert.match(btn, /gap:\s*5px/)
+  assert.match(btn, /padding:\s*0 8px/)
+  assert.match(btn, /border:\s*none/)
+  assert.match(btn, /border-radius:\s*0/)
+  assert.match(btn, /background:\s*transparent/)
+  assert.match(btn, /font-size:\s*calc\(11\.5px\s*\*\s*var\(--corum-ui-font-scale,\s*1\)\)/)
+  assert.match(btn, /font-weight:\s*normal/)
+  assert.match(btn, /color:\s*var\(--dsw-alias-label-secondary\)/)
+
+  const icon = block('.assetPreviewIcon')
+  assert.match(icon, /width:\s*13px/)
+  assert.match(icon, /height:\s*13px/)
+  assert.match(icon, /color:\s*var\(--dsw-alias-label-secondary\)/)
+
+  const zoom = block('.assetPreviewZoom')
+  assert.match(zoom, /font-size:\s*calc\(11\.5px\s*\*\s*var\(--corum-ui-font-scale,\s*1\)\)/)
+  assert.match(zoom, /font-weight:\s*normal/)
+  assert.match(zoom, /color:\s*var\(--dsw-alias-label-secondary\)/)
+
+  const sep = block('.assetPreviewSep')
+  assert.match(sep, /width:\s*1px/)
+  assert.match(sep, /height:\s*14px/)
+  assert.match(sep, /background:\s*var\(--corum-glass-border\)/)
+
+  const activeRule = editorCss.match(/\.assetPreviewBtnActive,\s*\.assetPreviewBtnActive:hover\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.notEqual(activeRule, '', '缺少 .assetPreviewBtnActive 激活态规则')
+  assert.match(activeRule, /background:\s*var\(--corum-accent-tint\)/)
+  const activeIcon = editorCss.match(/\.assetPreviewBtnActive \.assetPreviewCheckerIcon\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(activeIcon, /color:\s*var\(--corum-brand-accent\)/)
+  const activeLabel = editorCss.match(/\.assetPreviewBtnActive \.assetPreviewCheckerLabel\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(activeLabel, /font-family:\s*'Inter'/)
+  assert.match(activeLabel, /font-size:\s*calc\(11\.5px\s*\*\s*var\(--corum-ui-font-scale,\s*1\)\)/)
+  assert.match(activeLabel, /font-weight:\s*600/)
+  assert.match(activeLabel, /color:\s*var\(--dsw-alias-label-primary\)/)
+  const checkerIcon = block('.assetPreviewCheckerIcon')
+  assert.match(checkerIcon, /width:\s*12px/)
+  assert.match(checkerIcon, /height:\s*12px/)
+
+  // 画布与独立棋盘格层：canvas 字面值 #0B0B13；棋盘格独立 div 铺图片下方，颜色 #FFFFFF08；图片 1px $glass-border
+  const canvas = block('.assetPreviewCanvas')
+  assert.match(canvas, /background:\s*#0B0B13/)
+  const checkerboard = block('.assetPreviewCheckerboard')
+  assert.match(checkerboard, /background-color:\s*#FFFFFF08/)
+  const previewImg = block('.previewImg')
+  assert.match(previewImg, /border:\s*1px solid var\(--corum-glass-border\)/)
+  assert.doesNotMatch(previewImg, /repeating-conic-gradient/)
+  assert.match(previewImg, /border-radius:\s*0/)
+
+  // info 条 TpcAp：高 22、top 1px $glass-border、Inter 11 normal $label-tertiary、r0
+  const info = block('.assetPreviewInfo')
+  assert.match(info, /height:\s*22px/)
+  assert.match(info, /border-top:\s*1px solid var\(--corum-glass-border\)/)
+  assert.match(info, /border-radius:\s*0/)
+  const infoLeft = block('.assetPreviewInfoLeft')
+  assert.match(infoLeft, /font-family:\s*'Inter'/)
+  assert.match(infoLeft, /font-size:\s*calc\(11px\s*\*\s*var\(--corum-ui-font-scale,\s*1\)\)/)
+  assert.match(infoLeft, /font-weight:\s*normal/)
+  assert.match(infoLeft, /color:\s*var\(--dsw-alias-label-tertiary\)/)
+  const infoRight = block('.assetPreviewInfoRight')
+  assert.match(infoRight, /font-size:\s*calc\(11px\s*\*\s*var\(--corum-ui-font-scale,\s*1\)\)/)
+  assert.match(infoRight, /color:\s*var\(--dsw-alias-label-tertiary\)/)
+
+  // 源码守卫：工具条类名独立于 Markdown .previewToolbar；滚轮非 passive；setPointerCapture try/catch
+  const previewSrc = read('src/client/editor/PreviewView.tsx')
+  assert.match(previewSrc, /className=\{css\.assetPreviewToolbar\}/)
+  assert.doesNotMatch(previewSrc, /css\.previewToolbar\b/)
+  assert.match(previewSrc, /addEventListener\('wheel',\s*onWheel,\s*\{\s*passive:\s*false\s*\}\)/)
+  assert.match(previewSrc, /event\.preventDefault\(\)/)
+  assert.match(previewSrc, /try\s*\{\s*event\.currentTarget\.setPointerCapture/)
+  assert.match(previewSrc, /window\.addEventListener\('pointermove'/)
+  assert.match(previewSrc, /window\.addEventListener\('pointerup'/)
+})

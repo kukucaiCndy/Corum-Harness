@@ -44,7 +44,7 @@ import { getCorumMonacoInstance } from './monaco-bridge.ts'
 import { hasUnsavedEditorTabs } from './unsaved-changes.ts'
 import { ExplorerPane, type ExplorerPaneInjected } from './ExplorerPane.tsx'
 import { DiffViewer } from './DiffViewer.tsx'
-import { ImagePreview, MarkdownPreview, SvgPreview, VideoPreview } from './PreviewView.tsx'
+import { ImagePreview, MarkdownPreview, SvgPreview, VideoPreview, formatAssetByteSize, formatAssetFormat, type AssetPreviewSummary } from './PreviewView.tsx'
 import { BrowserPanel } from './BrowserPanel.tsx'
 import { SaveAsPanel, isWorkspaceRelPathSafe } from './SaveAsPanel.tsx'
 import css from './EditorColumn.module.css'
@@ -713,6 +713,9 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     }))
   }, [setActiveGroup])
   const activeTab = useMemo(() => tabs.find(t => t.path === activePath) ?? null, [tabs, activePath])
+  /** 是否处于素材预览态（图片 / 视频 / 预览模式 SVG）：状态栏右侧四项切为尺寸/大小/缩放/格式（拿不到项省略）。 */
+  const isAssetPreviewTab = activeTab !== null && activeTab.diff === undefined
+    && (activeTab.kind === 'image' || activeTab.kind === 'video' || (activeTab.kind === 'svg' && activeTab.viewMode === 'preview'))
   const tabCountTotal = groupA.tabs.length + groupB.tabs.length
   /** 路径重命名后同步修正 activePath。 */
   const mapActivePath = (prev: string | null, from: string, to: string): string | null => {
@@ -741,6 +744,8 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   useEffect(() => { setCursorPos({ line: 1, column: 1 }) }, [activePath, activeTab?.viewMode])
   /** 行尾格式（`LF` / `CRLF`，来自 Monaco model.getEOL()）。 */
   const [lineEnding, setLineEnding] = useState<'LF' | 'CRLF'>('LF')
+  /** 预览态实时摘要（按 tab.path 记录，由 PreviewView 回传）：状态栏右侧四项用。 */
+  const [previewSummaries, setPreviewSummaries] = useState<Record<string, AssetPreviewSummary>>({})
   /**
    * 光标处符号与当前文件整词出现次数（`breadcrumb-nav.ts` 真数据；仅当前 `inmemory://` 模型内的整词计数，
    * 非跨文件引用投影——跨文件拿不到是因为模型未传 uri 且未开 eager model sync，详见 `breadcrumb-nav.ts`）。
@@ -2260,7 +2265,30 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
               </>
             )
             : tab !== null && tab.kind === 'image'
-            ? <ImagePreview key={`${tab.path}:${tab.previewRevision ?? 0}`} path={tab.path} title={tab.title} readBinary={readBinary} />
+            ? (
+              <ImagePreview
+                key={`${tab.path}:${tab.previewRevision ?? 0}`}
+                path={tab.path}
+                title={tab.title}
+                readBinary={readBinary}
+                onSummaryChange={summary => {
+                  setPreviewSummaries(prev => {
+                    if (summary === null) {
+                      if (!(tab.path in prev)) return prev
+                      const next = { ...prev }
+                      delete next[tab.path]
+                      return next
+                    }
+                    const old = prev[tab.path]
+                    if (old !== undefined
+                      && old.width === summary.width && old.height === summary.height
+                      && old.sizeBytes === summary.sizeBytes && old.zoomPercent === summary.zoomPercent
+                      && old.format === summary.format) return prev
+                    return { ...prev, [tab.path]: summary }
+                  })
+                }}
+              />
+            )
             : tab !== null && tab.kind === 'video'
             ? <VideoPreview key={`${tab.path}:${tab.previewRevision ?? 0}`} path={tab.path} title={tab.title} />
             : tab !== null && tab.kind === 'markdown' && file !== null
@@ -2568,13 +2596,29 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
             )}
             {/* 稿面 `B8Ilk` 状态栏无冲突文字：`externalChanged` 改由 `a57If` 横幅（及收起后的面包屑 `eWP61` 段）呈现，不在状态栏重复显示。 */}
           </div>
-          <div className={css.statusRight}>
-            <span>Ln {cursorPos.line}, Col {cursorPos.column}</span>
-            <span>UTF-8</span>
-            <span>{lineEnding}</span>
-            <span>{languageLabel}</span>
-            {isExternalPreviewPath(activeTab?.path ?? '') && <span className={css.savedText}>只读</span>}
-            {activeDirty && <span className={css.statusDirty}>未保存</span>}
+          <div className={css.statusRight} data-preview-status={isAssetPreviewTab ? '' : undefined}>
+            {isAssetPreviewTab && activeTab !== null ? (
+              (() => {
+                // 预览态右侧四项（尺寸 / 大小 / 缩放 / 格式）：缺数据项如实省略，不回退 Ln/UTF-8/Plain Text。
+                const summary = previewSummaries[activeTab.path]
+                const items: string[] = []
+                if (summary?.width !== undefined && summary.height !== undefined) items.push(`${summary.width} × ${summary.height}`)
+                if (summary?.sizeBytes !== undefined && Number.isFinite(summary.sizeBytes)) items.push(formatAssetByteSize(summary.sizeBytes))
+                if (summary?.zoomPercent !== undefined) items.push(`${summary.zoomPercent}%`)
+                const fmt = summary?.format ?? formatAssetFormat(undefined, activeTab.path)
+                if (fmt !== undefined) items.push(fmt)
+                return items.map(text => <span key={text}>{text}</span>)
+              })()
+            ) : (
+              <>
+                <span>Ln {cursorPos.line}, Col {cursorPos.column}</span>
+                <span>UTF-8</span>
+                <span>{lineEnding}</span>
+                <span>{languageLabel}</span>
+                {isExternalPreviewPath(activeTab?.path ?? '') && <span className={css.savedText}>只读</span>}
+                {activeDirty && <span className={css.statusDirty}>未保存</span>}
+              </>
+            )}
           </div>
         </div>
       )}
