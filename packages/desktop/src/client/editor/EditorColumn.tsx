@@ -2407,6 +2407,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
           defaultName={saveAsPanelState.defaultName}
           listDir={explorer.listDir}
           busy={saveAsBusy}
+          suppressEscape={dialog !== null}
           onResult={handleSaveAsResult}
         />
       )}

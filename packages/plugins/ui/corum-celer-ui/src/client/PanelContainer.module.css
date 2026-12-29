@@ -92,83 +92,222 @@
   display: none;
 }
 
-/* ── 空态 · 右侧面板全部关闭（设计稿 vSKbj / YeHlX：gap 16 · 居中列）── */
+/* ── 空态 · 工作区（设计稿 vSKbj：整块居中 · workspace-empty-col 520 宽 · gap 28）── */
 
 .empty {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
+  width: 100%;
   height: 100%;
   min-height: 0;
+  padding: 48px 56px;
+  box-sizing: border-box;
+  background: transparent;
+  border-radius: 0;
 }
 .emptyCol {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: calc(16px * var(--corum-density-scale, 1));
+  width: 520px;
+  max-width: 100%;
+  gap: 28px;
+  border-radius: 0;
 }
-/* 水印：96×96 标识，opacity 0.14（设计稿 uZ1AG） */
-.emptyMark {
-  flex: none;
-  width: 96px;
-  height: 96px;
-  opacity: 0.14;
-}
-/* 标题 14 / 600 / $label-primary */
-.emptyTitle {
-  font-size: calc(14px * var(--corum-ui-font-scale, 1));
-  font-weight: 600;
-  line-height: 1;
-  color: var(--celer-label-primary);
-}
-/* 说明 11.5 / $label-tertiary */
-.emptyDesc {
-  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
-  line-height: 1;
-  color: var(--celer-label-tertiary);
-}
-/* 入口列：264 宽 · gap 8 · 竖排（设计稿 f665zN） */
-.emptyActions {
+
+/* hero · 品牌与引导（rRs7y：fill_container · vertical · gap 10 · ai center） */
+.hero {
   display: flex;
   flex-direction: column;
-  gap: calc(8px * var(--corum-density-scale, 1));
-  width: 264px;
-  margin-top: 0;
-}
-/* 入口行：38 高 · $glass-2 · gap 10 · padding [0,12] · ai center */
-.emptyAction {
-  display: flex;
   align-items: center;
-  gap: calc(10px * var(--corum-density-scale, 1));
   width: 100%;
-  height: 38px;
-  padding: 0 calc(12px * var(--corum-density-scale, 1));
-  box-sizing: border-box;
-  border: none;
-  background: var(--celer-glass-2);
-  cursor: pointer;
-  text-align: left;
+  gap: 10px;
 }
-.emptyAction:hover {
-  background: var(--celer-glass-3);
+/* 水印 ra6Jz：56×56 · opacity 0.22 */
+.watermark {
+  flex: none;
+  width: 56px;
+  height: 56px;
+  opacity: 0.22;
 }
-.emptyActionLabel {
+/* title bdUbq：Inter 16 / 600 · $label-primary · center */
+.emptyTitle {
+  font-family: 'Inter', -apple-system, 'PingFang SC', sans-serif;
+  font-size: calc(16px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  line-height: 1.4;
+  text-align: center;
+  color: var(--celer-label-primary);
+}
+/* desc xhJVp：宽 480 · Inter 12 / normal · lineHeight 1.6 · $label-tertiary · center */
+.emptyDesc {
+  width: 480px;
+  max-width: 100%;
+  font-family: 'Inter', -apple-system, 'PingFang SC', sans-serif;
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
   font-weight: 400;
-  color: var(--celer-label-primary);
-  white-space: nowrap;
+  line-height: 1.6;
+  text-align: center;
+  color: var(--celer-label-tertiary);
 }
-.emptyActionLabel[data-primary='true'] {
-  font-weight: 600;
+
+/* grid · 快捷打开面板（ohzDE：fill_container · vertical · gap 8） */
+.grid {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  gap: 8px;
 }
-.emptyActionSpacer {
-  flex: 1;
+/* sec-head PCkpD：fill_container · space_between · ai center（稿面 pad [0,2]） */
+.secHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 0 2px;
+  box-sizing: border-box;
+}
+.secLabel {
+  font-family: 'Inter', -apple-system, 'PingFang SC', sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 500;
+  color: var(--celer-label-tertiary);
+}
+.secHint {
+  font-family: 'Inter', -apple-system, 'PingFang SC', sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  color: var(--celer-label-dimmed);
+}
+.cardRow {
+  display: flex;
+  flex-direction: row;
+  width: 100%;
+  gap: 8px;
+}
+
+/* card：fill_container · vertical · pad 14 · gap 10 · $glass-1 · stroke 1px inner · r0 */
+.card {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
   min-width: 0;
+  gap: 10px;
+  padding: 14px;
+  box-sizing: border-box;
+  border: 1px solid var(--celer-glass-border);
+  border-radius: 0;
+  background: var(--celer-glass-1);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
 }
-/* 快捷键 10 / $label-tertiary */
-.emptyActionKbd {
+.card:hover:not(:disabled) {
+  background: var(--celer-glass-3);
+}
+/* 编辑器 card 强调态：$brand-border-30 描边 */
+.cardEmphasis {
+  border-color: var(--celer-brand-border-30);
+}
+.card:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.cardTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+/* icon-box：26×26 · $glass-2 · center / center */
+.iconBox {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 0;
+  background: var(--celer-glass-2);
+}
+/* 编辑器 icon-box 强调态：$accent-tint */
+.iconBoxEmphasis {
+  background: var(--celer-accent-tint);
+}
+.shortcut {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  color: var(--celer-label-dimmed);
+}
+
+.cardText {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  gap: 3px;
+}
+.cardTitle {
+  font-family: 'Inter', -apple-system, 'PingFang SC', sans-serif;
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--celer-label-primary);
+}
+.cardDesc {
+  font-family: 'Inter', -apple-system, 'PingFang SC', sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  color: var(--celer-label-tertiary);
+}
+
+/* footer · 快捷提示（vNfhs：vertical · gap 10 · ai center） */
+.footer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  gap: 10px;
+}
+/* sep rTEvI：fill_container × 1 · $glass-border */
+.sep {
+  flex: none;
+  width: 100%;
+  height: 1px;
+  background: var(--celer-glass-border);
+}
+.tipsRow {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+}
+.tip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.kbd {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 5px;
+  box-sizing: border-box;
+  border: 1px solid var(--celer-glass-border);
+  border-radius: 0;
+  background: var(--celer-glass-2);
+}
+.kbdKey {
+  font-family: 'JetBrains Mono', monospace;
   font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  color: var(--celer-label-secondary);
+}
+.tipLabel {
+  font-family: 'Inter', -apple-system, 'PingFang SC', sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
   color: var(--celer-label-tertiary);
 }

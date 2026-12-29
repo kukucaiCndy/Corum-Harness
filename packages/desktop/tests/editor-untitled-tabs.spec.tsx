@@ -697,6 +697,76 @@ describe('编辑器 + 新建未命名内存 tab', () => {
     expect(document.body.querySelector('[data-save-as-panel]')).toBeNull()
   })
 
+  it('Esc 分层①：无确认框时按 Esc → 保存面板关闭、不调 saveFileDialog、不写盘', async () => {
+    await mount()
+    clickAdd('A')
+    typeInActiveMonaco('esc closes only panel')
+    pressSave()
+    await flushAsync()
+    panelEl()
+    expect(document.querySelector('[data-mock-confirm]')).toBeNull()
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    await flushAsync()
+
+    expect(document.body.querySelector('[data-save-as-panel]')).toBeNull()
+    expect(document.querySelector('[data-mock-confirm]')).toBeNull()
+    expect(saveFileDialogMock).not.toHaveBeenCalled()
+    expect(writeFileMock).not.toHaveBeenCalled()
+    expect(container.querySelector('[data-editor-tab="untitled://1"] [aria-label="未保存"]')).not.toBeNull()
+  })
+
+  it('Esc 分层②：有覆盖确认框时按 Esc → 面板与确认框都保留、不写盘、tab 仍 dirty；随后取消/覆盖行为不变', async () => {
+    readFileMock.mockImplementation(async (path: string) => path === '/existing.ts'
+      ? { ok: true, value: { content: '// old disk content\n', language: 'typescript' } }
+      : { ok: false, error: { message: 'ENOENT' } })
+    await mount()
+    clickAdd('A')
+    typeInActiveMonaco('esc keeps modal stack')
+    pressSave()
+    await flushAsync()
+    setPanelFileName('existing.ts')
+    await submitPanel()
+
+    const dialog = document.querySelector('[data-mock-confirm]')!
+    expect(dialog).not.toBeNull()
+    expect(document.body.querySelector('[data-save-as-panel]')).not.toBeNull()
+    expect(writeFileMock).not.toHaveBeenCalled()
+
+    // 按 Esc：不得关掉底层保存面板，确认框也保留；同时 Esc 仍被拦截（defaultPrevented）
+    let escapeEvent: KeyboardEvent | undefined
+    act(() => {
+      escapeEvent = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      window.dispatchEvent(escapeEvent)
+    })
+    await flushAsync()
+
+    expect(escapeEvent?.defaultPrevented).toBe(true)
+    expect(document.body.querySelector('[data-save-as-panel]')).not.toBeNull()
+    expect(document.querySelector('[data-mock-confirm]')).not.toBeNull()
+    expect(writeFileMock).not.toHaveBeenCalled()
+    expect(container.querySelector('[data-editor-tab="untitled://1"] [aria-label="未保存"]')).not.toBeNull()
+
+    // Esc 后点「取消」→ 确认框关闭、面板仍在、dirty 保留、不写盘
+    act(() => { (document.querySelector('[data-dialog-cancel]') as HTMLButtonElement).click() })
+    await flushAsync()
+    expect(document.querySelector('[data-mock-confirm]')).toBeNull()
+    expect(document.body.querySelector('[data-save-as-panel]')).not.toBeNull()
+    expect(writeFileMock).not.toHaveBeenCalled()
+    expect(container.querySelector('[data-editor-tab="untitled://1"] [aria-label="未保存"]')).not.toBeNull()
+
+    // 再次提交触发覆盖确认 → 点「覆盖」→ 正常写盘并关闭面板
+    await submitPanel()
+    expect(document.querySelector('[data-mock-confirm]')).not.toBeNull()
+    act(() => { (document.querySelector('[data-dialog-confirm]') as HTMLButtonElement).click() })
+    await flushAsync()
+    expect(writeFileMock).toHaveBeenCalledTimes(1)
+    expect(writeFileMock).toHaveBeenCalledWith('/existing.ts', 'esc keeps modal stack')
+    expect(document.body.querySelector('[data-save-as-panel]')).toBeNull()
+  })
+
   it('覆盖确认④：目标已被另一 tab 打开 → 走既有冲突预检，不弹覆盖确认、不叠弹窗', async () => {
     await mount()
     await act(async () => { await editorApiRef.openFile!('/src/hello.ts') })

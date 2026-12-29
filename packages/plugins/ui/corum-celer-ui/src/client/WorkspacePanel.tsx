@@ -2,28 +2,32 @@
  * 工作区面板内容（`design.lib.pen` → `C · 框架 区域` ⑦ `slot · 面板内容` 内的
  * `slot · 工作区 · 编辑器` FIVh8 + `slot · 资源管理器（工作区常驻列 210）` ufMLA）。
  *
- * ## 默认空态（按稿 `F8drI` / `KCmdi`）
+ * ## 默认空态（编辑器面板内两处空态：已迁至 `编辑器.pen`）
  *
- * 未传入 `tabs` / `nodes`（或传空数组）时渲染空态，不显示设计稿示例数据与说明性文字
- * （`K7XbLa`：说明性文字不进 mock，也不得进产品）：
+ * `design.lib.pen` 旧稿 `F8drI` / `KCmdi` 已移除（见 `B02CP`：「编辑器空态已迁至 编辑器.pen」），
+ * 最新右区整体空态是 `vSKbj`（在 `PanelContainer.tsx` 的 `PanelEmpty` 实现，**不是本文件**）。
+ *
+ * 本组件内的「未打开文件 / 未打开文件夹」按 `编辑器.pen` §06（`Kfhv2` / `bnElO`）取规格；
+ * 未传入 `tabs` / `nodes`（或传空数组）时仍渲染这两处面板内空态，绝不显示设计稿示例数据
+ * （示例 tab / 示例节点）与说明性文字（`K7XbLa`）：
  *
  * ```
- * 编辑器 615                    │1│ 资源管理器常驻列 210（$bg-deep，宽可拖 160–360）
+ * 编辑器列                    │1│ 资源管理器（$glass-1，宽可拖 160–360）
  * ├─ 文件 tab 条 36（pad [0,8] gap 4）
  * │   ├─ [传入 tabs 非空时渲染 file-tab]
  * │   └─ btn · 打开文件（26×26）
  * ├─ separator 1px
- * └─ 内容区（未打开文件 ⇒ F8drI 空态）
- *     └─ 空态 · 未打开文件（fill × fill · pad 24 · 居中）
+ * └─ 内容区（未打开文件 ⇒ 编辑器.pen `Kfhv2` 空态）
+ *     └─ 空态 · 未打开文件（fill × fill · $bg-deep · pad 24 · 居中）
  *         └─ empty-col（vertical · gap 18 · 居中）
  *             ├─ watermark Celer 标识 64×64（opacity 0.16，三层环 + 粉点）
  *             ├─ shortcuts（vertical · gap 9）：4 行 shortcut（gap 12）
- *             └─ tip「也可以把文件拖进窗口」
+ *             └─ tip「也可以把文件拖进窗口」（$label-tertiary）
  *
- * 资源管理器未打开文件夹 ⇒ KCmdi 空态（pad 14 · gap 3）：
+ * 资源管理器未打开文件夹 ⇒ 编辑器.pen `bnElO` 空态（pad 16 · gap 6）：
  * ├─ head（folder 13×13 + 「未打开文件夹」）
  * ├─ d「打开后在这里浏览项目文件。」
- * └─ link「打开文件夹…」
+ * └─ link「打开文件夹…」（接桌面桥 pickDirectory；桥缺席 disabled 降级）
  * ```
  *
  * @module @corum/corum-celer-ui/client/WorkspacePanel
@@ -78,7 +82,7 @@ export const DESIGN_EXPLORER_NODES: readonly ExplorerNode[] = [
   { id: 'n6', name: 'package.json', depth: 0, kind: 'file' },
 ]
 
-/** 空态快捷键 4 行（设计稿 `F8drI` 逐字照抄，纯展示不可点击）。 */
+/** 空态快捷键 4 行（`编辑器.pen` `Kfhv2` 逐字照抄，纯展示不可点击）。 */
 const EMPTY_SHORTCUTS: readonly { readonly key: string; readonly label: string }[] = [
   { key: '⇧⌘P', label: '命令面板' },
   { key: '⌘P', label: '快速打开' },
@@ -86,7 +90,7 @@ const EMPTY_SHORTCUTS: readonly { readonly key: string; readonly label: string }
   { key: '⌘N', label: '新建文件' },
 ]
 
-/** 设计稿开口环参数（64×64 水印三层环共用）。 */
+/** `编辑器.pen` `wbeqc` 开口环参数（64×64 水印三层环共用）。 */
 const WATERMARK_START_ANGLE = 35.5
 const WATERMARK_SWEEP_ANGLE = 289
 const WATERMARK_BANDS = [
@@ -116,7 +120,7 @@ function ringArcPath(cx: number, cy: number, r: number, startDeg: number, sweepD
   return `M ${x0} ${y0} A ${r} ${r} 0 ${largeArc} 1 ${x1} ${y1}`
 }
 
-/** 空态水印（`F8drI` 下 `z2NNKs`：64×64、opacity 0.16，三层开口环 + 粉点）。 */
+/** 空态水印（`编辑器.pen` `Kfhv2` 下 `wbeqc`：64×64、opacity 0.16，三层开口环 + 粉点）。 */
 function WorkspaceWatermark(): ReactElement {
   return (
     <svg
@@ -147,7 +151,7 @@ function WorkspaceWatermark(): ReactElement {
   )
 }
 
-/** 空态 · 未打开文件（`design.lib.pen` `F8drI`）。 */
+/** 空态 · 未打开文件（`编辑器.pen` `Kfhv2`）。 */
 function EmptyEditor(): ReactElement {
   return (
     <div className={css.emptyFileState} data-workspace-empty="editor">
@@ -180,7 +184,7 @@ function getPickDirectory(): NonNullable<PickDirectoryBridge['pickDirectory']> |
   return typeof bridge?.pickDirectory === 'function' ? bridge.pickDirectory : undefined
 }
 
-/** 空态 · 未打开文件夹（`design.lib.pen` `KCmdi`）。 */
+/** 空态 · 未打开文件夹（`编辑器.pen` `bnElO`）。 */
 function EmptyExplorer(): ReactElement {
   const pickDirectory = getPickDirectory()
   const [busy, setBusy] = useState(false)
@@ -246,7 +250,7 @@ function FileTypeIcon({ kind }: { kind: FileTab['kind'] }): ReactElement {
 /**
  * 工作区面板内容（编辑器 615 + 资源管理器 210）。
  * @param props.tabs - 文件 tab（未传或空数组时文件 tab 条只留 `+`，内容区走空态）。
- * @param props.nodes - 资源管理器节点（未传或空数组时渲染「未打开文件夹」空态）。
+ * @param props.nodes - 资源管理器节点（未传或空数组时按 `编辑器.pen` `bnElO` 渲染「未打开文件夹」空态）。
  * @returns 面板内容元素树。
  */
 export function WorkspacePanel({
@@ -301,7 +305,7 @@ export function WorkspacePanel({
 
         <div className={css.separator} />
 
-        {/* 内容区（编辑器 / 预览）：未打开文件时渲染 F8drI 空态 */}
+        {/* 内容区（编辑器 / 预览）：未打开文件时渲染 编辑器.pen `Kfhv2` 空态 */}
         <div className={css.editorContent} data-editor-empty={hasTabs ? 'false' : 'true'}>
           {!hasTabs && <EmptyEditor />}
         </div>

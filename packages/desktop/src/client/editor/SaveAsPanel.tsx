@@ -26,6 +26,8 @@ export interface SaveAsPanelProps {
   readonly onResult: (result: { relPath: string } | null) => void
   /** 调用方写盘进行中：禁用所有输入与按钮，期间按 Esc 不取消。 */
   readonly busy?: boolean
+  /** 上层有模态弹窗（如覆盖确认框）时置 true：Esc 只拦截快捷键不关本面板，避免「关掉底层、留下上层」。 */
+  readonly suppressEscape?: boolean
 }
 
 export type BuildRelPathResult = { ok: true; relPath: string } | { ok: false; message: string }
@@ -76,7 +78,7 @@ function isSafeDirName(name: string): boolean {
   return name !== '' && name !== '.' && name !== '..' && !/[\\/:]/.test(name)
 }
 
-export function SaveAsPanel({ defaultName, listDir, onResult, busy = false }: SaveAsPanelProps): ReactElement | null {
+export function SaveAsPanel({ defaultName, listDir, onResult, busy = false, suppressEscape = false }: SaveAsPanelProps): ReactElement | null {
   const [selectedDir, setSelectedDir] = useState('/')
   const [name, setName] = useState(defaultName)
   const [expanded, setExpanded] = useState<Record<string, boolean>>({ '/': true })
@@ -124,17 +126,17 @@ export function SaveAsPanel({ defaultName, listDir, onResult, busy = false }: Sa
     inputRef.current?.select()
   }, [loadChildren])
 
-  // Esc 取消（capture 阶段拦截，避免冒泡触发其它全局快捷键；保存中禁用取消）。
+  // Esc 取消（capture 阶段拦截，避免冒泡触发其它全局快捷键；保存中或上层有模态弹窗时不关本面板）。
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (e.key !== 'Escape') return
       e.preventDefault()
       e.stopPropagation()
-      if (!busy) onResult(null)
+      if (!busy && !suppressEscape) onResult(null)
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [busy, onResult])
+  }, [busy, suppressEscape, onResult])
 
   const selectDirectory = useCallback((dirPath: string): void => {
     if (busy) return

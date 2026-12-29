@@ -1,7 +1,7 @@
-/* WorkspacePanel —— design.lib.pen C 段 ⑦ 面板内容区（编辑器 615 + 资源管理器 210）1:1。
-   规格：文件 tab 条 36（pad [0,8] gap 4）· file-tab r6 pad [0,8] gap 6 · name fs 11.5 ·
-   空态未打开文件 F8drI（pad 24 · 居中；empty-col gap 18）·
-   空态未打开文件夹 KCmdi（pad 14 · gap 3）· 资源管理器 210 $bg-deep pad [0,12]。 */
+/* WorkspacePanel —— 编辑器面板（编辑器列 + 资源管理器列）面板内两处空态。
+   旧 design.lib.pen `F8drI` / `KCmdi` 已移除并迁至 `编辑器.pen` §06：
+   未打开文件 `Kfhv2`（$bg-deep · pad 24 · 居中；empty-col gap 18）·
+   未打开文件夹 `bnElO`（pad 16 · gap 6）。右区整体空态 `vSKbj` 在 PanelContainer。 */
 
 .workspace {
   display: flex;
@@ -96,7 +96,7 @@
   justify-content: center;
 }
 
-/* ── ① 空态 · 未打开文件（F8drI）── */
+/* ── ① 空态 · 未打开文件（编辑器.pen `Kfhv2`）── */
 
 .emptyFileState {
   display: flex;
@@ -106,6 +106,8 @@
   box-sizing: border-box;
   align-items: center;
   justify-content: center;
+  background: var(--celer-bg-deep);
+  border-radius: 0;
 }
 .emptyCol {
   display: flex;
@@ -145,9 +147,9 @@
 }
 .emptyTip {
   font-family: 'Inter', -apple-system, 'PingFang SC', sans-serif;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
   font-weight: 400;
-  color: var(--celer-label-dimmed);
+  color: var(--celer-label-tertiary);
 }
 
 /* ── slot · 资源管理器（工作区常驻列 210）：$bg-deep · pad [0,12] ── */
@@ -188,16 +190,18 @@
   text-overflow: ellipsis;
 }
 
-/* ── ② 空态 · 未打开文件夹（KCmdi）── */
+/* ── ② 空态 · 未打开文件夹（编辑器.pen `bnElO`：fill × fill · pad 16 · gap 6）── */
 
 .explorerEmpty {
   display: flex;
   flex-direction: column;
   flex: 1;
   width: 100%;
-  gap: 3px;
-  padding: 14px;
+  height: 100%;
+  gap: 6px;
+  padding: 16px;
   box-sizing: border-box;
+  border-radius: 0;
 }
 .explorerEmptyHead {
   display: flex;
@@ -206,14 +210,14 @@
 }
 .explorerEmptyTitle {
   font-family: 'Inter', -apple-system, 'PingFang SC', sans-serif;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
   font-weight: 600;
   color: var(--celer-label-secondary);
 }
 .explorerEmptyDesc {
   width: 100%;
   font-family: 'Inter', -apple-system, 'PingFang SC', sans-serif;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
   font-weight: 400;
   line-height: 1.5;
   color: var(--celer-label-tertiary);
@@ -222,9 +226,10 @@
   align-self: flex-start;
   padding: 0;
   border: none;
+  border-radius: 0;
   background: transparent;
   font-family: 'Inter', -apple-system, 'PingFang SC', sans-serif;
-  font-size: 11px;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
   font-weight: 400;
   color: var(--celer-brand-accent);
   cursor: pointer;
