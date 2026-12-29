@@ -9,10 +9,11 @@
  * - 底部上下文窗：TS worker `getNavigationTree` 拿当前最深符号范围（`readSymbolWithBodyAtCursor`）
  *   截取完整函数体行；拿不到符号范围 ⇒ 不显示上下文窗。
  */
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlignLeft, ArrowLeft, ArrowRight, ChevronDown, CornerDownRight, FolderOpen, Search, X } from 'lucide-react'
 import css from './SymbolSurfaces.module.css'
 import type { NavHistoryState, WordOccurrenceCount, WordOccurrenceItem } from './breadcrumb-nav.ts'
+import { CONTEXT_WINDOW_DEFAULT_HEIGHT, clampContextWindowHeight } from './symbol-surfaces-state.ts'
 
 export interface ReferenceBrowserProps {
   /** 当前文件路径（相对项目根，如 `/src/service.ts`）。 */
@@ -111,6 +112,44 @@ export function ContextWindow({ symbolName, declLine, bodyLines, navHistory, nav
     const timer = setInterval(() => setNow(Date.now()), 30_000)
     return () => clearInterval(timer)
   }, [])
+  // 上下文窗高度：默认 225，顶边透明命中区上下拖拽（只改自身高度，不重排其它节点），双击复位 225。
+  const [height, setHeight] = useState(CONTEXT_WINDOW_DEFAULT_HEIGHT)
+  const heightRef = useRef(height)
+  heightRef.current = height
+  useEffect(() => () => {
+    document.body.style.cursor = ''
+    document.body.style.userSelect = ''
+  }, [])
+  const onResizeMouseDown = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    const handle = e.currentTarget
+    const startY = e.clientY
+    const startHeight = heightRef.current
+    // setPointerCapture 在合成事件 / 指针已释放时可能抛 NotFoundError，必须 try/catch；另有 window 级监听兜底。
+    const pointerId = (e.nativeEvent as Partial<PointerEvent>).pointerId
+    try { if (pointerId !== undefined) handle.setPointerCapture(pointerId) } catch { /* 忽略捕获失败，走 window 监听 */ }
+    const prevCursor = document.body.style.cursor
+    const prevUserSelect = document.body.style.userSelect
+    document.body.style.cursor = 'ns-resize'
+    document.body.style.userSelect = 'none'
+    const onMove = (ev: MouseEvent): void => {
+      ev.preventDefault()
+      setHeight(clampContextWindowHeight(startHeight + (startY - ev.clientY)))
+    }
+    const onUp = (): void => {
+      window.removeEventListener('mousemove', onMove, true)
+      window.removeEventListener('mouseup', onUp, true)
+      try { if (pointerId !== undefined) handle.releasePointerCapture(pointerId) } catch { /* 已释放时忽略 */ }
+      document.body.style.cursor = prevCursor
+      document.body.style.userSelect = prevUserSelect
+    }
+    window.addEventListener('mousemove', onMove, true)
+    window.addEventListener('mouseup', onUp, true)
+  }, [])
+  const onResizeDoubleClick = useCallback((): void => {
+    setHeight(CONTEXT_WINDOW_DEFAULT_HEIGHT)
+  }, [])
   const backDisabled = navHistory.index <= 0
   const forwardDisabled = navHistory.index < 0 || navHistory.index >= navHistory.entries.length - 1
   // 「最近」指回溯可回到的上一处浏览位置（栈 index-1；栈底时退回当前栈项）。
@@ -120,7 +159,18 @@ export function ContextWindow({ symbolName, declLine, bodyLines, navHistory, nav
     : '回溯 · 暂无记录'
 
   return (
-    <section className={css.ctxWindow} data-context-window="" aria-label="上下文">
+    <>
+      <div
+        className={css.ctxResizeHandle}
+        data-ctx-resize-handle=""
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="调节上下文窗高度（双击复位）"
+        title="拖拽调节上下文窗高度，双击复位"
+        onMouseDown={onResizeMouseDown}
+        onDoubleClick={onResizeDoubleClick}
+      />
+      <section className={css.ctxWindow} data-context-window="" aria-label="上下文" style={{ height }}>
       <div className={css.ctxHead}>
         <AlignLeft size={12} strokeWidth={1.8} className={css.ctxIconTertiary} />
         <span className={css.ctxTitle}>上下文</span>
@@ -159,6 +209,7 @@ export function ContextWindow({ symbolName, declLine, bodyLines, navHistory, nav
           <div key={idx} className={css.ctxLine} data-ctx-line={declLine + idx}>{line || ' '}</div>
         ))}
       </div>
-    </section>
+      </section>
+    </>
   )
 }

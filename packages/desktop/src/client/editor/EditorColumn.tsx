@@ -34,8 +34,9 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { createPortal } from 'react-dom'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { CircleAlert, Code, Columns2, Eye, FolderTree, GitBranch, Globe, PanelBottom, PanelRightOpen, Plus, X } from 'lucide-react'
+import { CircleAlert, Code, Columns2, Eye, FileCode, FolderTree, GitBranch, Globe, PanelBottom, PanelRightOpen, Plus, X } from 'lucide-react'
 import type {} from '@corum/corum-ide-ui/client'
 import { ConfirmDialog } from '@corum/corum-ui-base/client'
 import { MonacoEditor, languageFromPath, type EditorSelection } from './MonacoEditor.tsx'
@@ -51,6 +52,8 @@ import { projectKey, type WorkspaceSource } from './project-workspace.ts'
 import { pushNavHistory, stepNavHistory, type NavHistoryState, type SymbolBodySnapshot, type WordOccurrenceCount, type WordOccurrenceItem } from './breadcrumb-nav.ts'
 import { EditorBreadcrumb } from './Breadcrumb.tsx'
 import { ContextWindow, ReferenceBrowser } from './SymbolSurfaces.tsx'
+import { deriveReferenceBrowserView, pinReferenceBrowser, type PinnedReferenceSnapshot } from './symbol-surfaces-state.ts'
+import { computeTabOverflow, estimateTabWidth, formatOverflowTabLabel, mergeTabGroups, type EditorGroupId, type TabOverflowResult } from './editor-tab-groups.ts'
 import { fetchGitStatusSummary, type GitStatusSummary } from './git-status.ts'
 
 /** 文件预览类型（HANDOFF §七.6）：md/svg 双模式可切；图片/视频仅预览。 */
@@ -198,9 +201,9 @@ const EXPLORER_MAX_WIDTH = 360
 const STORAGE_KEY = 'corum.ide.editor.v1'
 
 interface PersistedEditorState {
-  /** 已打开 tab 路径（启动时 readFile 重载内容）。 */
+  /** 已打开 tab 路径（单栏 / A 组；启动时 readFile 重载内容）。 */
   tabs: string[]
-  /** 激活 tab 路径。 */
+  /** 激活 tab 路径（单栏 / A 组）。 */
   activePath: string | null
   /** 资源管理器子面板宽度。 */
   explorerWidth: number
@@ -208,6 +211,20 @@ interface PersistedEditorState {
   explorerCollapsed: boolean
   /** 文件树展开的目录路径。 */
   expandedDirs: string[]
+  /** 是否开启左右分栏（A｜B 两组 tab + 各自编辑区）。 */
+  splitEditor?: boolean
+  /** B 组已打开 tab 路径（与 A 组独立；启动时 readFile 重载）。 */
+  tabsB?: string[]
+  /** B 组激活 tab 路径。 */
+  activePathB?: string | null
+  /** 当前聚焦的编辑分组（面包屑 / 状态栏 / 参考浏览器 / 上下文窗跟随它）。 */
+  focusedGroup?: EditorGroupId
+}
+
+/** 单个编辑分组的 tab 状态。 */
+interface EditorGroupState {
+  tabs: EditorTab[]
+  activePath: string | null
 }
 
 function loadPersisted(root: string): Partial<PersistedEditorState> {
@@ -238,6 +255,8 @@ function useDarkTheme(): boolean {
 /** The resident merged editor card (see module doc). */
 export interface ProjectEditorState extends PersistedEditorState {
   openTabs: EditorTab[]
+  /** B 组打开 tab 的完整内存态（含内容/dirty；同 path 与 A 组共享对象引用）。 */
+  openTabsB?: EditorTab[]
 }
 
 export function EditorColumn(props: EditorColumnProps): React.ReactElement {
@@ -318,6 +337,299 @@ interface BrowserModeProps {
   onBrowserClose: () => void
 }
 
+/**
+ * 单组文件 tab 条（`jg7WK` / 双栏下的 `ghd9Q`·`s0TmPz`）：
+ * - 宽度足够时子节点顺序：`tab… → btn-add(24×24) → sp → editorActions`（`+` 紧跟最后一个 tab）；
+ * - 溢出时按稿面 `UBFq3` 改为：`btn-add(最前) → 可见 tab… → tab·⋯ 折叠组(K6zeB) → sp → editorActions`；
+ * - 溢出不横向滚动（`.tabList` overflow: hidden），点击 `⋯` 弹出 250 宽 `cF5Mq` 菜单列出其余 tab 的带目录前缀路径。
+ */
+function EditorTabStrip({
+  groupId,
+  tabs,
+  activePath,
+  dragTabPath,
+  onDragTabChange,
+  onReorderTab,
+  onActivateTab,
+  onPinTab,
+  onCloseTab,
+  onToggleViewMode,
+  onContextMenu,
+  onFocusGroup,
+  onToggleExplorerCollapsed,
+  explorerCollapsed,
+  splitEditor,
+  activeTab,
+  onToggleSplitEditor,
+  onToggleCreateRequest,
+}: {
+  groupId: EditorGroupId
+  tabs: EditorTab[]
+  activePath: string | null
+  dragTabPath: string | null
+  onDragTabChange: (path: string | null) => void
+  onReorderTab: (groupId: EditorGroupId, dragPath: string, targetPath: string) => void
+  onActivateTab: (groupId: EditorGroupId, path: string) => void
+  onPinTab: (groupId: EditorGroupId, path: string) => void
+  onCloseTab: (groupId: EditorGroupId, path: string) => void
+  onToggleViewMode: (groupId: EditorGroupId, path: string) => void
+  onContextMenu: (e: React.MouseEvent, groupId: EditorGroupId, path: string) => void
+  onFocusGroup: (groupId: EditorGroupId) => void
+  onToggleExplorerCollapsed: (forceOpen?: boolean) => void
+  explorerCollapsed: boolean
+  splitEditor: boolean
+  activeTab: EditorTab | null
+  onToggleSplitEditor: () => void
+  onToggleCreateRequest: () => void
+}): React.ReactElement {
+  const tabListRef = useRef<HTMLDivElement | null>(null)
+  const chipRef = useRef<HTMLButtonElement | null>(null)
+  const [stripWidth, setStripWidth] = useState(0)
+  const [measuredWidths, setMeasuredWidths] = useState<Record<string, number>>({})
+  const [chipWidth, setChipWidth] = useState(52)
+  const [overflowMenuPos, setOverflowMenuPos] = useState<{ x: number; y: number } | null>(null)
+
+  // 监听 tab 条可用宽度变化（窗口缩放、资源管理器调宽、左右分栏切换）；useLayoutEffect 首帧 paint 前测好避免闪烁。
+  useLayoutEffect(() => {
+    const el = tabListRef.current
+    if (el === null) return
+    setStripWidth(el.clientWidth)
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => setStripWidth(el.clientWidth))
+    observer.observe(el)
+    // jsdom 等无 ResizeObserver 触发环境兜底监听 window resize
+    const onResize = (): void => setStripWidth(el.clientWidth)
+    window.addEventListener('resize', onResize)
+    return () => { observer.disconnect(); window.removeEventListener('resize', onResize) }
+  }, [])
+
+  // 实测已渲染 tab 与折叠组的像素宽，回填给窗口计算（未渲染/未测到的 tab 用估算值）。
+  useLayoutEffect(() => {
+    const el = tabListRef.current
+    if (el === null) return
+    const next: Record<string, number> = {}
+    for (const node of el.querySelectorAll<HTMLElement>('[data-editor-tab]')) {
+      const key = node.dataset.editorTab
+      const w = node.getBoundingClientRect().width
+      if (key !== undefined && w > 0) next[key] = w
+    }
+    setMeasuredWidths(prev => {
+      let changed = false
+      for (const k of Object.keys(next)) {
+        if (prev[k] !== next[k]) { changed = true; break }
+      }
+      return changed ? { ...prev, ...next } : prev
+    })
+    const cw = chipRef.current?.getBoundingClientRect().width ?? 0
+    if (cw > 0) setChipWidth(prev => Math.abs(prev - cw) < 0.5 ? prev : cw)
+  })
+
+  // 溢出菜单：点外部 / Escape / 窗口失焦关闭（点 `⋯` 按钮本身走 toggle，不拦截）。
+  useEffect(() => {
+    if (overflowMenuPos === null) return
+    const onDown = (ev: Event) => {
+      const target = ev.target as HTMLElement | null
+      if (target?.closest?.('[data-tab-overflow-menu]') || target?.closest?.('[data-tab-overflow-chip]')) return
+      setOverflowMenuPos(null)
+    }
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOverflowMenuPos(null) }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('blur', onDown)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('blur', onDown)
+    }
+  }, [overflowMenuPos])
+
+  const widths = tabs.map(t => measuredWidths[t.path] ?? estimateTabWidth(t.title, t.content !== t.savedContent, t.kind === 'markdown' || t.kind === 'svg'))
+  // 当 stripWidth 测得 0（jsdom 无布局）时不做估算折叠，保持原有全渲染行为；
+  // 真实浏览器里 clientWidth 一旦 >0 立即按真实宽度折叠（首帧 useLayoutEffect 在 paint 前量好）。
+  const availableForTabs = stripWidth > 0 ? Math.max(0, stripWidth - 25) : Number.POSITIVE_INFINITY
+  const overflowResult: TabOverflowResult<EditorTab> = computeTabOverflow(tabs, widths, availableForTabs, activePath, chipWidth)
+
+  const btnAdd = (
+    <button
+      type="button"
+      className={css.btnAdd}
+      aria-label="新建文件"
+      title="新建文件"
+      data-tab-add=""
+      onClick={() => {
+        onFocusGroup(groupId)
+        if (explorerCollapsed) onToggleExplorerCollapsed(true)
+        onToggleCreateRequest()
+      }}
+    >
+      <Plus size={13} strokeWidth={1.8} />
+    </button>
+  )
+
+  return (
+    <div className={css.tabs} data-tab-strip={groupId}>
+      <div className={css.tabList} aria-label={groupId === 'A' ? '已打开的文件' : '已打开的文件（B 组）'} ref={tabListRef} onMouseDown={() => onFocusGroup(groupId)}>
+        {overflowResult.overflow && btnAdd}
+        {overflowResult.visibleTabs.map((tab) => {
+          const dirty = tab.content !== tab.savedContent
+          return (
+            <div
+              key={tab.path}
+              className={`${css.tab}${tab.path === activePath ? ` ${css.tabActive}` : ''}${tab.preview ? ` ${css.tabPreview}` : ''}${dragTabPath === tab.path ? ` ${css.tabDragging}` : ''}`}
+              data-tab-active={tab.path === activePath || undefined}
+              data-editor-tab={tab.path}
+              title={isExternalPreviewPath(tab.path) ? tab.title : tab.path}
+              draggable
+              onDragStart={(e) => {
+                onDragTabChange(tab.path)
+                e.dataTransfer.effectAllowed = 'move'
+                e.dataTransfer.setData('text/plain', tab.path)
+              }}
+              onDragEnd={() => onDragTabChange(null)}
+              onDragOver={(e) => {
+                if (dragTabPath !== null && dragTabPath !== tab.path) {
+                  e.preventDefault()
+                  e.dataTransfer.dropEffect = 'move'
+                }
+              }}
+              onDrop={(e) => {
+                e.preventDefault()
+                if (dragTabPath === null || dragTabPath === tab.path) return
+                onReorderTab(groupId, dragTabPath, tab.path)
+                onDragTabChange(null)
+              }}
+              onClick={() => { onFocusGroup(groupId); onActivateTab(groupId, tab.path) }}
+              onDoubleClick={() => onPinTab(groupId, tab.path)}
+              onAuxClick={(e) => {
+                // Middle-click closes the tab (VS Code semantics).
+                if (e.button === 1) {
+                  e.preventDefault()
+                  onCloseTab(groupId, tab.path)
+                }
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault()
+                onContextMenu(e, groupId, tab.path)
+              }}
+            >
+              <span className={css.tabFileIcon}><FileTypeIcon name={tab.title} size={12} /></span>
+              <span className={css.tabTitle}>{tab.title}</span>
+              {dirty && <span className={css.tabDirty} aria-label="未保存" />}
+              {(tab.kind === 'markdown' || tab.kind === 'svg') && (
+                <button
+                  type="button"
+                  className={css.tabViewModeBtn}
+                  title={tab.viewMode === 'preview' ? '查看源码' : '预览'}
+                  onClick={(e) => { e.stopPropagation(); onToggleViewMode(groupId, tab.path) }}
+                >
+                  {tab.viewMode === 'preview' ? <Code size={11} strokeWidth={2} /> : <Eye size={11} strokeWidth={2} />}
+                </button>
+              )}
+              <button
+                type="button"
+                className={css.tabCloseBtn}
+                title="关闭"
+                onClick={(e) => { e.stopPropagation(); onCloseTab(groupId, tab.path) }}
+              >
+                <X size={11} strokeWidth={1.8} />
+              </button>
+            </div>
+          )
+        })}
+        {/* K6zeB「tab · ⋯ 折叠组」：仅溢出时出现，显示「⋯」+ 被折叠 tab 数 */}
+        {overflowResult.overflow && (
+          <button
+            ref={chipRef}
+            type="button"
+            className={css.tabOverflowChip}
+            aria-label={`展开其余 ${overflowResult.hiddenTabs.length} 个标签页`}
+            aria-expanded={overflowMenuPos !== null}
+            title="其余已打开标签页"
+            data-tab-overflow-chip=""
+            onClick={(e) => {
+              e.stopPropagation()
+              if (overflowMenuPos !== null) { setOverflowMenuPos(null); return }
+              const rect = e.currentTarget.getBoundingClientRect()
+              setOverflowMenuPos({ x: rect.left, y: rect.bottom })
+            }}
+          >
+            <span className={css.tabOverflowDots}>⋯</span>
+            <span className={css.tabOverflowCount}>{overflowResult.hiddenTabs.length}</span>
+          </button>
+        )}
+        {!overflowResult.overflow && btnAdd}
+        <div className={css.spacer} />
+      </div>
+      <div className={css.editorActions}>
+        {/* u8oIUD 三动作：`columns-2` 拆分编辑器 / `panel-bottom` 终端面板 / `panel-right-close` 收起资源管理器 */}
+        <button
+          type="button"
+          className={css.editorAction}
+          aria-label={splitEditor ? '取消左右分栏' : '拆分编辑器'}
+          aria-pressed={splitEditor}
+          title={splitEditor ? '取消左右分栏' : '拆分编辑器'}
+          disabled={splitEditor ? false : activeTab === null || activeTab.diff !== undefined || activeTab.kind === 'image' || activeTab.kind === 'video' || activeTab.kind === 'svg'}
+          onClick={() => { onFocusGroup(groupId); onToggleSplitEditor() }}
+        >
+          <Columns2 size={15} strokeWidth={1.8} />
+        </button>
+        <button
+          type="button"
+          className={css.editorAction}
+          aria-label="终端面板"
+          title="终端面板（当前 celer 面板容器未挂载底部终端，暂不可用）"
+          disabled
+        >
+          <PanelBottom size={15} strokeWidth={1.8} />
+        </button>
+        {/* `JZbkt`：唤出资源管理器只在资源管理器收起态出现在 tab-actions 第 3 位；
+            收起钮按稿面 `w3WL0` 放在资源管理器头内最后一位。 */}
+        {explorerCollapsed && (
+          <button
+            type="button"
+            className={`${css.editorAction} ${css.btnOpenExplorer}`}
+            aria-label="唤出资源管理器"
+            title="唤出资源管理器"
+            onClick={() => { onToggleExplorerCollapsed(true) }}
+          >
+            <PanelRightOpen size={15} strokeWidth={1.8} />
+          </button>
+        )}
+      </div>
+      {/* cF5Mq「menu · 溢出 tab」：250 宽、item 28 高、file-code 12 图标 + 带目录前缀路径。
+          createPortal 到 body：避免被 .editorMain overflow:hidden 裁剪或被玻璃祖先 backdrop-filter 改变 fixed 包含块。 */}
+      {overflowMenuPos !== null && overflowResult.overflow && typeof document !== 'undefined' && createPortal(
+        <div
+          className={css.tabOverflowMenu}
+          style={{ left: overflowMenuPos.x, top: overflowMenuPos.y }}
+          data-tab-overflow-menu={groupId}
+          role="menu"
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          {overflowResult.hiddenTabs.map(tab => (
+            <button
+              key={tab.path}
+              type="button"
+              className={css.tabOverflowItem}
+              role="menuitem"
+              title={tab.path}
+              data-overflow-tab-item={tab.path}
+              onClick={() => {
+                setOverflowMenuPos(null)
+                onActivateTab(groupId, tab.path)
+              }}
+            >
+              <span className={css.tabOverflowItemIcon}><FileCode size={12} strokeWidth={1.8} /></span>
+              <span className={css.tabOverflowItemText}>{formatOverflowTabLabel(tab.path, tab.title)}</span>
+            </button>
+          ))}
+        </div>,
+        document.body,
+      )}
+    </div>
+  )
+}
+
 function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi, explorer, readFile, readBinary, writeFile, mkdirp, deletePath, renamePath, absolutePath, revealPath, addToConversation, addSelectionToConversation, releaseExternalPreview, startWatch, onFileChanged, browserOpen, browserUrl, onBrowserOpen, onBrowserClose }: EditorColumnProps & BrowserModeProps & { projectRoot: string }): React.ReactElement {
   const dark = useDarkTheme()
   const cached = useMemo(() => projectStates.get(projectKey(projectRoot)), [projectStates, projectRoot])
@@ -328,10 +640,42 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     setExplorerCollapsed((prev) => forceOpen === true ? false : !prev)
   }, [])
 
-  // ── Tab management ──
-  const [tabs, setTabs] = useState<EditorTab[]>(cached?.openTabs ?? [])
-  const [activePath, setActivePath] = useState<string | null>(persisted.activePath ?? null)
+  // ── Tab management（A/B 两组独立 tabs + activePath；单栏态 activeGroup 即 A 组） ──
+  const [groupA, setGroupA] = useState<EditorGroupState>(() => ({ tabs: cached?.openTabs ?? [], activePath: persisted.activePath ?? null }))
+  const [groupB, setGroupB] = useState<EditorGroupState>(() => {
+    const initialOpenB = cached?.openTabsB ?? []
+    const wantedB = persisted.activePathB ?? initialOpenB[0]?.path ?? null
+    const validB = wantedB !== null && initialOpenB.some(t => t.path === wantedB) ? wantedB : initialOpenB[0]?.path ?? null
+    return { tabs: initialOpenB, activePath: validB }
+  })
+  const [focusedGroup, setFocusedGroup] = useState<EditorGroupId>(() => persisted.focusedGroup === 'B' ? 'B' : 'A')
+  const [splitEditor, setSplitEditor] = useState(() => persisted.splitEditor ?? false)
+  // 聚焦栏跟随分栏开关约束：非分栏态只有 A 组。
+  const effectiveFocusGroup: EditorGroupId = splitEditor && focusedGroup === 'B' ? 'B' : 'A'
+  const activeGroup = effectiveFocusGroup === 'B' ? groupB : groupA
+  const setActiveGroup = effectiveFocusGroup === 'B' ? setGroupB : setGroupA
+  const tabs = activeGroup.tabs
+  const activePath = activeGroup.activePath
+  const setTabs = useCallback((updater: React.SetStateAction<EditorTab[]>) => {
+    setActiveGroup(prev => ({
+      ...prev,
+      tabs: typeof updater === 'function' ? updater(prev.tabs) : updater,
+    }))
+  }, [setActiveGroup])
+  const setActivePath = useCallback((updater: React.SetStateAction<string | null>) => {
+    setActiveGroup(prev => ({
+      ...prev,
+      activePath: typeof updater === 'function' ? updater(prev.activePath) : updater,
+    }))
+  }, [setActiveGroup])
   const activeTab = useMemo(() => tabs.find(t => t.path === activePath) ?? null, [tabs, activePath])
+  const tabCountTotal = groupA.tabs.length + groupB.tabs.length
+  /** 路径重命名后同步修正 activePath。 */
+  const mapActivePath = (prev: string | null, from: string, to: string): string | null => {
+    if (prev === from) return to
+    if (prev !== null && prev.startsWith(`${from}/`)) return to + prev.slice(from.length)
+    return prev
+  }
   // ── 统一弹窗（替原生 alert/confirm）：confirm=双键确认执行 / info=单键错误告知。
   const [dialog, setDialog] = useState<
     | { kind: 'confirm'; title: string; message: string; warning?: string; confirmLabel: string; danger?: boolean; onConfirm: () => void }
@@ -366,6 +710,13 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   } | null>(null)
   /** 参考浏览器可见开关（F5 / 面包屑符号切换；稿面：右列出或收起引用列表，不改变编辑器宽度）。 */
   const [refPanelOpen, setRefPanelOpen] = useState(true)
+  /** 点参考面板 loc 行后钉住的符号快照（仅属于当前 activePath；光标移动不再改变参考面板内容）。 */
+  const [pinnedReference, setPinnedReference] = useState<PinnedReferenceSnapshot | null>(null)
+  /** 切换参考浏览器（F5 / 面包屑符号）：同时解除钉住，回到跟随光标语义。 */
+  const toggleReferenceBrowser = useCallback(() => {
+    setPinnedReference(null)
+    setRefPanelOpen(v => !v)
+  }, [])
   /** 底部上下文窗可见开关（F6 切换；光标进入函数体时自动展开，取不到函数体范围则不显示）。 */
   const [ctxPanelOpen, setCtxPanelOpen] = useState(true)
   /** 当前模型 Error 级诊断数（Monaco markers）。 */
@@ -376,8 +727,6 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   const [navLatestAt, setNavLatestAt] = useState<number | null>(null)
   /** git 状态摘要（`gitCore` RPC；拿不到 = null，对应文案降级省略）。 */
   const [gitSummary, setGitSummary] = useState<GitStatusSummary | null>(null)
-  /** 稿面右侧动作组：「拆分编辑器」——本地真实并排拆分预览当前文件源码。 */
-  const [splitEditor, setSplitEditor] = useState(false)
   /** tab 条 `+`（`QLOSG`）触发资源管理器新建输入行的信号。 */
   const [createRequestSignal, setCreateRequestSignal] = useState(0)
   /** Models of closed tabs to dispose (consumed once by MonacoEditor). */
@@ -416,105 +765,137 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   // 文件树刷新生成号（watch / 新建 / 删除 / 重命名后 bump → ExplorerPane 重载受影响目录）。
   const [treeRefreshGen, setTreeRefreshGen] = useState(0)
 
+  // 持久化到 projectStates：openTabs/tabs/activePath 为 A 组（与既有脏检查/缓存契约兼容），
+  // B 组独立写 openTabsB/tabsB/activePathB/splitEditor/focusedGroup。
   useLayoutEffect(() => {
-    projectStates.set(projectKey(projectRoot), { openTabs: tabs, tabs: tabs.map(t => t.path), activePath, expandedDirs, explorerWidth, explorerCollapsed })
-  }, [projectStates, projectRoot, tabs, activePath, expandedDirs, explorerWidth, explorerCollapsed])
+    projectStates.set(projectKey(projectRoot), {
+      openTabs: groupA.tabs,
+      tabs: groupA.tabs.map(t => t.path),
+      activePath: groupA.activePath,
+      expandedDirs,
+      explorerWidth,
+      explorerCollapsed,
+      splitEditor,
+      openTabsB: groupB.tabs,
+      tabsB: groupB.tabs.filter(t => !isExternalPreviewPath(t.path)).map(t => t.path),
+      activePathB: groupB.activePath !== null && isExternalPreviewPath(groupB.activePath) ? null : groupB.activePath,
+      focusedGroup: effectiveFocusGroup,
+    })
+  }, [projectStates, projectRoot, groupA, groupB, effectiveFocusGroup, splitEditor, expandedDirs, explorerWidth, explorerCollapsed])
 
-  // ── 持久化（tabs/activePath/explorerWidth/explorerCollapsed/expandedDirs） ──
+  // ── 持久化（localStorage：A/B 两组 tabs/activePath + splitEditor + 资源管理器状态） ──
   useEffect(() => {
+    const cleanPath = (p: string | null): string | null => p !== null && isExternalPreviewPath(p) ? null : p
     const state: PersistedEditorState = {
-      tabs: tabs.filter(t => !isExternalPreviewPath(t.path)).map(t => t.path),
-      activePath: activePath !== null && isExternalPreviewPath(activePath) ? null : activePath,
+      tabs: groupA.tabs.filter(t => !isExternalPreviewPath(t.path)).map(t => t.path),
+      activePath: cleanPath(groupA.activePath),
       explorerWidth,
       explorerCollapsed,
       expandedDirs,
+      splitEditor,
+      tabsB: groupB.tabs.filter(t => !isExternalPreviewPath(t.path)).map(t => t.path),
+      activePathB: cleanPath(groupB.activePath),
+      focusedGroup: effectiveFocusGroup,
     }
     try {
       localStorage.setItem(`${STORAGE_KEY}:${projectKey(projectRoot)}`, JSON.stringify(state))
     } catch {
       // localStorage 写失败（隐私模式）不影响功能
     }
-  }, [projectRoot, tabs, activePath, explorerWidth, explorerCollapsed, expandedDirs])
+  }, [projectRoot, groupA, groupB, effectiveFocusGroup, splitEditor, explorerWidth, explorerCollapsed, expandedDirs])
 
-  // ── 启动时恢复持久化的 tabs（内容从磁盘重载） ──
-  const restoredRef = useRef(cached !== undefined)
-  useEffect(() => {
-    let disposed = false
-    for (const tab of cached?.openTabs ?? []) {
-      if (tab.diff !== undefined || tab.kind === 'image' || tab.kind === 'video') continue
-      void readFile(tab.path).then(result => {
-        if (disposed) return
-        setTabs(prev => prev.map(current => {
-          if (current.path !== tab.path) return current
+  // 两组共享的「外部重读并回写」逻辑：同 path 同时出现在 A/B 组时同步刷新两组内容。
+  const reloadPathsIntoGroups = useCallback((paths: readonly string[]) => {
+    for (const path of paths) {
+      void readFile(path).then(result => {
+        const apply = (prev: EditorTab[]): EditorTab[] => prev.map(current => {
+          if (current.path !== path) return current
           if (!result.ok || result.value === undefined) return { ...current, error: result.error?.message ?? '读取失败' }
           if (current.content !== current.savedContent) return result.value.content === current.content
             ? { ...current, savedContent: current.content, externalChanged: false, error: null }
             : { ...current, externalChanged: result.value.content !== current.savedContent }
           return { ...current, content: result.value.content, savedContent: result.value.content, error: null, externalChanged: false }
-        }))
+        })
+        setGroupA(prev => ({ ...prev, tabs: apply(prev.tabs) }))
+        setGroupB(prev => ({ ...prev, tabs: apply(prev.tabs) }))
       }).catch(() => {})
     }
-    return () => { disposed = true }
-  }, [cached, readFile])
+  }, [readFile])
+
+  // ── 启动时恢复持久化的 tabs（内容从磁盘重载） ──
+  const restoredRef = useRef(cached !== undefined)
+  useEffect(() => {
+    reloadPathsIntoGroups([...(cached?.openTabs ?? []), ...(cached?.openTabsB ?? [])].map(t => t.path))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   useEffect(() => {
     if (restoredRef.current) return
     restoredRef.current = true
     // 合成 tab（对比 diff `diff://…` 与 Review 卡的改动 diff `reviewdiff://…`）都
     // **不能**持久化：它们的 `diff` 字段（两侧路径/内存原文）没有落盘，重启后按普通
     // 文件 tab 恢复会去 readFile 一个假路径，得到一个报错的坏 tab。
-    // （早期只排除了 `diff://`，`reviewdiff://` 不以它开头，于是漏了 —— 用户已复现。）
-    const paths = (persisted.tabs ?? [])
-      .filter(p => !p.startsWith(DIFF_PATH_PREFIX) && !p.startsWith(REVIEW_DIFF_PREFIX) && !isExternalPreviewPath(p))
-    if (paths.length === 0) return
-    // 并发恢复所有 tab（内容 readFile 重载）；恢复的 tab 都是固定（非预览）。
-    for (const path of paths) {
-      const title = path.split('/').pop() ?? path
-      const kind = previewKindFromPath(path)
-      const placeholder: EditorTab = {
-        path,
-        title,
-        content: '',
-        savedContent: '',
-        language: languageFromPath(path, 'plaintext'),
-        error: null,
-        externalChanged: false,
-        preview: false,
-        ...(kind !== null ? { kind, viewMode: 'preview' as const } : {}),
-      }
-      setTabs(prev => prev.some(t => t.path === path) ? prev : [...prev, placeholder])
-      // 图片/视频是二进制——不 read（host 也会拒绝），内容恒空。
-      if (kind === 'image' || kind === 'video') continue
-      readFile(path).then((result) => {
-        if (result.ok && result.value !== undefined) {
-          setTabs(prev => prev.map(t => t.path === path
-            ? { ...t, content: result.value!.content, savedContent: result.value!.content, language: result.value!.language || t.language }
-            : t,
-          ))
-        } else {
-          const msg = result.error?.message ?? '读取失败'
-          setTabs(prev => prev.map(t => t.path === path ? { ...t, error: msg } : t))
+    const isRestorablePath = (p: string): boolean =>
+      !p.startsWith(DIFF_PATH_PREFIX) && !p.startsWith(REVIEW_DIFF_PREFIX) && !isExternalPreviewPath(p)
+    const restoreInto = (setter: React.Dispatch<React.SetStateAction<EditorGroupState>>, wantedActive: string | null, rawPaths: string[]): void => {
+      const paths = rawPaths.filter(isRestorablePath)
+      if (paths.length === 0) return
+      const validActive = wantedActive !== null && paths.includes(wantedActive) ? wantedActive : paths[0]
+      setter(prev => ({ ...prev, activePath: prev.activePath ?? validActive }))
+      for (const path of paths) {
+        const title = path.split('/').pop() ?? path
+        const kind = previewKindFromPath(path)
+        const placeholder: EditorTab = {
+          path,
+          title,
+          content: '',
+          savedContent: '',
+          language: languageFromPath(path, 'plaintext'),
+          error: null,
+          externalChanged: false,
+          preview: false,
+          ...(kind !== null ? { kind, viewMode: 'preview' as const } : {}),
         }
-      }).catch((err) => {
-        setTabs(prev => prev.map(t => t.path === path ? { ...t, error: String(err) } : t))
-      })
-    }
-    // 有恢复的 tab → 点亮编辑器区域
-    showEditor()
-  }, [persisted.tabs, readFile, showEditor])
-
-  /** Open a file tab (or switch to it if already open). Called by ExplorerPane click.
-   *  `preview: true` = VS Code 预览语义（斜体临时 tab，替换已有预览位；编辑/双击 tab 固定）。 */
-  const openFile = useCallback(async (path: string, opts?: { preview?: boolean; pin?: boolean }) => {
-    const wantPreview = opts?.preview ?? false
-    // 打开文件时自动点亮编辑器区域（取消默认隐藏）。
-    showEditor()
-    // Already open? Just activate；pin=true 同时取消预览态（双击树文件）。
-    const existing = tabs.find(t => t.path === path)
-    if (existing !== undefined && !isExternalPreviewPath(path)) {
-      setActivePath(path)
-      if (opts?.pin === true && existing.preview) {
-        setTabs(prev => prev.map(t => t.path === path ? { ...t, preview: false } : t))
+        setter(prev => prev.tabs.some(t => t.path === path) ? prev : { ...prev, tabs: [...prev.tabs, placeholder] })
+        // 图片/视频是二进制——不 read（host 也会拒绝），内容恒空。
+        if (kind === 'image' || kind === 'video') continue
+        readFile(path).then((result) => {
+          const apply = (t: EditorTab): EditorTab => {
+            if (t.path !== path) return t
+            if (result.ok && result.value !== undefined) {
+              return { ...t, content: result.value.content, savedContent: result.value.content, language: result.value.language || t.language }
+            }
+            return { ...t, error: result.error?.message ?? '读取失败' }
+          }
+          setter(prev => ({ ...prev, tabs: prev.tabs.map(apply) }))
+        }).catch((err) => {
+          setter(prev => ({ ...prev, tabs: prev.tabs.map(t => t.path === path ? { ...t, error: String(err) } : t) }))
+        })
       }
+    }
+    restoreInto(setGroupA, persisted.activePath ?? null, persisted.tabs ?? [])
+    if (persisted.splitEditor === true) {
+      restoreInto(setGroupB, persisted.activePathB ?? null, persisted.tabsB ?? [])
+    }
+    if ((persisted.tabs?.length ?? 0) > 0 || (persisted.tabsB?.length ?? 0) > 0) showEditor()
+  }, [persisted, readFile, showEditor])
+
+  /** Open a file tab (or switch to it if already open) 到指定分组（默认当前聚焦组）。 */
+  const openFileInGroup = useCallback(async (groupId: EditorGroupId, path: string, opts?: { preview?: boolean; pin?: boolean }) => {
+    const wantPreview = opts?.preview ?? false
+    // 打开文件时自动点亮编辑器区域（取消默认隐藏），并聚焦目标分组。
+    showEditor()
+    setFocusedGroup(groupId)
+    const targetGroup = groupId === 'B' ? groupB : groupA
+    const setter = groupId === 'B' ? setGroupB : setGroupA
+    // Already open? Just activate；pin=true 同时取消预览态（双击树文件）。
+    const existing = targetGroup.tabs.find(t => t.path === path)
+    if (existing !== undefined && !isExternalPreviewPath(path)) {
+      setter(prev => ({
+        ...prev,
+        activePath: path,
+        tabs: opts?.pin === true && existing.preview ? prev.tabs.map(t => t.path === path ? { ...t, preview: false } : t) : prev.tabs,
+      }))
       return
     }
     // Create a placeholder tab, then load content.
@@ -534,31 +915,41 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     }
     // 预览位被顶替的旧 tab 也是一次「关闭」：外部预览令牌一并撤销
     // （否则「单预览位替换」会让登记只增不减）。
-    if (wantPreview) releaseExternalTabs(tabs.filter(t => t.preview && t.path !== path).map(t => t.path))
-    setTabs(prev => {
-      // 预览 tab 替换已有预览位（VS Code 单预览语义）。
-      const base = wantPreview ? prev.filter(t => !t.preview) : prev
-      return [...base.filter(t => t.path !== path), newTab]
+    if (wantPreview) releaseExternalTabs(targetGroup.tabs.filter(t => t.preview && t.path !== path).map(t => t.path))
+    setter(prev => {
+      // 预览 tab 替换本组已有预览位（VS Code 单预览语义，各组独立）。
+      const base = wantPreview ? prev.tabs.filter(t => !t.preview) : prev.tabs
+      return { ...prev, tabs: [...base.filter(t => t.path !== path), newTab], activePath: path }
     })
-    setActivePath(path)
     // 图片/视频是二进制——不 read（host 端对二进制扩展名也直接拒绝），
     // 内容恒空，预览组件自取（图片 readBinary / 视频 /corumfs URL）。
     if (kind === 'image' || kind === 'video') return
     try {
       const result = await readFile(path)
-      if (result.ok && result.value !== undefined) {
-        setTabs(prev => prev.map(t => t.path === path
-          ? { ...t, content: result.value!.content, savedContent: result.value!.content, language: result.value!.language || t.language, externalChanged: false }
-          : t,
-        ))
-      } else {
-        const msg = result.error?.message ?? '读取失败'
-        setTabs(prev => prev.map(t => t.path === path ? { ...t, error: msg } : t))
+      const loaded = result.ok && result.value !== undefined ? result.value : null
+      const msg = result.error?.message ?? '读取失败'
+      const applyLoaded = (t: EditorTab): EditorTab => {
+        if (t.path !== path) return t
+        if (loaded !== null) {
+          return { ...t, content: loaded.content, savedContent: loaded.content, language: loaded.language || t.language, externalChanged: false }
+        }
+        return { ...t, error: msg }
       }
+      setter(prev => ({ ...prev, tabs: prev.tabs.map(applyLoaded) }))
+      // 同一文件同时开在另一组时同步加载结果，避免另一组停在 placeholder 空串。
+      const otherSetter = groupId === 'B' ? setGroupA : setGroupB
+      otherSetter(prev => prev.tabs.some(t => t.path === path) ? { ...prev, tabs: prev.tabs.map(applyLoaded) } : prev)
     } catch (err) {
-      setTabs(prev => prev.map(t => t.path === path ? { ...t, error: String(err) } : t))
+      const msg = String(err)
+      setter(prev => ({ ...prev, tabs: prev.tabs.map(t => t.path === path ? { ...t, error: msg } : t) }))
     }
-  }, [tabs, readFile, showEditor, releaseExternalTabs])
+  }, [groupA, groupB, readFile, showEditor, releaseExternalTabs])
+
+  /** 当前聚焦组的 openFile（供面包屑跳转 / 资源管理器 / 快捷键 / 服务入口）。 */
+  const openFile = useCallback(
+    (path: string, opts?: { preview?: boolean; pin?: boolean }) => openFileInGroup(effectiveFocusGroup, path, opts),
+    [openFileInGroup, effectiveFocusGroup],
+  )
 
   // ── 面包屑回溯历史 / git 状态摘要（依赖 openFile / treeRefreshGen，放在其声明之后） ──
   // 注意：仅在「切文件 / 光标停稳 >300ms」时记一次落点，避免逐字符移动把栈刷满。
@@ -580,7 +971,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'F5' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault()
-        setRefPanelOpen(v => !v)
+        toggleReferenceBrowser()
       } else if (e.key === 'F6' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault()
         setCtxPanelOpen(v => !v)
@@ -588,7 +979,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  }, [toggleReferenceBrowser])
   const jumpNavHistory = useCallback((delta: -1 | 1) => {
     const next = stepNavHistory(navHistory, delta)
     if (next === navHistory) return
@@ -695,16 +1086,20 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   }, [diffSideBySide])
 
   /** 固定预览 tab（双击 tab / 编辑后 / 双击树文件）。 */
-  const pinTab = useCallback((path: string) => {
-    setTabs(prev => prev.map(t => t.path === path && t.preview ? { ...t, preview: false } : t))
+  const pinTab = useCallback((groupId: EditorGroupId, path: string) => {
+    const setter = groupId === 'B' ? setGroupB : setGroupA
+    setter(prev => ({ ...prev, tabs: prev.tabs.map(t => t.path === path && t.preview ? { ...t, preview: false } : t) }))
   }, [])
 
   /** 源码 ⟷ 预览切换（md/svg tab；VS Code Ctrl+Shift+V 语义）。 */
-  const toggleViewMode = useCallback((path: string) => {
-    setTabs(prev => prev.map(t => t.path === path && (t.kind === 'markdown' || t.kind === 'svg')
-      ? { ...t, viewMode: t.viewMode === 'preview' ? 'source' : 'preview' }
-      : t,
-    ))
+  const toggleViewMode = useCallback((groupId: EditorGroupId, path: string) => {
+    const setter = groupId === 'B' ? setGroupB : setGroupA
+    setter(prev => ({
+      ...prev,
+      tabs: prev.tabs.map(t => t.path === path && (t.kind === 'markdown' || t.kind === 'svg')
+        ? { ...t, viewMode: t.viewMode === 'preview' ? 'source' : 'preview' }
+        : t),
+    }))
   }, [])
 
   /** 打开 diff tab（VS Code「与已选项目比较」）：只读双侧 diff，内容立即从
@@ -753,26 +1148,26 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
    * `note` 非空表示重建不完整（该文件被整文件覆盖写过等），作为横幅提示如实
    * 告知用户「左侧是尽力重建、可能不等于会话开始时的内容」。
    */
-  /** Close a tab. If dirty, confirm first (save / discard / cancel). */
-  const closeTab = useCallback((path: string) => {
+  /** Close a tab in the owning group. If dirty, confirm first (save / discard / cancel). */
+  const closeTab = useCallback((groupId: EditorGroupId, path: string) => {
+    const targetTabs = groupId === 'B' ? groupB.tabs : groupA.tabs
+    const otherTabs = groupId === 'B' ? groupA.tabs : groupB.tabs
     const doClose = (): void => {
-      setTabs(prev => {
-        const idx = prev.findIndex(t => t.path === path)
+      const groupSetter = groupId === 'B' ? setGroupB : setGroupA
+      groupSetter(prev => {
+        const idx = prev.tabs.findIndex(t => t.path === path)
         if (idx < 0) return prev
-        const next = prev.filter(t => t.path !== path)
-        // If closing the active tab, switch to the neighbour.
-        if (activePath === path) {
-          const neighbour = next[idx] ?? next[idx - 1] ?? null
-          setActivePath(neighbour?.path ?? null)
-        }
-        return next
+        const next = prev.tabs.filter(t => t.path !== path)
+        const nextActive = prev.activePath === path ? (next[idx] ?? next[idx - 1] ?? null)?.path ?? null : prev.activePath
+        return { tabs: next, activePath: nextActive }
       })
-      // Release the Monaco model for the closed tab (undo stack is dropped with it).
-      setDisposePaths([path])
-      // 外部只读预览：关 tab 即撤销 host 侧登记（否则令牌与进程同寿、登记只增不减）。
-      releaseExternalTabs([path])
+      // 同一文件仍开在另一组时保留共享 Monaco model 与外部预览令牌，避免另一组被销毁模型。
+      if (!otherTabs.some(t => t.path === path)) {
+        setDisposePaths(prev => prev.includes(path) ? prev : [...prev, path])
+        releaseExternalTabs([path])
+      }
     }
-    const tab = tabs.find(t => t.path === path)
+    const tab = targetTabs.find(t => t.path === path)
     if (tab === undefined) return
     if (tab.content !== tab.savedContent) {
       setDialog({
@@ -787,20 +1182,31 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       return
     }
     doClose()
-  }, [tabs, activePath])
+  }, [groupA, groupB, releaseExternalTabs])
 
   /** Update content when the user types in Monaco (dirty = differs from disk baseline).
-   *  编辑预览 tab → 自动固定（VS Code 语义）。 */
-  const onContentChange = useCallback((newContent: string) => {
-    if (activePath === null || isExternalPreviewPath(activePath)) return
-    setTabs(prev => prev.map(t => {
-      if (t.path !== activePath) return t
-      if (t.content === newContent) return t
-      return { ...t, content: newContent, externalChanged: false, preview: false }
-    }))
-  }, [activePath])
+   *  编辑预览 tab → 自动固定；同 path 在另一组也开着时同步 content 投影（同一磁盘文件）。 */
+  const onContentChangeFor = useCallback((groupId: EditorGroupId, newContent: string) => {
+    const targetGroup = groupId === 'B' ? groupB : groupA
+    const p = targetGroup.activePath
+    if (p === null || isExternalPreviewPath(p)) return
+    const update = (prev: EditorGroupState): EditorGroupState => ({
+      ...prev,
+      tabs: prev.tabs.map(t => {
+        if (t.path !== p || t.content === newContent) return t
+        return { ...t, content: newContent, externalChanged: false, preview: false }
+      }),
+    })
+    if (groupId === 'B') {
+      setGroupB(update)
+      setGroupA(prev => prev.tabs.some(t => t.path === p) ? update(prev) : prev)
+    } else {
+      setGroupA(update)
+      setGroupB(prev => prev.tabs.some(t => t.path === p) ? update(prev) : prev)
+    }
+  }, [groupA, groupB])
 
-  /** Save the active file (⌘S). */
+  /** Save the focused active file (⌘S)。 */
   const saveActive = useCallback(async () => {
     if (activeTab === null || activeTab.diff !== undefined || isExternalPreviewPath(activeTab.path)) return
     if (activeTab.content === activeTab.savedContent) {
@@ -811,7 +1217,12 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     try {
       const result = await writeFile(activeTab.path, activeTab.content)
       if (result.ok) {
-        setTabs(prev => prev.map(t => t.path === activeTab.path ? { ...t, savedContent: activeTab.content, externalChanged: false } : t))
+        const markSaved = (prev: EditorGroupState): EditorGroupState => ({
+          ...prev,
+          tabs: prev.tabs.map(t => t.path === activeTab.path ? { ...t, savedContent: activeTab.content, externalChanged: false } : t),
+        })
+        setGroupA(markSaved)
+        setGroupB(markSaved)
         flashSaveFeedback({ kind: 'saved' }, 1600)
       } else {
         const msg = result.error?.message ?? '未知错误'
@@ -875,15 +1286,18 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   const activeTabRef = useRef(activeTab)
   activeTabRef.current = activeTab
 
-  // 切文件立即清空上一文件的符号/函数体快照（Monaco 去抖 120ms 内不拿旧文件数据画上下文窗）。
-  useEffect(() => { setSymbolInfo(null) }, [activePath])
+  // 切文件 / 切聚焦栏立即清空上一文件的符号/函数体快照与参考钉住快照。
+  useEffect(() => {
+    setSymbolInfo(null)
+    setPinnedReference(null)
+  }, [activePath, effectiveFocusGroup])
 
   // ── fs watch：启动 + 主路径 $on 推送；变更 → 树刷新 + tab 外部变更检测 ──
-  // tabsRef 避免闭包捕获陈旧 tabs
-  const tabsRef = useRef(tabs)
-  tabsRef.current = tabs
+  // tabsRef 避免闭包捕获陈旧 tabs（A + B 合并供 dirty 与 watch 查询）
+  const tabsRef = useRef<readonly EditorTab[]>(tabs)
+  tabsRef.current = groupA.tabs.length === 0 ? groupB.tabs : groupB.tabs.length === 0 ? groupA.tabs : [...groupA.tabs, ...groupB.tabs]
   // 「未保存改动」查询面（设置中心默认会话目录迁移前检查）：闭包包住 tabsRef，
-  // 读到的永远是当前 tabs（含非活动 tab 与已保存/未保存对比）。
+  // 读到的永远是当前全部打开 tab（含 A/B 两组与非活动 tab）。
   useEffect(() => {
     editorApi.hasUnsavedChanges = () => hasUnsavedEditorTabs(tabsRef.current)
     return () => { editorApi.hasUnsavedChanges = null }
@@ -905,15 +1319,24 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
           if (tab.kind === 'image' || tab.kind === 'video') continue
           readFile(p).then((r) => {
             if (r.ok && r.value !== undefined) {
-              setTabs(prev => prev.map(t => t.path === p
-                ? { ...t, content: r.value!.content, savedContent: r.value!.content, language: r.value!.language || t.language, externalChanged: false }
-                : t,
-              ))
+              const applyReload = (prev: EditorGroupState): EditorGroupState => ({
+                ...prev,
+                tabs: prev.tabs.map(t => t.path === p
+                  ? { ...t, content: r.value!.content, savedContent: r.value!.content, language: r.value!.language || t.language, externalChanged: false }
+                  : t),
+              })
+              setGroupA(applyReload)
+              setGroupB(applyReload)
             }
           }).catch(() => { /* 文件可能已被删除，忽略 */ })
         } else {
           // dirty → 标记外部变更（状态栏警告，不覆盖用户编辑）
-          setTabs(prev => prev.map(t => t.path === p ? { ...t, externalChanged: true } : t))
+          const markExternal = (prev: EditorGroupState): EditorGroupState => ({
+            ...prev,
+            tabs: prev.tabs.map(t => t.path === p ? { ...t, externalChanged: true } : t),
+          })
+          setGroupA(markExternal)
+          setGroupB(markExternal)
         }
       }
     }
@@ -978,27 +1401,18 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     window.addEventListener('mouseup', onUp, true)
   }, [])
 
-  // The Monaco model for the active tab.
-  const monacoFile = useMemo(() => {
-    if (activeTab === null) return null
-    return {
-      path: activeTab.path,
-      value: activeTab.content,
-      language: activeTab.language,
-    }
-  }, [activeTab])
-
   const activeDirty = activeTab !== null && activeTab.content !== activeTab.savedContent
-  const addSelectedCode = useCallback((selection: EditorSelection) => {
-    if (activeTab === null) return
-    const absolute = `${projectRoot.replace(/\\/g, '/').replace(/\/+$/, '')}/${activeTab.path.replace(/^\/+/, '')}`
-    void addSelectionToConversation(absolute, selection).then(result => {
-      if (!result.ok) showError(result.error ?? '无法添加代码引用')
-    }).catch(error => showError(String(error)))
-  }, [projectRoot, activeTab, addSelectionToConversation, showError])
-  const comparisonTabs = tabs.filter(tab => tab.diff !== undefined)
+  const makeAddSelectedCode = useCallback((groupId: EditorGroupId, tab: EditorTab | null) => {
+    return (selection: EditorSelection): void => {
+      if (tab === null) return
+      const absolute = `${projectRoot.replace(/\\/g, '/').replace(/\/+$/, '')}/${tab.path.replace(/^\/+/, '')}`
+      void addSelectionToConversation(absolute, selection).then(result => {
+        if (!result.ok) showError(result.error ?? '无法添加代码引用')
+      }).catch(error => showError(String(error)))
+    }
+  }, [projectRoot, addSelectionToConversation, showError])
+  const comparisonTabs = groupA.tabs.filter(tab => tab.diff !== undefined)
   const [showComparisons, setShowComparisons] = useState(true)
-
   // ── 文件树联动回调 ──
   /** 新建文件（tree-header 钮 / 右键菜单）：父目录下创建空文件并打开。 */
   const onCreateFile = useCallback(async (parentDir: string, name: string) => {
@@ -1033,21 +1447,21 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       const result = await deletePath(path)
       if (result.ok) {
         setTreeRefreshGen(g => g + 1)
-        // 已打开的 tab（含目录下所有文件）关闭
-        const closed = tabs.filter(t => t.path === path || t.path.startsWith(`${path}/`))
+        // 已打开的 tab（含目录下所有文件）在 A/B 两组同步关闭
+        const closed = tabsRef.current.filter(t => t.path === path || t.path.startsWith(`${path}/`))
         releaseExternalTabs(closed.map(t => t.path))
-        setTabs(prev => {
-          const toClose = prev.filter(t => t.path === path || t.path.startsWith(`${path}/`))
-          if (toClose.length > 0) {
-            setDisposePaths(toClose.map(t => t.path))
-            const remaining = prev.filter(t => !(t.path === path || t.path.startsWith(`${path}/`)))
-            if (activePath !== null && !remaining.some(t => t.path === activePath)) {
-              setActivePath(remaining[remaining.length - 1]?.path ?? null)
-            }
-            return remaining
-          }
-          return prev
-        })
+        if (closed.length > 0) setDisposePaths(prev => [...prev, ...closed.map(t => t.path).filter(p => !prev.includes(p))])
+        const closeInGroup = (prev: EditorGroupState): EditorGroupState => {
+          const toClose = prev.tabs.filter(t => t.path === path || t.path.startsWith(`${path}/`))
+          if (toClose.length === 0) return prev
+          const remaining = prev.tabs.filter(t => !(t.path === path || t.path.startsWith(`${path}/`)))
+          const nextActive = prev.activePath !== null && !remaining.some(t => t.path === prev.activePath)
+            ? remaining[remaining.length - 1]?.path ?? null
+            : prev.activePath
+          return { tabs: remaining, activePath: nextActive }
+        }
+        setGroupA(closeInGroup)
+        setGroupB(closeInGroup)
       } else {
         console.error('[explorer] 删除失败', path, result.error?.message)
         showError(`删除失败：${result.error?.message ?? '未知错误'}`)
@@ -1128,22 +1542,20 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     if (result.ok) {
       setTreeRefreshGen(g => g + 1)
       const newTitle = to.split('/').pop() ?? to
-      // 已打开 tab 路径同步（含目录下所有文件）
-      setTabs(prev => prev.map(t => {
-        if (t.path === from) {
-          return { ...t, path: to, title: newTitle }
-        }
-        if (t.path.startsWith(`${from}/`)) {
-          const newPath = to + t.path.slice(from.length)
-          return { ...t, path: newPath, title: newPath.split('/').pop() ?? t.title }
-        }
-        return t
-      }))
-      setActivePath(prev => {
-        if (prev === from) return to
-        if (prev !== null && prev.startsWith(`${from}/`)) return to + prev.slice(from.length)
-        return prev
+      // 已打开 tab 路径同步（含目录下所有文件，A/B 两组一起改）
+      const remapTabs = (prev: EditorGroupState): EditorGroupState => ({
+        activePath: mapActivePath(prev.activePath, from, to),
+        tabs: prev.tabs.map(t => {
+          if (t.path === from) return { ...t, path: to, title: newTitle }
+          if (t.path.startsWith(`${from}/`)) {
+            const newPath = to + t.path.slice(from.length)
+            return { ...t, path: newPath, title: newPath.split('/').pop() ?? t.title }
+          }
+          return t
+        }),
       })
+      setGroupA(remapTabs)
+      setGroupB(remapTabs)
     } else {
       console.error('[explorer] 移动失败', from, '→', to, result.error?.message)
       showError(`移动失败：${result.error?.message ?? '未知错误'}`)
@@ -1165,10 +1577,10 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     })
   }, [activePath])
 
-  // ── tab 拖拽排序 + 右键菜单 ──
+  // ── tab 拖拽排序 + 右键菜单 + 溢出折叠 ──
   const [dragTabPath, setDragTabPath] = useState<string | null>(null)
-  const [tabMenu, setTabMenu] = useState<{ x: number; y: number; path: string } | null>(null)
-  // 右键菜单全局关闭
+  const [tabMenu, setTabMenu] = useState<{ x: number; y: number; path: string; groupId: EditorGroupId } | null>(null)
+  // 右键菜单全局关闭（溢出菜单由 EditorTabStrip 内部自管，互不影响）
   useEffect(() => {
     if (tabMenu === null) return
     const onDown = () => setTabMenu(null)
@@ -1183,222 +1595,170 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     }
   }, [tabMenu])
 
-  /** 关闭其他 tab（保留指定 path + activePath）。 */
-  const closeOtherTabs = useCallback((keepPath: string) => {
-    const closing = tabs.filter(t => t.path !== keepPath && !(t.content !== t.savedContent))
-    // dirty tab 不自动关（避免丢修改）——只关干净的
-    if (closing.length > 0) {
-      setDisposePaths(closing.map(t => t.path))
-      releaseExternalTabs(closing.map(t => t.path))
-    }
-    setTabs(prev => prev.filter(t => t.path === keepPath || t.content !== t.savedContent))
-  }, [tabs, releaseExternalTabs])
+  /** 释放只有这一处打开的 tab 资源（model / 外部预览令牌）。 */
+  const releaseClosedPaths = useCallback((closingPaths: readonly string[], survivingPaths: readonly string[]) => {
+    const surviving = new Set(survivingPaths)
+    const toRelease = closingPaths.filter(p => !surviving.has(p))
+    if (toRelease.length === 0) return
+    setDisposePaths(prev => [...prev, ...toRelease.filter(p => !prev.includes(p))])
+    releaseExternalTabs(toRelease)
+  }, [releaseExternalTabs])
+
+  /** 关闭其他 tab（保留指定 path 与该组 dirty tab）。 */
+  const closeOtherTabs = useCallback((groupId: EditorGroupId, keepPath: string) => {
+    const targetTabs = groupId === 'B' ? groupB.tabs : groupA.tabs
+    const otherTabs = groupId === 'B' ? groupA.tabs : groupB.tabs
+    const next = targetTabs.filter(t => t.path === keepPath || t.content !== t.savedContent)
+    releaseClosedPaths(targetTabs.filter(t => t.path !== keepPath).map(t => t.path), [...next, ...otherTabs].map(t => t.path))
+    const setter = groupId === 'B' ? setGroupB : setGroupA
+    setter(prev => ({ ...prev, tabs: prev.tabs.filter(t => t.path === keepPath || t.content !== t.savedContent) }))
+  }, [groupA, groupB, releaseClosedPaths])
 
   /** 关闭右侧所有干净 tab。 */
-  const closeTabsToRight = useCallback((path: string) => {
-    const idx = tabs.findIndex(t => t.path === path)
-    if (idx >= 0) {
-      const right = tabs.slice(idx + 1).filter(t => !(t.content !== t.savedContent))
-      if (right.length > 0) {
-        setDisposePaths(right.map(t => t.path))
-        releaseExternalTabs(right.map(t => t.path))
-      }
-      setTabs(prev => prev.filter((t, i) => i <= idx || t.content !== t.savedContent))
-    }
-    if (activePath !== null) {
-      // active 在右侧被关 → 激活当前 path
-      setActivePath(prev => {
-        const stillThere = tabs.find(t => t.path === prev)
-        if (stillThere === undefined) return prev
-        return prev
-      })
-    }
-  }, [tabs, activePath, releaseExternalTabs])
+  const closeTabsToRight = useCallback((groupId: EditorGroupId, path: string) => {
+    const targetTabs = groupId === 'B' ? groupB.tabs : groupA.tabs
+    const otherTabs = groupId === 'B' ? groupA.tabs : groupB.tabs
+    const idx = targetTabs.findIndex(t => t.path === path)
+    if (idx < 0) return
+    const next = targetTabs.filter((t, i) => i <= idx || t.content !== t.savedContent)
+    releaseClosedPaths(targetTabs.filter((t, i) => i > idx).map(t => t.path), [...next, ...otherTabs].map(t => t.path))
+    const setter = groupId === 'B' ? setGroupB : setGroupA
+    setter(prev => ({
+      ...prev,
+      tabs: prev.tabs.filter((t, i) => i <= idx || t.content !== t.savedContent),
+      activePath: prev.activePath !== null && next.some(t => t.path === prev.activePath) ? prev.activePath : path,
+    }))
+  }, [groupA, groupB, releaseClosedPaths])
 
-  /** 关闭所有干净 tab。 */
-  const closeAllTabs = useCallback(() => {
-    const closing = tabs.filter(t => !(t.content !== t.savedContent))
-    const remaining = tabs.filter(t => t.content !== t.savedContent)
-    if (closing.length > 0) {
-      setDisposePaths(closing.map(t => t.path))
-      releaseExternalTabs(closing.map(t => t.path))
+  /** 关闭本组所有干净 tab。 */
+  const closeAllTabs = useCallback((groupId: EditorGroupId) => {
+    const targetTabs = groupId === 'B' ? groupB.tabs : groupA.tabs
+    const otherTabs = groupId === 'B' ? groupA.tabs : groupB.tabs
+    const remaining = targetTabs.filter(t => t.content !== t.savedContent)
+    releaseClosedPaths(targetTabs.map(t => t.path), [...remaining, ...otherTabs].map(t => t.path))
+    const setter = groupId === 'B' ? setGroupB : setGroupA
+    setter(prev => ({
+      tabs: prev.tabs.filter(t => t.content !== t.savedContent),
+      activePath: prev.activePath !== null && remaining.some(t => t.path === prev.activePath) ? prev.activePath : remaining[remaining.length - 1]?.path ?? null,
+    }))
+  }, [groupA, groupB, releaseClosedPaths])
+
+  /** 把指定 tab 切到指定组并聚焦该组。 */
+  const activateGroupTab = useCallback((groupId: EditorGroupId, path: string) => {
+    setFocusedGroup(groupId)
+    const setter = groupId === 'B' ? setGroupB : setGroupA
+    setter(prev => ({ ...prev, activePath: path }))
+  }, [])
+
+  /** 组内 tab 拖拽排序。 */
+  const reorderGroupTab = useCallback((groupId: EditorGroupId, dragPath: string, targetPath: string) => {
+    const setter = groupId === 'B' ? setGroupB : setGroupA
+    setter(prev => {
+      const fromIdx = prev.tabs.findIndex(t => t.path === dragPath)
+      const toIdx = prev.tabs.findIndex(t => t.path === targetPath)
+      if (fromIdx < 0 || toIdx < 0) return prev
+      const next = [...prev.tabs]
+      const [moved] = next.splice(fromIdx, 1)
+      next.splice(toIdx, 0, moved)
+      return { ...prev, tabs: next }
+    })
+  }, [])
+
+  /** 关闭左右分栏：把 B 组 tab 合并回 A 组（去重不丢 tab），并收起分栏。 */
+  const closeSplitEditor = useCallback(() => {
+    const merged = mergeTabGroups(groupA.tabs, groupA.activePath, groupB.tabs, groupB.activePath, effectiveFocusGroup)
+    setGroupA({ tabs: merged.tabs, activePath: merged.activePath })
+    setGroupB({ tabs: [], activePath: null })
+    setFocusedGroup('A')
+    setSplitEditor(false)
+  }, [groupA, groupB, effectiveFocusGroup])
+
+  /** 切换「拆分编辑器」（columns-2）：开启时 B 组默认取当前激活文件；关闭时合并 B 回 A。 */
+  const toggleSplitEditor = useCallback(() => {
+    if (splitEditor) {
+      closeSplitEditor()
+      return
     }
-    setTabs(remaining)
-    if (activePath !== null && !remaining.some(t => t.path === activePath)) {
-      setActivePath(remaining[remaining.length - 1]?.path ?? null)
-    }
-  }, [tabs, activePath, releaseExternalTabs])
+    setSplitEditor(true)
+    setGroupB(prev => {
+      if (prev.tabs.length > 0 && prev.activePath !== null && prev.tabs.some(t => t.path === prev.activePath)) return prev
+      if (activeTab !== null) return { tabs: [...prev.tabs, ...prev.tabs.some(t => t.path === activeTab.path) ? [] : [activeTab]], activePath: activeTab.path }
+      return prev
+    })
+  }, [splitEditor, closeSplitEditor, activeTab])
+
+  /** tab 右键「在右侧拆分」：打开分栏并把该 tab 放进 B 组激活。 */
+  const splitTabToRight = useCallback((sourceGroup: EditorGroupId, path: string) => {
+    const sourceTabs = sourceGroup === 'B' ? groupB.tabs : groupA.tabs
+    const tab = sourceTabs.find(t => t.path === path)
+    if (tab === undefined) return
+    setTabMenu(null)
+    setSplitEditor(true)
+    setGroupB(prev => ({
+      tabs: prev.tabs.some(t => t.path === path) ? prev.tabs : [...prev.tabs, tab],
+      activePath: path,
+    }))
+    setFocusedGroup('B')
+  }, [groupA, groupB])
+
+  /** 写系统剪贴板（navigator.clipboard → execCommand 兜底），用于 tab 右键「复制路径」。 */
+  const copyTabPathToClipboard = useCallback((path: string) => {
+    setTabMenu(null)
+    void getAbsolutePath(path).then(async (abs) => {
+      const text = abs ?? path
+      try {
+        await navigator.clipboard.writeText(text)
+      } catch {
+        const ta = document.createElement('textarea')
+        ta.value = text
+        ta.style.position = 'fixed'
+        ta.style.opacity = '0'
+        document.body.appendChild(ta)
+        ta.select()
+        document.execCommand('copy')
+        document.body.removeChild(ta)
+      }
+    }).catch(() => {})
+  }, [getAbsolutePath])
 
   // 参考浏览器（当前文件内整词引用，跨文件拿不到 ⇒ 只有当前文件一组）与底部上下文窗（当前符号完整函数体）派生数据。
-  const refOccurrences = symbolInfo?.occurrences ?? []
-  const refSymbolName = symbolInfo?.word ?? ''
+  // 钉住期间（pinnedReference 非空且属于当前 activePath）参考面板内容与显隐只读快照，不随光标 symbolInfo 变化。
   const isPlainCodeTab = activeTab !== null && activeTab.diff === undefined && activeTab.kind === undefined && !isExternalPreviewPath(activeTab.path)
-  const showReferenceBrowser = refPanelOpen && isPlainCodeTab && refSymbolName !== '' && refOccurrences.length > 0
+  const refView = deriveReferenceBrowserView({
+    refPanelOpen,
+    isPlainCodeTab,
+    activePath,
+    symbolInfo: symbolInfo === null ? null : { word: symbolInfo.word, occurrences: symbolInfo.occurrences, refCount: symbolInfo.refCount },
+    pinnedSnapshot: pinnedReference,
+  })
+  const showReferenceBrowser = refView !== null
   const contextBody = isPlainCodeTab ? symbolInfo?.body ?? null : null
   const showContextWindow = ctxPanelOpen && contextBody !== null
 
-  return (
-    <div className={css.column} data-code-editor-column="" data-editor-project={projectRoot}>
-      {browserOpen && <BrowserPanel onClose={onBrowserClose} {...(browserUrl === null ? {} : { initialUrl: browserUrl })} />}
-      {!browserOpen && (
-      <div className={css.mainRow}>
-      <div className={css.editorMain}>
-        {/* Editor Tabs（溢出横向滚动；tab 可拖拽排序；预览 tab 斜体） */}
-        <div className={css.tabs}>
-          <div className={css.tabList} aria-label="已打开的文件">
-          {tabs.map((tab) => {
-            const dirty = tab.content !== tab.savedContent
-            return (
-              <div
-                key={tab.path}
-                className={`${css.tab}${tab.path === activePath ? ` ${css.tabActive}` : ''}${tab.preview ? ` ${css.tabPreview}` : ''}${dragTabPath === tab.path ? ` ${css.tabDragging}` : ''}`}
-                data-tab-active={tab.path === activePath || undefined}
-                data-editor-tab={tab.path}
-                title={isExternalPreviewPath(tab.path) ? tab.title : tab.path}
-                draggable
-                onDragStart={(e) => {
-                  setDragTabPath(tab.path)
-                  e.dataTransfer.effectAllowed = 'move'
-                  e.dataTransfer.setData('text/plain', tab.path)
-                }}
-                onDragEnd={() => setDragTabPath(null)}
-                onDragOver={(e) => {
-                  if (dragTabPath !== null && dragTabPath !== tab.path) {
-                    e.preventDefault()
-                    e.dataTransfer.dropEffect = 'move'
-                  }
-                }}
-                onDrop={(e) => {
-                  e.preventDefault()
-                  if (dragTabPath === null || dragTabPath === tab.path) return
-                  setTabs(prev => {
-                    const fromIdx = prev.findIndex(t => t.path === dragTabPath)
-                    const toIdx = prev.findIndex(t => t.path === tab.path)
-                    if (fromIdx < 0 || toIdx < 0) return prev
-                    const next = [...prev]
-                    const [moved] = next.splice(fromIdx, 1)
-                    next.splice(toIdx, 0, moved)
-                    return next
-                  })
-                  setDragTabPath(null)
-                }}
-                onClick={() => setActivePath(tab.path)}
-                onDoubleClick={() => pinTab(tab.path)}
-                onAuxClick={(e) => {
-                  // Middle-click closes the tab (VS Code semantics).
-                  if (e.button === 1) {
-                    e.preventDefault()
-                    closeTab(tab.path)
-                  }
-                }}
-                onContextMenu={(e) => {
-                  e.preventDefault()
-                  setTabMenu({ x: e.clientX, y: e.clientY, path: tab.path })
-                }}
-              >
-                <span className={css.tabFileIcon}><FileTypeIcon name={tab.title} size={12} /></span>
-                <span className={css.tabTitle}>{tab.title}</span>
-                {dirty && <span className={css.tabDirty} aria-label="未保存" />}
-                {(tab.kind === 'markdown' || tab.kind === 'svg') && (
-                  <button
-                    type="button"
-                    className={css.tabViewModeBtn}
-                    title={tab.viewMode === 'preview' ? '查看源码' : '预览'}
-                    onClick={(e) => { e.stopPropagation(); toggleViewMode(tab.path) }}
-                  >
-                    {tab.viewMode === 'preview' ? <Code size={11} strokeWidth={2} /> : <Eye size={11} strokeWidth={2} />}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className={css.tabCloseBtn}
-                  title="关闭"
-                  onClick={(e) => { e.stopPropagation(); closeTab(tab.path) }}
-                >
-                  <X size={11} strokeWidth={1.8} />
-                </button>
-              </div>
-            )
-          })}
-          </div>
-          {/* btn-add（`QLOSG`）：新建文件入口（通过资源管理器根目录新建行；折叠时先展开资源管理器）。 */}
-          <button
-            type="button"
-            className={css.btnAdd}
-            aria-label="新建文件"
-            title="新建文件"
-            onClick={() => {
-              if (explorerCollapsed) onToggleExplorerCollapsed(true)
-              setCreateRequestSignal(n => n + 1)
-            }}
-          >
-            <Plus size={13} strokeWidth={1.8} />
-          </button>
-          <div className={css.editorActions}>
-            {/* u8oIUD 三动作：`columns-2` 拆分编辑器 / `panel-bottom` 终端面板 / `panel-right-close` 收起资源管理器 */}
-            <button
-              type="button"
-              className={css.editorAction}
-              aria-label={splitEditor ? '取消左右分栏' : '拆分编辑器'}
-              aria-pressed={splitEditor}
-              title={splitEditor ? '取消左右分栏' : '拆分编辑器'}
-              disabled={activeTab === null || activeTab.diff !== undefined || activeTab.kind === 'image' || activeTab.kind === 'video' || activeTab.kind === 'svg'}
-              onClick={() => setSplitEditor(v => !v)}
-            >
-              <Columns2 size={15} strokeWidth={1.8} />
-            </button>
-            <button
-              type="button"
-              className={css.editorAction}
-              aria-label="终端面板"
-              title="终端面板（当前 celer 面板容器未挂载底部终端，暂不可用）"
-              disabled
-            >
-              <PanelBottom size={15} strokeWidth={1.8} />
-            </button>
-            {/* `JZbkt`：唤出资源管理器只在资源管理器收起态出现在 tab-actions 第 3 位；
-                收起钮按稿面 `w3WL0` 放在资源管理器头内最后一位。 */}
-            {explorerCollapsed && (
-              <button
-                type="button"
-                className={`${css.editorAction} ${css.btnOpenExplorer}`}
-                aria-label="唤出资源管理器"
-                title="唤出资源管理器"
-                onClick={() => { onToggleExplorerCollapsed(true) }}
-              >
-                <PanelRightOpen size={15} strokeWidth={1.8} />
-              </button>
-            )}
-          </div>
-        </div>
-        {/* tab 右键菜单（自绘玻璃菜单，fixed 定位） */}
-        {tabMenu !== null && (
-          <div className={css.tabContextMenu} style={{ left: tabMenu.x, top: tabMenu.y }} onMouseDown={(e) => e.stopPropagation()}>
-            <button type="button" className={css.tabMenuItem} onClick={() => { closeTab(tabMenu.path); setTabMenu(null) }}>关闭</button>
-            <button type="button" className={css.tabMenuItem} onClick={() => { closeOtherTabs(tabMenu.path); setTabMenu(null) }}>关闭其他</button>
-            <button type="button" className={css.tabMenuItem} onClick={() => { closeTabsToRight(tabMenu.path); setTabMenu(null) }}>关闭右侧所有</button>
-            <div className={css.tabMenuDivider} />
-            <button type="button" className={css.tabMenuItem} onClick={() => { closeAllTabs(); setTabMenu(null) }}>全部关闭</button>
-          </div>
-        )}
-
-        {/* AwxGU 面包屑：目录 › 文件 › 符号 · 行 N → spacer（弹性占位）→「N 处引用」（当前模型整词计数，
-            达到 999 上限显示 `999+`，光标不在词上则省略）→ nav-history（最后一个子节点，恒钉最右缘；
-            ≤340px 窄栏切换为无「回溯」文字与计数的窄形态，只留两枚 22×22 按钮）。 */}
-        {activeTab !== null && (
+  /** 单栏/分栏下某一组（A 或 B）的面包屑 + 编辑区（普通代码/diff/预览）。 */
+  const renderGroupSurface = (groupId: EditorGroupId): React.ReactElement => {
+    const g = groupId === 'B' ? groupB : groupA
+    const tab = g.tabs.find(t => t.path === g.activePath) ?? null
+    const file = tab === null ? null : { path: tab.path, value: tab.content, language: tab.language }
+    const isFocused = effectiveFocusGroup === groupId
+    return (
+      <>
+        {tab !== null && (
           <EditorBreadcrumb
             projectRoot={projectRoot}
-            activePath={activeTab.path}
-            activeTitle={activeTab.title}
-            symbol={symbolInfo?.symbol ?? null}
-            refCount={symbolInfo?.refCount ?? null}
+            activePath={tab.path}
+            activeTitle={tab.title}
+            symbol={isFocused ? (symbolInfo?.symbol ?? null) : null}
+            refCount={isFocused ? (symbolInfo?.refCount ?? null) : null}
             navHistory={navHistory}
             onJumpNavHistory={jumpNavHistory}
-            onToggleReferences={() => setRefPanelOpen(v => !v)}
+            onToggleReferences={() => {
+              setFocusedGroup(groupId)
+              toggleReferenceBrowser()
+            }}
           />
         )}
-
-        {activeTab?.kind === 'markdown' && (
+        {tab?.kind === 'markdown' && (
           <div className={css.previewToolbar} role="group" aria-label="Markdown 显示方式">
             {(['source', 'split', 'preview'] as const).map(mode => (
               <button
@@ -1406,32 +1766,32 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
                 type="button"
                 className={css.modeButton}
                 aria-label={`Markdown ${{ source: '源码', split: '分栏预览', preview: '预览' }[mode]}`}
-                aria-pressed={(activeTab.viewMode ?? 'preview') === mode}
-                onClick={() => setTabs(prev => prev.map(tab => tab.path === activeTab.path ? { ...tab, viewMode: mode } : tab))}
+                aria-pressed={(tab.viewMode ?? 'preview') === mode}
+                onClick={() => {
+                  setFocusedGroup(groupId)
+                  const setter = groupId === 'B' ? setGroupB : setGroupA
+                  setter(prev => ({ ...prev, tabs: prev.tabs.map(item => item.path === tab.path ? { ...item, viewMode: mode } : item) }))
+                }}
               >
                 {{ source: '源码', split: '分栏', preview: '预览' }[mode]}
               </button>
             ))}
           </div>
         )}
-
-        {/* Code（diff tab → DiffViewer；预览态 md/svg/图片/视频 → PreviewView；普通 tab → MonacoEditor） */}
         <div className={css.code}>
-          {activeTab?.diff !== undefined
+          {tab?.diff !== undefined
             ? (
               <>
-                {/* 重建不完整时的如实提示（该文件被整文件覆盖写过等）：
-                    避免用户把「尽力重建的左侧」误当成会话开始时的原文。 */}
-                {activeTab.diffNote !== undefined && (
-                  <div className={css.diffNote} role="status">{activeTab.diffNote}</div>
+                {tab.diffNote !== undefined && (
+                  <div className={css.diffNote} role="status">{tab.diffNote}</div>
                 )}
                 <DiffViewer
-                  key={activeTab.path}
-                  original={activeTab.diff.original}
-                  modified={activeTab.diff.modified}
-                  originalContent={activeTab.diff.originalContent}
-                  modifiedContent={activeTab.diff.modifiedContent}
-                  language={activeTab.language}
+                  key={tab.path}
+                  original={tab.diff.original}
+                  modified={tab.diff.modified}
+                  originalContent={tab.diff.originalContent}
+                  modifiedContent={tab.diff.modifiedContent}
+                  language={tab.language}
                   readFile={readFile}
                   dark={dark}
                   sideBySide={diffSideBySide}
@@ -1439,86 +1799,142 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
                 />
               </>
             )
-            : activeTab !== null && activeTab.kind === 'image'
-            ? <ImagePreview key={`${activeTab.path}:${activeTab.previewRevision ?? 0}`} path={activeTab.path} title={activeTab.title} readBinary={readBinary} />
-            : activeTab !== null && activeTab.kind === 'video'
-            ? <VideoPreview key={`${activeTab.path}:${activeTab.previewRevision ?? 0}`} path={activeTab.path} title={activeTab.title} />
-            : activeTab !== null && activeTab.kind === 'markdown' && monacoFile !== null
+            : tab !== null && tab.kind === 'image'
+            ? <ImagePreview key={`${tab.path}:${tab.previewRevision ?? 0}`} path={tab.path} title={tab.title} readBinary={readBinary} />
+            : tab !== null && tab.kind === 'video'
+            ? <VideoPreview key={`${tab.path}:${tab.previewRevision ?? 0}`} path={tab.path} title={tab.title} />
+            : tab !== null && tab.kind === 'markdown' && file !== null
             ? (
-              <div className={css.markdownLayout} data-markdown-mode={activeTab.viewMode ?? 'preview'}>
-                {(activeTab.viewMode === 'source' || activeTab.viewMode === 'split') && (
+              <div className={css.markdownLayout} data-markdown-mode={tab.viewMode ?? 'preview'}>
+                {(tab.viewMode === 'source' || tab.viewMode === 'split') && (
                   <div className={css.markdownSource}>
                     <MonacoEditor
-                      file={monacoFile}
+                      file={file}
                       modelScope={projectKey(projectRoot)}
-                      onAddSelection={isExternalPreviewPath(monacoFile.path) ? undefined : addSelectedCode}
+                      onAddSelection={isExternalPreviewPath(file.path) ? undefined : makeAddSelectedCode(groupId, tab)}
                       dark={dark}
-                      editable={!isExternalPreviewPath(monacoFile.path)}
-                      onContentChange={onContentChange}
-                      onCursorChange={setCursorPos}
+                      editable={!isExternalPreviewPath(file.path)}
+                      onContentChange={(v) => onContentChangeFor(groupId, v)}
+                      onCursorChange={(pos) => { if (isFocused) setCursorPos(pos) }}
                       disposePaths={disposePaths}
+                      registerBridge={isFocused}
                     />
                   </div>
                 )}
-                {activeTab.viewMode !== 'source' && (
-                  <div className={css.markdownRendered}><MarkdownPreview key={activeTab.path} text={activeTab.content} /></div>
+                {tab.viewMode !== 'source' && (
+                  <div className={css.markdownRendered}><MarkdownPreview key={tab.path} text={tab.content} /></div>
                 )}
               </div>
             )
-            : activeTab !== null && activeTab.viewMode === 'preview' && activeTab.kind === 'svg'
-            ? <SvgPreview key={activeTab.path} text={activeTab.content} title={activeTab.title} />
-            : monacoFile !== null
-            ? splitEditor && activeTab?.kind !== 'markdown' ? (
-              <div className={css.markdownLayout} data-markdown-mode="split">
-                <div className={css.markdownSource}>
-                  <MonacoEditor
-                    file={monacoFile}
-                    modelScope={projectKey(projectRoot)}
-                    onAddSelection={isExternalPreviewPath(monacoFile.path) ? undefined : addSelectedCode}
-                    dark={dark}
-                    className="corum-code-editor"
-                    editable={!isExternalPreviewPath(monacoFile.path)}
-                    onContentChange={onContentChange}
-                    onCursorChange={setCursorPos}
-                    onLineEndingChange={setLineEnding}
-                    onSymbolInfo={setSymbolInfo}
-                    onDiagnosticsCount={setDiagnosticsCount}
-                    disposePaths={disposePaths}
-                  />
-                </div>
-                <div className={css.markdownSource}>
-                  {/* 与左栏同 modelScope ⇒ 共享同一 ITextModel（VS Code 分栏语义：编辑左栏右栏实时同步）。 */}
-                  <MonacoEditor
-                    file={monacoFile}
-                    modelScope={projectKey(projectRoot)}
-                    dark={dark}
-                    editable={false}
-                    disposePaths={disposePaths}
-                  />
-                </div>
-              </div>
-            ) : (
+            : tab !== null && tab.viewMode === 'preview' && tab.kind === 'svg'
+            ? <SvgPreview key={tab.path} text={tab.content} title={tab.title} />
+            : file !== null
+            ? (
               <MonacoEditor
-                file={monacoFile}
+                file={file}
                 modelScope={projectKey(projectRoot)}
-                onAddSelection={isExternalPreviewPath(monacoFile.path) ? undefined : addSelectedCode}
+                onAddSelection={isExternalPreviewPath(file.path) ? undefined : makeAddSelectedCode(groupId, tab)}
                 dark={dark}
                 className="corum-code-editor"
-                editable={!isExternalPreviewPath(monacoFile.path)}
-                onContentChange={onContentChange}
-                onCursorChange={setCursorPos}
-                onLineEndingChange={setLineEnding}
-                onSymbolInfo={setSymbolInfo}
-                onDiagnosticsCount={setDiagnosticsCount}
+                editable={!isExternalPreviewPath(file.path)}
+                onContentChange={(v) => onContentChangeFor(groupId, v)}
+                onCursorChange={(pos) => { if (isFocused) setCursorPos(pos) }}
+                onLineEndingChange={(eol) => { if (isFocused) setLineEnding(eol) }}
+                {...(isFocused ? { onSymbolInfo: setSymbolInfo, onDiagnosticsCount: setDiagnosticsCount } : {})}
                 disposePaths={disposePaths}
+                registerBridge={isFocused}
               />
             )
             : (
               <div className={css.emptyCode}>选择或打开一个文件开始编辑</div>
             )}
         </div>
-        {activeTab?.error !== undefined && activeTab.error !== null && (
-          <div className={css.loadError}>加载失败：{activeTab.error}</div>
+        {tab?.error !== undefined && tab.error !== null && (
+          <div className={css.loadError}>加载失败：{tab.error}</div>
+        )}
+      </>
+    )
+  }
+
+  const renderTabStrip = (groupId: EditorGroupId): React.ReactElement => {
+    const g = groupId === 'B' ? groupB : groupA
+    return (
+      <EditorTabStrip
+        groupId={groupId}
+        tabs={g.tabs}
+        activePath={g.activePath}
+        dragTabPath={dragTabPath}
+        onDragTabChange={setDragTabPath}
+        onReorderTab={reorderGroupTab}
+        onActivateTab={activateGroupTab}
+        onPinTab={pinTab}
+        onCloseTab={closeTab}
+        onToggleViewMode={toggleViewMode}
+        onContextMenu={(e, gid, p) => {
+          setFocusedGroup(gid)
+          setTabMenu({ x: e.clientX, y: e.clientY, path: p, groupId: gid })
+        }}
+        onFocusGroup={setFocusedGroup}
+        onToggleExplorerCollapsed={onToggleExplorerCollapsed}
+        explorerCollapsed={explorerCollapsed}
+        splitEditor={splitEditor}
+        activeTab={g.tabs.find(t => t.path === g.activePath) ?? null}
+        onToggleSplitEditor={toggleSplitEditor}
+        onToggleCreateRequest={() => setCreateRequestSignal(n => n + 1)}
+      />
+    )
+  }
+
+  return (
+    <div className={css.column} data-code-editor-column="" data-editor-project={projectRoot}>
+      {browserOpen && <BrowserPanel onClose={onBrowserClose} {...(browserUrl === null ? {} : { initialUrl: browserUrl })} />}
+      {!browserOpen && (
+      <div className={css.mainRow}>
+      <div className={css.editorMain} data-split-editor={splitEditor || undefined}>
+        {/* S6 `HwW7a`：双栏时渲染 A 组 tab 条 + 1px sash（`Nu3PI`）+ B 组 tab 条；单栏时只有一条 tab 条。 */}
+        {splitEditor ? (
+          <div className={css.tabBarsRow} data-editor-split-tabs="">
+            {renderTabStrip('A')}
+            <div className={css.tabBarSash} data-editor-tab-sash="" />
+            {renderTabStrip('B')}
+          </div>
+        ) : (
+          renderTabStrip('A')
+        )}
+        {/* S6 `tyrTp`「menu · tab 右键」：关闭 / 关闭其他 / 关闭右侧 / sep / 在右侧拆分 / 在下方拆分 / sep / 在下方打开终端 / sep / 复制路径 */}
+        {tabMenu !== null && typeof document !== 'undefined' && createPortal(
+          <div className={css.tabContextMenu} style={{ left: tabMenu.x, top: tabMenu.y }} onMouseDown={(e) => e.stopPropagation()} data-tab-context-menu="">
+            <button type="button" className={css.tabMenuItem} onClick={() => { closeTab(tabMenu.groupId, tabMenu.path); setTabMenu(null) }}><span>关闭</span><span className={css.tabMenuShortcut}>⌘W</span></button>
+            <button type="button" className={css.tabMenuItem} onClick={() => { closeOtherTabs(tabMenu.groupId, tabMenu.path); setTabMenu(null) }}><span>关闭其他</span><span className={css.tabMenuShortcut}>⌥⌘W</span></button>
+            <button type="button" className={css.tabMenuItem} onClick={() => { closeTabsToRight(tabMenu.groupId, tabMenu.path); setTabMenu(null) }}><span>关闭右侧</span></button>
+            <div className={css.tabMenuDivider} />
+            <button type="button" className={css.tabMenuItem} onClick={() => { splitTabToRight(tabMenu.groupId, tabMenu.path) }}><span>在右侧拆分</span><span className={css.tabMenuShortcut}>⌘\</span></button>
+            {/* 「在下方拆分」为纵向分栏，本轮按稿做左右分栏，未做纵向分栏 ⇒ 禁用占位如实说明 */}
+            <button type="button" className={css.tabMenuItem} disabled title="下方拆分（纵向分栏）尚未实现"><span>在下方拆分</span><span className={css.tabMenuShortcut}>⇧⌘\</span></button>
+            <div className={css.tabMenuDivider} />
+            {/* 终端面板在 celer 下为 disabled 占位（无底部终端容器） ⇒ 同步禁用 */}
+            <button type="button" className={css.tabMenuItem} disabled title="当前 celer 面板容器未挂载底部终端，暂不可用"><span>在下方打开终端</span><span className={css.tabMenuShortcut}>⌃`</span></button>
+            <div className={css.tabMenuDivider} />
+            <button type="button" className={css.tabMenuItem} onClick={() => copyTabPathToClipboard(tabMenu.path)}><span>复制路径</span><span className={css.tabMenuShortcut}>⇧⌥⌘C</span></button>
+          </div>,
+          document.body,
+        )}
+
+        {/* 编辑区：双栏时 `IDlOi`（A 编辑区 `flex:1 1 0` + 1px sash `TYIU8` + B 编辑区），各自吃本组 activeTab。 */}
+        {splitEditor ? (
+          <div className={css.editorSplitRow} data-editor-split-editors="">
+            <div className={css.editorPane} data-editor-group="A" onMouseDownCapture={() => { if (effectiveFocusGroup !== 'A') setFocusedGroup('A') }}>
+              {renderGroupSurface('A')}
+            </div>
+            <div className={css.tabBarSash} data-editor-split-sash="" />
+            <div className={css.editorPane} data-editor-group="B" onMouseDownCapture={() => { if (effectiveFocusGroup !== 'B') setFocusedGroup('B') }}>
+              {renderGroupSurface('B')}
+            </div>
+          </div>
+        ) : (
+          <div className={css.editorPane} data-editor-group="A">
+            {renderGroupSurface('A')}
+          </div>
         )}
         {/* d6Vs9F 底部上下文窗：位于编辑器列底部（编辑区之下、状态栏之上，横贯编辑器列不压资源管理器）；
             当前符号函数体取不到时不渲染（如实降级，不编造函数体）。 */}
@@ -1553,7 +1969,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
                   </div>
                 )}
                 {comparisonTabs.map(tab => (
-                  <button key={tab.path} type="button" className={css.comparisonFile} aria-pressed={tab.path === activePath} title={tab.diff!.modified} onClick={() => setActivePath(tab.path)}>
+                  <button key={tab.path} type="button" className={css.comparisonFile} aria-pressed={tab.path === groupA.activePath && effectiveFocusGroup === 'A'} title={tab.diff!.modified} onClick={() => { setFocusedGroup('A'); activateGroupTab('A', tab.path) }}>
                     <span><FileTypeIcon name={tab.diff!.modified} size={11} />{tab.diff!.modified.split('/').pop()}</span>
                     <small>{tab.diff!.modified}</small>
                   </button>
@@ -1588,14 +2004,21 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
             </div>
             {/* xxVBF 参考浏览器：有引用数据时显示在右列下半段（自身 top 1px 边框充当分隔线，右列无 gap）；
                 无引用数据 / F5 收起时隐藏，资源管理器恢复独占 280。 */}
-            {showReferenceBrowser && (
+            {refView !== null && (
               <ReferenceBrowser
-                activePath={activeTab!.path}
-                symbolName={refSymbolName}
-                occurrences={refOccurrences}
-                refCount={symbolInfo?.refCount ?? null}
-                onRevealLine={(line) => { getCorumMonacoInstance()?.revealLine?.(line) }}
-                onClose={() => setRefPanelOpen(false)}
+                activePath={refView.activePath}
+                symbolName={refView.symbolName}
+                occurrences={refView.occurrences}
+                refCount={refView.refCount}
+                onRevealLine={(line) => {
+                  // 点引用跳回定义所在行后钉住当前面板展示的符号：光标落到空白处也不消失、不换内容。
+                  if (!refView.pinned) {
+                    const snapshot = pinReferenceBrowser(refView)
+                    if (snapshot !== null) setPinnedReference(snapshot)
+                  }
+                  getCorumMonacoInstance()?.revealLine?.(line)
+                }}
+                onClose={() => { setPinnedReference(null); setRefPanelOpen(false) }}
               />
             )}
           </div>

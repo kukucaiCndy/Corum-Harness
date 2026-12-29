@@ -209,6 +209,24 @@ test('参考浏览器 / 底部上下文窗结构 CSS 守卫：head 24/26、symbo
   assert.ok(ctxHeadIdx !== -1 && ctxCodeIdx !== -1 && ctxHeadIdx < ctxCodeIdx, '上下文窗 DOM 顺序必须是 head → code-scroll')
 })
 
+test('上下文窗高度拖拽命中区守卫：ns-resize、0 高透明（不新增可见元素）、顶边 8px ::after 热区', () => {
+  const css = read('src/client/editor/SymbolSurfaces.module.css')
+  assert.match(css, /\.ctxWindow\s*\{[^}]*height:\s*225px/)
+  const handleBlock = css.match(/\.ctxResizeHandle\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.notEqual(handleBlock, '', '缺少 .ctxResizeHandle 规则')
+  assert.match(handleBlock, /height:\s*0\b/)
+  assert.match(handleBlock, /cursor:\s*ns-resize/)
+  assert.doesNotMatch(handleBlock, /background(?:-color)?:\s*(?!transparent\b)[^;]+/)
+  assert.doesNotMatch(handleBlock, /border(?:-top|-width)?:\s*[1-9]/)
+  const afterBlock = css.match(/\.ctxResizeHandle::after\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(afterBlock, /top:\s*-4px/)
+  assert.match(afterBlock, /height:\s*8px/)
+  const symTsx = read('src/client/editor/SymbolSurfaces.tsx')
+  assert.match(symTsx, /data-ctx-resize-handle=""/)
+  assert.match(symTsx, /onDoubleClick=\{onResizeDoubleClick\}/)
+  assert.match(symTsx, /try \{[^}]*handle\.setPointerCapture/)
+})
+
 test('收起/展开资源管理器位置守卫：收起在 ExplorerPane 头内末位，唤出仅收起态在 tab 动作组第 3 位', () => {
   const expTsx = read('src/client/editor/ExplorerPane.tsx')
   const actionsStart = expTsx.indexOf('data-explorer-actions=""')
@@ -230,4 +248,94 @@ test('收起/展开资源管理器位置守卫：收起在 ExplorerPane 头内�
   const termIdx = groupSrc.indexOf('aria-label="终端面板"')
   const openIdx = groupSrc.indexOf('aria-label="唤出资源管理器"')
   assert.ok(splitIdx !== -1 && termIdx > splitIdx && openIdx > termIdx, 'tab 动作组顺序必须是 拆分 → 终端 →（收起态）唤出')
+})
+
+test('tab 溢出折叠 CSS 对账：折叠组 36/$glass-2、⋯ 13、计数 10.5/600 #000000；菜单 250、item 28/gap 8；tabList 不再横向滚动', () => {
+  const editorCss = read('src/client/editor/EditorColumn.module.css')
+  const tabListBlock = editorCss.match(/\.tabList\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.notEqual(tabListBlock, '', '缺少 .tabList 规则')
+  assert.doesNotMatch(tabListBlock, /overflow-x:\s*auto/, '.tabList 不允许横向滚动（稿面：不要横向滚动把 tab 压扁）')
+  assert.match(tabListBlock, /overflow:\s*hidden/)
+
+  const chipBlock = editorCss.match(/\.tabOverflowChip\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(chipBlock, /height:\s*36px/)
+  assert.match(chipBlock, /background:\s*var\(--corum-glass-2\)/)
+  assert.match(chipBlock, /gap:\s*2px/)
+  const dotsBlock = editorCss.match(/\.tabOverflowDots\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(dotsBlock, /font-size:\s*calc\(13px\s*\*\s*var\(--corum-ui-font-scale,\s*1\)\)/)
+  assert.match(dotsBlock, /font-weight:\s*normal/)
+  assert.match(dotsBlock, /color:\s*var\(--dsw-alias-label-secondary\)/)
+  const countBlock = editorCss.match(/\.tabOverflowCount\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(countBlock, /font-size:\s*calc\(10\.5px\s*\*\s*var\(--corum-ui-font-scale,\s*1\)\)/)
+  assert.match(countBlock, /font-weight:\s*600/)
+  assert.match(countBlock, /color:\s*#000000/)
+
+  const menuBlock = editorCss.match(/\.tabOverflowMenu\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(menuBlock, /width:\s*250px/)
+  assert.match(menuBlock, /padding:\s*6px/)
+  assert.match(menuBlock, /gap:\s*2px/)
+  assert.match(menuBlock, /flex-direction:\s*column/)
+  assert.match(menuBlock, /border:\s*1px solid var\(--corum-glass-border\)/)
+  const itemBlock = editorCss.match(/\.tabOverflowItem\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(itemBlock, /height:\s*28px/)
+  assert.match(itemBlock, /width:\s*100%/)
+  assert.match(itemBlock, /gap:\s*8px/)
+  assert.match(itemBlock, /align-items:\s*center/)
+  const itemTextBlock = editorCss.match(/\.tabOverflowItemText\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(itemTextBlock, /font-size:\s*calc\(12px\s*\*\s*var\(--corum-ui-font-scale,\s*1\)\)/)
+  assert.match(itemTextBlock, /font-weight:\s*normal/)
+  assert.match(itemTextBlock, /color:\s*var\(--dsw-alias-label-primary\)/)
+
+  const colTsx = read('src/client/editor/EditorColumn.tsx')
+  assert.match(colTsx, /<span className=\{css\.tabOverflowDots\}>⋯<\/span>/)
+  assert.match(colTsx, /<span className=\{css\.tabOverflowCount\}>\{overflowResult\.hiddenTabs\.length\}<\/span>/)
+  assert.match(colTsx, /formatOverflowTabLabel\(tab\.path,\s*tab\.title\)/, '溢出菜单文案必须走带目录前缀格式化')
+})
+
+test('btn-add 位置守卫：btnAdd 在 tabList 内，正常态紧跟最后一个可见 tab（后接 spacer/editorActions），溢出态按 UBfQ3 放最前', () => {
+  const colTsx = read('src/client/editor/EditorColumn.tsx')
+  const stripStart = colTsx.indexOf('function EditorTabStrip(')
+  assert.ok(stripStart > 0)
+  const stripEnd = colTsx.indexOf('\n/** ', stripStart) > 0 ? colTsx.indexOf('\n/** ', stripStart) : colTsx.indexOf('function ProjectEditorColumn', stripStart)
+  const stripSrc = colTsx.slice(stripStart, stripEnd)
+  const tabListIdx = stripSrc.indexOf('className={css.tabList}')
+  const actionsIdx = stripSrc.indexOf('className={css.editorActions}')
+  assert.ok(tabListIdx > 0 && actionsIdx > tabListIdx, 'btnAdd 所在的 tabList 必须在 editorActions 之前')
+
+  // 正常态：visibleTabs.map → 折叠组（若有）→ {!overflowResult.overflow && btnAdd} → spacer
+  const mapIdx = stripSrc.indexOf('overflowResult.visibleTabs.map(')
+  const normalAddIdx = stripSrc.indexOf('{!overflowResult.overflow && btnAdd}')
+  const spacerIdx = stripSrc.indexOf('className={css.spacer}')
+  assert.ok(mapIdx > tabListIdx && normalAddIdx > mapIdx && spacerIdx > normalAddIdx, '正常态 btnAdd 必须在可见 tab 序列之后、spacer 之前')
+
+  // 溢出态（UBFq3）：tabList 打开后的第一个子节点是 btnAdd（在 visibleTabs.map 之前）
+  const tabListOpenEnd = stripSrc.indexOf('>', tabListIdx)
+  const overflowAddIdx = stripSrc.indexOf('{overflowResult.overflow && btnAdd}')
+  assert.ok(overflowAddIdx > tabListOpenEnd && overflowAddIdx < mapIdx, '溢出态 btnAdd 必须在 tabList 内最前（与 UBfQ3 一致）')
+
+  // 外层不得再把 btnAdd 放在 tabList 外（ProjectEditorColumn 主体渲染里只允许 <EditorTabStrip />）
+  const projectStart = colTsx.indexOf('function ProjectEditorColumn')
+  const projectSrc = colTsx.slice(projectStart)
+  const projectTabListIdx = projectSrc.indexOf('<div className={css.tabList}')
+  assert.equal(projectTabListIdx, -1, '单条 tabList 应统一收进 EditorTabStrip，ProjectEditorColumn 不再直接铺 tabList')
+})
+
+test('双栏与右键菜单源码守卫：A/B 两条 tab 条 + 两条 sash、B 组持久化字段、右键菜单四段补齐', () => {
+  const editorCss = read('src/client/editor/EditorColumn.module.css')
+  assert.match(editorCss, /\.tabBarSash\s*\{[^}]*width:\s*1px[^}]*background:\s*var\(--corum-glass-border\)/)
+  const paneBlock = editorCss.match(/\.editorPane\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(paneBlock, /flex:\s*1 1 0/)
+  assert.match(paneBlock, /background:\s*var\(--corum-bg-deep\)/)
+
+  const colTsx = read('src/client/editor/EditorColumn.tsx')
+  assert.match(colTsx, /data-editor-tab-sash=""/)
+  assert.match(colTsx, /data-editor-split-sash=""/)
+  assert.match(colTsx, /\{renderTabStrip\('A'\)\}[\s\S]*?data-editor-tab-sash=""[\s\S]*?\{renderTabStrip\('B'\)\}/)
+  assert.match(colTsx, /openTabsB:\s*groupB\.tabs/)
+  assert.match(colTsx, /activePathB:/)
+  assert.match(colTsx, /tabsB:/)
+  assert.match(colTsx, /mergeTabGroups\(groupA\.tabs,\s*groupA\.activePath,\s*groupB\.tabs,\s*groupB\.activePath/)
+  for (const label of ['关闭', '关闭其他', '关闭右侧', '在右侧拆分', '在下方拆分', '在下方打开终端', '复制路径']) {
+    assert.ok(colTsx.includes(`<span>${label}</span>`), `右键菜单缺少「${label}」`)
+  }
 })

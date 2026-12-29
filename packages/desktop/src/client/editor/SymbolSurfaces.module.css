@@ -180,7 +180,7 @@
   min-height: 0;
 }
 
-/* ── 底部上下文窗 `d6Vs9F`：h225（稿名「150」为过时标签） · fill `$bg-deep` · top 1px `$glass-border` ── */
+/* ── 底部上下文窗 `d6Vs9F`：默认 h225（稿名「150」为过时标签，inline style 驱动拖拽高度） · fill `$bg-deep` · top 1px `$glass-border` ── */
 .ctxWindow {
   flex: none;
   display: flex;
@@ -192,6 +192,26 @@
   border-top: 1px solid var(--corum-glass-border);
   overflow: hidden;
   font-family: 'Inter', system-ui, sans-serif;
+}
+
+/* 上下文窗顶边分隔线的透明命中区：自身 0 高度不占布局、无背景无边框（不新增可见元素），
+   ::after 跨顶边 1px `$glass-border` 上下各 4px 提供 8px 拖拽热区，视觉仍是原稿那条 1px 线。 */
+.ctxResizeHandle {
+  flex: none;
+  height: 0;
+  position: relative;
+  z-index: 2;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+}
+.ctxResizeHandle::after {
+  content: '';
+  position: absolute;
+  top: -4px;
+  left: 0;
+  right: 0;
+  height: 8px;
 }
 
 /* head `w8VGj`：h26 · fill `$glass-1` · bottom 1px · pad[0,8] · gap 8 · align center。 */

@@ -49,7 +49,7 @@ import { editor, MarkerSeverity } from 'monaco-editor'
 import type { editor as MonacoEditorApi } from 'monaco-editor'
 import { applyCorumTheme, corumThemeName, defineCorumThemes } from './monaco-theme.ts'
 import { installMonacoWorkerEnvironment } from './worker.ts'
-import { setCorumMonacoInstance, type CorumMonacoInstance } from './monaco-bridge.ts'
+import { getCorumMonacoInstance, setCorumMonacoInstance, type CorumMonacoInstance } from './monaco-bridge.ts'
 import { DEFAULT_EDITOR, getFontPrefsInstance } from './font-prefs.ts'
 import { countWordOccurrencesInModel, readSymbolWithBodyAtCursor, readWordOccurrencesInModel, type SymbolBodySnapshot, type WordOccurrenceCount, type WordOccurrenceItem } from './breadcrumb-nav.ts'
 import { DEFAULT_DISPLAY_PREFS, displayOptions, getDisplayPrefsInstance } from './display-prefs.ts'
@@ -87,6 +87,8 @@ export interface MonacoEditorProps {
   onDiagnosticsCount?: (count: number) => void
   /** Paths whose models should be disposed (closed tabs). */
   disposePaths?: readonly string[]
+  /** 是否把本实例登记进 monaco-bridge（分栏态只登记聚焦栏，避免未聚焦栏覆盖桥）。 */
+  registerBridge?: boolean
 }
 
 export interface EditorSelection {
@@ -172,7 +174,7 @@ function disposeModels(paths: readonly string[]): void {
  * @param props - see {@link MonacoEditorProps}.
  * @returns the host div Monaco mounts into.
  */
-export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = true, className, editable = false, onContentChange, onCursorChange, onLineEndingChange, onSymbolInfo, onDiagnosticsCount, disposePaths }: MonacoEditorProps): React.ReactElement {
+export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = true, className, editable = false, onContentChange, onCursorChange, onLineEndingChange, onSymbolInfo, onDiagnosticsCount, disposePaths, registerBridge = true }: MonacoEditorProps): React.ReactElement {
   const modelPath = `${modelScope}\0${file.path}`
   const boundPath = useRef<string | null>(null)
   const onAddSelectionRef = useRef(onAddSelection)
@@ -180,6 +182,7 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
   const [selectedCode, setSelectedCode] = useState<(EditorSelection & { top: number; left: number }) | null>(null)
   const hostRef = useRef<HTMLDivElement | null>(null)
   const editorRef = useRef<MonacoEditorApi.IStandaloneCodeEditor | null>(null)
+  const bridgeInstanceRef = useRef<CorumMonacoInstance | null>(null)
   /** 字面偏好订阅的退订函数（try 块内订阅 → 桥到 effect cleanup 退订）。 */
   const fontPrefsDisposeRef = useRef<(() => void) | null>(null)
   /** 面包屑/诊断附加订阅的清理函数列表（create effect cleanup 统一执行）。 */
@@ -398,10 +401,10 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
       // P2-1（2026-09-09）：原挂 window.__corumMonacoEditor（可写可清的可变单例，
       // 红线 1 形态）→ 同 bundle 模块引用桥（monaco-bridge.ts）。EditorColumn 的
       // 快捷键兜底经 getCorumMonacoInstance() 取同一实例。
-      setCorumMonacoInstance({
-        trigger: (source, handlerId) => { instance.trigger(source, handlerId, undefined) },
+      const bridgeInstance = {
+        trigger: (source: string, handlerId: string) => { instance.trigger(source, handlerId, undefined) },
         // 「编辑未命中」卡行号跳转（2026-09-13）：滚动到行 + 光标定位 + 聚焦。
-        revealLine: (line) => {
+        revealLine: (line: number) => {
           const model = instance.getModel()
           if (model === null) return
           const target = Math.max(1, Math.min(line, model.getLineCount()))
@@ -409,7 +412,9 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
           instance.setPosition({ lineNumber: target, column: 1 })
           instance.focus()
         },
-      } satisfies CorumMonacoInstance)
+      } satisfies CorumMonacoInstance
+      bridgeInstanceRef.current = bridgeInstance
+      if (registerBridge) setCorumMonacoInstance(bridgeInstance)
       instance.onDidChangeModelContent(() => {
         const model = instance.getModel()
         if (model !== null) {
@@ -437,7 +442,7 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
       fontPrefsDisposeRef.current = null
       displayPrefsDisposeRef.current?.()
       displayPrefsDisposeRef.current = null
-      setCorumMonacoInstance(undefined)
+      if (getCorumMonacoInstance() === bridgeInstanceRef.current) setCorumMonacoInstance(undefined)
       const view = editorRef.current?.saveViewState()
       if (view && boundPath.current !== null) viewStates.set(boundPath.current, view)
       editorRef.current?.dispose()
@@ -459,6 +464,15 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
   useEffect(() => {
     applyCorumTheme(dark)
   }, [dark])
+
+  // 分栏聚焦切换：只有当前聚焦栏的 Monaco 占用 monaco-bridge（快捷键 / revealLine / 参考跳转打向聚焦栏）。
+  useEffect(() => {
+    if (!registerBridge || bridgeInstanceRef.current === null) return
+    setCorumMonacoInstance(bridgeInstanceRef.current)
+    return () => {
+      if (getCorumMonacoInstance() === bridgeInstanceRef.current) setCorumMonacoInstance(undefined)
+    }
+  }, [registerBridge])
 
   // Bind the cached per-path model to the editor (tab switch = setModel).
   // 单向数据流（2026-09-04 第二十二轮重构，根治「连续 ⌘Z 内容被清空」）：

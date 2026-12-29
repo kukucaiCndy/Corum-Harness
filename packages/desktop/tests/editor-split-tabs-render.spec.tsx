@@ -1,0 +1,259 @@
+// @vitest-environment jsdom
+/**
+ * 编辑器三项改造的真实渲染守卫（MonacoEditor 用可控桩替换，不启动真实 Monaco）：
+ * 1. `+`（btnAdd）在 tabList 内紧跟最后一个可见 tab，其后是 spacer，再是 editorActions。
+ * 2. 溢出折叠：窄条宽容器下出现「⋯ + 计数」折叠组；点开菜单列出带目录前缀路径；点菜单项切到该 tab 并进入可见区。
+ * 3. 双栏：两条 tab 条 + 两条 sash；A/B 独立 activePath（切 B 不影响 A）；关闭分栏时 B 合并回 A 不丢 tab。
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createElement, act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+
+;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+vi.mock('../src/client/editor/MonacoEditor.tsx', () => ({
+  languageFromPath: () => 'typescript',
+  MonacoEditor: (props: { file: { path: string }; registerBridge?: boolean }) => (
+    createElement('div', { 'data-mock-monaco': props.file.path, 'data-bridge': String(props.registerBridge !== false) })
+  ),
+}))
+vi.mock('../src/client/editor/DiffViewer.tsx', () => ({ DiffViewer: () => null }))
+vi.mock('../src/client/editor/PreviewView.tsx', () => ({
+  ImagePreview: () => null,
+  MarkdownPreview: () => null,
+  SvgPreview: () => null,
+  VideoPreview: () => null,
+}))
+vi.mock('../src/client/editor/BrowserPanel.tsx', () => ({ BrowserPanel: () => null }))
+vi.mock('../src/client/editor/ExplorerPane.tsx', () => ({
+  ExplorerPane: () => null,
+  FileTypeIcon: () => null,
+}))
+vi.mock('@corum/corum-ui-base/client', () => ({ ConfirmDialog: () => null }))
+
+const { EditorColumn } = await import('../src/client/editor/EditorColumn.tsx')
+
+function makeTab(path: string) {
+  const title = path.split('/').pop() ?? path
+  return {
+    path,
+    title,
+    content: `// ${path}\nexport const value = 1\n`,
+    savedContent: `// ${path}\nexport const value = 1\n`,
+    language: 'typescript',
+    error: null,
+    externalChanged: false,
+    preview: false,
+  }
+}
+
+let container: HTMLDivElement
+let root: Root
+let projectStates: Map<string, unknown>
+let stripClientWidth: number
+
+beforeEach(() => {
+  localStorage.clear()
+  stripClientWidth = 0
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false })))
+  vi.stubGlobal('ResizeObserver', class {
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+  })
+  // jsdom 默认 clientWidth / getBoundingClientRect 都是 0；按 stripClientWidth 给 tabList 宽度、按文字长给 tab 宽。
+  Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+    configurable: true,
+    get() {
+      if (this.classList.contains('tabList') || String(this.className).includes('tabList')) return stripClientWidth
+      return 0
+    },
+  })
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (String(this.className).includes('tabOverflowChip')) {
+      return { width: 52, height: 36, left: 0, top: 0, right: 52, bottom: 36 } as DOMRect
+    }
+    if (this.hasAttribute('data-editor-tab')) {
+      const w = Math.min(200, (this.textContent?.length ?? 8) * 8 + 35)
+      return { width: w, height: 36, left: 0, top: 0, right: w, bottom: 36 } as DOMRect
+    }
+    return { width: stripClientWidth, height: 36, left: 0, top: 0, right: stripClientWidth, bottom: 36 } as DOMRect
+  })
+  container = document.createElement('div')
+  document.body.appendChild(container)
+  root = createRoot(container)
+
+  projectStates = new Map()
+  projectStates.set('/proj', {
+    tabs: ['/src/panel.tsx', '/src/sidebar.tsx'],
+    activePath: '/src/sidebar.tsx',
+    openTabs: [makeTab('/src/panel.tsx'), makeTab('/src/sidebar.tsx')],
+    tabsB: ['/styles/theme.css', '/docs/README.md'],
+    activePathB: '/styles/theme.css',
+    openTabsB: [makeTab('/styles/theme.css'), makeTab('/docs/README.md')],
+    splitEditor: true,
+    focusedGroup: 'A',
+    explorerWidth: 280,
+    explorerCollapsed: false,
+    expandedDirs: [],
+  })
+})
+
+afterEach(() => {
+  act(() => { root.unmount() })
+  container.remove()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+async function mount(): Promise<void> {
+  const workspaceSnapshot = { root: '/proj', rootName: 'proj', status: 'ready' as const }
+  const injected = {
+    workspace: { get: () => workspaceSnapshot, subscribe: () => () => {}, select: () => {}, whenReady: async () => {} },
+    projectStates,
+    closeRegion: () => {},
+    editorApi: { openFile: null, openContentDiff: null, hasUnsavedChanges: null, toggleExplorer: null },
+    showEditor: () => {},
+    explorer: {
+      listDir: async () => ({ ok: true, value: { entries: [] } }),
+      generation: { getSnapshot: () => 0, subscribe: () => () => {} },
+      workspaceRoot: { get: () => workspaceSnapshot },
+    },
+    readFile: async (path: string) => ({ ok: true, value: { content: `// ${path}\nexport const value = 1\n`, language: 'typescript' } }),
+    readBinary: async () => ({ ok: false }),
+    writeFile: async () => ({ ok: true }),
+    mkdirp: async () => ({ ok: true }),
+    deletePath: async () => ({ ok: true }),
+    renamePath: async () => ({ ok: true }),
+    absolutePath: async (path: string) => ({ ok: true, value: { absolutePath: `/abs/proj${path}` } }),
+    revealPath: async () => ({ ok: true }),
+    addToConversation: () => ({ ok: true }),
+    addSelectionToConversation: async () => ({ ok: true }),
+    releaseExternalPreview: async () => {},
+    startWatch: async () => ({ ok: true }),
+    onFileChanged: () => () => {},
+  }
+  await act(async () => { root.render(createElement(EditorColumn as never, injected)) })
+}
+
+describe('编辑器 tab 条三项改造渲染验证', () => {
+  it('双栏：渲染两条 tab 条 + tab 区 1px sash + 编辑区 1px sash + 两个独立编辑区；A/B active 互不影响', async () => {
+    await mount()
+    expect(container.querySelectorAll('[data-tab-strip]').length).toBe(2)
+    expect(container.querySelectorAll('[data-editor-tab-sash]').length).toBe(1)
+    expect(container.querySelectorAll('[data-editor-split-sash]').length).toBe(1)
+    const paneA = container.querySelector('[data-tab-strip="A"]')!
+    const paneB = container.querySelector('[data-tab-strip="B"]')!
+    expect(paneA.querySelector('[data-editor-tab][data-tab-active]')?.getAttribute('data-editor-tab')).toBe('/src/sidebar.tsx')
+    expect(paneB.querySelector('[data-editor-tab][data-tab-active]')?.getAttribute('data-editor-tab')).toBe('/styles/theme.css')
+
+    // 点 B 组的 README.md：B active 变 README.md，A active 仍是 sidebar.tsx；面包屑跟随聚焦栏切到 B。
+    const bReadme = paneB.querySelector<HTMLElement>('[data-editor-tab="/docs/README.md"]')!
+    act(() => { bReadme.click() })
+    expect(container.querySelector('[data-tab-strip="A"] [data-editor-tab][data-tab-active]')?.getAttribute('data-editor-tab')).toBe('/src/sidebar.tsx')
+    expect(container.querySelector('[data-tab-strip="B"] [data-editor-tab][data-tab-active]')?.getAttribute('data-editor-tab')).toBe('/docs/README.md')
+    // 两个 Monaco 各自吃各组的 active 文件；只有聚焦栏 Monaco 登记 bridge。
+    const monacos = container.querySelectorAll('[data-mock-monaco]')
+    expect(Array.from(monacos).map(m => m.getAttribute('data-mock-monaco'))).toEqual(['/src/sidebar.tsx', '/docs/README.md'])
+    expect(Array.from(monacos).map(m => m.getAttribute('data-bridge'))).toEqual(['false', 'true'])
+
+    // 再切 A 组的 panel.tsx：B 组不受影响。
+    act(() => { paneA.querySelector<HTMLElement>('[data-editor-tab="/src/panel.tsx"]')!.click() })
+    expect(container.querySelector('[data-tab-strip="A"] [data-editor-tab][data-tab-active]')?.getAttribute('data-editor-tab')).toBe('/src/panel.tsx')
+    expect(container.querySelector('[data-tab-strip="B"] [data-editor-tab][data-tab-active]')?.getAttribute('data-editor-tab')).toBe('/docs/README.md')
+  })
+
+  it('关闭分栏：B 组 tab 合并回 A 组不丢（去重共享 path），收起为单条 tab 条', async () => {
+    await mount()
+    // 在 B 组右键「在右侧拆分」/ 直接点 B 组拆分按钮取消分栏
+    const closeSplitBtn = container.querySelector<HTMLButtonElement>('[data-tab-strip="B"] button[aria-label="取消左右分栏"]')!
+    act(() => { closeSplitBtn.click() })
+    expect(container.querySelectorAll('[data-tab-strip]').length).toBe(1)
+    expect(container.querySelectorAll('[data-editor-tab-sash]').length).toBe(0)
+    expect(container.querySelectorAll('[data-editor-split-sash]').length).toBe(0)
+    const remainingPaths = Array.from(container.querySelectorAll('[data-tab-strip="A"] [data-editor-tab]')).map(n => n.getAttribute('data-editor-tab'))
+    for (const p of ['/src/panel.tsx', '/src/sidebar.tsx', '/styles/theme.css', '/docs/README.md']) {
+      expect(remainingPaths).toContain(p)
+    }
+    // B 组 active 是 README.md（上一步若切过），聚焦栏跟随聚焦组；合并结果 active 也在剩余 tab 中。
+    const active = container.querySelector('[data-tab-strip="A"] [data-editor-tab][data-tab-active]')?.getAttribute('data-editor-tab')
+    expect(remainingPaths).toContain(active)
+  })
+
+  it('`+` 号正常态紧跟最后一个可见 tab，后面依次是 spacer 与 editorActions', async () => {
+    stripClientWidth = 0 // 不折叠
+    // 关闭分栏挂载单栏
+    projectStates.set('/proj', { ...(projectStates.get('/proj') as object), splitEditor: false })
+    await mount()
+    const tabList = container.querySelector('[data-tab-strip="A"] [class*="tabList"]')!
+    const children = Array.from(tabList.children)
+    const lastTabIdx = children.findLastIndex(el => el.hasAttribute('data-editor-tab'))
+    const addIdx = children.findIndex(el => el.getAttribute('aria-label') === '新建文件')
+    expect(lastTabIdx).toBeGreaterThanOrEqual(0)
+    expect(addIdx).toBe(lastTabIdx + 1)
+    expect(String(children[addIdx + 1].className)).toContain('spacer')
+    expect(container.querySelector('[data-tab-strip="A"] > [class*="editorActions"]')?.querySelector('button[aria-label="新建文件"]')).toBeNull()
+  })
+
+  it('溢出折叠：窄宽度出现 ⋯+计数 折叠组，菜单列带目录前缀路径，点菜单项后该 tab 进入可见区', async () => {
+    projectStates.set('/proj', {
+      tabs: ['/src/sidebar.tsx', '/src/panel.tsx', '/styles/theme.css', '/src/main.ts', '/services/sidebar-service.ts', '/assets/celer-mark-1024.png'],
+      activePath: '/src/sidebar.tsx',
+      openTabs: [
+        makeTab('/src/sidebar.tsx'),
+        makeTab('/src/panel.tsx'),
+        makeTab('/styles/theme.css'),
+        makeTab('/src/main.ts'),
+        makeTab('/services/sidebar-service.ts'),
+        makeTab('/assets/celer-mark-1024.png'),
+      ],
+      splitEditor: false,
+      focusedGroup: 'A',
+      explorerWidth: 280,
+      explorerCollapsed: false,
+      expandedDirs: [],
+    })
+    stripClientWidth = 360
+    await mount()
+    const chip = container.querySelector<HTMLButtonElement>('[data-tab-overflow-chip]')
+    expect(chip, '窄容器下必须渲染 ⋯ 折叠组').not.toBeNull()
+    expect(chip!.querySelector('[class*="tabOverflowDots"]')?.textContent).toBe('⋯')
+    const countText = Number(chip!.querySelector('[class*="tabOverflowCount"]')?.textContent ?? '0')
+    expect(countText).toBeGreaterThan(0)
+
+    // 点折叠组弹出 250 宽菜单：列出 hiddenTabs 的带目录前缀路径（不含 tab 图标外的裸文件名）
+    act(() => { chip!.click() })
+    const menu = document.querySelector('[data-tab-overflow-menu]')!
+    expect(menu).not.toBeNull()
+    const items = Array.from(menu.querySelectorAll('[data-overflow-tab-item]'))
+    expect(items.length).toBe(countText)
+    const labels = items.map(i => i.textContent)
+    expect(labels.every(t => t !== undefined && t.includes('/') && !t.startsWith('/'))).toBe(true)
+
+    // 点击隐藏菜单里第一个带目录前缀的项：菜单关闭、该 tab 成为 active 且在可见 tab 列表内
+    const targetPath = items[0].getAttribute('data-overflow-tab-item')!
+    act(() => { (items[0] as HTMLButtonElement).click() })
+    expect(document.querySelector('[data-tab-overflow-menu]')).toBeNull()
+    const activeTabEl = container.querySelector('[data-editor-tab][data-tab-active]')
+    expect(activeTabEl?.getAttribute('data-editor-tab')).toBe(targetPath)
+    expect(container.querySelector(`[data-editor-tab="${targetPath}"]`)).not.toBeNull()
+  })
+
+  it('tab 右键菜单包含稿面顺序的全部 7 项（在下方拆分 / 在下方打开终端 disabled 如实禁用）', async () => {
+    projectStates.set('/proj', { ...(projectStates.get('/proj') as object), splitEditor: false })
+    await mount()
+    const tabEl = container.querySelector<HTMLElement>('[data-editor-tab]')!
+    act(() => {
+      tabEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 60 }))
+    })
+    const menu = document.querySelector('[data-tab-context-menu]')!
+    expect(menu).not.toBeNull()
+    const items = Array.from(menu.querySelectorAll('button'))
+    expect(items.map(b => b.querySelector('span')?.textContent)).toEqual([
+      '关闭', '关闭其他', '关闭右侧', '在右侧拆分', '在下方拆分', '在下方打开终端', '复制路径',
+    ])
+    expect(items[4].disabled).toBe(true)
+    expect(items[5].disabled).toBe(true)
+    expect(menu.querySelectorAll('[class*="tabMenuDivider"]').length).toBe(3)
+  })
+})

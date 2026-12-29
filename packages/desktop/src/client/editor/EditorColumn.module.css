@@ -117,19 +117,133 @@
 }
 .tabList {
   display: flex;
-  align-items: stretch;
+  align-items: center;
   gap: 1px;
   flex: 1;
   min-width: 0;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
-}
-.tabList::-webkit-scrollbar {
-  display: none;
+  height: 36px;
+  overflow: hidden;
 }
 
-/* u8oIUD tab-actions：h36 · gap 2 · pad[0,6]；三个 24×24 动作钮 + btn-add 24×24。 */
+/* 稿面「不要横向滚动把 tab 压扁」：溢出收进 K6zeB「⋯」折叠组。 */
+.tabOverflowChip {
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  flex: none;
+  gap: 2px;
+  padding: 0 5px;
+  box-sizing: border-box;
+  border: none;
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  cursor: pointer;
+}
+.tabOverflowDots {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  line-height: 1;
+  color: var(--dsw-alias-label-secondary);
+}
+.tabOverflowCount {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  line-height: 1;
+  color: #000000;
+}
+.tabOverflowMenu {
+  position: fixed;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 250px;
+  padding: 6px;
+  box-sizing: border-box;
+  border-radius: 0;
+  background: var(--corum-popup-bg, #1b1b27);
+  border: 1px solid var(--corum-glass-border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+.tabOverflowItem {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 28px;
+  flex: none;
+  gap: 8px;
+  padding: 0 10px;
+  box-sizing: border-box;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+.tabOverflowItem:hover { background: var(--corum-glass-3); }
+.tabOverflowItemIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+.tabOverflowItemIcon svg {
+  width: 12px;
+  height: 12px;
+}
+.tabOverflowItemText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+}
+
+/* S6 `HwW7a` 双栏 tab 条（h36）与 `IDlOi` 双栏编辑区：两条 A/B tab 条 + 中间 1px sash（`Nu3PI` / `TYIU8`）。 */
+.tabBarsRow {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  width: 100%;
+  height: 36px;
+  flex: none;
+}
+.tabBarsRow > .tabs {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.tabBarSash {
+  width: 1px;
+  flex: none;
+  align-self: stretch;
+  background: var(--corum-glass-border);
+}
+.editorSplitRow {
+  display: flex;
+  flex-direction: row;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.editorPane {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--corum-bg-deep);
+}
+
+/* u8oIUD tab-actions：h36 · gap 2 · pad[0,6]；三个 24×24 动作钮。 */
 .editorActions {
   display: flex;
   align-items: center;
@@ -799,35 +913,52 @@
 .tabContextMenu {
   position: fixed;
   z-index: 1000;
-  min-width: 130px;
-  padding: 4px;
-  border-radius: 0;
-  background: var(--corum-glass-2);
-  border: 1px solid var(--corum-glass-border);
-  backdrop-filter: blur(20px) saturate(140%);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
+  width: 240px;
+  padding: 6px;
+  border-radius: 0;
+  background: var(--corum-popup-bg, #1b1b27);
+  border: 1px solid var(--corum-glass-border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
 }
 .tabMenuItem {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   width: 100%;
-  padding: 6px 10px;
+  height: 28px;
+  flex: none;
+  padding: 0 12px;
   border: none;
   border-radius: 0;
   background: transparent;
   color: var(--dsw-alias-label-primary);
-  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
   text-align: left;
   cursor: pointer;
   box-sizing: border-box;
 }
-.tabMenuItem:hover { background: var(--corum-glass-3); }
+.tabMenuItem:disabled {
+  color: var(--dsw-alias-label-dimmed);
+  cursor: default;
+}
+.tabMenuItem:hover:not(:disabled) { background: var(--corum-glass-3); }
+.tabMenuShortcut {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
 .tabMenuDivider {
+  width: 100%;
   height: 1px;
-  margin: 3px 6px;
+  flex: none;
+  margin: 0;
   background: var(--corum-glass-border);
 }
 .crumbLink {

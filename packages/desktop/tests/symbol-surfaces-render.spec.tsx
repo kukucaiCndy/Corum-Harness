@@ -128,6 +128,52 @@ describe('底部上下文窗 ContextWindow', () => {
     expect(code.children[0].textContent).toBe('export function createService() {')
   })
 
+  it('高度拖拽：默认 225，向上拖增高、向下拖降低，clamp 到 [120, 480]，双击复位 225', () => {
+    act(() => {
+      root.render(createElement(ContextWindow, {
+        symbolName: 'createService',
+        declLine: 11,
+        bodyLines: ['export function createService() {', '  return {}', '}'],
+        navHistory: { entries: [], index: -1 },
+        navLatestAt: null,
+        onJumpNavHistory: () => {},
+        onClose: () => {},
+      }))
+    })
+    const win = container.querySelector('[data-context-window]') as HTMLElement
+    const handle = container.querySelector('[data-ctx-resize-handle]') as HTMLElement
+    expect(handle).not.toBeNull()
+    // 命中区是 .ctxWindow 外的透明兄弟分隔条（0 高度）：win 内部 DOM 仍严格是 head → code 两个子节点。
+    expect(handle.parentElement).toBe(container)
+    expect(win.parentElement).toBe(container)
+    expect(handle.nextElementSibling).toBe(win)
+    expect(win.children.length).toBe(2)
+    expect(win.style.height).toBe('225px')
+
+    // 从 y=400 拖到 y=250（向上 150px）→ 225 + 150 = 375。
+    act(() => { handle.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientY: 400 })) })
+    act(() => { window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientY: 250 })) })
+    expect(win.style.height).toBe('375px')
+    act(() => { window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })) })
+    expect(document.body.style.cursor).toBe('')
+
+    // 在拖拽未松手（或下一次拖拽）时大幅下拖 → clamp 下限 120。
+    act(() => { handle.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientY: 100 })) })
+    act(() => { window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientY: 500 })) })
+    expect(win.style.height).toBe('120px')
+    act(() => { window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })) })
+
+    // 大幅上拖（起点 y=100 拖到 y=-500，向上 600px）→ clamp 上限 480。
+    act(() => { handle.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientY: 100 })) })
+    act(() => { window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientY: -500 })) })
+    expect(win.style.height).toBe('480px')
+    act(() => { window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })) })
+
+    // 双击命中区复位 225。
+    act(() => { handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+    expect(win.style.height).toBe('225px')
+  })
+
   it('相对时间格式化不伪造分钟数', () => {
     expect(formatRelativeMinutes(10_000)).toBe('刚刚')
     expect(formatRelativeMinutes(120_000)).toBe('2 分钟前')

@@ -117,7 +117,7 @@ export function createCorumEditor(
   editorApiRef: OpenFileRef,
   readySource: EditorReadySource,
   backend: EditorOpenBackend,
-  projectStates?: ReadonlyMap<string, { openTabs: readonly { content: string; savedContent: string; diff?: unknown }[] }>,
+  projectStates?: ReadonlyMap<string, { openTabs: readonly { content: string; savedContent: string; diff?: unknown }[]; openTabsB?: readonly { content: string; savedContent: string; diff?: unknown }[] }>,
 ): CorumEditorService {
   // pending 槽：EditorColumn 未挂载时的挂起请求（挂载认领；超时拒绝）。
   // 两种请求共用同一个槽（单槽语义：新的请求覆盖旧的，避免快速连点时排队打开
@@ -230,7 +230,9 @@ export function createCorumEditor(
   return {
     hasUnsavedChanges: () => {
       if (editorApiRef.hasUnsavedChanges?.()) return true
-      for (const state of projectStates?.values() ?? []) if (hasUnsavedEditorTabs(state.openTabs)) return true
+      for (const state of projectStates?.values() ?? []) {
+        if (hasUnsavedEditorTabs(state.openTabs) || (state.openTabsB !== undefined && hasUnsavedEditorTabs(state.openTabsB))) return true
+      }
       return false
     },
     toggleExplorer: () => {
