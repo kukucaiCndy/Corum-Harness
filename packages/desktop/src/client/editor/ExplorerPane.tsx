@@ -1,42 +1,27 @@
 /**
- * ExplorerPane — the IDE resource manager, embedded as a sub-pane inside the
- * merged ③ 编辑器区 card (design.pen WJ4dP, 2026-09-03 改版：编辑器+资源管理器
- * 合一张玻璃卡，不再是独立区域/槽位). Structure follows the design frame:
+ * ExplorerPane — 资源管理器子面板（`编辑器.pen` v1 `GOQTB` 对账，2026-12-28）。
  *
- *   explorer-titlebar (kKDmJ: 标题「资源管理器」13/600 + spacer +
- *     btn-toggle-explorer 20×20 panel-right-close 16 +
- *     tb-close 20×20 x 17) —— 两个按钮始终显示；
- *   tree-header (WbdhK: chevron-down 17 + 根名 16/700 + file-plus/folder-plus/
- *     rotate-cw/list-collapse 四个 20×20 工具钮；× 已上移到 titlebar)；
- *   tree-body (QdSbb: VS Code 风格树，chevron + folder/file 类型着色图标 +
- *     每级 14px 缩进 + 选中态 glass-2 加粗).
+ * 结构：
+ *   - 头 `R8xnk`（h36、bottom 1px `$glass-border`、pad[0,12]、gap 8）：标题「资源管理器」
+ *     Inter 11.5/600 `$label-tertiary` + 4 个 26×26 钮（git-branch / refresh-cw / search / ellipsis）。
+ *     新建文件/文件夹收进「更多」菜单与右键菜单；「收起资源管理器」由 tab 条动作组承担。
+ *   - 树 `fOOhE`（h24、gap 4、缩进 0/14/28、chev 与图标 11×11、名字 Inter 12 normal、选中 `$glass-3`、
+ *     git A/M 徽标 10.5/600、全 r0）。
+ *   - 底部 `O1OqBb`（h28、top 1px、Inter 11 `$label-tertiary`：「N 个改动 · M 个新增」与分支名，取 `gitCore`）。
  *
- * Data comes from the host fs RPC (corumFs/list, rooted at the host project
- * cwd) via the official connection.rpc; the tree-header root name rides the
- * connection generation's host facts (host cwd basename, when published).
- *
- * 第十六轮（2026-09-04）：
- * - expandedPaths 受控（EditorColumn 持有 + 持久化）；tab 激活自动展开父级。
- * - activeFilePath → 树选中同步 + scrollIntoView；树选中清空 → 通知 EditorColumn。
- * - refreshGen bump → 局部刷新所有已展开目录（watch/新建/删除/重命名触发）。
- * - 右键菜单（自绘玻璃菜单，design 无稿按 corum 菜单语言）：文件（打开/重命名/
- *   删除）；目录（新建文件/新建文件夹/重命名/删除/刷新）。重命名行内 input；
- *   删除由 EditorColumn confirm。
- * - tree-header 新建文件/文件夹钮接通（在选中目录下创建，未选中在根）。
- *
- * 折叠态（design waRkJ）由 EditorColumn 处理：折叠时不渲染本组件（无 32px
- * 竖条），展开/关闭按钮移入 Editor Tabs 行尾。本组件只负责展开态渲染。
+ * 数据仍走 host fs RPC（corumFs/list）与 gitCore RPC；expandedPaths 受控、watch 局部刷新、
+ * 右键菜单、行内重命名与拖拽移动全部保留。
  * @module corum-desktop/client/editor/ExplorerPane
  */
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { ConnectionGenerationState } from '@deepseek-ai/dsh-client-connection/client'
 import {
-  Braces, ChevronDown, ChevronRight, FileCode, FileCog, FilePlus, FileText,
-  Folder, FolderOpen, FolderPlus, Link, ListCollapse, Lock, PanelRightClose,
-  RotateCw, Search, X,
+  Braces, ChevronDown, ChevronRight, Ellipsis, FileCode, FileCog, FileText,
+  Folder, FolderOpen, GitBranch, Lock, RefreshCw, Search,
 } from 'lucide-react'
 import css from './ExplorerPane.module.css'
+import { fetchGitStatusSummary, gitBadgeForTreePath, type GitStatusSummary } from './git-status.ts'
 
 /** One directory entry returned by corumFs/list. */
 export interface FsEntry {
@@ -81,9 +66,15 @@ export interface ExplorerPaneInjected {
   /** 在系统文件管理器中显示（macOS Finder -R 揭示）。 */
   revealInFinder: (path: string) => void
   /** 打开 diff 对比 tab（VS Code「与已选项目比较」；original=先选，modified=后选）。 */
-  onCompare: (original: string, modified: string) => void
+  onCompare?: ((original: string, modified: string) => void) | undefined
   /** 把文件加入当前对话上下文（cordis 事件桥；会话插件消费）。 */
   onAddToChat: (path: string) => void
+  /** 工作区绝对路径（gitCore 状态查询用；缺省时状态栏/底栏 git 文案降级省略）。 */
+  workspacePath?: string | undefined
+  /** 「源代码管理」入口（EditorColumn 切到对比侧栏视图；未给则回退「更多」菜单）。 */
+  onOpenSourceControl?: () => void
+  /** 外部「+」新建文件触发计数器（每次 +1 触发一次根目录新建输入行）。 */
+  createRequestSignal?: number
 }
 
 export type ExplorerPaneProps = ExplorerPaneInjected
@@ -110,48 +101,37 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-/** 工作区根名：generation host facts 里 cwd 的 basename，取不到时回退设计默认。 */
-function rootNameFromGeneration(generationState: ConnectionGenerationState): string {
-  const generation = generationState.getSnapshot()
-  const host = generation?.host as { home?: unknown; cwd?: unknown } | undefined
-  const cwd = host?.cwd
-  if (typeof cwd === 'string' && cwd !== '') {
-    const base = cwd.split(/[\\/]/).filter(Boolean).pop()
-    if (base !== undefined && base !== '') return base
-  }
-  return 'dsh'
-}
-
 /** Join a relative path under the root ('/' = root). */
 function joinPath(parent: string, name: string): string {
   return parent === '/' ? `/${name}` : `${parent}/${name}`
 }
 
-/** 文件扩展名 → 类型着色图标（design ④ 文件图标着色规则）。 */
-export function FileTypeIcon({ name }: { name: string }) {
+/**
+ * 文件扩展名 → Lucide 线性着色图标（`编辑器.pen` v1 `soe23` / 树行 11×11 / tab 12×12 两档）。
+ * 着色沿用既有 5 档 `data-tone`；尺寸由 `size` 决定（tab 传 12，树与对比列表用缺省 11）。
+ */
+export function FileTypeIcon({ name, size = 11 }: { name: string; size?: number }) {
   const lower = name.toLowerCase()
   const dot = lower.lastIndexOf('.')
   const base = dot > 0 ? lower.slice(0, dot) : lower
   const ext = dot >= 0 ? lower.slice(dot) : ''
   const cls = css.fileIcon
   if (base === '.env' || ext === '.env' || lower.startsWith('.env')) {
-    return <Lock size={18} strokeWidth={2} className={cls} data-tone="env" />
+    return <Lock size={size} strokeWidth={1.8} className={cls} data-tone="env" />
   }
   switch (ext) {
-    case '.ts':
-    case '.tsx':
-    case '.js':
-    case '.jsx':
-      return <FileCode size={18} strokeWidth={2} className={cls} data-tone="code" />
     case '.md':
-      return <FileText size={18} strokeWidth={2} className={cls} data-tone="md" />
+    case '.mdx':
+      return <FileText size={size} strokeWidth={1.8} className={cls} data-tone="md" />
     case '.json':
-      return <Braces size={18} strokeWidth={2} className={cls} data-tone="json" />
+    case '.jsonc':
+      return <Braces size={size} strokeWidth={1.8} className={cls} data-tone="json" />
     case '.yml':
     case '.yaml':
-      return <FileCog size={18} strokeWidth={2} className={cls} data-tone="yml" />
+    case '.toml':
+      return <FileCog size={size} strokeWidth={1.8} className={cls} data-tone="yml" />
     default:
-      return <FileCode size={18} strokeWidth={2} className={cls} data-tone="code" />
+      return <FileCode size={size} strokeWidth={1.8} className={cls} data-tone="code" />
   }
 }
 
@@ -172,7 +152,17 @@ interface RenamingState {
 }
 
 /** The resource manager sub-pane (see module doc). */
-export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleCollapsed, onOpenFile, activeFilePath, expandedPaths, onExpandedChange, refreshGen, onCreateFile, onCreateFolder, onDeletePath, onRenamePath, onMovePath, onCopyPath, getAbsolutePath, revealInFinder, onCompare, onAddToChat }: ExplorerPaneProps) {
+export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleCollapsed, onOpenFile, activeFilePath, expandedPaths, onExpandedChange, refreshGen, onCreateFile, onCreateFolder, onDeletePath, onRenamePath, onMovePath, onCopyPath, getAbsolutePath, revealInFinder, onCompare, onAddToChat, workspacePath, onOpenSourceControl, createRequestSignal }: ExplorerPaneProps) {
+  /** git 状态摘要（真实 `gitCore` RPC；取不到 = null，徽标/底栏计数降级省略）。 */
+  const [gitSummary, setGitSummary] = useState<GitStatusSummary | null>(null)
+  /** 「更多」小菜单开关（新建文件 / 新建文件夹 / 折叠全部 / 收起资源管理器）。 */
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false)
+  const moreMenuPosRef = useRef<{ x: number; y: number; path: string; isDir: boolean; blank: boolean }>({ x: 0, y: 0, path: '/', isDir: true, blank: true })
+  const loadGitSummary = useCallback(() => {
+    if (workspacePath === undefined || workspacePath === '') { setGitSummary(null); return }
+    void fetchGitStatusSummary(workspacePath).then(setGitSummary).catch(() => { setGitSummary(null) })
+  }, [workspacePath])
+  useEffect(() => { loadGitSummary() }, [loadGitSummary, refreshGen])
   const [rootEntries, setRootEntries] = useState<FsEntry[] | null>(null)
   const [rootError, setRootError] = useState<string | null>(null)
   useSyncExternalStore(generation.subscribe, generation.getSnapshot)
@@ -202,11 +192,7 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
    *  右键 B 出现「与已选项目比较」）。 */
   const [compareSource, setCompareSource] = useState<string | null>(null)
   // 由按项目 key 挂载的 EditorColumn 提供，根切换成功后才挂载文件树。
-  const workspaceRootName = workspaceRoot?.get().rootName ?? null
   const noWorkspace = workspaceRoot?.get().root === null
-
-  /** 树头根名：工作区同步的根名优先，回退 generation host cwd basename。 */
-  const rootName = workspaceRootName ?? rootNameFromGeneration(generation)
 
   const loadDir = useCallback((path: string): void => {
     setLoading((prev) => new Set(prev).add(path))
@@ -387,6 +373,14 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
     }
     setCreating({ parentDir, kind, draft: '' })
   }, [expanded, expandedPaths, onExpandedChange])
+  // 外部 tab 条 `btn-add`（`QLOSG`）触发新建：信号 +1 时在根目录插入真实新建输入行。
+  const lastCreateSignalRef = useRef(createRequestSignal ?? 0)
+  useEffect(() => {
+    const sig = createRequestSignal ?? 0
+    if (sig === lastCreateSignalRef.current) return
+    lastCreateSignalRef.current = sig
+    if (!noWorkspace) startCreate('file', '/')
+  }, [createRequestSignal, noWorkspace, startCreate])
   const commitCreate = useCallback(() => {
     if (creating === null) return
     const name = creating.draft.trim()
@@ -602,14 +596,14 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
     const isLoading = loading.has(path)
     const isRenaming = renaming?.path === path
     const isDropTarget = dropTarget === path
+    const gitBadge = gitBadgeForTreePath(gitSummary, path)
     return (
       <div key={path}>
         {isRenaming ? (
           <div className={css.renameRow} style={{ paddingLeft: 6 + depth * 14 }}>
-            <span className={css.caretSpacer} />
             {isDir
-              ? <Folder size={18} strokeWidth={2} className={css.dirIcon} />
-              : <FileTypeIcon name={entry.name} />}
+              ? <Folder size={11} strokeWidth={1.8} className={css.dirIcon} />
+              : <FileTypeIcon name={entry.name} size={11} />}
             <input
               ref={renameInputRef}
               className={css.renameInput}
@@ -667,19 +661,20 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
             }}
             title={entry.name}
           >
-            {isDir
-              ? (
-                <span className={css.caret}>
-                  {isExpanded ? <ChevronDown size={16} strokeWidth={2} /> : <ChevronRight size={16} strokeWidth={2} />}
-                </span>
-              )
-              : <span className={css.caretSpacer} />}
+            {isDir && (
+              <span className={css.caret}>
+                {isExpanded ? <ChevronDown size={11} strokeWidth={1.8} /> : <ChevronRight size={11} strokeWidth={1.8} />}
+              </span>
+            )}
             {isDir
               ? (isExpanded
-                ? <FolderOpen size={18} strokeWidth={2} className={css.dirIcon} />
-                : <Folder size={18} strokeWidth={2} className={css.dirIcon} />)
-              : <FileTypeIcon name={entry.name} />}
+                ? <FolderOpen size={11} strokeWidth={1.8} className={css.dirIcon} />
+                : <Folder size={11} strokeWidth={1.8} className={css.dirIcon} />)
+              : <FileTypeIcon name={entry.name} size={11} />}
             <span className={`${css.name}${isSelected ? ` ${css.nameSelected}` : ''}`}>{entry.name}</span>
+            {gitBadge !== null && !isDir && (
+              <span className={`${css.gitStatusBadge} ${gitBadge === 'A' ? css.gitStatusAdded : css.gitStatusModified}`}>{gitBadge}</span>
+            )}
             {isLoading && <span className={css.loading}>…</span>}
           </button>
         )}
@@ -688,10 +683,9 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
             {/* 新建行（在本目录下创建时插入子级首位） */}
             {creating !== null && creating.parentDir === path && (
               <div className={css.renameRow} style={{ paddingLeft: 6 + (depth + 1) * 14 }}>
-                <span className={css.caretSpacer} />
                 {creating.kind === 'dir'
-                  ? <Folder size={18} strokeWidth={2} className={css.dirIcon} />
-                  : <FileCode size={18} strokeWidth={2} className={css.fileIcon} data-tone="code" />}
+                  ? <Folder size={11} strokeWidth={1.8} className={css.dirIcon} />
+                  : <FileCode size={11} strokeWidth={1.8} className={css.fileIcon} data-tone="code" />}
                 <input
                   ref={createInputRef}
                   className={css.renameInput}
@@ -720,40 +714,68 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
 
   return (
     <div className={css.explorer}>
-      {/* kKDmJ — explorer-titlebar（标题 + panel-right-close + ×）。 */}
+      {/* R8xnk 头：h36、bottom 1px、pad[0,12]、gap 8；git / refresh / search / ellipsis 四个 26×26。 */}
       <div className={css.explorerTitlebar}>
         <span className={css.titlebarTitle}>资源管理器</span>
         <div className={css.titlebarSpacer} />
-        <button
-          type="button"
-          className={css.tb}
-          title="收起资源管理器"
-          onClick={onToggleCollapsed}
+        <div className={css.titlebarActions}>
+          <button
+            type="button"
+            className={css.tb}
+            title="源代码管理（变更列表）"
+            aria-label="源代码管理"
+            onClick={() => { if (onOpenSourceControl) onOpenSourceControl(); else setMoreMenuOpen(v => !v) }}
+          >
+            <GitBranch size={14} strokeWidth={1.8} className={css.tbIconToggle} />
+            {(gitSummary?.changeCount ?? 0) > 0 && <span className={css.gitBadgeDot} />}
+          </button>
+          <button
+            type="button"
+            className={css.tb}
+            title="刷新"
+            aria-label="刷新资源管理器"
+            disabled={noWorkspace}
+            onClick={() => { loadRoot(); loadGitSummary() }}
+          >
+            <RefreshCw size={14} strokeWidth={1.8} className={css.tbIcon} />
+          </button>
+          <button
+            type="button"
+            className={`${css.tb}${showFilter ? ` ${css.tbActive}` : ''}`}
+            title="搜索文件"
+            aria-label="搜索文件"
+            disabled={noWorkspace}
+            onClick={() => { setShowFilter(v => !v); if (showFilter) setFilterText('') }}
+          >
+            <Search size={14} strokeWidth={1.8} className={css.tbIcon} />
+          </button>
+          <button
+            type="button"
+            className={`${css.tb}${moreMenuOpen ? ` ${css.tbActive}` : ''}`}
+            title="更多操作"
+            aria-label="更多操作"
+            onClick={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect()
+              moreMenuPosRef.current = { x: rect.left - 140, y: rect.bottom + 2, path: '/', isDir: true, blank: true }
+              setMoreMenuOpen(v => !v)
+            }}
+          >
+            <Ellipsis size={14} strokeWidth={1.8} className={css.tbIcon} />
+          </button>
+        </div>
+      </div>
+      {moreMenuOpen && (
+        <ContextMenuView
+          state={moreMenuPosRef.current}
+          onClose={() => setMoreMenuOpen(false)}
         >
-          <PanelRightClose size={16} strokeWidth={2} className={css.tbIconToggle} />
-        </button>
-      </div>
-      <div className={css.workspaceBinding} title={workspaceRoot?.get().root ?? undefined}><Link size={12} /> 跟随当前对话</div>
-      {/* WbdhK — tree-header（chevron + 根名 + 4 个 20×20 工具钮）。 */}
-      <div className={css.treeHeader}>
-        <ChevronDown size={17} strokeWidth={2} className={css.headerChev} />
-        <span className={css.headerRoot}>{noWorkspace ? '（未打开项目）' : rootName}</span>
-        <button type="button" className={css.tb} title="新建文件" disabled={noWorkspace} onClick={() => startCreate('file', selectedDirForCreate())}>
-          <FilePlus size={17} strokeWidth={2} className={css.tbIcon} />
-        </button>
-        <button type="button" className={css.tb} title="新建文件夹" disabled={noWorkspace} onClick={() => startCreate('dir', selectedDirForCreate())}>
-          <FolderPlus size={17} strokeWidth={2} className={css.tbIcon} />
-        </button>
-        <button type="button" className={`${css.tb}${showFilter ? ` ${css.tbActive}` : ''}`} title="搜索文件" disabled={noWorkspace} onClick={() => { setShowFilter(v => !v); if (showFilter) setFilterText('') }}>
-          <Search size={17} strokeWidth={2} className={css.tbIcon} />
-        </button>
-        <button type="button" className={css.tb} title="刷新" disabled={noWorkspace} onClick={loadRoot}>
-          <RotateCw size={17} strokeWidth={2} className={css.tbIcon} />
-        </button>
-        <button type="button" className={css.tb} title="折叠全部" disabled={noWorkspace} onClick={collapseAll}>
-          <ListCollapse size={17} strokeWidth={2} className={css.tbIcon} />
-        </button>
-      </div>
+          <button type="button" className={css.contextMenuItem} onClick={() => { startCreate('file', selectedDirForCreate()); setMoreMenuOpen(false) }}>新建文件</button>
+          <button type="button" className={css.contextMenuItem} onClick={() => { startCreate('dir', selectedDirForCreate()); setMoreMenuOpen(false) }}>新建文件夹</button>
+          <div className={css.contextMenuDivider} />
+          <button type="button" className={css.contextMenuItem} onClick={() => { collapseAll(); setMoreMenuOpen(false) }}>折叠全部</button>
+          <button type="button" className={css.contextMenuItem} onClick={() => { setMoreMenuOpen(false); onToggleCollapsed() }}>收起资源管理器</button>
+        </ContextMenuView>
+      )}
       {/* 树内搜索框（VS Code filter：点击搜索钮展开/收起；Escape 清空并收起）。 */}
       {showFilter && (
         <div className={css.filterRow}>
@@ -799,10 +821,9 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
         {/* 根目录新建行（在根下创建时插入首位） */}
         {creating !== null && creating.parentDir === '/' && (
           <div className={css.renameRow} style={{ paddingLeft: 6 }}>
-            <span className={css.caretSpacer} />
             {creating.kind === 'dir'
-              ? <Folder size={18} strokeWidth={2} className={css.dirIcon} />
-              : <FileCode size={18} strokeWidth={2} className={css.fileIcon} data-tone="code" />}
+              ? <Folder size={11} strokeWidth={1.8} className={css.dirIcon} />
+              : <FileCode size={11} strokeWidth={1.8} className={css.fileIcon} data-tone="code" />}
             <input
               ref={createInputRef}
               className={css.renameInput}
@@ -819,6 +840,17 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
           </div>
         )}
         {!noWorkspace && rootEntries?.map(entry => renderNode(joinPath('/', entry.name), entry, 0))}
+      </div>
+      {/* O1OqBb 底部栏：h28 · top 1px `$glass-border` · Inter 11 `$label-tertiary`。
+          文案取真实 gitCore 数据；非 git 仓库 / RPC 不可达时省略改动计数，不编数字。 */}
+      <div className={css.explorerFoot}>
+        {gitSummary !== null && (
+          <span>
+            {gitSummary.changeCount} 个改动{gitSummary.addedFileCount > 0 ? ` · ${gitSummary.addedFileCount} 个新增` : ''}
+          </span>
+        )}
+        <div className={css.footSpacer} />
+        {gitSummary?.branch != null && <span>{gitSummary.branch}</span>}
       </div>
       {/* 右键菜单（自绘玻璃菜单，fixed 定位，挂在组件根；边缘翻转——
           靠近右/下边缘时菜单向左/上开，VS Code 语义）。 */}
@@ -877,7 +909,7 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
               <div className={css.contextMenuDivider} />
               {/* VS Code：选择以进行比较 → 与已选项目比较；添加到对话 */}
               <button type="button" className={css.contextMenuItem} onClick={() => { setCompareSource(contextMenu.path); setContextMenu(null) }}>选择以进行比较</button>
-              {compareSource !== null && compareSource !== contextMenu.path && (
+              {compareSource !== null && compareSource !== contextMenu.path && onCompare !== undefined && (
                 <button type="button" className={css.contextMenuItem} onClick={() => { onCompare(compareSource, contextMenu.path); setCompareSource(null); setContextMenu(null) }}>与已选项目比较</button>
               )}
               <button type="button" className={css.contextMenuItem} onClick={() => { onAddToChat(contextMenu.path); setContextMenu(null) }}>添加到对话</button>

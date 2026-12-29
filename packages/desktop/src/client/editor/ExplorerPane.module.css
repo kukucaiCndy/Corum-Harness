@@ -1,66 +1,72 @@
-/* ExplorerPane — design.pen ③ 编辑器区合并卡内嵌资源管理器子面板（WJ4dP，210px
-   可调宽，pad[10,8]，卡内透明——玻璃外观由外层编辑器卡承载）。仅用设计 token。
-   结构对应 design frame（2026-09-03 改版）：explorer-titlebar → tree-header → tree-body。 */
+/* ExplorerPane — `编辑器.pen` v1 `GOQTB`（资源管理器 · 280 `$glass-1`）对账（2026-12-28）。
+   头 `R8xnk`：h36 · bottom 1px `$glass-border` · pad[0,12] · gap 8 · 标题 Inter 11.5/600 `$label-tertiary`
+   · 4 个 26×26 钮（gap 8）：git-branch 14 `$label-secondary` + 6×6 `$state-warn` 徽标(x=16,y=4)、
+   refresh-cw / search / ellipsis 14 `$label-tertiary`。
+   树 `fOOhE`：行高 24 · gap 4 · 字号 12 normal · 缩进 0/14/28（+行内 6px）· 选中 `$glass-3` 无边框 · r0。
+   底部 `O1OqBb`：h28 · top 1px `$glass-border` · pad[0,10] · gap 6 · Inter 11 `$label-tertiary`。 */
 
 .explorer {
   display: flex;
   flex-direction: column;
   height: 100%;
   min-width: 0;
-  /* padding-top=0 对齐 Editor Tabs（tabs 从卡片顶 Y=0 开始），使展开/折叠两态
-     下 titlebar 按钮与 tabs 行按钮的垂直位置完全一致。左右 8px 保留。 */
-  padding: 0 calc(8px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+  padding: 0;
   box-sizing: border-box;
+  background: var(--corum-glass-1);
+  font-family: 'Inter', system-ui, sans-serif;
 }
 
-.workspaceBinding { display: flex; align-items: center; gap: 5px; padding: 4px; color: var(--dsw-alias-state-business-primary); font-size: calc(11px * var(--corum-ui-font-scale, 1)); }
+.workspaceBinding {
+  display: none;
+}
 
-/* ── kKDmJ explorer-titlebar（标题 13/600 + 2×20×20 钮，pad[2,4,8,4] gap6） ── */
-
+/* ── R8xnk 头 ── */
 .explorerTitlebar {
   flex: none;
   display: flex;
   align-items: center;
-  gap: calc(6px * var(--corum-density-scale, 1));
-  /* 2026-10-26（用户定调）：与 `.tabs` 同步取 **39px**（不是 40px）。
-     原因同 EditorColumn：资源管理器也在 RegionCard 内，卡片 `border:1px` 让内容
-     从 y=1 起；39 + 1 = 40，才与标题栏底边（y=40）和编辑器分割线三者同高。
-     本行原为 48px（对齐 Editor Tabs 的 48px）。两处必须保持同值，否则资源管理器
-     那列的按钮会与编辑器标签栏错位（无编译期守卫，改一处要一起改）。 */
-  height: 39px;
+  gap: 8px;
+  height: 36px;
   box-sizing: border-box;
-  padding: calc(10px * var(--corum-density-scale, 1)) calc(4px * var(--corum-density-scale, 1)) calc(6px * var(--corum-density-scale, 1));
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+  background: transparent;
 }
 .titlebarTitle {
   flex: none;
-  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
   font-weight: 600;
-  color: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-label-tertiary);
   white-space: nowrap;
 }
 .titlebarSpacer {
   flex: 1;
   min-width: 0;
 }
+.titlebarActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
 
-/* ── 工具钮（20×20 r5 透明；icon 17，titlebar 的 toggle 16 / close 17） ── */
-
+/* 26×26 工具钮（r0）。 */
 .tb {
+  position: relative;
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   border: none;
-  border-radius: 5px;
+  border-radius: 0;
   background: transparent;
   cursor: pointer;
-  transition: background 0.12s ease;
 }
 .tb:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
+  background: var(--corum-glass-3);
 }
 .tb:disabled {
   opacity: 0.35;
@@ -73,74 +79,86 @@
   color: var(--dsw-alias-label-tertiary);
 }
 .tb:hover .tbIcon {
-  color: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-label-tertiary);
 }
-/* titlebar 的 toggle 钮：$label-secondary；close 钮：$label-tertiary。 */
 .tbIconToggle {
   color: var(--dsw-alias-label-secondary);
 }
 .tb:hover .tbIconToggle {
-  color: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-label-secondary);
 }
 .tbIconClose {
   color: var(--dsw-alias-label-tertiary);
 }
-.tb:hover .tbIconClose {
-  color: var(--dsw-alias-label-primary);
+
+/* git 徽标：`kwoiK`（6×6 `$state-warn`，稿面 type=ellipse 未标 `cornerRadius` ⇒ 按 Q7 一律 r0 直角块）。 */
+.gitBadgeDot {
+  position: absolute;
+  left: 16px;
+  top: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 0;
+  background: var(--dsw-alias-state-warn-primary);
+  pointer-events: none;
 }
 
-/* ── WbdhK tree-header（chevron + 根名 + 4×20×20 工具钮，pad[2,4,8,4] gap6） ── */
-
+/* tree-header（根目录行）：保留窄行高 24，仅作根名入口；不再重复 36px 头。 */
 .treeHeader {
   flex: none;
   display: flex;
   align-items: center;
-  gap: calc(6px * var(--corum-density-scale, 1));
-  padding: calc(2px * var(--corum-density-scale, 1)) calc(4px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
+  gap: 4px;
+  height: 24px;
+  padding: 0 12px;
+  box-sizing: border-box;
 }
 .headerChev {
   flex: none;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-tertiary);
 }
 .headerRoot {
   flex: 1;
   min-width: 0;
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
-  font-weight: 600;
-  color: var(--dsw-alias-label-primary);
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-/* ── QdSbb tree-body（gap1） ─────────────────────────────────────────── */
-
+/* ── 树体 `fOOhE` ── */
 .treeBody {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: calc(1px * var(--corum-density-scale, 1));
+  gap: 0;
+  padding: 4px 0;
+  box-sizing: border-box;
 }
 
-/* 树节点（目录/文件行：r7 pad[4,8,4,{indent}] gap6；indent 由 inline paddingLeft 给）。 */
+/* 树行 `fOOhE`：h24 · pad[0,8,0,6]（inline paddingLeft = 6 + indent）· gap 4 · Inter 12 normal · r0。 */
 .node {
   display: flex;
   align-items: center;
-  gap: calc(6px * var(--corum-density-scale, 1));
+  gap: 4px;
   width: 100%;
-  padding: calc(4px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1)) calc(4px * var(--corum-density-scale, 1)) calc(6px * var(--corum-density-scale, 1));
-  border: 1px solid transparent;
-  border-radius: 7px;
+  height: 24px;
+  min-height: 24px;
+  flex: none;
+  padding: 0 8px 0 6px;
+  border: none;
+  border-radius: 0;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   font: inherit;
-  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
   font-weight: normal;
   text-align: left;
   cursor: pointer;
-  transition: background 0.12s ease, color 0.12s ease;
   box-sizing: border-box;
 }
 .node:hover {
@@ -148,30 +166,38 @@
 }
 .nodeSelected,
 .nodeSelected:hover {
-  background: var(--corum-glass-2);
-  border-color: var(--corum-glass-border);
+  background: var(--corum-glass-3);
+  color: var(--dsw-alias-label-primary);
 }
 
+/* chev 11×11（文件行留 11px 占位 + 4px gap，与稿文件行单图标位置一致）。 */
 .caret {
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
+  width: 11px;
+  height: 11px;
   color: var(--dsw-alias-label-tertiary);
 }
+.caret svg {
+  width: 11px;
+  height: 11px;
+}
 .caretSpacer {
-  flex: none;
-  width: 16px;
+  display: none;
 }
 
 .dirIcon {
   flex: none;
-  color: var(--dsw-alias-label-secondary);
+  width: 11px !important;
+  height: 11px !important;
+  color: var(--dsw-alias-label-tertiary);
 }
-/* 文件类型着色图标（design ④：.ts 紫 / .md 绿 / .json 黄 / .yml 粉 / .env 灰）。 */
 .fileIcon {
   flex: none;
+  width: 11px;
+  height: 11px;
 }
 .fileIcon[data-tone="code"] { color: var(--dsw-alias-brand-primary); }
 .fileIcon[data-tone="md"] { color: var(--dsw-alias-state-success-primary); }
@@ -186,57 +212,85 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* 选中态文件名加粗 + label-primary（design d-reference）。 */
 .nameSelected {
-  font-weight: 600;
+  font-weight: normal;
   color: var(--dsw-alias-label-primary);
 }
+
+/* git 徽标字母（A `$state-success`、M `$state-warn`），Inter 10.5/600。 */
+.gitStatusBadge {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+}
+.gitStatusAdded { color: var(--dsw-alias-state-success-primary); }
+.gitStatusModified { color: var(--dsw-alias-state-warn-primary); }
 
 .loading {
   flex: none;
   color: var(--dsw-alias-label-tertiary);
-  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
 }
-
 .emptyDir {
-  padding: calc(4px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1)) calc(4px * var(--corum-density-scale, 1)) calc(22px * var(--corum-density-scale, 1));
-  font-size: calc(14px * var(--corum-ui-font-scale, 1));
+  padding: 4px 8px 4px 22px;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
   color: var(--dsw-alias-label-tertiary);
 }
 .error {
-  padding: calc(8px * var(--corum-density-scale, 1));
-  font-size: calc(15px * var(--corum-ui-font-scale, 1));
+  padding: 8px;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
   color: var(--dsw-alias-state-error-primary);
 }
 
-/* ── 右键菜单（自绘玻璃菜单，fixed 定位） ── */
+/* ── 底部 `O1OqBb`：h28 · top 1px `$glass-border` · pad[0,10] · gap 6 · Inter 11 `$label-tertiary` ── */
+.explorerFoot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border-top: 1px solid var(--corum-glass-border);
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.footSpacer {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ── 右键菜单（r0） ── */
 .contextMenu {
   position: fixed;
   z-index: 1000;
   min-width: 140px;
-  padding: calc(4px * var(--corum-density-scale, 1));
-  border-radius: 10px;
+  padding: 4px;
+  border-radius: 0;
   background: var(--corum-glass-2);
   border: 1px solid var(--corum-glass-border);
   backdrop-filter: blur(20px) saturate(140%);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
   display: flex;
   flex-direction: column;
-  gap: calc(1px * var(--corum-density-scale, 1));
+  gap: 1px;
 }
 .contextMenuItem {
   display: flex;
   align-items: center;
   width: 100%;
-  padding: calc(6px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+  padding: 6px 10px;
   border: none;
-  border-radius: 6px;
+  border-radius: 0;
   background: transparent;
   color: var(--dsw-alias-label-primary);
   font-size: calc(13px * var(--corum-ui-font-scale, 1));
   text-align: left;
   cursor: pointer;
-  transition: background 0.1s ease;
   box-sizing: border-box;
 }
 .contextMenuItem:hover {
@@ -247,75 +301,75 @@
 }
 .contextMenuDivider {
   height: 1px;
-  margin: calc(3px * var(--corum-density-scale, 1)) calc(6px * var(--corum-density-scale, 1));
+  margin: 3px 6px;
   background: var(--corum-glass-border);
 }
 
-/* ── 行内重命名（替换节点行的 input） ── */
+/* ── 行内重命名 / 新建（与树行同高 24、同缩进） ── */
 .renameRow {
   display: flex;
   align-items: center;
-  gap: calc(6px * var(--corum-density-scale, 1));
+  gap: 4px;
   width: 100%;
-  padding: calc(4px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1)) calc(4px * var(--corum-density-scale, 1)) calc(6px * var(--corum-density-scale, 1));
+  height: 24px;
+  padding: 0 8px 0 6px;
   box-sizing: border-box;
 }
 .renameInput {
   flex: 1;
   min-width: 0;
-  padding: calc(2px * var(--corum-density-scale, 1)) calc(6px * var(--corum-density-scale, 1));
-  border: 1px solid var(--dsw-alias-brand-primary);
-  border-radius: 5px;
+  padding: 0 4px;
+  height: 20px;
+  border: 1px solid var(--corum-brand-accent);
+  border-radius: 0;
   background: var(--corum-glass-1);
   color: var(--dsw-alias-label-primary);
-  font-size: calc(16px * var(--corum-ui-font-scale, 1));
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
   font-family: var(--corum-ui-font-family, inherit);
   outline: none;
   box-sizing: border-box;
 }
 
-/* ── 拖拽移动目标高亮 ── */
 .nodeDropTarget {
-  background: var(--corum-glass-2) !important;
-  border-color: var(--dsw-alias-brand-primary) !important;
-  box-shadow: inset 0 0 0 1px var(--dsw-alias-brand-primary);
+  background: var(--corum-glass-3) !important;
+  outline: 1px solid var(--corum-brand-accent);
+  outline-offset: -1px;
 }
-/* tree-body 键盘导航 focus 态（去掉 outline，选中态已由 nodeSelected 表达） */
 .treeBody:focus {
   outline: none;
 }
 .treeBody:focus .nodeSelected {
-  border-color: var(--dsw-alias-brand-primary);
+  outline: 1px solid var(--corum-brand-accent);
+  outline-offset: -1px;
 }
 
-/* ── 树内搜索框（tree-header 下方，VS Code filter 语义） ── */
 .filterRow {
   flex: none;
-  padding: 0 calc(4px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
+  padding: 4px 10px;
   box-sizing: border-box;
 }
 .filterInput {
   width: 100%;
-  padding: calc(5px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
+  height: 24px;
+  padding: 0 8px;
   border: 1px solid var(--corum-glass-border);
-  border-radius: 7px;
+  border-radius: 0;
   background: var(--corum-glass-1);
   color: var(--dsw-alias-label-primary);
-  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
   font-family: var(--corum-ui-font-family, inherit);
   outline: none;
   box-sizing: border-box;
 }
 .filterInput:focus {
-  border-color: var(--dsw-alias-brand-primary);
+  border-color: var(--corum-brand-accent);
 }
 .filterInput::placeholder {
   color: var(--dsw-alias-label-tertiary);
 }
-/* 搜索钮激活态（filter 展开时高亮） */
 .tbActive {
-  background: var(--corum-glass-2);
+  background: var(--corum-accent-tint);
 }
 .tbActive .tbIcon {
-  color: var(--dsw-alias-brand-primary);
+  color: var(--corum-brand-accent);
 }

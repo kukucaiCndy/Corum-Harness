@@ -93,6 +93,14 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
      */
     'corum.distill': { kind: 'single'; scope: 'root' }
     /**
+     * 编辑器区域槽。kind/scope 与旧壳 `corum-ide-ui` 逐字一致
+     * （`corum-ide-ui/src/client/index.tsx:200,654`）；occupant 由
+     * `@corum/corum-desktop` 经 `slots.inject('corum.editor', …)` 零改动挂载
+     * （`desktop/src/client/index.ts:329`）。celer 下 `ide-shell` 已被
+     * `cordis.celer.patch.yml` 禁用，不存在同名槽双壳声明冲突。
+     */
+    'corum.editor': { kind: 'single'; scope: 'root' }
+    /**
      * 会话顶栏右侧工具位（list 槽）。声明权归 `@corum/corum-ui-conversation`
      * 的 `corum.titlebar.session` 条目（`apply.ts:790`）；这里补一条**逐字一致**
      * 的 SlotMap 行，只是为了让本包的类型闭包能注册 occupant（轨迹按钮，
@@ -154,7 +162,7 @@ export interface CelerSlotRenderShare {
    * 会话顶栏段）。官方 `renderSlot` 按 SlotMap 静态收窄到本条目声明的 children。
    */
   readonly renderSlot: (
-    key: 'conversation' | 'corum.titlebar.session' | 'corum.trajectory' | 'corum.distill',
+    key: 'conversation' | 'corum.titlebar.session' | 'corum.trajectory' | 'corum.distill' | 'corum.editor',
     owner: Record<string, never>,
   ) => ReactNode
   /**
@@ -305,9 +313,12 @@ function createSessionOps(ctx: ClientContext): SessionOps {
 }
 
 /** 内置面板清单（设计稿 ⑦ 面板清单表）。 */
-const BUILTIN_PANELS: readonly PanelDescriptor[] = [
+export const BUILTIN_PANELS: readonly PanelDescriptor[] = [
   // ⑦-⑥：只有工作区不是满高 —— 它 = 上部 fill + 1px + 底部面板 150。
   { id: WORKSPACE_PANEL_ID, title: '工作区', kind: 'builtin', order: 10, fullHeight: false },
+  // 编辑器面板：id 'editor' 是面板 tab 标识，渲染的槽是 'corum.editor'
+  // （映射见 renderPanelContent 的 case 'editor'；与 trajectory 同款）。
+  { id: 'editor', title: '编辑器', kind: 'builtin', order: 12 },
   // 设计稿 ⑦ 面板清单表：设置 = 内建面板（用户菜单「设置」/ Cmd+, → 打开为右区 tab）。
   { id: 'settings', title: '设置', kind: 'builtin', order: 15 },
   { id: 'messages', title: '消息中心', kind: 'builtin', order: 20 },
@@ -332,12 +343,23 @@ function renderPanelContent(
   sessionsFace: SessionsFace | undefined,
   settingsNav: SettingsNavState,
   trajectorySlot: ReactNode,
+  editorSlot: ReactNode,
 ): ReactNode {
   switch (id) {
     case WORKSPACE_PANEL_ID:
       return <WorkspacePanel />
     case 'messages':
       return <MessagesPanel />
+    // 编辑器面板：面板 id 为 'editor'，内容 = `corum.editor` 槽（desktop occupant 零改动）。
+    case 'editor':
+      return (
+        <div
+          style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}
+          data-celer-editor-panel="true"
+        >
+          {editorSlot}
+        </div>
+      )
     // 轨迹面板（设计源 AI 会话.pen → vfglL「形态 = 壳网格右列区域 corum.trajectory」）：
     // celer 无网格 ⇒ 落在右区 TAB 面板的 `trajectory` 面板，面板内容 = `corum.trajectory` 槽。
     case 'trajectory':
@@ -453,8 +475,8 @@ function CelerFrameSubscribed({
   updateApi: UpdateApi
   /** 会话域绑定源（`uiSession.adapter.current`）：决定 strict `session` 槽能否渲染。 */
   sessionBand?: SessionBandSource | undefined
-  /** 面板内容渲染（注入面提供：`(id, trajectorySlot) => ReactNode`）。 */
-  renderPanelBase: (id: string, trajectorySlot: ReactNode) => ReactNode
+  /** 面板内容渲染（注入面提供：`(id, trajectorySlot, editorSlot) => ReactNode`）。 */
+  renderPanelBase: (id: string, trajectorySlot: ReactNode, editorSlot: ReactNode) => ReactNode
   /** 官方机制：子槽渲染面由注册表按声明的 children 传下来（`PropsRenderSlots`）。 */
   renderSlot: CelerSlotRenderShare['renderSlot']
 }): ReactElement {
@@ -574,7 +596,7 @@ function CelerFrameSubscribed({
   return (
     <CelerFrame
       {...rest}
-      renderPanel={id => renderPanelBase(id, renderSlot('corum.trajectory', {}))}
+      renderPanel={id => renderPanelBase(id, renderSlot('corum.trajectory', {}), renderSlot('corum.editor', {}))}
       distillArchive={renderSlot('corum.distill', {})}
       currentSessionId={currentSessionId}
       panels={panels}
@@ -833,7 +855,7 @@ export function apply(ctx: ClientContext): void {
     const splitPane = createSplitPaneStore()
     // 记忆归档（取片台）的打开信号源（P8：distill 卡 / corum-memory 经 layout 面共用）。
     const distillArchive = createDistillArchiveStore()
-    const disposeLayout = ctx.reflect.provide('layout', createCelerLayout(splitPane, distillArchive))
+    const disposeLayout = ctx.reflect.provide('layout', createCelerLayout(splitPane, distillArchive, registry))
 
     // `sidebarWorkspaceFocus`：跨 bundle 共享的侧栏工作区焦点面（红线 1，供 corum-ui-conversation
     // 空态工作区胶囊读焦点与订阅变更）。与 layout 同处根同步 apply 体内 provide（兄弟 bundle 可见）。
@@ -925,6 +947,9 @@ export function apply(ctx: ClientContext): void {
           // 常驻零尺寸容器里 —— LightTable 自己是 `position: fixed` 的 portal，
           // 只要 occupant 挂载即可显示（不占布局）。
           'corum.distill': { kind: 'single', scope: 'root' },
+          // 编辑器区域：occupant 由 corum-desktop（desktop/src/client/index.ts:329）
+          // 注册；celer 无网格 ⇒ 渲染在右区 TAB 面板的 `editor` 面板里。
+          'corum.editor': { kind: 'single', scope: 'root' },
         },
         inject: () => ({
           platform,
@@ -938,7 +963,7 @@ export function apply(ctx: ClientContext): void {
           readSubagentPeers,
           subscribeSessionList,
           scopedSlots: (ctx.get('uiRenderer') as { SessionScopeOverride?: unknown; SlotView?: unknown } | undefined),
-          renderPanelBase: (id: string, trajectorySlot: ReactNode) => renderPanelContent(id, settingsFace, sessionsFace, settingsNav, trajectorySlot),
+          renderPanelBase: (id: string, trajectorySlot: ReactNode, editorSlot: ReactNode) => renderPanelContent(id, settingsFace, sessionsFace, settingsNav, trajectorySlot, editorSlot),
         }),
       },
       CelerFrameSubscribed,

@@ -45,12 +45,13 @@ import 'monaco-editor/nls/lang/zh-cn.js'
 // side-effect import specifier 会被 bundler 原样保留为运行时 require——dsh
 // 模块表没有这些 seed（「missed the module table」白屏）。主入口是模块表
 // seed（monaco-editor 裸名），其内部依赖全部内联，不产生运行时 require。
-import { editor } from 'monaco-editor'
+import { editor, MarkerSeverity } from 'monaco-editor'
 import type { editor as MonacoEditorApi } from 'monaco-editor'
 import { applyCorumTheme, corumThemeName, defineCorumThemes } from './monaco-theme.ts'
 import { installMonacoWorkerEnvironment } from './worker.ts'
 import { setCorumMonacoInstance, type CorumMonacoInstance } from './monaco-bridge.ts'
-import { getFontPrefsInstance } from './font-prefs.ts'
+import { DEFAULT_EDITOR, getFontPrefsInstance } from './font-prefs.ts'
+import { countWordOccurrencesInModel, readSymbolAtCursor } from './breadcrumb-nav.ts'
 import { DEFAULT_DISPLAY_PREFS, displayOptions, getDisplayPrefsInstance } from './display-prefs.ts'
 
 /** One code file shown in the editor. */
@@ -78,6 +79,12 @@ export interface MonacoEditorProps {
   onContentChange?: (value: string) => void
   /** Fired when the cursor moves (status bar line/column). */
   onCursorChange?: (pos: { line: number; column: number }) => void
+  /** Fired when the model / line-ending changes (status bar `LF` / `CRLF`). */
+  onLineEndingChange?: (eol: 'LF' | 'CRLF') => void
+  /** Fired after a debounce on cursor move with symbol & current-file reference count. */
+  onSymbolInfo?: (info: { symbol: { name: string; line: number } | null; refCount: number | null } | null) => void
+  /** Fired when TS diagnostics for the current model are published. */
+  onDiagnosticsCount?: (count: number) => void
   /** Paths whose models should be disposed (closed tabs). */
   disposePaths?: readonly string[]
 }
@@ -89,12 +96,8 @@ export interface EditorSelection {
 }
 
 /**
- * The corum liquid-glass Monaco themes (design.pen ③ 编辑器区). The editor
- * surface sits inside the glass region card, so the editor background is
- * transparent — the card's glass-1 fill shows through instead of Monaco's
- * stock solid #1e1e1e/#fffffe. Gutter/line-number/cursor colors follow the
- * design's label tokens; values are the design.pen hex (Monaco themes take
- * literal colors, not CSS variables).
+ * corum Monaco 主题（`编辑器.pen` v1 `tUcdz`）。代码区底色用 `$bg-deep`（浅 #E6E0D0 /
+ * 深 #08080F），当前行高亮 `$accent-tint`，语法色仅三类语义色（详见 ./monaco-theme.ts）。
  */
 /** Resolve a stable language id from a file path (no model guessing needed). */
 export function languageFromPath(path: string, fallback: string): string {
@@ -169,7 +172,7 @@ function disposeModels(paths: readonly string[]): void {
  * @param props - see {@link MonacoEditorProps}.
  * @returns the host div Monaco mounts into.
  */
-export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = true, className, editable = false, onContentChange, onCursorChange, disposePaths }: MonacoEditorProps): React.ReactElement {
+export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = true, className, editable = false, onContentChange, onCursorChange, onLineEndingChange, onSymbolInfo, onDiagnosticsCount, disposePaths }: MonacoEditorProps): React.ReactElement {
   const modelPath = `${modelScope}\0${file.path}`
   const boundPath = useRef<string | null>(null)
   const onAddSelectionRef = useRef(onAddSelection)
@@ -179,12 +182,20 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
   const editorRef = useRef<MonacoEditorApi.IStandaloneCodeEditor | null>(null)
   /** 字面偏好订阅的退订函数（try 块内订阅 → 桥到 effect cleanup 退订）。 */
   const fontPrefsDisposeRef = useRef<(() => void) | null>(null)
+  /** 面包屑/诊断附加订阅的清理函数列表（create effect cleanup 统一执行）。 */
+  const extraDisposablesRef = useRef<Array<() => void>>([])
   const displayPrefsDisposeRef = useRef<(() => void) | null>(null)
   // Stable refs to callbacks so the editor is not recreated on every parent render.
   const onContentChangeRef = useRef(onContentChange)
   onContentChangeRef.current = onContentChange
   const onCursorChangeRef = useRef(onCursorChange)
   onCursorChangeRef.current = onCursorChange
+  const onLineEndingChangeRef = useRef(onLineEndingChange)
+  onLineEndingChangeRef.current = onLineEndingChange
+  const onSymbolInfoRef = useRef(onSymbolInfo)
+  onSymbolInfoRef.current = onSymbolInfo
+  const onDiagnosticsCountRef = useRef(onDiagnosticsCount)
+  onDiagnosticsCountRef.current = onDiagnosticsCount
 
   // One-time: install the worker environment before the first editor exists.
   useEffect(() => {
@@ -217,7 +228,7 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
     })
     findWidgetFix.observe(host, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] })
     // 字面偏好（PRD §4.23 E1/E2/E3）：cordis 服务真源（font-prefs 实例桥，
-    // 同 bundle）。服务未 provide 时回落现状硬编码缺省（font-prefs DEFAULT_EDITOR）。
+    // 同 bundle）。缺省值与 font-prefs.ts 的 DEFAULT_EDITOR 同一真源，不另写硬编码。
     const fontPrefs = getFontPrefsInstance()
     const editorFont = fontPrefs?.getPrefs().editor
     let disposeMinimapViewport: (() => void) | undefined
@@ -260,10 +271,13 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
         cursorBlinking: 'smooth',
         cursorSmoothCaretAnimation: 'on',
         smoothScrolling: true,
-        // 字体/行高（真源 = font-prefs cordis 服务；缺省对齐原硬编码 234-236 行值）。
-        fontFamily: editorFont?.fontFamily ?? "'JetBrains Mono', 'SFMono-Regular', Menlo, monospace",
-        fontSize: editorFont?.fontSize ?? 13,
-        lineHeight: editorFont?.lineHeight ?? 20,
+        // 字体/行高（真源 = font-prefs cordis 服务；缺省取 DEFAULT_EDITOR 12.5 / 21）。
+        fontFamily: editorFont?.fontFamily ?? DEFAULT_EDITOR.fontFamily,
+        fontSize: editorFont?.fontSize ?? DEFAULT_EDITOR.fontSize,
+        lineHeight: editorFont?.lineHeight ?? DEFAULT_EDITOR.lineHeight,
+        renderLineHighlight: 'line',
+        // `tUcdz` code-scroll padding [8, 0]。
+        padding: { top: 8, bottom: 8 },
         letterSpacing: 0,
         // 行号/装饰。
         lineNumbers: 'on',
@@ -299,7 +313,61 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
       }
       instance.onDidChangeCursorSelection(readSelection)
       instance.onDidScrollChange(() => setSelectedCode(null))
+      const syncLineEnding = (): void => {
+        const model = instance.getModel()
+        if (model !== null) onLineEndingChangeRef.current?.(model.getEOL() === '\r\n' ? 'CRLF' : 'LF')
+      }
+      syncLineEnding()
+      instance.onDidChangeModel(syncLineEnding)
+      instance.onDidChangeModelContent(syncLineEnding)
       instance.onDidChangeModel(() => setSelectedCode(null))
+
+      // 面包屑符号 / 当前文件引用计数 / 诊断数（异步去抖，全部真数据，取不到给 null/0 降级）。
+      let symbolTimer: ReturnType<typeof setTimeout> | null = null
+      let symbolSeq = 0
+      const refreshSymbolInfo = (): void => {
+        if (symbolTimer !== null) clearTimeout(symbolTimer)
+        symbolTimer = setTimeout(() => {
+          symbolTimer = null
+          const model = instance.getModel()
+          const pos = instance.getPosition()
+          if (model === null || pos === null || onSymbolInfoRef.current === undefined) {
+            onSymbolInfoRef.current?.(null)
+            return
+          }
+          const seq = ++symbolSeq
+          const refCount = countWordOccurrencesInModel(model, pos)
+          void readSymbolAtCursor(model, pos).then(
+            (symbol) => { if (seq === symbolSeq && instance.getModel() === model) onSymbolInfoRef.current?.({ symbol, refCount }) },
+            () => { if (seq === symbolSeq) onSymbolInfoRef.current?.({ symbol: null, refCount }) },
+          )
+        }, 120)
+      }
+      const disposeSymCursor = instance.onDidChangeCursorPosition(refreshSymbolInfo)
+      const disposeSymContent = instance.onDidChangeModelContent(refreshSymbolInfo)
+      const disposeSymModel = instance.onDidChangeModel(refreshSymbolInfo)
+      const reportMarkers = (): void => {
+        const model = instance.getModel()
+        if (model === null) { onDiagnosticsCountRef.current?.(0); return }
+        // 只统计当前模型的 Error 级 marker（TS worker + 用户语言服务发布的诊断），Warning 不算「问题」。
+        const markers = editor.getModelMarkers({ resource: model.uri }).filter(m => m.severity === MarkerSeverity.Error)
+        onDiagnosticsCountRef.current?.(markers.length)
+      }
+      const markerDisposable = editor.onDidChangeMarkers((uris) => {
+        const model = instance.getModel()
+        if (model !== null && uris.some(uri => uri.toString() === model.uri.toString())) reportMarkers()
+      })
+      const disposeMarkerModel = instance.onDidChangeModel(reportMarkers)
+      reportMarkers()
+      const disposeExtraSubscriptions = (): void => {
+        if (symbolTimer !== null) { clearTimeout(symbolTimer); symbolTimer = null }
+        disposeSymCursor.dispose()
+        disposeSymContent.dispose()
+        disposeSymModel.dispose()
+        markerDisposable.dispose()
+        disposeMarkerModel.dispose()
+      }
+      extraDisposablesRef.current.push(disposeExtraSubscriptions)
       instance.addAction({ id: 'corum.add-selection-to-chat', label: '添加选中代码到对话', contextMenuGroupId: 'navigation', contextMenuOrder: 0,
         precondition: 'editorHasSelection', run: () => {
           const selection = instance.getSelection()
@@ -360,6 +428,7 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
       throw error
     }
     return () => {
+      for (const dispose of extraDisposablesRef.current.splice(0)) dispose()
       findWidgetFix.disconnect()
       disposeMinimapViewport?.()
       fontPrefsDisposeRef.current?.()

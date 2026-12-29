@@ -80,14 +80,31 @@ export interface CelerLayoutCapability {
   consumePendingDistillArchive(): { jobId?: string; sessionId?: string } | null
   getDistillArchivePayload(): { jobId?: string; sessionId?: string } | null
   closeDistillArchive(): void
+  /**
+   * 区域显隐 / 关闭三方法（签名与 corum `LayoutController` / `GridActions` 逐字一致，
+   * 见 `corum-ide-ui/src/client/service.ts:233-235,396-398`）。
+   *
+   * 消费方是 `@corum/corum-desktop`（`desktop/src/client/index.ts:295,297,333,334`）：
+   * `setRegionHidden` 与 `closeRegion` 是非可选链直调，`showRegion` 走可选链能力探测。
+   * celer 无网格「区域隐藏」概念 ⇒ 映射到面板注册表的「打开并聚焦 / 关闭编辑器 tab」，
+   * 未知 slot 一律安全 no-op，绝不抛错。
+   */
+  setRegionHidden(slot: string, hidden: boolean): void
+  closeRegion(slot: string): void
+  showRegion(slot: string): void
 }
 
 /**
  * 建一个 `layout` 服务面。
  *
  * `openSplitPane` 只接 `key === 'session'`（子 Agent 子会话查看 → 980 P6 副栏）；
- * `openDistillArchive` / `toggleRegion` 等仍是旧壳网格能力，celer 没有网格 ⇒
+ * `openDistillArchive` 已接；`toggleRegion` 等仍是旧壳网格能力，celer 没有网格 ⇒
  * **不实现**（缺面让能力探测如实判 false）。
+ *
+ * `panels` 可选传入面板注册表面（不传 = 区域三方法退化为安全 no-op，单测可独立建）。
+ * 区域三方法只对 `'corum.editor'` 槽有映射（对应面板 id `'editor'`）；其它 slot
+ * 在 celer 无对应固定面板语义 ⇒ no-op，与旧壳 `closeRegion` 对不在树中 slot 的
+ * 幂等行为一致。
  *
  * @returns 能力面实例（每次调用新对象——**不要**缓存成模块级单例，红线 1；
  *   服务唯一性由 cordis 根上下文 `reflect.store` 保证，不靠模块变量）。
@@ -95,6 +112,7 @@ export interface CelerLayoutCapability {
 export function createCelerLayout(
   split: import('./split-pane.ts').SplitPaneStore,
   archive: import('./distill-archive.ts').DistillArchiveStore,
+  panels?: Pick<import('./panel-registry.ts').PanelRegistryFace, 'open' | 'close' | 'focus'>,
 ): CelerLayoutCapability {
   return {
     openDetails: () => {},
@@ -136,5 +154,20 @@ export function createCelerLayout(
     consumePendingDistillArchive: () => archive.consumePending(),
     getDistillArchivePayload: () => archive.getPayload(),
     closeDistillArchive: () => { archive.close() },
+    // celer 无区域隐藏：编辑器区域的显隐 = 编辑器面板 tab 的打开并聚焦 / 关闭。
+    setRegionHidden: (slot, hidden) => {
+      if (slot !== 'corum.editor' || panels === undefined) return
+      if (hidden) panels.close('editor')
+      else { panels.open('editor'); panels.focus('editor') }
+    },
+    closeRegion: (slot) => {
+      if (slot !== 'corum.editor' || panels === undefined) return
+      panels.close('editor')
+    },
+    showRegion: (slot) => {
+      if (slot !== 'corum.editor' || panels === undefined) return
+      panels.open('editor')
+      panels.focus('editor')
+    },
   }
 }

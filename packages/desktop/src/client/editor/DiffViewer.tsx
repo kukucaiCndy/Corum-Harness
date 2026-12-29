@@ -23,7 +23,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import { editor, Uri } from 'monaco-editor'
-import { ArrowDown, ArrowUp } from 'lucide-react'
+import { ArrowDown, ArrowUp, Rows2 } from 'lucide-react'
 import { applyCorumTheme, defineCorumThemes } from './monaco-theme.ts'
 import { summarizeLineChanges } from './diff-summary.ts'
 import { installMinimapViewport } from './minimap-viewport.ts'
@@ -84,6 +84,9 @@ export function DiffViewer({ original, modified, language, readFile, dark, origi
       useInlineViewWhenSpaceIsLimited: false,
       automaticLayout: true,
       useShadowDOM: false,
+      // `编辑器.pen` v1 diff 行 h21（代码 12px / 行高 21）；底色由主题 editor.background = `$bg-deep` 给。
+      fontSize: 12,
+      lineHeight: 21,
       // 对比两侧是否显示小地图**由显示偏好决定**（见下方 applyDisplayPrefs）。
       // 这里不写 `minimap: { enabled: false }`：Monaco 0.56 的 updateOptions 对
       // 对象型选项是**按键合并**（`EditorOptionsUtil.applyUpdate` →
@@ -185,21 +188,27 @@ export function DiffViewer({ original, modified, language, readFile, dark, origi
 
   return (
     <div className={css.diffView} data-diff-viewer="">
+      {/* mT30l diff-head：36 高、bottom 1px、pad[0,12]、gap 10；JKLvT 28×28 图标钮 */}
       <div className={css.diffBar}>
+        <span className={css.diffTitle} title={`${original} → ${modified}`}>改前 → 改后</span>
         <div className={css.diffSummary} role="status" aria-live="polite">
-          {error !== null ? '比较失败' : summary === null ? '正在比较…' : summary.count === 0 ? '文件内容相同' : (
-            <><span className={css.diffAdded}>+{summary.added}</span><span className={css.diffRemoved}>−{summary.removed}</span><span>{summary.count} 处改动</span></>
-          )}
+          {error !== null ? '比较失败' : summary === null ? '正在比较…' : `+${summary.added} 行 · −${summary.removed} 行`}
         </div>
-        <div className={css.editorActions}>
+        <div className={css.spacer} />
+        <div className={css.diffActions}>
           <button type="button" className={css.editorAction} aria-label="上一处改动" title="上一处改动" disabled={!summary?.count || error !== null} onClick={() => diffRef.current?.goToDiff('previous')}><ArrowUp size={14} /></button>
           <button type="button" className={css.editorAction} aria-label="下一处改动" title="下一处改动" disabled={!summary?.count || error !== null} onClick={() => diffRef.current?.goToDiff('next')}><ArrowDown size={14} /></button>
-          <button type="button" className={css.diffToggle} aria-pressed={sideBySide} onClick={() => onSideBySideChange(!sideBySide)}>{sideBySide ? '左右并排' : '内联单栏'}</button>
+          <button
+            type="button"
+            className={css.diffToggle}
+            aria-label={sideBySide ? '切换为内联单栏' : '切换为左右并排'}
+            title={sideBySide ? '当前：左右并排（点击切为内联单栏）' : '当前：内联单栏（点击切为左右并排）'}
+            aria-pressed={sideBySide}
+            onClick={() => onSideBySideChange(!sideBySide)}
+          >
+            <Rows2 size={15} />
+          </button>
         </div>
-      </div>
-      <div className={css.diffHeadings} data-side-by-side={sideBySide}>
-        <span title={original}>修改前 <span>{original.split('/').pop()}</span></span>
-        <span title={modified}>修改后 <span>{modified.split('/').pop()}</span></span>
       </div>
       {error !== null && <div className={css.loadError} role="alert">{error}</div>}
       <div ref={hostRef} className={css.diffCanvas} />

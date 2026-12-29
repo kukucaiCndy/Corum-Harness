@@ -1,8 +1,8 @@
 /**
- * EditorColumn — the resident right-hand code editor in IDE mode, the
- * MERGED ③ 编辑器区 card (design.pen cZcBX). Registered into the
- * `corum.editor` slot (a root-scope single slot declared ONLY by
- * @corum/corum-ide-ui, IDE mode only).
+ * EditorColumn — 右侧代码编辑器列（注册进 `corum.editor` 槽；celer 壳把它渲染进
+ * 「编辑器」面板 tab，IDE 壳渲染进编辑器区域）。
+ * 视觉按 `doc/UXDesign/编辑器.pen` v1 对账：tab 条 36 / 面包屑 24 / 代码区 `$bg-deep` /
+ * 资源管理器 280（160–360）/ 底部状态栏 22（横贯整列，空态也保留），全直角（仅 tab dirty 圆点保留）。
  *
  * 真实文件读写（2026-09-04）：EditorColumn 管理已打开文件 tab 列表 + 活跃 tab
  * 的 Monaco 编辑器。文件内容经 corumFs/read RPC 加载、⌘S 经 corumFs/write
@@ -35,7 +35,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { Code, Eye, FolderTree, GitCompare, Globe, PanelRightOpen, Save, Search, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, ChevronRight, CircleAlert, Code, Columns2, CornerDownRight, Eye, FolderOpen, FolderTree, GitBranch, Globe, PanelBottom, PanelRightClose, PanelRightOpen, Plus, X } from 'lucide-react'
 import type {} from '@corum/corum-ide-ui/client'
 import { ConfirmDialog } from '@corum/corum-ui-base/client'
 import { MonacoEditor, languageFromPath, type EditorSelection } from './MonacoEditor.tsx'
@@ -48,6 +48,8 @@ import { BrowserPanel } from './BrowserPanel.tsx'
 import css from './EditorColumn.module.css'
 import { isExternalPreviewPath } from '../../shared/preview-path.ts'
 import { projectKey, type WorkspaceSource } from './project-workspace.ts'
+import { pushNavHistory, stepNavHistory, type NavHistoryState } from './breadcrumb-nav.ts'
+import { fetchGitStatusSummary, type GitStatusSummary } from './git-status.ts'
 
 /** 文件预览类型（HANDOFF §七.6）：md/svg 双模式可切；图片/视频仅预览。 */
 type PreviewKind = 'markdown' | 'svg' | 'image' | 'video' | null
@@ -185,10 +187,10 @@ export interface EditorColumnInjected {
 /** Full composed props of the root-scope editor slot. */
 export type EditorColumnProps = PropsRuntime<'corum.editor'> & EditorColumnInjected
 
-/** 资源管理器子面板宽度边界（设计 210 默认；调宽区间 [160, 480]）。 */
-const EXPLORER_DEFAULT_WIDTH = 230
+/** 资源管理器子面板宽度边界（`编辑器.pen` v1：280 默认；调宽区间 [160, 360]）。 */
+const EXPLORER_DEFAULT_WIDTH = 280
 const EXPLORER_MIN_WIDTH = 160
-const EXPLORER_MAX_WIDTH = 480
+const EXPLORER_MAX_WIDTH = 360
 
 /** localStorage 持久化键（编辑器视图状态，不含文件内容——内容启动时从磁盘重载）。 */
 const STORAGE_KEY = 'corum.ide.editor.v1'
@@ -318,7 +320,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   const dark = useDarkTheme()
   const cached = useMemo(() => projectStates.get(projectKey(projectRoot)), [projectStates, projectRoot])
   const persisted = useMemo(() => cached ?? loadPersisted(projectRoot), [cached, projectRoot])
-  const [explorerWidth, setExplorerWidth] = useState(persisted.explorerWidth ?? EXPLORER_DEFAULT_WIDTH)
+  const [explorerWidth, setExplorerWidth] = useState(() => Math.min(EXPLORER_MAX_WIDTH, Math.max(EXPLORER_MIN_WIDTH, persisted.explorerWidth ?? EXPLORER_DEFAULT_WIDTH)))
   const [explorerCollapsed, setExplorerCollapsed] = useState(persisted.explorerCollapsed ?? false)
   const onToggleExplorerCollapsed = useCallback((forceOpen?: boolean) => {
     setExplorerCollapsed((prev) => forceOpen === true ? false : !prev)
@@ -347,6 +349,20 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
    * 复位成 1,1 而不是隐藏：状态栏位置稳定，且 1,1 对任何文件都成立。
    */
   useEffect(() => { setCursorPos({ line: 1, column: 1 }) }, [activePath, activeTab?.viewMode])
+  /** 行尾格式（`LF` / `CRLF`，来自 Monaco model.getEOL()）。 */
+  const [lineEnding, setLineEnding] = useState<'LF' | 'CRLF'>('LF')
+  /** 光标处符号与当前文件整词出现次数（`breadcrumb-nav.ts` 真数据）。 */
+  const [symbolInfo, setSymbolInfo] = useState<{ symbol: { name: string; line: number } | null; refCount: number | null } | null>(null)
+  /** 当前模型 Error 级诊断数（Monaco markers）。 */
+  const [diagnosticsCount, setDiagnosticsCount] = useState(0)
+  /** 面包屑回溯栈（真实光标落点历史）。 */
+  const [navHistory, setNavHistory] = useState<NavHistoryState>({ entries: [], index: -1 })
+  /** git 状态摘要（`gitCore` RPC；拿不到 = null，对应文案降级省略）。 */
+  const [gitSummary, setGitSummary] = useState<GitStatusSummary | null>(null)
+  /** 稿面右侧动作组：「拆分编辑器」——本地真实并排拆分预览当前文件源码。 */
+  const [splitEditor, setSplitEditor] = useState(false)
+  /** tab 条 `+`（`QLOSG`）触发资源管理器新建输入行的信号。 */
+  const [createRequestSignal, setCreateRequestSignal] = useState(0)
   /** Models of closed tabs to dispose (consumed once by MonacoEditor). */
   const [disposePaths, setDisposePaths] = useState<string[]>([])
   /**
@@ -526,6 +542,59 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       setTabs(prev => prev.map(t => t.path === path ? { ...t, error: String(err) } : t))
     }
   }, [tabs, readFile, showEditor, releaseExternalTabs])
+
+  // ── 面包屑回溯历史 / git 状态摘要（依赖 openFile / treeRefreshGen，放在其声明之后） ──
+  // 注意：仅在「切文件 / 光标停稳 >300ms」时记一次落点，避免逐字符移动把栈刷满。
+  const navSuppressRef = useRef(false)
+  useEffect(() => {
+    if (activePath === null || navSuppressRef.current) return
+    const timer = setTimeout(() => {
+      if (!navSuppressRef.current) setNavHistory(prev => pushNavHistory(prev, { path: activePath, line: cursorPos.line, column: cursorPos.column }))
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [activePath, cursorPos.line, cursorPos.column])
+  const jumpNavHistory = useCallback((delta: -1 | 1) => {
+    const next = stepNavHistory(navHistory, delta)
+    if (next === navHistory) return
+    const entry = next.entries[next.index]
+    setNavHistory(next)
+    if (entry === undefined) return
+    navSuppressRef.current = true
+    setCursorPos({ line: entry.line, column: entry.column })
+    if (entry.path !== activePath) {
+      void openFile(entry.path, { pin: true }).then(() => {
+        requestAnimationFrame(() => { getCorumMonacoInstance()?.revealLine?.(entry.line) })
+      }).finally(() => { setTimeout(() => { navSuppressRef.current = false }, 120) })
+    } else {
+      getCorumMonacoInstance()?.revealLine?.(entry.line)
+      setTimeout(() => { navSuppressRef.current = false }, 80)
+    }
+  }, [navHistory, activePath, openFile])
+  useEffect(() => {
+    let disposed = false
+    const load = (): void => {
+      void fetchGitStatusSummary(projectRoot).then(s => { if (!disposed) setGitSummary(s) })
+    }
+    load()
+    const timer = setInterval(load, 15000)
+    return () => { disposed = true; clearInterval(timer) }
+  }, [projectRoot, treeRefreshGen])
+
+  const languageLabel = (() => {
+    switch (activeTab?.language) {
+      case 'typescript': return 'TypeScript'
+      case 'javascript': return 'JavaScript'
+      case 'json': return 'JSON'
+      case 'markdown': return 'Markdown'
+      case 'css': return 'CSS'
+      case 'html': return 'HTML'
+      case 'python': return 'Python'
+      case 'rust': return 'Rust'
+      case 'go': return 'Go'
+      case 'plaintext': return 'Plain Text'
+      default: return activeTab?.language ?? 'Plain Text'
+    }
+  })()
 
   const openContentDiff = useCallback(async (
     input: { path: string; originalContent: string; modifiedContent?: string | undefined; note?: string | undefined },
@@ -849,6 +918,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     if (e.button !== 0) return
     e.preventDefault()
     let origin = e.clientX
+    // 拖动手势开始时吸附一次（避免历史持久化宽度超过新上限）。
     const style = document.createElement('style')
     style.textContent = '* { cursor: col-resize !important; user-select: none !important; -webkit-user-select: none !important; }'
     document.head.appendChild(style)
@@ -1124,6 +1194,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     <div className={css.column} data-code-editor-column="" data-editor-project={projectRoot}>
       {browserOpen && <BrowserPanel onClose={onBrowserClose} {...(browserUrl === null ? {} : { initialUrl: browserUrl })} />}
       {!browserOpen && (
+      <div className={css.mainRow}>
       <div className={css.editorMain}>
         {/* Editor Tabs（溢出横向滚动；tab 可拖拽排序；预览 tab 斜体） */}
         <div className={css.tabs}>
@@ -1178,7 +1249,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
                   setTabMenu({ x: e.clientX, y: e.clientY, path: tab.path })
                 }}
               >
-                <span className={css.tabFileIcon}><FileTypeIcon name={tab.title} /></span>
+                <span className={css.tabFileIcon}><FileTypeIcon name={tab.title} size={12} /></span>
                 <span className={css.tabTitle}>{tab.title}</span>
                 {dirty && <span className={css.tabDirty} aria-label="未保存" />}
                 {(tab.kind === 'markdown' || tab.kind === 'svg') && (
@@ -1188,7 +1259,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
                     title={tab.viewMode === 'preview' ? '查看源码' : '预览'}
                     onClick={(e) => { e.stopPropagation(); toggleViewMode(tab.path) }}
                   >
-                    {tab.viewMode === 'preview' ? <Code size={13} strokeWidth={2} /> : <Eye size={13} strokeWidth={2} />}
+                    {tab.viewMode === 'preview' ? <Code size={11} strokeWidth={2} /> : <Eye size={11} strokeWidth={2} />}
                   </button>
                 )}
                 <button
@@ -1197,56 +1268,68 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
                   title="关闭"
                   onClick={(e) => { e.stopPropagation(); closeTab(tab.path) }}
                 >
-                  <X size={13} strokeWidth={2} />
+                  <X size={11} strokeWidth={1.8} />
                 </button>
               </div>
             )
           })}
           </div>
+          {/* btn-add（`QLOSG`）：新建文件入口（通过资源管理器根目录新建行；折叠时先展开资源管理器）。 */}
+          <button
+            type="button"
+            className={css.btnAdd}
+            aria-label="新建文件"
+            title="新建文件"
+            onClick={() => {
+              if (explorerCollapsed) onToggleExplorerCollapsed(true)
+              setCreateRequestSignal(n => n + 1)
+            }}
+          >
+            <Plus size={13} strokeWidth={1.8} />
+          </button>
           <div className={css.editorActions}>
-          {activeTab?.diff !== undefined && (
-            <button type="button" className={css.editorAction} aria-label="显示已打开的对比" title="显示已打开的对比" onClick={() => { setShowComparisons(true); setExplorerCollapsed(false) }}><GitCompare size={15} /></button>
-          )}
-          <button
-            type="button"
-            className={css.editorAction}
-            aria-label="打开内置浏览器"
-            title="打开内置浏览器"
-            data-editor-action="open-builtin-browser"
-            onClick={onBrowserOpen}
-          >
-            <Globe size={15} strokeWidth={1.8} />
-          </button>
-          <button
-            type="button"
-            className={css.editorAction}
-            aria-label="在当前文件中查找"
-            title="在当前文件中查找"
-            disabled={activeTab === null || activeTab.diff !== undefined || activeTab.viewMode === 'preview' || activeTab.kind === 'image' || activeTab.kind === 'video'}
-            onClick={() => getCorumMonacoInstance()?.trigger('toolbar', 'actions.find')}
-          >
-            <Search size={15} strokeWidth={1.8} />
-          </button>
-          <button
-            type="button"
-            className={css.editorAction}
-            aria-label="保存当前文件"
-            title="保存当前文件"
-            disabled={!activeDirty || activeTab?.diff !== undefined || (activeTab !== null && isExternalPreviewPath(activeTab.path)) || saveFeedback?.kind === 'saving'}
-            onClick={() => { void saveActive() }}
-          >
-            <Save size={15} strokeWidth={1.8} />
-          </button>
-          {explorerCollapsed && (
+            {/* u8oIUD 三动作：`columns-2` 拆分编辑器 / `panel-bottom` 终端面板 / `panel-right-close` 收起资源管理器 */}
             <button
               type="button"
-              className={css.tbExpandExplorer}
-              title="展开资源管理器"
-              onClick={() => { onToggleExplorerCollapsed() }}
+              className={css.editorAction}
+              aria-label={splitEditor ? '取消左右分栏' : '拆分编辑器'}
+              aria-pressed={splitEditor}
+              title={splitEditor ? '取消左右分栏' : '拆分编辑器'}
+              disabled={activeTab === null || activeTab.diff !== undefined || activeTab.kind === 'image' || activeTab.kind === 'video' || activeTab.kind === 'svg'}
+              onClick={() => setSplitEditor(v => !v)}
             >
-              <PanelRightOpen size={16} strokeWidth={2} />
+              <Columns2 size={15} strokeWidth={1.8} />
             </button>
-          )}
+            <button
+              type="button"
+              className={css.editorAction}
+              aria-label="终端面板"
+              title="终端面板（当前 celer 面板容器未挂载底部终端，暂不可用）"
+              disabled
+            >
+              <PanelBottom size={15} strokeWidth={1.8} />
+            </button>
+            {explorerCollapsed ? (
+              <button
+                type="button"
+                className={css.editorAction}
+                aria-label="唤出资源管理器"
+                title="唤出资源管理器"
+                onClick={() => { onToggleExplorerCollapsed(true) }}
+              >
+                <PanelRightOpen size={15} strokeWidth={1.8} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className={css.editorAction}
+                aria-label="收起资源管理器"
+                title="收起资源管理器"
+                onClick={() => { onToggleExplorerCollapsed() }}
+              >
+                <PanelRightClose size={15} strokeWidth={1.8} />
+              </button>
+            )}
           </div>
         </div>
         {/* tab 右键菜单（自绘玻璃菜单，fixed 定位） */}
@@ -1260,47 +1343,64 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
           </div>
         )}
 
-        {/* crumb（空态隐藏；父级段可点击 → 树中定位高亮该目录） */}
+        {/* AwxGU 面包屑：目录（folder-open + label-tertiary） › 文件（label-secondary） › 符号（brand-accent Mono 11） · 行 N（label-dimmed Mono 10.5）
+            + GyP7B 回溯（22×22 两钮 + 计数）+ 右侧「N 处引用」（当前文件真实整词计数，拿不到则省略）。 */}
         {activeTab !== null && (
           <div className={css.crumb}>
-            <span title={projectRoot}>{projectRoot.replace(/\\/g, '/').split('/').filter(Boolean).pop()} › </span>
+            <span className={css.crumbIcon}><FolderOpen size={11} strokeWidth={1.8} /></span>
             {(() => {
-              if (isExternalPreviewPath(activeTab.path)) return <span className={css.crumbCurrent}>{activeTab.title}</span>
+              if (isExternalPreviewPath(activeTab.path)) {
+                return <span className={css.crumbCurrent}>{activeTab.title}</span>
+              }
               const parts = activeTab.path.split('/').filter(Boolean)
-              return parts.map((part, i) => {
-                const isLast = i === parts.length - 1
-                const segPath = '/' + parts.slice(0, i + 1).join('/')
-                return (
-                  <span key={segPath}>
-                    {i > 0 && <span className={css.crumbSep}> › </span>}
-                    {isLast
-                      ? <span className={css.crumbCurrent}>{part}</span>
-                      : (
-                        <button
-                          type="button"
-                          className={css.crumbLink}
-                          onClick={() => {
-                            // 父级目录 → 树中定位（展开 + 高亮 + scrollIntoView）
-                            setExpandedDirs(prev => {
-                              const parents: string[] = []
-                              for (let j = 1; j <= i; j++) parents.push('/' + parts.slice(0, j).join('/'))
-                              const missing = parents.filter(p => !prev.includes(p))
-                              return missing.length > 0 ? [...prev, ...missing] : prev
-                            })
-                            // 高亮定位（临时把 activeFilePath 指到该目录——树选中态由 activeFilePath 驱动）
-                            // 目录不能打开为 tab，所以用 scrollIntoView 直接定位
-                            requestAnimationFrame(() => {
-                              document.querySelector(`[data-tree-path="${CSS.escape(segPath)}"]`)?.scrollIntoView({ block: 'nearest' })
-                            })
-                          }}
-                        >
-                          {part}
-                        </button>
-                      )}
+              const dirs = parts.slice(0, -1)
+              const filePart = parts[parts.length - 1] ?? activeTab.title
+              return (
+                <>
+                  <span className={css.crumbDir} title={projectRoot}>
+                    {dirs.length > 0 ? `${dirs.join('/')}/` : './'}
                   </span>
-                )
-              })
+                  <span className={css.crumbSep}><ChevronRight size={11} strokeWidth={1.8} /></span>
+                  <span className={css.crumbCurrent}>{filePart}</span>
+                  {symbolInfo?.symbol != null && (
+                    <>
+                      <span className={css.crumbSep}><ChevronRight size={11} strokeWidth={1.8} /></span>
+                      <span className={css.crumbSymbol}>{symbolInfo.symbol.name}</span>
+                      <span className={css.crumbIcon}><CornerDownRight size={11} strokeWidth={1.8} /></span>
+                      <span className={css.crumbLine}>行 {symbolInfo.symbol.line}</span>
+                    </>
+                  )}
+                </>
+              )
             })()}
+            <span className={css.crumbNav}>
+              <span>回溯</span>
+              <button
+                type="button"
+                className={`${css.navBtn} ${css.navBtnBack}`}
+                aria-label="回溯上一条"
+                title="回溯上一条"
+                disabled={navHistory.index <= 0}
+                onClick={() => jumpNavHistory(-1)}
+              >
+                <ArrowLeft size={12} strokeWidth={1.8} />
+              </button>
+              <button
+                type="button"
+                className={css.navBtn}
+                aria-label="回溯下一条"
+                title="回溯下一条"
+                disabled={navHistory.index < 0 || navHistory.index >= navHistory.entries.length - 1}
+                onClick={() => jumpNavHistory(1)}
+              >
+                <ArrowRight size={12} strokeWidth={1.8} />
+              </button>
+              <span className={css.crumbCount}>{navHistory.index >= 0 ? `${navHistory.index + 1}/${navHistory.entries.length}` : '0'}</span>
+            </span>
+            <div className={css.spacer} />
+            {symbolInfo?.refCount != null && (
+              <span className={css.crumbRef}>{symbolInfo.refCount} 处引用</span>
+            )}
           </div>
         )}
 
@@ -1310,7 +1410,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
               <button
                 key={mode}
                 type="button"
-                className={css.diffToggle}
+                className={css.modeButton}
                 aria-label={`Markdown ${{ source: '源码', split: '分栏预览', preview: '预览' }[mode]}`}
                 aria-pressed={(activeTab.viewMode ?? 'preview') === mode}
                 onClick={() => setTabs(prev => prev.map(tab => tab.path === activeTab.path ? { ...tab, viewMode: mode } : tab))}
@@ -1374,7 +1474,36 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
             : activeTab !== null && activeTab.viewMode === 'preview' && activeTab.kind === 'svg'
             ? <SvgPreview key={activeTab.path} text={activeTab.content} title={activeTab.title} />
             : monacoFile !== null
-            ? (
+            ? splitEditor && activeTab?.kind !== 'markdown' ? (
+              <div className={css.markdownLayout} data-markdown-mode="split">
+                <div className={css.markdownSource}>
+                  <MonacoEditor
+                    file={monacoFile}
+                    modelScope={projectKey(projectRoot)}
+                    onAddSelection={isExternalPreviewPath(monacoFile.path) ? undefined : addSelectedCode}
+                    dark={dark}
+                    className="corum-code-editor"
+                    editable={!isExternalPreviewPath(monacoFile.path)}
+                    onContentChange={onContentChange}
+                    onCursorChange={setCursorPos}
+                    onLineEndingChange={setLineEnding}
+                    onSymbolInfo={setSymbolInfo}
+                    onDiagnosticsCount={setDiagnosticsCount}
+                    disposePaths={disposePaths}
+                  />
+                </div>
+                <div className={css.markdownSource}>
+                  {/* 与左栏同 modelScope ⇒ 共享同一 ITextModel（VS Code 分栏语义：编辑左栏右栏实时同步）。 */}
+                  <MonacoEditor
+                    file={monacoFile}
+                    modelScope={projectKey(projectRoot)}
+                    dark={dark}
+                    editable={false}
+                    disposePaths={disposePaths}
+                  />
+                </div>
+              </div>
+            ) : (
               <MonacoEditor
                 file={monacoFile}
                 modelScope={projectKey(projectRoot)}
@@ -1384,6 +1513,9 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
                 editable={!isExternalPreviewPath(monacoFile.path)}
                 onContentChange={onContentChange}
                 onCursorChange={setCursorPos}
+                onLineEndingChange={setLineEnding}
+                onSymbolInfo={setSymbolInfo}
+                onDiagnosticsCount={setDiagnosticsCount}
                 disposePaths={disposePaths}
               />
             )
@@ -1394,56 +1526,27 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
         {activeTab?.error !== undefined && activeTab.error !== null && (
           <div className={css.loadError}>加载失败：{activeTab.error}</div>
         )}
-
-        {/* Editor Status（空态隐藏；diff tab 只读无保存态） */}
-        {activeTab !== null && (
-          <div className={css.status} role="status" aria-live="polite">
-            <span>行 {cursorPos.line}, 列 {cursorPos.column}</span>
-            <span>UTF-8</span>
-            <span>{activeTab.language}</span>
-            {isExternalPreviewPath(activeTab.path) && <span className={css.savedText}>外部文件 · 只读</span>}
-            {activeTab.viewMode === 'preview' && (activeTab.kind === 'markdown' || activeTab.kind === 'svg') && (
-              <span className={css.savedText}>预览</span>
-            )}
-            {activeTab.viewMode === 'split' && <span className={css.savedText}>分栏预览</span>}
-            {activeTab.kind === 'image' && <span className={css.savedText}>图片</span>}
-            {activeTab.kind === 'video' && <span className={css.savedText}>视频</span>}
-            {activeTab.diff !== undefined && <span className={css.savedText}>只读对比</span>}
-            {activeTab.externalChanged && activeDirty && (
-              <span className={css.externalChangedText} title="磁盘上的文件已被外部修改；保存将覆盖磁盘版本">⚠ 磁盘已更改</span>
-            )}
-            <div className={css.statusSpacer} />
-            {saveFeedback?.kind === 'saving' && <span className={css.savingText}>保存中…</span>}
-            {saveFeedback?.kind === 'saved' && !activeDirty && <span className={css.savedText}>已保存</span>}
-            {saveFeedback?.kind === 'failed' && (
-              <span className={css.saveFailedText} title={saveFeedback.message}>保存失败：{saveFeedback.message}</span>
-            )}
-            {activeDirty && (
-              <>
-                <span className={css.dirtyDot} />
-                <span className={css.dirtyText}>未保存</span>
-              </>
-            )}
-          </div>
-        )}
       </div>
-      )}
 
-      {/* Sash + divider + explorer (hidden when collapsed). */}
+      {/* Sash（1px `$glass-border`） + explorer（默认 280，可拖 160–360；hidden when collapsed）。 */}
       {!explorerCollapsed && !browserOpen && (
         <>
           <div className={css.sash} onMouseDown={onSashMouseDown} data-explorer-sash="" />
-          <div className={css.divider} />
           <div className={css.explorerPane} style={{ width: explorerWidth }}>
-            {activeTab?.diff !== undefined && showComparisons ? (
+            {showComparisons && (activeTab?.diff !== undefined || comparisonTabs.length > 0) ? (
               <aside className={css.comparisonSidebar} aria-label="已打开的对比">
                 <div className={css.comparisonHeader}>
-                  <span>已打开的对比 <span className={css.comparisonCount}>{comparisonTabs.length}</span></span>
-                  <button type="button" className={css.editorAction} aria-label="显示资源管理器" title="显示资源管理器" onClick={() => setShowComparisons(false)}><FolderTree size={15} /></button>
+                  <span>源代码管理 · 对比 <span className={css.comparisonCount}>{comparisonTabs.length}</span></span>
+                  <button type="button" className={css.editorAction} aria-label="显示资源管理器" title="显示资源管理器" onClick={() => setShowComparisons(false)}><FolderTree size={14} /></button>
                 </div>
+                {comparisonTabs.length === 0 && (
+                  <div className={css.emptyDir}>
+                    {gitSummary !== null ? `${gitSummary.changeCount} 个改动文件` : '当前没有打开的对比'}
+                  </div>
+                )}
                 {comparisonTabs.map(tab => (
                   <button key={tab.path} type="button" className={css.comparisonFile} aria-pressed={tab.path === activePath} title={tab.diff!.modified} onClick={() => setActivePath(tab.path)}>
-                    <span><FileTypeIcon name={tab.diff!.modified} />{tab.diff!.modified.split('/').pop()}</span>
+                    <span><FileTypeIcon name={tab.diff!.modified} size={11} />{tab.diff!.modified.split('/').pop()}</span>
                     <small>{tab.diff!.modified}</small>
                   </button>
                 ))}
@@ -1453,6 +1556,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
               listDir={explorer.listDir}
               generation={explorer.generation}
               workspaceRoot={explorer.workspaceRoot}
+              workspacePath={projectRoot}
               onToggleCollapsed={() => { onToggleExplorerCollapsed() }}
               onOpenFile={openFile}
               activeFilePath={activePath}
@@ -1469,10 +1573,47 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
               revealInFinder={revealInFinder}
               onCompare={openDiffTab}
               onAddToChat={onAddToChat}
+              onOpenSourceControl={() => { setShowComparisons(true) }}
+              createRequestSignal={createRequestSignal}
             />
             )}
           </div>
         </>
+      )}
+      </div>
+      )}
+
+      {/* HcE1P 底部状态栏：横贯右区整列、高 22、`$glass-1`、top 1px `$glass-border`、Inter 11 `$label-tertiary`。
+          左：git-branch + 「分支 · N 个改动」（gitCore 真值；非 git 仓库省略）+ circle-alert + 「N 个问题」（Monaco Error marker 真值）。
+          右：`Ln x, Col y` · `UTF-8` · `LF/CRLF` · 语言名（与稿同序同字体）。 */}
+      {!browserOpen && (
+        <div className={css.statusBar} role="status" aria-live="polite" data-editor-statusbar="">
+          <div className={css.statusLeft}>
+            {gitSummary !== null && gitSummary.branch !== null && (
+              <>
+                <span className={css.statusIcon}><GitBranch size={11} strokeWidth={1.8} /></span>
+                <span>{gitSummary.branch} · {gitSummary.changeCount} 个改动</span>
+              </>
+            )}
+            <span className={css.statusIcon}><CircleAlert size={11} strokeWidth={1.8} /></span>
+            <span>{activeTab === null || activeTab.diff !== undefined ? 0 : diagnosticsCount} 个问题</span>
+            {saveFeedback?.kind === 'saving' && <span className={css.savingText}>保存中…</span>}
+            {saveFeedback?.kind === 'failed' && (
+              <span className={css.statusAlert} title={saveFeedback.message}>保存失败：{saveFeedback.message}</span>
+            )}
+            {activeTab?.externalChanged === true && activeDirty && (
+              <span className={css.statusDirty} title="磁盘上的文件已被外部修改；保存将覆盖磁盘版本">磁盘已更改</span>
+            )}
+          </div>
+          <div className={css.statusRight}>
+            <span>Ln {cursorPos.line}, Col {cursorPos.column}</span>
+            <span>UTF-8</span>
+            <span>{lineEnding}</span>
+            <span>{languageLabel}</span>
+            {isExternalPreviewPath(activeTab?.path ?? '') && <span className={css.savedText}>只读</span>}
+            {activeDirty && <span className={css.statusDirty}>未保存</span>}
+          </div>
+        </div>
       )}
 
       {/* 统一弹窗（替原生 alert/confirm）：confirm=确认执行 / info=错误告知。 */}

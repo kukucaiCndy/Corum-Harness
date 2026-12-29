@@ -1,15 +1,27 @@
-/* EditorColumn — design.pen ③ 编辑器区合并卡（cZcBX，2026-09-03 改版：编辑器 +
-   资源管理器合一张玻璃卡）。仅用设计 token。
-   结构对应 design frame：editor-main（Editor Tabs → crumb → Code → Editor Status）
-   → 卡内 sash → divider（1px $glass-border）→ 资源管理器子面板（210px 可调宽）。 */
+/* EditorColumn — 视觉按 `doc/UXDesign/编辑器.pen` v1 对账（2026-12-28）。
+   宽度分配：编辑器列 545（在 826 面板内由 flex:1 吸收剩余，面板宽时填满 545，窄面板不挤压）｜
+   1px `$glass-border` 分隔（sash 悬浮命中区，非可视 gutter）｜资源管理器 280（可拖 160–360）。
+   底部状态栏（HcE1P）横贯整列底部 22px（与稿内 HcE1P 位于 row 之外一致）。
+   圆角裁决（用户 Q7）：只画稿面明确标 `cornerRadius` 的元素（tab 6×6 dirty 点 `bP99F` cr=999），其余一律 r0。 */
 
 .column {
   display: flex;
-  flex-direction: row;
+  flex-direction: column;
   height: 100%;
   min-width: 0;
   overflow: hidden;
-  /* 玻璃卡外观由 RegionCard 基座统一承载，本根卡透明（避免双层叠加）。 */
+  background: var(--corum-glass-1);
+  font-family: var(--corum-ui-font-family, 'Inter', system-ui, sans-serif);
+}
+
+/* 上方横向行：编辑器列 + 分隔 + 资源管理器。 */
+.mainRow {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: row;
+  overflow: hidden;
 }
 
 .addSelection {
@@ -20,30 +32,30 @@
   gap: 6px;
   padding: 7px 10px;
   border: 1px solid var(--corum-glass-border);
-  border-radius: 6px;
+  border-radius: 0;
   background: var(--corum-glass-1);
   backdrop-filter: blur(20px);
-  color: var(--dsw-alias-state-business-primary);
+  color: var(--corum-brand-accent);
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
   box-shadow: 0 3px 12px #00000018;
   cursor: pointer;
 }
 .addSelection span { opacity: .7; }
 
-/* ljiCn — editor-main（flex:1 吸收剩余，内部纵向）。 */
+/* 编辑器列 `Qnlnq` / `k0RYG8`：稿宽 545（父面板为 826 时 = 545，弹性吸收面板剩余宽度）。 */
 .editorMain {
-  flex: 1;
+  flex: 1 1 545px;
   min-width: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 
-/* 卡内 sash（资源管理器子面板调宽；命中区 8px 压在 divider 左缘）。 */
+/* 分隔 + 拖拽命中区（合层：1px 视觉分隔居中，8px 透明拖拽命中区，不额外占 9px 横向空间）。 */
 .sash {
   flex: none;
-  width: 8px;
-  margin-right: -4px;
+  width: 1px;
+  background: var(--corum-glass-border);
   cursor: col-resize;
   z-index: 5;
   touch-action: none;
@@ -54,89 +66,78 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 50%;
-  width: 3px;
-  margin-left: -1.5px;
-  background: var(--corum-glass-border-active, var(--dsw-alias-brand-primary));
-  opacity: 0;
-  transition: opacity 120ms ease;
-  border-radius: 2px;
+  left: -4px;
+  right: -4px;
 }
-.sash:hover::after {
-  opacity: 1;
+.sash:hover {
+  background: var(--corum-brand-accent);
 }
 
-/* f87vQ — divider（1px $glass-border 竖线）。 */
-.divider {
-  flex: none;
-  width: 1px;
-  background: var(--corum-glass-border);
-}
-
-/* WJ4dP — 资源管理器子面板容器（宽度由 inline style 给：210 默认/调宽，折叠 32）。 */
 .explorerPane {
   flex: none;
   min-width: 0;
   overflow: hidden;
+  background: var(--corum-glass-1);
 }
 
-/* ── nT1EK Editor Tabs（gap6 pad[10,10,6,10]） ─────────────────────── */
-
+/* ── jg7WK 文件 tab 条（36 · $glass-1 · bottom 1px $glass-border · gap 1） ──
+   说明：旧版曾取 39px 对齐 RegionCard 1px 边框；celer 下无 RegionCard（DOM 从 y=40 起），
+   现按新稿 `jg7WK` 统一取 36px。 */
 .tabs {
   flex: none;
   display: flex;
-  align-items: center;
-  gap: calc(6px * var(--corum-density-scale, 1));
-  padding: calc(10px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1)) calc(6px * var(--corum-density-scale, 1));
+  align-items: stretch;
+  gap: 1px;
+  padding: 0;
   min-width: 0;
-  /* 2026-10-26（用户定调，第三轮）：**以标题栏高度 40px 为基准**，让编辑器
-     标签栏底边那条 1px 分割线与左侧会话栏顶部那条分割线落在同一条水平线上。
-     
-     左侧那条线 = 标题栏带子（.titlebarMount height:40px）的 bottom ⇒ **y=40**。
-     
-     这里取 39px 而非 40px，是**实测**出来的（CDP 量 rect）：
-       编辑器卡片（RegionCard）自带 `border: 1px`，内容区因此从 **y=1** 起。
-       tabs 从 1 起、高 40 ⇒ 底边落在 y=41，比左侧低 1px（肉眼可见的错位）。
-       改成 39 ⇒ 底边 y=1+39=40，与左侧**逐像素同高**。
-     若日后要去掉卡片那条 1px 边框，本值需回到 40（无编译期守卫，靠肉眼/实测）。
-     
-     此前是 48px（原为对齐 ExplorerPane titlebar 的 53px 而设），比标题栏高
-     8px ⇒ 编辑器分割线比左侧低 8px，这是用户报障的直接原因。 */
-  height: 39px;
+  height: 36px;
   box-sizing: border-box;
+  background: var(--corum-glass-1);
   border-bottom: 1px solid var(--corum-glass-border);
 }
 .tabList {
   display: flex;
-  align-items: center;
-  gap: calc(4px * var(--corum-density-scale, 1));
+  align-items: stretch;
+  gap: 1px;
   flex: 1;
   min-width: 0;
   overflow-x: auto;
-  scrollbar-width: thin;
+  overflow-y: hidden;
+  scrollbar-width: none;
 }
+.tabList::-webkit-scrollbar {
+  display: none;
+}
+
+/* u8oIUD tab-actions：h36 · gap 2 · pad[0,6]；三个 24×24 动作钮 + btn-add 24×24。 */
 .editorActions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  height: 36px;
+  gap: 2px;
+  padding: 0 6px;
   flex: none;
 }
 .editorAction {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   flex: none;
   padding: 0;
-  border: 1px solid transparent;
-  border-radius: 7px;
+  border: none;
+  border-radius: 0;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
 }
+.editorAction svg {
+  width: 15px;
+  height: 15px;
+}
 .editorAction:hover:not(:disabled) {
-  background: var(--corum-glass-2);
+  background: var(--corum-glass-3);
   color: var(--dsw-alias-label-primary);
 }
 .editorAction:disabled {
@@ -146,141 +147,255 @@
 .editorAction:focus-visible,
 .tabCloseBtn:focus-visible,
 .tabViewModeBtn:focus-visible {
-  outline: 2px solid var(--dsw-alias-brand-primary);
-  outline-offset: 2px;
+  outline: 1px solid var(--corum-brand-accent);
+  outline-offset: -1px;
 }
+
+/* btn-add（`QLOSG` 24×24 + 13×13 `plus`）。 */
+.btnAdd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.btnAdd svg {
+  width: 13px;
+  height: 13px;
+}
+.btnAdd:hover:not(:disabled) {
+  background: var(--corum-glass-3);
+  color: var(--dsw-alias-label-primary);
+}
+
 .tabFileIcon {
   display: inline-flex;
   flex: none;
+  align-items: center;
+  justify-content: center;
+  color: inherit;
 }
 .tabFileIcon svg {
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
 }
-/* tab-file（s9GKh5：r12 pad[9,10,9,12] gap8）。 */
+
+/* 选中 tab `rAFW0`：h36 · fill `$bg-deep` · bottom 2px `$brand-accent` · pad[0,5] · gap 2 · r0。 */
 .tab {
   flex: none;
   display: flex;
   align-items: center;
-  gap: calc(6px * var(--corum-density-scale, 1));
-  padding: calc(7px * var(--corum-density-scale, 1)) calc(9px * var(--corum-density-scale, 1));
-  border: 1px solid transparent;
-  border-radius: 8px;
+  gap: 2px;
+  padding: 0 5px;
+  height: 36px;
+  box-sizing: border-box;
+  border: none;
+  border-bottom: 1px solid var(--corum-glass-border);
+  border-radius: 0;
   background: transparent;
+  font-family: 'Inter', system-ui, sans-serif;
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  line-height: 1;
   color: var(--dsw-alias-label-secondary);
   white-space: nowrap;
   max-width: 200px;
   overflow: hidden;
   cursor: pointer;
 }
+/* 底部 2px 用 box-shadow inset 画，不占额外高度（保持 tab 总高精确 36）。 */
 .tabActive {
-  background: var(--corum-glass-2);
-  border-color: var(--corum-glass-border);
+  background: var(--corum-bg-deep);
+  border-bottom-color: transparent;
+  box-shadow: inset 0 -2px 0 var(--corum-brand-accent);
   color: var(--dsw-alias-label-primary);
 }
+.tabActive .tabFileIcon {
+  color: var(--dsw-alias-label-primary);
+}
+
+/* dirty 点 `bP99F`：稿面明确标 `cornerRadius: 999`（6×6 `$brand-accent`）——本文件唯一保留圆角处。 */
 .tabDirty {
   flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--dsw-alias-state-warn-primary);
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--corum-brand-accent);
 }
 .tabTitle {
   overflow: hidden;
   text-overflow: ellipsis;
+  font-weight: normal;
 }
 .tabClose {
   flex: none;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-tertiary);
 }
-/* tab close button (clickable, positioned inside the tab). */
 .tabCloseBtn {
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 11px;
+  height: 11px;
   padding: 0;
   border: none;
+  border-radius: 0;
   background: transparent;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
-  opacity: 0.6;
-  transition: opacity 0.12s ease, color 0.12s ease;
+  opacity: 1;
+}
+.tabCloseBtn svg {
+  width: 11px;
+  height: 11px;
 }
 .tabCloseBtn:hover {
-  opacity: 1;
   color: var(--dsw-alias-label-primary);
 }
+
 .spacer {
   flex: 1;
   min-width: 0;
 }
-/* 折叠态 Editor Tabs 行尾两钮（design waRkJ：btn-expand-explorer + btn-close-explorer）。
-   20×20 r5 透明底，同 ExplorerPane 的 .tb 规格；icon label-secondary / label-tertiary。 */
-.tbExpandExplorer {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  cursor: pointer;
-  transition: background 0.12s ease;
-}
-.tbExpandExplorer:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-primary);
-}
-.tbCloseExplorer {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--dsw-alias-label-tertiary);
-  cursor: pointer;
-  transition: background 0.12s ease;
-}
-.tbCloseExplorer:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-primary);
-}
 
-/* ── Ji9cT crumb（pad[0,14,8,14] gap6） ─────────────────────────────── */
-
+/* ── AwxGU 面包屑（高 24 · `$glass-1` · bottom 1px · pad[0,12] · gap 6） ── */
 .crumb {
   flex: none;
-  padding: calc(7px * var(--corum-density-scale, 1)) calc(14px * var(--corum-density-scale, 1));
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  font-family: 'Inter', system-ui, sans-serif;
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
   color: var(--dsw-alias-label-tertiary);
-  font-family: 'JetBrains Mono', 'SFMono-Regular', 'Menlo', monospace;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  background: var(--corum-glass-1);
   border-bottom: 1px solid var(--corum-glass-border);
 }
+.crumbSeg {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: none;
+}
+.crumbIcon {
+  display: inline-flex;
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+.crumbIcon svg {
+  width: 11px;
+  height: 11px;
+}
+.crumbDir {
+  color: var(--dsw-alias-label-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 120px;
+}
+.crumbFile {
+  color: var(--dsw-alias-label-secondary);
+}
+/* 符号 `WQr0c`：JetBrains Mono 11 `$brand-accent`。 */
+.crumbSymbol {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', 'Menlo', monospace;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  color: var(--corum-brand-accent);
+}
+/* 行 `mPt0y`：JetBrains Mono 10.5 `$label-dimmed`。 */
+.crumbLine {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', 'Menlo', monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-dimmed);
+}
+/* 回溯 `GyP7B`：gap 4。 */
+.crumbNav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  margin-left: 4px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+.navBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-dimmed);
+  cursor: pointer;
+}
+.navBtn svg {
+  width: 12px;
+  height: 12px;
+}
+/* 上条 `eKgXi` fill `$glass-3` / icon `$label-primary`（当前态有 `glass-3` 底）。 */
+.navBtnBack {
+  background: var(--corum-glass-3);
+  color: var(--dsw-alias-label-primary);
+}
+.navBtn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.crumbCount {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', 'Menlo', monospace;
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+.crumbRef {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+.crumbSep {
+  display: inline-flex;
+  color: var(--dsw-alias-label-tertiary);
+}
+.crumbSep svg {
+  width: 11px;
+  height: 11px;
+}
+.crumbCurrent {
+  color: var(--dsw-alias-label-secondary);
+}
 
-/* ── NIgux Code（Monaco，flex:1 pad[0,14,14,14]） ──────────────────── */
-
+/* ── tUcdz 代码区（fill `$bg-deep`；内边距由 Monaco 行内 padding 承担，外层不垫白边） ── */
 .code {
-  background: var(--corum-code-surface, transparent);
+  background: var(--corum-bg-deep);
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  padding: calc(10px * var(--corum-density-scale, 1)) calc(12px * var(--corum-density-scale, 1));
+  padding: 0;
   container-type: inline-size;
+}
+/* 行高 21 下行号字体 11.5（`ZV8Pv` JetBrains Mono 11.5 `$label-dimmed`）。 */
+.code :global(.monaco-editor .margin-view-overlays .line-numbers) {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: 11.5px;
 }
 
 .previewToolbar {
@@ -290,6 +405,7 @@
   gap: 4px;
   padding: 6px 12px;
   border-bottom: 1px solid var(--corum-glass-border);
+  background: var(--corum-glass-1);
 }
 .markdownLayout {
   display: grid;
@@ -323,157 +439,197 @@
   }
 }
 
-/* Review 卡 diff tab 的「重建不完整」提示横幅（见 EditorColumn 的 openContentDiff）。
-   是如实告知，不是错误 —— 用玻璃卡弱化底，不抢 diff 的注意力。 */
 .diffNote {
   flex: none;
-  margin-bottom: calc(8px * var(--corum-density-scale, 1));
-  padding: calc(6px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+  margin-bottom: 8px;
+  padding: 6px 10px;
   border: 1px solid var(--corum-glass-border);
-  border-radius: 8px;
+  border-radius: 0;
   background: var(--corum-glass-2);
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
   line-height: 18px;
   color: var(--dsw-alias-label-secondary);
 }
 
-/* diff 工具条：目前只有布局切换（并排/内联）。右对齐，不抢 diff 的视觉。 */
-.diffBar {
-  display: flex;
-  flex: none;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: calc(6px * var(--corum-density-scale, 1));
-  padding-bottom: calc(6px * var(--corum-density-scale, 1));
-}
-
+/* ── rGMLq Diff ── */
 .diffView {
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
   min-width: 0;
+  background: var(--corum-bg-deep);
+}
+/* mT30l diff-head：h36 · bottom 1px `$glass-border` · pad[0,12] · gap 10。 */
+.diffBar {
+  display: flex;
+  flex: none;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+  background: var(--corum-bg-deep);
+}
+.diffTitle {
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 45%;
 }
 .diffSummary {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
   color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
 }
 .diffAdded { color: var(--dsw-alias-state-success-primary); }
 .diffRemoved { color: var(--dsw-alias-state-error-primary); }
-.diffCanvas { flex: 1; min-height: 0; min-width: 0; }
-.diffHeadings {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 8px;
-  padding: 8px 4px;
-  border-block: 1px solid var(--corum-glass-border);
-  color: var(--dsw-alias-label-secondary);
-  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+.diffActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
 }
-.diffHeadings > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.diffHeadings span span { color: var(--dsw-alias-label-tertiary); }
-.diffHeadings[data-side-by-side='false'] { display: flex; flex-wrap: wrap; }
+.diffCanvas { flex: 1; min-height: 0; min-width: 0; }
+
+/* JKLvT：28×28 · `$accent-tint` 底 · 1px `$brand-border-30` · r0 · 15×15 `rows-2` `$brand-accent`。 */
+.diffToggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--corum-brand-border-30);
+  border-radius: 0;
+  background: var(--corum-accent-tint);
+  color: var(--corum-brand-accent);
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  cursor: pointer;
+}
+.diffToggle svg {
+  width: 15px;
+  height: 15px;
+}
+.diffToggle:hover {
+  background: var(--corum-glass-3);
+}
+
 .comparisonSidebar { height: 100%; padding: 0 8px 10px; overflow-y: auto; }
 .comparisonHeader {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 48px;
+  height: 36px;
   gap: 4px;
-  color: var(--dsw-alias-label-primary);
-  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
 }
 .comparisonCount { color: var(--dsw-alias-label-tertiary); }
 .comparisonFile {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   width: 100%;
-  padding: 10px 8px;
-  border: 1px solid transparent;
-  border-radius: 8px;
+  padding: 8px;
+  border: none;
+  border-radius: 0;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   text-align: left;
   cursor: pointer;
 }
 .comparisonFile:hover { background: var(--corum-glass-3); }
-.comparisonFile[aria-pressed='true'] { background: var(--corum-glass-2); border-color: var(--corum-glass-border); color: var(--dsw-alias-label-primary); }
+.comparisonFile[aria-pressed='true'] { background: var(--corum-glass-3); color: var(--dsw-alias-label-primary); }
 .comparisonFile > span { display: flex; align-items: center; gap: 6px; width: 100%; overflow-wrap: anywhere; font-size: calc(12px * var(--corum-ui-font-scale, 1)); }
-.comparisonFile svg { width: 14px; height: 14px; flex: none; }
+.comparisonFile svg { width: 11px; height: 11px; flex: none; }
 .comparisonFile small { font-size: calc(11px * var(--corum-ui-font-scale, 1)); color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
 
-.diffToggle {
-  padding: calc(2px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+/* Markdown 预览模式切换钮（复用工具钮语言，直角）。 */
+.modeButton {
+  padding: 2px 10px;
   border: 1px solid var(--corum-glass-border);
-  border-radius: 6px;
-  background: var(--corum-glass-2);
-  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  border-radius: 0;
+  background: transparent;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
   line-height: 18px;
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
 }
-
-.diffToggle:hover {
-  color: var(--dsw-alias-label-primary);
-  background: var(--corum-glass-3);
+.modeButton[aria-pressed='true'] {
+  background: var(--corum-accent-tint);
+  border-color: var(--corum-brand-border-30);
+  color: var(--corum-brand-accent);
 }
 
-.diffToggle[aria-pressed='true'] {
-  border-color: transparent;
-  background: var(--dsw-alias-brand-primary);
-  color: var(--corum-label-on-brand);
-}
-
-/* ── wsYCi Editor Status（pad[6,14,8,14] gap10） ───────────────────── */
-
-.status {
+/* ── HcE1P 状态栏：h22 · `$glass-1` · top 1px `$glass-border` · pad[0,12] · Inter 11 `$label-tertiary` ──
+   横贯资源管理器列（稿内 HcE1P 是 row 之外的兄弟节点；本实现放主行之后整列横贯）。 */
+.statusBar {
   flex: none;
   display: flex;
   align-items: center;
-  gap: calc(10px * var(--corum-density-scale, 1));
-  padding: calc(6px * var(--corum-density-scale, 1)) calc(14px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
-  font-size: calc(11px * var(--corum-ui-font-scale, 1));
-  color: var(--dsw-alias-label-secondary);
-  font-family: 'JetBrains Mono', 'SFMono-Regular', 'Menlo', monospace;
-  flex-wrap: wrap;
+  justify-content: space-between;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  background: var(--corum-glass-1);
   border-top: 1px solid var(--corum-glass-border);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
 }
-.statusSpacer {
-  flex: 1;
+.statusLeft,
+.statusRight {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
 }
-.dirtyDot {
+.statusLeft { gap: 6px; }
+.statusRight { gap: 9px; }
+.statusIcon {
+  display: inline-flex;
+  align-items: center;
   flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--dsw-alias-state-warn-primary);
-}
-.dirtyText {
-  font-family: var(--corum-ui-font-family, 'Inter', system-ui, sans-serif);
-  color: var(--dsw-alias-state-warn-primary);
-}
-/* 保存反馈（状态栏右侧）：保存中/已保存/失败。 */
-.savingText {
-  font-family: var(--corum-ui-font-family, 'Inter', system-ui, sans-serif);
   color: var(--dsw-alias-label-tertiary);
 }
-.savedText {
-  font-family: var(--corum-ui-font-family, 'Inter', system-ui, sans-serif);
-  color: var(--dsw-alias-state-success-primary);
+.statusIcon svg {
+  width: 11px;
+  height: 11px;
 }
-.saveFailedText {
-  font-family: var(--corum-ui-font-family, 'Inter', system-ui, sans-serif);
+.statusAlert {
   color: var(--dsw-alias-state-error-primary);
-  max-width: 240px;
-  white-space: nowrap;
+  max-width: 180px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.statusMuted {
+  color: var(--dsw-alias-state-success-primary);
+}
+.statusDirty {
+  color: var(--dsw-alias-state-warn-primary);
+}
+/* 以下类名保留兼容（保存反馈小圆点也按 Q7 改 r0）。 */
+.status { font-family: 'Inter', system-ui, sans-serif; font-size: calc(11px * var(--corum-ui-font-scale, 1)); color: var(--dsw-alias-label-tertiary); }
+.statusSpacer { flex: 1; }
+.dirtyDot { display: none; border-radius: 0; }
+.dirtyText { font-family: inherit; color: var(--dsw-alias-state-warn-primary); }
+.savingText { font-family: inherit; color: var(--dsw-alias-label-tertiary); }
+.savedText { font-family: inherit; color: var(--dsw-alias-state-success-primary); }
+.saveFailedText { font-family: inherit; color: var(--dsw-alias-state-error-primary); max-width: 200px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.externalChangedText { color: var(--dsw-alias-state-warn-primary); font-size: calc(10.5px * var(--corum-ui-font-scale, 1)); }
 
 /* 空态（无打开文件时的 Code 区域占位）。 */
 .emptyCode {
@@ -483,19 +639,18 @@
   height: 100%;
   font-size: calc(14px * var(--corum-ui-font-scale, 1));
   color: var(--dsw-alias-label-tertiary);
+  background: var(--corum-bg-deep);
 }
 
 /* 加载失败提示条。 */
 .loadError {
   flex: none;
-  padding: calc(6px * var(--corum-density-scale, 1)) calc(14px * var(--corum-density-scale, 1));
+  padding: 6px 14px;
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
   color: var(--dsw-alias-state-error-primary);
 }
 
-/* ── 文件预览（HANDOFF §七.6，2026-09-05） ── */
-
-/* tab 条上的「源码 ⟷ 预览」切换钮（md/svg tab；与 tabCloseBtn 同规格）。 */
+/* ── 文件预览 ── */
 .tabViewModeBtn {
   flex: none;
   display: inline-flex;
@@ -504,56 +659,48 @@
   padding: 0;
   border: none;
   background: transparent;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
-  opacity: 0.6;
-  transition: opacity 0.12s ease, color 0.12s ease;
+}
+.tabViewModeBtn svg {
+  width: 11px;
+  height: 11px;
 }
 .tabViewModeBtn:hover {
-  opacity: 1;
-  color: var(--dsw-alias-brand-primary);
+  color: var(--corum-brand-accent);
 }
 
-/* Markdown 预览容器（Code 区域内滚动；排版交给 MarkdownText 原语）。 */
 .previewMarkdown {
   height: 100%;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: calc(8px * var(--corum-density-scale, 1)) calc(4px * var(--corum-density-scale, 1)) calc(24px * var(--corum-density-scale, 1));
+  padding: 8px 4px 24px;
   font-size: calc(13px * var(--corum-ui-font-scale, 1));
   line-height: 1.7;
   color: var(--dsw-alias-label-primary);
 }
-/* MarkdownText 内部结构对齐会话区正文：块间距与代码块玻璃化。 */
-.previewMarkdown > *:first-child {
-  margin-top: 0;
-}
-.previewMarkdown img {
-  max-width: 100%;
-}
+.previewMarkdown > *:first-child { margin-top: 0; }
+.previewMarkdown img { max-width: 100%; }
 .previewMarkdown pre,
 .previewMarkdown code {
   font-family: 'JetBrains Mono', 'SFMono-Regular', 'Menlo', monospace;
 }
 
-/* 媒体预览容器（图片/SVG/视频共用：居中 + 棋盘格背板）。 */
 .previewMedia {
   display: flex;
   align-items: center;
   justify-content: center;
   height: 100%;
   overflow: auto;
-  padding: calc(8px * var(--corum-density-scale, 1));
+  padding: 8px;
 }
+/* 预览媒体本身不是稿面 UI 控件，但按 Q7「未标 cornerRadius 一律 r0」同样清零。 */
 .previewImg {
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
-  border-radius: 8px;
-  /* 透明 PNG 棋盘格背板（VS Code 图片预览同款）。 */
-  background:
-    repeating-conic-gradient(rgba(127, 127, 127, 0.18) 0% 25%, transparent 0% 50%)
-    50% / 16px 16px;
+  border-radius: 0;
+  background: repeating-conic-gradient(rgba(127, 127, 127, 0.18) 0% 25%, transparent 0% 50%) 50% / 16px 16px;
 }
 .previewSvg {
   display: flex;
@@ -561,10 +708,8 @@
   justify-content: center;
   max-width: 100%;
   max-height: 100%;
-  border-radius: 8px;
-  background:
-    repeating-conic-gradient(rgba(127, 127, 127, 0.18) 0% 25%, transparent 0% 50%)
-    50% / 16px 16px;
+  border-radius: 0;
+  background: repeating-conic-gradient(rgba(127, 127, 127, 0.18) 0% 25%, transparent 0% 50%) 50% / 16px 16px;
 }
 .previewSvg svg {
   max-width: 100%;
@@ -573,90 +718,59 @@
 .previewVideo {
   max-width: 100%;
   max-height: 100%;
-  border-radius: 8px;
+  border-radius: 0;
   background: #000;
   outline: none;
 }
-
-/* 预览占位（加载中 / 失败）。 */
 .previewPlaceholder {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: calc(8px * var(--corum-density-scale, 1));
+  gap: 8px;
   height: 100%;
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
   color: var(--dsw-alias-label-tertiary);
 }
 
-/* 磁盘外部变更警告（watch 检测到已打开 tab 被外部修改且本地 dirty）。 */
-.externalChangedText {
-  font-family: var(--corum-ui-font-family, 'Inter', system-ui, sans-serif);
-  color: var(--dsw-alias-state-warn-primary);
-  font-size: calc(10px * var(--corum-ui-font-scale, 1));
-}
+.tabPreview .tabTitle { font-style: italic; }
+.tabDragging { opacity: 0.4; }
 
-/* ── tab 预览态（VS Code 斜体临时 tab） ── */
-.tabPreview .tabTitle {
-  font-style: italic;
-}
-/* ── tab 拖拽中 ── */
-.tabDragging {
-  opacity: 0.4;
-}
-/* ── tabs 溢出横向滚动（VS Code tab 条行为） ── */
-.tabs {
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: thin;
-}
-.tabs::-webkit-scrollbar {
-  height: 3px;
-}
-.tabs::-webkit-scrollbar-thumb {
-  background: var(--corum-glass-border);
-  border-radius: 2px;
-}
-/* ── tab 右键菜单 ── */
+/* ── tab 右键菜单（r0） ── */
 .tabContextMenu {
   position: fixed;
   z-index: 1000;
   min-width: 130px;
-  padding: calc(4px * var(--corum-density-scale, 1));
-  border-radius: 10px;
+  padding: 4px;
+  border-radius: 0;
   background: var(--corum-glass-2);
   border: 1px solid var(--corum-glass-border);
   backdrop-filter: blur(20px) saturate(140%);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
   display: flex;
   flex-direction: column;
-  gap: calc(1px * var(--corum-density-scale, 1));
+  gap: 1px;
 }
 .tabMenuItem {
   display: flex;
   align-items: center;
   width: 100%;
-  padding: calc(6px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+  padding: 6px 10px;
   border: none;
-  border-radius: 6px;
+  border-radius: 0;
   background: transparent;
   color: var(--dsw-alias-label-primary);
   font-size: calc(13px * var(--corum-ui-font-scale, 1));
   text-align: left;
   cursor: pointer;
-  transition: background 0.1s ease;
   box-sizing: border-box;
 }
-.tabMenuItem:hover {
-  background: var(--corum-glass-3);
-}
+.tabMenuItem:hover { background: var(--corum-glass-3); }
 .tabMenuDivider {
   height: 1px;
-  margin: calc(3px * var(--corum-density-scale, 1)) calc(6px * var(--corum-density-scale, 1));
+  margin: 3px 6px;
   background: var(--corum-glass-border);
 }
-/* ── 面包屑可点击段 ── */
 .crumbLink {
   padding: 0;
   border: none;
@@ -664,37 +778,19 @@
   color: var(--dsw-alias-label-tertiary);
   font: inherit;
   cursor: pointer;
-  transition: color 0.1s ease;
 }
 .crumbLink:hover {
   color: var(--dsw-alias-label-primary);
-  text-decoration: underline;
-}
-.crumbSep {
-  color: var(--dsw-alias-label-tertiary);
-}
-.crumbCurrent {
-  color: var(--dsw-alias-label-secondary);
 }
 
-/* ── find widget 修复（编辑器列窄时按钮不挤没） ──
-   monaco find widget 默认相对编辑器右缘定位，编辑器列约 420px 时 widget
-   被压到 170px，匹配模式钮与导航钮全挤没。强制最小宽度加向左延伸
-   （覆盖代码区上方，VS Code 窄栏行为）。 */
+/* ── find widget 修复（编辑器列窄时按钮不挤没） ── */
 :global(.monaco-editor .find-widget) {
   min-width: 500px !important;
-  /* 让它能向左伸出编辑器右缘（不被 minimap/右缘钳制） */
   max-width: calc(100vw - 40px) !important;
 }
-
-/* find widget 内部 input 区撑宽（匹配模式钮 Aa/ab 与正则钮不被挤没） */
 :global(.monaco-editor .find-widget .monaco-inputbox) {
   min-width: 280px !important;
 }
-
-/* find widget 窄栏档覆盖：monaco 按 editorWidth 判 narrow/collapsed 类隐藏
-   匹配模式钮——CSS 强制恢复显示（widget 已被 MutationObserver 撑到 500px，
-   布局空间足够）。 */
 :global(.monaco-editor .find-widget.collapsed-find-widget > .find-part .monaco-findInput .controls),
 :global(.monaco-editor .find-widget.narrow-find-widget > .find-part .monaco-findInput .controls) {
   display: flex !important;
@@ -705,22 +801,16 @@
   display: inline-flex !important;
 }
 
-/* ── Monaco 编辑器右键菜单 corum 玻璃化 ──
-   前提：editor.create() 已传 useShadowDOM: false（0.56 默认 true，会把菜单渲进
-   .shadow-root-host 的 shadow root，document 级 CSS 与 token 覆盖全部失效——
-   见 docs/ide-formal/LESSONS-monaco-context-menu-styling.md）。菜单文本已通过
-   monaco-editor/nls/lang/zh-cn.js 中文化（须先于 monaco 主入口 import）。 */
+/* ── Monaco 右键菜单 corum 化（r0，Q7） ── */
 :global(.monaco-menu .monaco-action-bar.vertical) {
-  /* 背景/blur 上移到 .context-view 容器层（真实绘制背景的元素），这里保持透明，
-     避免在实色背景上做无效 blur。 */
   background: transparent !important;
   border: none !important;
-  border-radius: 10px !important;
+  border-radius: 0 !important;
   box-shadow: none !important;
-  padding: calc(4px * var(--corum-density-scale, 1)) !important;
+  padding: 4px !important;
 }
 :global(.monaco-menu .monaco-action-bar.vertical .action-menu-item) {
-  border-radius: 6px !important;
+  border-radius: 0 !important;
   color: var(--dsw-alias-label-primary) !important;
 }
 :global(.monaco-menu .monaco-action-bar.vertical .action-menu-item:hover),
@@ -737,33 +827,39 @@
 :global(.monaco-menu .monaco-action-bar.vertical .action-menu-item.disabled .action-label) {
   color: var(--dsw-alias-label-tertiary) !important;
 }
-/* 菜单分隔线 */
 :global(.monaco-menu .monaco-action-bar.vertical .action-menu-item.separator) {
   border-bottom: 1px solid var(--corum-glass-border) !important;
-  margin: calc(3px * var(--corum-density-scale, 1)) calc(6px * var(--corum-density-scale, 1)) !important;
+  margin: 3px 6px !important;
   padding: 0 !important;
   height: 1px !important;
 }
 
-/* 小地图作为独立窄列，正文由 minimap-viewport 裁切，不靠不透明底色遮盖。 */
+/* 代码区 hunk 头（折叠中间未改动代码段的 `diff-hidden-lines`）：h24 `$glass-2` 1px `$glass-border`。 */
+.code :global(.monaco-editor .diff-hidden-lines .center) {
+  background: var(--corum-glass-2) !important;
+  color: var(--dsw-alias-label-tertiary) !important;
+  border-top: 1px solid var(--corum-glass-border);
+  border-bottom: 1px solid var(--corum-glass-border);
+  box-shadow: none !important;
+  font-size: 11.5px;
+  line-height: 24px;
+}
+
+/* 小地图：按稿代码区没有独立玻璃侧栏底色，融进 `$bg-deep`。 */
 .column :global(.monaco-editor .minimap) {
   box-sizing: border-box;
   border-left: 1px solid var(--corum-glass-border);
-  background: var(--corum-glass-1);
+  background: var(--corum-bg-deep);
 }
 
-/* ── Monaco 菜单外层容器 corum 化（.context-view.monaco-menu-container） ──
-   容器本身有 box-shadow/border-radius/overflow，背景来自 --vscode-menu-background
-   token（未覆盖时是原生深色）。覆盖容器 + token 为 corum 玻璃语言。 */
 :global(.context-view.monaco-menu-container) {
   background: var(--corum-glass-2) !important;
   border: 1px solid var(--corum-glass-border) !important;
-  border-radius: 10px !important;
+  border-radius: 0 !important;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18) !important;
   backdrop-filter: blur(20px) saturate(140%) !important;
   overflow: hidden;
 }
-/* monaco 菜单 token → corum 玻璃值（容器/菜单项/分隔线/hover 全链） */
 :global(.monaco-menu-container),
 :global(.context-view) {
   --vscode-menu-background: var(--corum-glass-2) !important;
@@ -773,13 +869,10 @@
   --vscode-menu-selectionForeground: var(--dsw-alias-label-primary) !important;
   --vscode-menu-separatorBackground: var(--corum-glass-border) !important;
   --vscode-shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.18) !important;
-  --vscode-cornerRadius-large: 10px !important;
+  --vscode-cornerRadius-large: 0px !important;
 }
 
-/* ── 内置浏览器面板（BrowserPanel）：工具条 + 占位 div ──────────────────
-   占位 div 不画任何内容 —— 真正的网页由主进程 WebContentsView 覆盖其上
-   （矩形经 ResizeObserver → IPC setBounds 上报）。所以它必须是**透明**的：
-   画了底色反而会与覆盖层错位时露馅。 */
+/* ── 内置浏览器面板（BrowserPanel） ── */
 .browserPanel {
   display: flex;
   flex-direction: column;
@@ -788,40 +881,35 @@
   min-width: 0;
   overflow: hidden;
 }
-
 .browserToolbar {
   display: flex;
   align-items: center;
   flex: none;
   gap: 4px;
-  padding: calc(6px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+  padding: 6px 10px;
   border-bottom: 1px solid var(--corum-glass-border);
 }
-
 .browserAddress {
   flex: 1;
   min-width: 0;
   height: 28px;
   padding: 0 10px;
   border: 1px solid var(--corum-glass-border);
-  border-radius: 7px;
+  border-radius: 0;
   background: var(--corum-glass-2);
   color: var(--dsw-alias-label-primary);
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
   outline: none;
 }
-
 .browserAddress:focus-visible {
-  border-color: var(--dsw-alias-brand-primary);
+  border-color: var(--corum-brand-accent);
 }
-
 .browserError {
   flex: none;
-  padding: calc(6px * var(--corum-density-scale, 1)) calc(14px * var(--corum-density-scale, 1));
+  padding: 6px 14px;
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
   color: var(--dsw-alias-state-error-primary);
 }
-
 .browserUnavailable {
   display: flex;
   align-items: center;
@@ -831,8 +919,6 @@
   font-size: calc(13px * var(--corum-ui-font-scale, 1));
   color: var(--dsw-alias-label-tertiary);
 }
-
-/* 占位：透明、无内容、可被几何监听（ResizeObserver）。 */
 .browserPlaceholder {
   flex: 1;
   min-height: 0;
