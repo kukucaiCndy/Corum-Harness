@@ -573,3 +573,15 @@ test('高亮开关逻辑：整词高亮范围计算 + toggle 开启/清空装饰
   assert.equal(calls.set.length, 1, '关闭后不再写入新高亮')
   controller.dispose()
 })
+
+test('SaveAsPanel CSS 守卫：圆角 0、--corum-glass-1 底色 token、1px var(--corum-glass-border) 边框、宽度 420–480px', () => {
+  const css = read('src/client/editor/SaveAsPanel.module.css').replace(/\/\*[\s\S]*?\*\//g, '')
+  const nonZero = [...css.matchAll(/border-radius\s*:\s*([^;]+);/g)].map(m => m[1].trim()).filter(v => v !== '0' && v !== '0px')
+  assert.deepEqual(nonZero, [], `SaveAsPanel 存在非 r0 圆角: ${nonZero.join(', ')}`)
+  const panelBlock = css.match(/\.panel\s*\{[^}]*\}/)?.[0] ?? ''
+  assert.match(panelBlock, /width:\s*4[2-8]\dpx/)
+  assert.match(panelBlock, /background:\s*var\(--corum-glass-1\)/)
+  assert.match(panelBlock, /border:\s*1px\s+solid\s+var\(--corum-glass-border\)/)
+  assert.match(panelBlock, /border-radius:\s*0/)
+  assert.match(panelBlock, /box-shadow:\s*0 8px 24px rgba\(0, 0, 0, 0\.18\)/)
+})

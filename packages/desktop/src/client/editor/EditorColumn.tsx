@@ -46,6 +46,7 @@ import { ExplorerPane, FileTypeIcon, type ExplorerPaneInjected } from './Explore
 import { DiffViewer } from './DiffViewer.tsx'
 import { ImagePreview, MarkdownPreview, SvgPreview, VideoPreview } from './PreviewView.tsx'
 import { BrowserPanel } from './BrowserPanel.tsx'
+import { SaveAsPanel, isWorkspaceRelPathSafe } from './SaveAsPanel.tsx'
 import css from './EditorColumn.module.css'
 import { isExternalPreviewPath } from '../../shared/preview-path.ts'
 import { projectKey, type WorkspaceSource } from './project-workspace.ts'
@@ -181,7 +182,7 @@ export interface EditorColumnInjected {
   readBinary: (path: string) => Promise<{ ok: boolean; error?: { message?: string }; value?: { mime: string; base64: string } }>
   /** 写文件内容（corumFs/write RPC，⌘S 保存；自动建父目录）。 */
   writeFile: (path: string, content: string) => Promise<{ ok: boolean; error?: { message?: string } }>
-  /** 原生保存对话框（只选保存路径不写盘；未命名 tab ⌘S 另存用；取消返回 `{ path: null, cancelled: true }`）。 */
+  /** 原生保存对话框（既有注入能力保留备用；未命名 tab ⌘S 已改用应用内 SaveAsPanel，结构上限制在工作区内保存）。 */
   saveFileDialog?: (options?: { title?: string; defaultPath?: string; filters?: Array<{ name: string; extensions: string[] }> }) => Promise<{ path: string | null; cancelled?: boolean; error?: string }>
   /** 新建目录（corumFs/mkdir RPC，recursive）。 */
   mkdirp: (path: string) => Promise<{ ok: boolean; error?: { message?: string } }>
@@ -709,7 +710,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   }
   // ── 统一弹窗（替原生 alert/confirm）：confirm=双键确认执行 / info=单键错误告知。
   const [dialog, setDialog] = useState<
-    | { kind: 'confirm'; title: string; message: string; warning?: string; confirmLabel: string; danger?: boolean; onConfirm: () => void }
+    | { kind: 'confirm'; title: string; message: string; warning?: string; confirmLabel: string; danger?: boolean; onConfirm: () => void; onCancel?: () => void }
     | { kind: 'info'; title: string; message: string }
     | null
   >(null)
@@ -774,6 +775,10 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       if (isExternalPreviewPath(path)) void releaseExternalPreview(path).catch(() => {})
     }
   }, [releaseExternalPreview])
+  /** 未命名 tab 的「保存到」面板状态（null = 关闭；非 null 时渲染 SaveAsPanel）。 */
+  const [saveAsPanelState, setSaveAsPanelState] = useState<{ tabPath: string; defaultName: string } | null>(null)
+  /** 保存面板正在写盘（busy 时禁用面板输入/按钮并禁止 Esc 取消）。 */
+  const [saveAsBusy, setSaveAsBusy] = useState(false)
   /** 保存反馈（每次保存动作重置；「已保存」1.6s 后自动消失）。 */
   const [saveFeedback, setSaveFeedback] = useState<SaveFeedback>(null)
   const saveFeedbackTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -1268,78 +1273,144 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     }
   }, [groupA, groupB])
 
+  /** 未命名 tab 真正写盘与状态收尾（writeFile / renameSavedTab / dispose / 树刷新 / 关闭保存面板）。 */
+  const performSaveUnnamedTab = useCallback(async (tab: EditorTab, relPath: string): Promise<boolean> => {
+    flashSaveFeedback({ kind: 'saving' })
+    try {
+      // corumFs/write 吃「相对项目根、以 / 开头」的路径（前导斜杠会被 host 剥掉后 resolve(root, …)）。
+      const result = await writeFile(relPath, tab.content)
+      if (!result.ok) {
+        const msg = result.error?.message ?? '未知错误'
+        console.error('[editor] 保存失败', relPath, msg)
+        flashSaveFeedback({ kind: 'failed', message: msg })
+        return false
+      }
+      const newPath = relPath
+      const newTitle = relPath.split('/').pop() ?? tab.title
+      const newLanguage = languageFromPath(newTitle, tab.language)
+      const fromPath = tab.path
+      const renameSavedTab = (prev: EditorGroupState): EditorGroupState => {
+        const hasSource = prev.tabs.some(t => t.path === fromPath)
+        return {
+          ...prev,
+          activePath: prev.activePath === fromPath ? newPath : prev.activePath,
+          tabs: hasSource
+            ? prev.tabs.map(t => t.path === fromPath ? { ...t, path: newPath, title: newTitle, language: newLanguage, savedContent: tab.content, externalChanged: false, preview: false } : t)
+            : prev.tabs,
+        }
+      }
+      // 释放 untitled://N 的模型缓存（Monaco 模型按 modelScope\0path 缓存），后续切回新路径会按新内容建模型。
+      setDisposePaths(prev => prev.includes(fromPath) ? prev : [...prev, fromPath])
+      setGroupA(renameSavedTab)
+      setGroupB(renameSavedTab)
+      setTreeRefreshGen(g => g + 1)
+      flashSaveFeedback({ kind: 'saved' }, 1600)
+      setSaveAsPanelState(null)
+      setSaveAsBusy(false)
+      return true
+    } catch (err) {
+      console.error('[editor] 另存为异常', tab.path, err)
+      flashSaveFeedback({ kind: 'failed', message: '保存文件失败，请重试或重启应用' })
+      return false
+    }
+  }, [writeFile, flashSaveFeedback])
+
+  /**
+   * 未命名 tab 选定工作区相对路径后的保存前检查：
+   * 二次校验 → 冲突预检（已被另一 tab 打开）→ 存在性检查（readFile / 图片 readBinary 兜底）→ 覆盖确认 → performSaveUnnamedTab。
+   * 返回 true 表示流程已收口（调用方可关保存面板）；返回 false 表示取消/未写盘且保存面板仍需保留。
+   * 注意：React 状态驱动的 ConfirmDialog 不 await —— 用户点「覆盖」时在 onConfirm 里调 performSaveUnnamedTab。
+   */
+  const saveUnnamedTabToRelPath = useCallback(async (tab: EditorTab, relPath: string): Promise<boolean> => {
+    // 防御性二次校验（不信任面板返回值）：必须单 `/` 开头、非空目录/文件段，不含 `..` / `.` / 空段 / 反斜杠 / 盘符 / 协议头。
+    if (!isWorkspaceRelPathSafe(relPath)) {
+      flashSaveFeedback({ kind: 'failed', message: '保存路径必须在当前项目目录内' })
+      return true
+    }
+    // 若保存目标路径已被另一个已打开 tab 占用，先拦下不写盘，避免两个 tab 指向同一文件互相覆盖；也不叠覆盖确认弹窗。
+    const conflict = [...groupA.tabs, ...groupB.tabs].some(t => t.path === relPath && t.path !== tab.path)
+    if (conflict) {
+      flashSaveFeedback({ kind: 'failed', message: '该文件已在另一个标签页中打开' })
+      return true
+    }
+
+    // 存在性探测（先于任何 saving 反馈，取消时不留「保存失败」也不污染状态栏）：
+    // host corum-fs.ts `read` 对图片/视频扩展名与 >8MB 文件直接 ok:false；图片再用 readBinary 探测一次存在性。
+    let exists = false
+    try {
+      const existing = await readFile(relPath)
+      exists = existing.ok === true
+      if (!exists) {
+        const binary = await readBinary(relPath)
+        exists = binary.ok === true
+      }
+    } catch {
+      exists = false
+    }
+
+    if (exists) {
+      const fileName = relPath.split('/').pop() ?? relPath
+      setDialog({
+        kind: 'confirm',
+        title: '文件已存在',
+        message: `「${fileName}」已存在。`,
+        warning: '覆盖将丢失磁盘上的现有内容。',
+        confirmLabel: '覆盖',
+        danger: true,
+        onConfirm: () => {
+          void performSaveUnnamedTab(tab, relPath).finally(() => {
+            setSaveAsBusy(false)
+          })
+        },
+        onCancel: () => {
+          // 取消覆盖：不写盘、保留 dirty、保留保存面板打开（可改文件名重试），状态栏不留「保存失败」。
+          setSaveAsBusy(false)
+          setSaveFeedback(null)
+        },
+      })
+      return false
+    }
+
+    return await performSaveUnnamedTab(tab, relPath)
+  }, [readFile, readBinary, groupA.tabs, groupB.tabs, flashSaveFeedback, performSaveUnnamedTab])
+
+  /** SaveAsPanel 结果回调：null=取消（静默、保留 dirty）；否则二次校验后复用未命名写盘流程。 */
+  const handleSaveAsResult = useCallback((result: { relPath: string } | null): void => {
+    if (result === null) {
+      setSaveAsPanelState(null)
+      setSaveFeedback(null)
+      return
+    }
+    const pending = saveAsPanelState
+    if (pending === null) return
+    const targetTab = [...groupA.tabs, ...groupB.tabs].find(t => t.path === pending.tabPath) ?? activeTab
+    if (targetTab === null || targetTab.path !== pending.tabPath) {
+      setSaveAsPanelState(null)
+      flashSaveFeedback({ kind: 'failed', message: '保存目标标签页已关闭，请重新打开后再保存' })
+      return
+    }
+    setSaveAsBusy(true)
+    void saveUnnamedTabToRelPath(targetTab, result.relPath).then((closePanel) => {
+      if (closePanel) {
+        setSaveAsPanelState(null)
+        setSaveAsBusy(false)
+      }
+    }).catch((err) => {
+      console.error('[editor] 另存为预检异常', targetTab.path, err)
+      setSaveAsBusy(false)
+      flashSaveFeedback({ kind: 'failed', message: '保存文件失败，请重试或重启应用' })
+    })
+  }, [saveAsPanelState, groupA.tabs, groupB.tabs, activeTab, saveUnnamedTabToRelPath, flashSaveFeedback])
+
   /** Save the focused active file (⌘S)。 */
   const saveActive = useCallback(async () => {
     if (activeTab === null || activeTab.diff !== undefined || isExternalPreviewPath(activeTab.path)) return
-    // 未命名 tab：即使内容为空（content === savedContent === ''）也走另存为对话框。
+    // 未命名 tab：即使内容为空（content === savedContent === ''）也打开应用内「保存到」面板。
+    // 为什么不用原生 saveFileDialog：原生对话框允许导航到任意磁盘位置，选了工作区外只会被拒并浪费一次操作；
+    // SaveAsPanel 的目录树只列工作区内目录、无绝对路径输入框，从结构上保证默认路径与可选范围都是当前工作区。
     if (isUntitledPath(activeTab.path)) {
-      if (saveFileDialog === undefined) {
-        flashSaveFeedback({ kind: 'failed', message: '保存对话框不可用' })
-        return
-      }
-      const rootPrefix = projectRoot.replace(/\\/g, '/').replace(/\/+$/, '')
-      flashSaveFeedback({ kind: 'saving' })
-      try {
-        const picked = await saveFileDialog({ title: '保存文件', defaultPath: `${rootPrefix}/${activeTab.title}` })
-        // 只有「用户取消且无错误」才静默（不报错、不清 dirty）；桥返回 error 或无错误却无路径都要给出失败反馈。
-        if (picked.cancelled === true && (picked.error === undefined || picked.error === '')) {
-          setSaveFeedback(null)
-          return
-        }
-        if (picked.error !== undefined && picked.error !== '') {
-          flashSaveFeedback({ kind: 'failed', message: picked.error })
-          return
-        }
-        if (picked.path === null || picked.path === undefined || picked.path === '') {
-          flashSaveFeedback({ kind: 'failed', message: '保存对话框未返回有效路径，请重试' })
-          return
-        }
-        const pickedNorm = picked.path.replace(/\\/g, '/')
-        const rootCmp = /^[a-z]:/i.test(rootPrefix) ? rootPrefix.toLowerCase() : rootPrefix
-        const pickedCmp = /^[a-z]:/i.test(rootPrefix) ? pickedNorm.toLowerCase() : pickedNorm
-        if (!pickedCmp.startsWith(`${rootCmp}/`)) {
-          flashSaveFeedback({ kind: 'failed', message: '保存路径必须在当前项目目录内' })
-          return
-        }
-        // corumFs/write 吃「相对项目根、以 / 开头」的路径（前导斜杠会被 host 剥掉后 resolve(root, …)）。
-        const relPath = `/${pickedNorm.slice(rootPrefix.length + 1)}`
-        // 若保存目标路径已被另一个已打开 tab 占用，先拦下不写盘，避免两个 tab 指向同一文件互相覆盖。
-        const conflict = [...groupA.tabs, ...groupB.tabs].some(t => t.path === relPath && t.path !== activeTab.path)
-        if (conflict) {
-          flashSaveFeedback({ kind: 'failed', message: '该文件已在另一个标签页中打开' })
-          return
-        }
-        const result = await writeFile(relPath, activeTab.content)
-        if (!result.ok) {
-          const msg = result.error?.message ?? '未知错误'
-          console.error('[editor] 保存失败', relPath, msg)
-          flashSaveFeedback({ kind: 'failed', message: msg })
-          return
-        }
-        const newPath = relPath
-        const newTitle = pickedNorm.split('/').pop() ?? activeTab.title
-        const newLanguage = languageFromPath(newTitle, activeTab.language)
-        const fromPath = activeTab.path
-        const renameSavedTab = (prev: EditorGroupState): EditorGroupState => {
-          const hasSource = prev.tabs.some(t => t.path === fromPath)
-          return {
-            ...prev,
-            activePath: prev.activePath === fromPath ? newPath : prev.activePath,
-            tabs: hasSource
-              ? prev.tabs.map(t => t.path === fromPath ? { ...t, path: newPath, title: newTitle, language: newLanguage, savedContent: activeTab.content, externalChanged: false, preview: false } : t)
-              : prev.tabs,
-          }
-        }
-        // 释放 untitled://N 的模型缓存（Monaco 模型按 modelScope\0path 缓存），后续切回新路径会按新内容建模型。
-        setDisposePaths(prev => prev.includes(fromPath) ? prev : [...prev, fromPath])
-        setGroupA(renameSavedTab)
-        setGroupB(renameSavedTab)
-        setTreeRefreshGen(g => g + 1)
-        flashSaveFeedback({ kind: 'saved' }, 1600)
-      } catch (err) {
-        console.error('[editor] 另存为异常', activeTab.path, err)
-        flashSaveFeedback({ kind: 'failed', message: '保存对话框异常，请重试或重启应用' })
-      }
+      setSaveFeedback(null)
+      setSaveAsPanelState(prev => prev ?? { tabPath: activeTab.path, defaultName: activeTab.title })
       return
     }
     if (activeTab.content === activeTab.savedContent) {
@@ -1366,7 +1437,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       console.error('[editor] 保存异常', activeTab.path, err)
       flashSaveFeedback({ kind: 'failed', message: String(err) })
     }
-  }, [activeTab, writeFile, saveFileDialog, projectRoot, groupA.tabs, groupB.tabs, flashSaveFeedback])
+  }, [activeTab, writeFile, flashSaveFeedback])
 
   // ⌘S keyboard shortcut for save. Monaco 编辑器内由 Monaco keybinding service
   // 处理（MonacoEditor 注册 addCommand）；编辑器外（文件树聚焦等）由本 window
@@ -2329,6 +2400,17 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
         </div>
       )}
 
+      {/* 未命名 tab「保存到」面板（portal 到 body；目录树仅限工作区内目录，无绝对路径输入框）。 */}
+      {saveAsPanelState !== null && (
+        <SaveAsPanel
+          key={`${saveAsPanelState.tabPath}:${saveAsPanelState.defaultName}`}
+          defaultName={saveAsPanelState.defaultName}
+          listDir={explorer.listDir}
+          busy={saveAsBusy}
+          onResult={handleSaveAsResult}
+        />
+      )}
+
       {/* 统一弹窗（替原生 alert/confirm）：confirm=确认执行 / info=错误告知。 */}
       {dialog !== null && (
         dialog.kind === 'confirm'
@@ -2340,7 +2422,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
               tone={dialog.danger === false ? 'primary' : 'danger'}
               confirmLabel={dialog.confirmLabel}
               onConfirm={() => { const fn = dialog.onConfirm; setDialog(null); fn() }}
-              onCancel={() => { setDialog(null) }}
+              onCancel={() => { const fn = dialog.onCancel; setDialog(null); fn?.() }}
             />
           )
           : (
