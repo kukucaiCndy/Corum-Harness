@@ -238,7 +238,7 @@ describe('代码区右键菜单（X1Djho）', () => {
     expect(document.body.textContent).not.toContain('重命名符号')
   })
 
-  it('每项映射到对应 Monaco action id（0.56 真实 id），点完关闭菜单', () => {
+  it('每项映射到对应 Monaco action id（0.56 真实 id），点完关闭菜单（S5 起查找/替换 id 在 MonacoEditor 已被覆盖为打开自建内嵌横幅，不再弹内置悬浮 widget）', () => {
     const expected: Array<[string, string]> = [
       ['definition', 'editor.action.revealDefinition'],
       ['references', 'editor.action.goToReferences'],

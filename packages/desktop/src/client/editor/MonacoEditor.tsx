@@ -55,6 +55,7 @@ import { countWordOccurrencesInModel, readSymbolWithBodyAtCursor, readWordOccurr
 import { DEFAULT_DISPLAY_PREFS, displayOptions, getDisplayPrefsInstance } from './display-prefs.ts'
 import { EditorContextMenu, type EditorContextMenuState } from './editor-context-menu.tsx'
 import { WordHighlightController } from './word-highlight.ts'
+import { FindSession, installFindBannerOverrides } from './find-session.ts'
 
 /** One code file shown in the editor. */
 export interface MonacoFileModel {
@@ -95,6 +96,8 @@ export interface MonacoEditorProps {
   disposePaths?: readonly string[]
   /** 是否把本实例登记进 monaco-bridge（分栏态只登记聚焦栏，避免未聚焦栏覆盖桥）。 */
   registerBridge?: boolean
+  /** 自建查找替换会话回调：会话创建后交给外层（驱动文档流内嵌 `FindReplaceBanner`）。 */
+  onFindSessionChange?: ((session: FindSession | null) => void) | undefined
 }
 
 export interface EditorSelection {
@@ -180,7 +183,7 @@ function disposeModels(paths: readonly string[]): void {
  * @param props - see {@link MonacoEditorProps}.
  * @returns the host div Monaco mounts into.
  */
-export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = true, className, editable = false, onContentChange, onCursorChange, onLineEndingChange, onSymbolInfo, onWordHighlightEnabledChange, onWordHighlightStep, onDiagnosticsCount, disposePaths, registerBridge = true }: MonacoEditorProps): React.ReactElement {
+export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = true, className, editable = false, onContentChange, onCursorChange, onLineEndingChange, onSymbolInfo, onWordHighlightEnabledChange, onWordHighlightStep, onDiagnosticsCount, disposePaths, registerBridge = true, onFindSessionChange }: MonacoEditorProps): React.ReactElement {
   const modelPath = `${modelScope}\0${file.path}`
   const boundPath = useRef<string | null>(null)
   const onAddSelectionRef = useRef(onAddSelection)
@@ -220,6 +223,8 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
   onSymbolInfoRef.current = onSymbolInfo
   const onDiagnosticsCountRef = useRef(onDiagnosticsCount)
   onDiagnosticsCountRef.current = onDiagnosticsCount
+  const onFindSessionChangeRef = useRef(onFindSessionChange)
+  onFindSessionChangeRef.current = onFindSessionChange
 
   // One-time: install the worker environment before the first editor exists.
   useEffect(() => {
@@ -235,22 +240,6 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
     if (host === null) return
     // 先注册主题再创建：传未注册的主题名会让 monaco 回落到浅色 `vs`。
     defineCorumThemes()
-    // find widget 窄栏修复：monaco findWidget.js 按 editorWidth 算三档（reduced/
-    // narrow/collapsed）——编辑器列 ~420px 时命中 narrowFindWidget（419+28+minimap
-    // -69 >= 420），匹配模式钮（Aa/ab/正则）被 findInput.layout 隐藏。且
-    // style.maxWidth 硬算 = editorWidth - 28 - minimap - 15（≈170px）挤没全部钮。
-    // inline style 优先级最高，CSS !important 打不过——MutationObserver 监听
-    // find-widget 出现，强制覆盖 maxWidth:none + minWidth 500px（>438 退出
-    // narrow 档，匹配模式钮恢复显示；widget 溢出编辑器右缘，VS Code 窄栏行为）。
-    const findWidgetFix = new MutationObserver(() => {
-      const fw = host.querySelector('.find-widget')
-      if (fw instanceof HTMLElement && fw.style.maxWidth !== 'none') {
-        fw.style.maxWidth = 'none'
-        fw.style.minWidth = '500px'
-        fw.style.width = '500px'
-      }
-    })
-    findWidgetFix.observe(host, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] })
     // 字面偏好（PRD §4.23 E1/E2/E3）：cordis 服务真源（font-prefs 实例桥，
     // 同 bundle）。缺省值与 font-prefs.ts 的 DEFAULT_EDITOR 同一真源，不另写硬编码。
     const fontPrefs = getFontPrefsInstance()
@@ -291,7 +280,8 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
         // 多光标（⌥Click + ⌘⌥↑↓）。
         multiCursorModifier: 'alt',
         multiCursorMergeOverlapping: true,
-        // 查找（⌘F widget 自带，无需额外配置）。
+        // 查找：自建文档流内嵌横幅（S5 `C7DXv`）；addExtraSpaceOnTop=false 防内置 widget 插入顶部 viewZone，
+        // 内置悬浮 widget 与入口拦截见下方 `installFindBannerOverrides` 与 CSS 隐藏规则。
         find: { addExtraSpaceOnTop: false, seedSearchStringFromSelection: 'selection' },
         // 选择/滚动体验。
         selectOnLineNumbers: true,
@@ -329,6 +319,16 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
       })
       editorRef.current = instance
       disposeMinimapViewport = installMinimapViewport(instance)
+      // S5 自建查找替换横幅：覆盖 `actions.find` / `actions.findWithSelection` /
+      // `editor.action.startFindReplaceAction`（含 ⌘F / ⌘⌥F / Ctrl+H 键绑）为打开自建横幅，
+      // 并把 `FindSession` 交给外层渲染文档流内嵌 `FindReplaceBanner`。
+      const findSession = new FindSession(instance)
+      const disposeFindOverrides = installFindBannerOverrides(instance, findSession)
+      onFindSessionChangeRef.current?.(findSession)
+      extraDisposablesRef.current.push(() => {
+        disposeFindOverrides()
+        onFindSessionChangeRef.current?.(null)
+      })
       const readSelection = (): void => {
         const selection = instance.getSelection()
         const model = instance.getModel()
@@ -512,7 +512,6 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
     }
     return () => {
       for (const dispose of extraDisposablesRef.current.splice(0)) dispose()
-      findWidgetFix.disconnect()
       disposeMinimapViewport?.()
       fontPrefsDisposeRef.current?.()
       fontPrefsDisposeRef.current = null
@@ -636,10 +635,10 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
         ref={hostRef}
         style={{ height: '100%', width: '100%' }}
         // 捕获阶段拦截代码区 contextmenu：preventDefault 拦原生菜单；配合 `contextmenu: false` Monaco 内置菜单不弹，
-        // 同时保留冒泡让 Monaco 把焦点与光标移到右键落点（转到定义/高亮等依赖光标位置）。查找框输入区不劫持。
+        // 同时保留冒泡让 Monaco 把焦点与光标移到右键落点（转到定义/高亮等依赖光标位置）。输入区不劫持。
         onContextMenuCapture={(event) => {
           const target = event.target as HTMLElement | null
-          if (target !== null && (target.closest('.find-widget') !== null || (target.closest('input, textarea') !== null && target.closest('.inputarea') === null))) return
+          if (target !== null && (target.closest('input, textarea') !== null && target.closest('.inputarea') === null)) return
           event.preventDefault()
           setEditorMenu({ x: event.clientX, y: event.clientY })
         }}

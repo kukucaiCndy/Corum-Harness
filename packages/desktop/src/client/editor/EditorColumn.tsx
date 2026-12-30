@@ -40,6 +40,8 @@ import { ArrowDown, ArrowUp, ChevronUp, CircleAlert, Code, Columns2, CornerDownR
 import type {} from '@corum/corum-ide-ui/client'
 import { ConfirmDialog } from '@corum/corum-ui-base/client'
 import { MonacoEditor, languageFromPath, type EditorSelection } from './MonacoEditor.tsx'
+import { FindReplaceBanner } from './FindReplaceBanner.tsx'
+import type { FindSession } from './find-session.ts'
 import { getCorumMonacoInstance } from './monaco-bridge.ts'
 import { hasUnsavedEditorTabs } from './unsaved-changes.ts'
 import { ExplorerPane, type ExplorerPaneInjected } from './ExplorerPane.tsx'
@@ -159,6 +161,11 @@ export function nextUntitledNumber(groups: readonly (readonly { path: string }[]
 
 /** diff 布局偏好（并排/内联）的 localStorage key。 */
 const DIFF_SIDE_BY_SIDE_KEY = 'corum.diff.sideBySide'
+
+/** 判断键盘事件目标是否落在自建查找替换横幅内（输入框聚焦时不触发编辑器级 ⌘Z/⌘A 兜底）。 */
+function eventTargetInFindBanner(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && target.closest('[data-find-banner]') !== null
+}
 
 /** 保存反馈（状态栏右侧短暂显示；失败常驻直到下次保存/编辑）。 */
 type SaveFeedback =
@@ -780,6 +787,11 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   const [highlightStepIndex, setHighlightStepIndex] = useState<number | null>(null)
   /** 当前模型 Error 级诊断数（Monaco markers）。 */
   const [diagnosticsCount, setDiagnosticsCount] = useState(0)
+  /** S5 自建查找替换会话（按编辑器组记录，只有聚焦组在面包屑与代码区之间渲染横幅）。 */
+  const [findSessions, setFindSessions] = useState<Record<EditorGroupId, FindSession | null>>({ A: null, B: null })
+  /** 查找横幅面包屑计数「{i} / {总} 匹配」（稿面 `gMeNc`）与横幅打开标记。 */
+  const [findBannerOpen, setFindBannerOpen] = useState(false)
+  const [findBreadcrumbCount, setFindBreadcrumbCount] = useState<string | null>(null)
   /** 面包屑回溯栈（真实光标落点历史；回溯 ←/→ 唯一入口在面包屑）。 */
   const [navHistory, setNavHistory] = useState<NavHistoryState>({ entries: [], index: -1 })
   /** git 状态摘要（`gitCore` RPC；拿不到 = null，对应文案降级省略）。 */
@@ -1486,6 +1498,8 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       // 编辑器已 focus → Monaco 自己处理，不干预。
       const monacoHost = document.querySelector('[data-monaco-editor]')
       if (monacoHost !== null && monacoHost.contains(document.activeElement)) return
+      // 查找横幅输入框内：⌘Z / ⌘A 等留给输入框自身编辑行为（S5 横幅渲染在 Monaco DOM 之外，不在上面 contains 内）。
+      if (eventTargetInFindBanner(e.target) && !(e.key === 'f' && (e.metaKey || e.ctrlKey))) return
       const isEditorCmd = (e.metaKey || e.ctrlKey) && !e.altKey && (
         e.key === 'f' ||           // ⌘F 查找
         (e.key === 'z' && !e.shiftKey) ||  // ⌘Z 撤销
@@ -1520,6 +1534,42 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     setSymbolInfo(null)
     setPinnedReference(null)
   }, [activePath, effectiveFocusGroup])
+
+  // S5 查找计数段只在「查找横幅打开 + 当前普通代码 tab + 聚焦组」显示；
+  // 切文件 / 切分栏焦点 / 切到预览或 diff 时隐藏（Monaco find state 对该组 Monaco 关闭仍保留由 Monaco 自管）。
+  const activeFindSession = effectiveFocusGroup === 'B' ? findSessions.B : findSessions.A
+  const activeTabForFind = (effectiveFocusGroup === 'B' ? groupB : groupA).activePath
+  const activeTabObjForFind = (effectiveFocusGroup === 'B' ? groupB : groupA).tabs.find(t => t.path === activeTabForFind) ?? null
+  const findBannerEligible = activeFindSession !== null
+    && activeTabObjForFind !== null
+    && activeTabObjForFind.diff === undefined
+    && activeTabObjForFind.kind === undefined
+    && activeTabObjForFind.viewMode !== 'preview'
+    && !isExternalPreviewPath(activeTabObjForFind.path)
+  const findCountLabel = findBannerOpen && findBannerEligible ? (findBreadcrumbCount ?? '0 / 0 匹配') : null
+
+  // 在 EditorColumn 层直接订阅当前聚焦组的 Monaco 查找会话（不依赖横幅挂载回调，避免「未 open 不挂载 → 不挂载无回调」死锁）。
+  useEffect(() => {
+    if (activeFindSession === null) { setFindBannerOpen(false); setFindBreadcrumbCount(null); return }
+    const sync = (): void => {
+      const s = activeFindSession.getSnapshot()
+      setFindBannerOpen(s.open)
+      setFindBreadcrumbCount(s.open ? `${s.currentMatch} / ${s.totalMatches} 匹配` : null)
+    }
+    const unsub = activeFindSession.subscribe(sync)
+    sync()
+    return unsub
+  }, [activeFindSession])
+
+  const handleFindSessionChange = useCallback((groupId: EditorGroupId, session: FindSession | null) => {
+    setFindSessions(prev => (prev[groupId] === session ? prev : { ...prev, [groupId]: session }))
+  }, [])
+
+  const closeFindBanner = useCallback(() => {
+    activeFindSession?.close()
+    setFindBannerOpen(false)
+    setFindBreadcrumbCount(null)
+  }, [activeFindSession])
 
   // ── fs watch：启动 + 主路径 $on 推送；变更 → 树刷新 + tab 外部变更检测 ──
   // tabsRef 避免闭包捕获陈旧 tabs（A + B 合并供 dirty 与 watch 查询）
@@ -2208,6 +2258,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
             onExternalChangeClick={externalConflictTab !== null ? () => { setFocusedGroup(groupId); reopenExternalBanner(groupId, externalConflictTab.path) } : undefined}
             readonlyLabel={readonlyLabel}
             onReadonlyClick={isReadonlyLargeFile ? () => { setFocusedGroup(groupId); reopenReadonlyBanner(groupId, tab.path) } : undefined}
+            findCountLabel={findCountLabel}
             navHistory={navHistory}
             onJumpNavHistory={jumpNavHistory}
             onToggleReferences={() => {
@@ -2263,6 +2314,13 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
               <X size={12} strokeWidth={1.8} />
             </button>
           </div>
+        )}
+        {/* S5 `C7DXv` 自建查找替换横幅（`gMeNc` 计数同源）：面包屑之后、代码区之前的文档流内嵌横幅（原则 `hJVuh`，将编辑区下推，不悬浮遮挡首行）。 */}
+        {findBannerEligible && findBannerOpen && activeFindSession !== null && (
+          <FindReplaceBanner
+            session={activeFindSession}
+            onClose={closeFindBanner}
+          />
         )}
         {tab?.kind === 'markdown' && (
           <div className={css.previewToolbar} role="group" aria-label="Markdown 显示方式">
@@ -2390,6 +2448,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
                   onWordHighlightEnabledChange: (enabled: boolean) => { setWordHighlightEnabled(enabled); if (!enabled) setHighlightStepIndex(null) },
                   onWordHighlightStep: highlightHud !== null ? stepWordHighlight : undefined,
                 } : {})}
+                onFindSessionChange={session => handleFindSessionChange(groupId, session)}
                 disposePaths={disposePaths}
                 registerBridge={isFocused}
               />

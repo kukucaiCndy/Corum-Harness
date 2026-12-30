@@ -4,7 +4,9 @@
  * 子节点顺序严格对齐稿面：
  * `folder-open` → 目录 → `chevron-right` → 文件名（→ `chevron-right` → 符号 → `corner-down-right` → 行 N）
  * → `sp`（弹性占位）→「diff · +N −M」（diff tab，`f1ez7`）或外部改动段 `eWP61`（`externalChangeLabel`）或「N 处引用」（普通代码 tab，光标在词上时）
- * → 只读段 `pfrRj`（`readonlyLabel`，独立并存、窄栏保留）→ `nav-history`（最后一个子节点，钉在最右缘）。
+ * → 只读段 `pfrRj`（`readonlyLabel`，独立并存、窄栏保留）
+ * → 查找计数段 `gMeNc`（`findCountLabel`「{i} / {总} 匹配」，查找横幅打开时显示，插在只读段之后、`nav-history` 之前）
+ * → `nav-history`（最后一个子节点，钉在最右缘）。
  *
  * 回溯 `nav-history` 两态（稿面完整形态 4 子节点 vs 窄形态 `nav-history（窄）` 2 子节点）：
  * 用 `ResizeObserver` 观察 `.crumb` 自身容器宽度，≤ `BREADCRUMB_NARROW_MAX_WIDTH` 时切换为窄形态
@@ -39,13 +41,15 @@ export interface EditorBreadcrumbProps {
   readonlyLabel?: string | null | undefined
   /** 点击只读段的回调（用于重新展开已关闭的只读横幅）。 */
   onReadonlyClick?: (() => void) | undefined
+  /** 查找计数文案（稿面 `gMeNc`「{i} / {总} 匹配」，查找横幅打开时传值；关闭/不传时不显示）。 */
+  findCountLabel?: string | null | undefined
   navHistory: NavHistoryState
   onJumpNavHistory: (delta: -1 | 1) => void
   /** F5 / 点击符号切换参考浏览器（稿面动作表 `切换参考浏览器`：F5 / 面包屑符号）。 */
   onToggleReferences?: (() => void) | undefined
 }
 
-export function EditorBreadcrumb({ projectRoot, activePath, activeTitle, symbol, refCount, diffCountLabel, externalChangeLabel, onExternalChangeClick, readonlyLabel, onReadonlyClick, navHistory, onJumpNavHistory, onToggleReferences }: EditorBreadcrumbProps): React.ReactElement {
+export function EditorBreadcrumb({ projectRoot, activePath, activeTitle, symbol, refCount, diffCountLabel, externalChangeLabel, onExternalChangeClick, readonlyLabel, onReadonlyClick, findCountLabel, navHistory, onJumpNavHistory, onToggleReferences }: EditorBreadcrumbProps): React.ReactElement {
   const crumbRef = useRef<HTMLDivElement | null>(null)
   const [narrow, setNarrow] = useState(false)
 
@@ -118,6 +122,11 @@ export function EditorBreadcrumb({ projectRoot, activePath, activeTitle, symbol,
           title="查看只读提示"
           onClick={onReadonlyClick}
         >{readonlyLabel}</button>
+      ) : null}
+      {/* 查找计数段 `gMeNc`（`{i} / {总} 匹配`）：查找是临时操作态，不挤掉数据安全/只读等固有状态——
+          与互斥槽（diff > external > ref）及只读段并存，位于只读段之后、`nav-history` 之前（稿面 `o2uaI` sp 之后、`FwntL` 之前），关闭即隐藏。 */}
+      {findCountLabel != null && findCountLabel !== '' ? (
+        <span className={css.crumbFindCount} data-crumb-find-count="">{findCountLabel}</span>
       ) : null}
       <span className={css.crumbNav} data-nav-history="" data-compact={narrow ? 'true' : 'false'}>
         {!narrow && <span>回溯</span>}

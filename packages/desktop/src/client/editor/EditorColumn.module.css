@@ -1652,22 +1652,204 @@ body[data-ds-dark-theme] .inlineBanner {
   height: 13px;
 }
 
-/* ── find widget 修复（编辑器列窄时按钮不挤没） ── */
-:global(.monaco-editor .find-widget) {
-  min-width: 500px !important;
-  max-width: calc(100vw - 40px) !important;
+/* ── S5 `C7DXv` 自建文档流内嵌查找替换横幅（替代 Monaco 内置悬浮 find widget） ──
+   稿面 `hJVuh` 原则：查找替换采用文档流内嵌横幅（将编辑区下推），不悬浮遮挡代码首行。
+   Monaco find model 需要 `isRevealed: true` 才存活（`findController.js:89, 126-132`），
+   因此内置 `.find-widget` 保持 revealed 供模型/计数/装饰运行，但用 `display: none !important`
+   纯视觉隐藏（不参与布局、不渲染像素），绝不出现悬浮查找框。 */
+:global(.monaco-editor .find-widget),
+:global(.monaco-editor .findOptionsWidget) {
+  display: none !important;
 }
-:global(.monaco-editor .find-widget .monaco-inputbox) {
-  min-width: 280px !important;
+
+/* `C7DXv` 容器：fill `$menu-bg`（本仓无对应 CSS 变量，light #FFFFFF / dark #1B1B27，与 inlineBanner / f8Hud 一致）
+   · stroke `$glass-border`（bottom 1px 与下方编辑区分隔）· pad [8,12] · vertical 布局 · r0 · 文档流内嵌（flex: none，非 absolute/fixed）。 */
+.findBanner {
+  flex: none;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 12px;
+  border: none;
+  border-bottom: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: #FFFFFF;
+  font-family: 'Inter', system-ui, sans-serif;
 }
-:global(.monaco-editor .find-widget.collapsed-find-widget > .find-part .monaco-findInput .controls),
-:global(.monaco-editor .find-widget.narrow-find-widget > .find-part .monaco-findInput .controls) {
-  display: flex !important;
+body[data-ds-dark-theme] .findBanner {
+  background: #1B1B27;
 }
-:global(.monaco-editor .find-widget.collapsed-find-widget .button.next),
-:global(.monaco-editor .find-widget.collapsed-find-widget .button.replace),
-:global(.monaco-editor .find-widget.collapsed-find-widget .button.replace-all) {
-  display: inline-flex !important;
+/* `c8cKN` row1：fill_container × 34 · pad [0,10] · gap 8 · alignItems center · 无描边。 */
+.findRow1 {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 34px;
+  flex: none;
+  gap: 8px;
+  padding: 0 10px;
+  box-sizing: border-box;
+  border: none;
+}
+/* `y0x7Xr` row2：fill_container × 32 · top 1px `$glass-border` · pad [0,10] · gap 8 · alignItems center。 */
+.findRow2 {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 32px;
+  flex: none;
+  gap: 8px;
+  padding: 0 10px;
+  box-sizing: border-box;
+  border: none;
+  border-top: 1px solid var(--corum-glass-border);
+}
+/* `BTQtI` row3：fill_container × 30 · top 1px `$glass-border` · pad [0,10] · gap 6 · alignItems center。 */
+.findRow3 {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 30px;
+  flex: none;
+  gap: 6px;
+  padding: 0 10px;
+  box-sizing: border-box;
+  border: none;
+  border-top: 1px solid var(--corum-glass-border);
+}
+/* 行首图标 `oFJbV` / `aloXs`：13×13 `$label-tertiary`。 */
+.findRowIcon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--dsw-alias-label-tertiary);
+}
+/* 查找/替换输入框（替代稿面 text `FqiBB` / `RPdJz`）：JetBrains Mono 12.5 / normal，无边框无底。 */
+.findInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  outline: none;
+  background: transparent;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+}
+.findInputPrimary {
+  color: var(--dsw-alias-label-primary);
+}
+.findInputPrimary::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+.findInputSecondary {
+  color: var(--dsw-alias-label-secondary);
+}
+.findInputSecondary::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+/* 计数 `PsPt4`：Inter 11 / normal `$label-tertiary`。 */
+.findCount {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+/* `gew9m` / `thuXD` / `OorpP` sp：fill_container × 1。 */
+.findSpacer {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 1px;
+}
+/* row1 右侧 prev/next/close 图标钮（`S9JSm` / `VTBJu` / `rOcof`）：图标 13×13 `$label-tertiary`，按钮框 22×22。 */
+.findIconBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.findIconBtn svg {
+  width: 13px;
+  height: 13px;
+}
+.findIconBtn:hover {
+  color: var(--dsw-alias-label-primary);
+}
+/* `N8sGlr` / `zbIxw` 按钮：height 22 · fill `$glass-2` · pad [0,8] · center/center；文字 Inter 11.5 / 600 `$label-primary`。 */
+.findActionBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: none;
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+/* `Dybu0` / `H4PPMf` / `n1D5T` toggle：height 22 · pad [0,6] · center/center；文字 Inter 11 / 600。 */
+.findToggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 6px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: transparent;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+/* 激活态（稿面 `Dybu0`）：fill `$brand-primary` · 文字 `$label-on-brand`（本仓变量分别为 `--dsw-alias-brand-primary` 与 `--corum-label-on-brand`）。 */
+.findToggleOn {
+  border-color: transparent;
+  background: var(--dsw-alias-brand-primary);
+  color: var(--corum-label-on-brand);
+}
+/* `QNlxp`「Esc」：Inter 10.5 / normal `$label-tertiary`。 */
+.findEscHint {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+/* 面包屑查找计数 `gMeNc`：Inter 10.5 / normal `$label-tertiary`（同 `.crumbDiffCount` 规格，独立并存于只读段之前）。 */
+.crumbFindCount {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
 }
 
 /* ── Monaco 右键菜单 corum 化（r0，Q7） ── */
