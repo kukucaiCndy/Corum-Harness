@@ -13,7 +13,7 @@
  * 右键菜单、行内重命名与拖拽移动全部保留。
  * @module corum-desktop/client/editor/ExplorerPane
  */
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { ConnectionGenerationState } from '@deepseek-ai/dsh-client-connection/client'
 import type { LucideIcon } from 'lucide-react'
@@ -52,6 +52,10 @@ export interface ExplorerPaneInjected {
   expandedPaths: readonly string[]
   /** 展开态变化（用户 chevron 点击）。 */
   onExpandedChange: (paths: string[]) => void
+  /** 树内手动多选集合（可选受控：由 EditorColumn 持有，资源管理器收起卸载后重展开不丢；未传时退回内部 state）。 */
+  selectionPaths?: readonly string[]
+  /** 多选集合变化回调（与 selectionPaths 配套；单独传入时也会接管选中更新）。 */
+  onSelectionChange?: (paths: string[]) => void
   /** 刷新生成号（watch/新建/删除/重命名 bump → 局部重载已展开目录）。 */
   refreshGen: number
   /** 新建文件（父目录 + 文件名）。 */
@@ -264,7 +268,7 @@ interface RenamingState {
 }
 
 /** The resource manager sub-pane (see module doc). */
-export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleCollapsed, onOpenFile, activeFilePath, expandedPaths, onExpandedChange, refreshGen, onCreateFile, onCreateFolder, onDeletePath, onRenamePath, onMovePath, onCopyPath, getAbsolutePath, revealInFinder, onCompare, onAddToChat, workspacePath, onOpenSourceControl, createRequestSignal }: ExplorerPaneProps) {
+export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleCollapsed, onOpenFile, activeFilePath, expandedPaths, onExpandedChange, selectionPaths, onSelectionChange, refreshGen, onCreateFile, onCreateFolder, onDeletePath, onRenamePath, onMovePath, onCopyPath, getAbsolutePath, revealInFinder, onCompare, onAddToChat, workspacePath, onOpenSourceControl, createRequestSignal }: ExplorerPaneProps) {
   /** git 状态摘要（真实 `gitCore` RPC；取不到 = null，徽标/底栏计数降级省略）。 */
   const [gitSummary, setGitSummary] = useState<GitStatusSummary | null>(null)
   /** 「更多」小菜单开关（新建文件 / 新建文件夹 / 折叠全部 / 收起资源管理器）。 */
@@ -291,8 +295,23 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
   const renameInputRef = useRef<HTMLInputElement | null>(null)
   /** 树容器（scrollIntoView 作用域 + 键盘导航 focus）。 */
   const treeBodyRef = useRef<HTMLDivElement | null>(null)
-  /** 多选集合（⌘Click 切换 / ⇧Click 范围选；键盘导航的「焦点」= 最后选中项）。 */
-  const [selection, setSelection] = useState<Set<string>>(() => new Set())
+  /** 多选集合（⌘Click 切换 / ⇧Click 范围选；键盘导航的「焦点」= 最后选中项）：
+      外部传入 selectionPaths / onSelectionChange 时受控托管在 EditorColumn，否则用内部 state 兜底。 */
+  const [localSelection, setLocalSelection] = useState<Set<string>>(() => new Set())
+  const controlledSelection = useMemo(
+    () => selectionPaths === undefined ? null : new Set(selectionPaths),
+    [selectionPaths],
+  )
+  const selection = controlledSelection ?? localSelection
+  const setSelection = useCallback((updater: React.SetStateAction<Set<string>>) => {
+    if (selectionPaths !== undefined || onSelectionChange !== undefined) {
+      const prev = selectionPaths === undefined ? localSelection : new Set(selectionPaths)
+      const next = typeof updater === 'function' ? updater(prev) : updater
+      onSelectionChange?.(Array.from(next))
+    } else {
+      setLocalSelection(updater)
+    }
+  }, [selectionPaths, onSelectionChange, localSelection])
   /** 范围选锚点（⇧Click 的起点）。 */
   const anchorRef = useRef<string | null>(null)
   /** 拖拽移动中的路径。 */

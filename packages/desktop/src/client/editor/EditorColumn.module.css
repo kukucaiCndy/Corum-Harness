@@ -435,6 +435,41 @@
   padding: 0 6px;
 }
 
+/* Wd09p「tooltip · 唤出」：height 26 · 1px $glass-border · fill $menu-bg（light #FFFFFF / dark #1B1B27）
+   · gap 8 · padding [0,9] · alignItems center · r0 · 无阴影；fixed 由 JS 相对第 3 钮右对齐悬于其下方。
+   pointer-events: none 保证浮层不挡点击；不在 title 中重复文案，避免原生 tooltip 双显。 */
+.explorerOpenTooltip {
+  position: fixed;
+  z-index: 1100;
+  display: flex;
+  align-items: center;
+  height: 26px;
+  gap: 8px;
+  padding: 0 9px;
+  box-sizing: border-box;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: #FFFFFF;
+  box-shadow: none;
+  pointer-events: none;
+  white-space: nowrap;
+}
+body[data-ds-dark-theme] .explorerOpenTooltip {
+  background: #1B1B27;
+}
+.explorerOpenTooltipLabel {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+}
+.explorerOpenTooltipKey {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+
 .editorAction:focus-visible,
 .tabCloseBtn:focus-visible,
 .tabViewModeBtn:focus-visible {

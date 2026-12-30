@@ -274,6 +274,8 @@ export type EditorColumnProps = PropsRuntime<'corum.editor'> & EditorColumnInjec
 const EXPLORER_DEFAULT_WIDTH = 280
 const EXPLORER_MIN_WIDTH = 160
 const EXPLORER_MAX_WIDTH = 360
+/** 拖拽调宽时的视觉下限：拖到 160 以下只是「即将收起」的手势过程，松手 <160 即收起，宽度不落 0/负数。 */
+const EXPLORER_DRAG_MIN_WIDTH = 80
 
 /** S6 分栏等宽初值：A 份额 = 0.5（826 宽时扣 1px sash 后 A 413 / B 412）。分栏比例只在当前会话内保持，不落 localStorage。 */
 const DEFAULT_SPLIT_RATIO = 0.5
@@ -477,6 +479,7 @@ function EditorTabStrip({
 }): React.ReactElement {
   const tabListRef = useRef<HTMLDivElement | null>(null)
   const chipRef = useRef<HTMLButtonElement | null>(null)
+  const [openExplorerTooltipPos, setOpenExplorerTooltipPos] = useState<{ right: number; top: number } | null>(null)
   const [stripWidth, setStripWidth] = useState(0)
   const [measuredWidths, setMeasuredWidths] = useState<Record<string, number>>({})
   const [chipWidth, setChipWidth] = useState(52)
@@ -535,6 +538,38 @@ function EditorTabStrip({
       window.removeEventListener('blur', onDown)
     }
   }, [overflowMenuPos])
+
+  // 唤出资源管理器钮的自定义 tooltip（`Wd09p`）：Esc / 点外部 / 窗口失焦或滚动收起时隐藏。
+  useEffect(() => {
+    if (openExplorerTooltipPos === null) return
+    const hide = (): void => setOpenExplorerTooltipPos(null)
+    const onKey = (e: KeyboardEvent): void => { if (e.key === 'Escape') hide() }
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('blur', hide)
+    window.addEventListener('resize', hide)
+    window.addEventListener('scroll', hide, true)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('blur', hide)
+      window.removeEventListener('resize', hide)
+      window.removeEventListener('scroll', hide, true)
+    }
+  }, [openExplorerTooltipPos])
+
+  // `Wd09p` tooltip 相对唤出钮定位：右对齐钮右缘、悬在钮下方 4px（不盖 tab 条自身，且与右侧工作区边缘对齐）。
+  // 用 right 定位已天然让浮层右缘对齐钮右缘，不再叠加 translateX(-100%)（否则多左移自身宽），也不依赖浮层实测宽度。
+  const showOpenExplorerTooltip = (target: HTMLButtonElement): void => {
+    const rect = target.getBoundingClientRect()
+    setOpenExplorerTooltipPos({ right: window.innerWidth - rect.right, top: rect.bottom + 4 })
+  }
+
+  const openExplorerTooltip = openExplorerTooltipPos !== null && typeof document !== 'undefined' && createPortal(
+    <div className={css.explorerOpenTooltip} style={{ right: openExplorerTooltipPos.right, top: openExplorerTooltipPos.top }} role="tooltip" data-explorer-open-tooltip="">
+      <span className={css.explorerOpenTooltipLabel}>资源管理器</span>
+      <span className={css.explorerOpenTooltipKey}>⌘B</span>
+    </div>,
+    document.body,
+  )
 
   const widths = tabs.map(t => measuredWidths[t.path] ?? estimateTabWidth(t.title, t.content !== t.savedContent, t.kind === 'markdown' || t.kind === 'svg'))
   // 当 stripWidth 测得 0（jsdom 无布局）时不做估算折叠，保持原有全渲染行为；
@@ -696,8 +731,11 @@ function EditorTabStrip({
                 type="button"
                 className={`${css.editorAction} ${css.btnOpenExplorer}`}
                 aria-label="唤出资源管理器"
-                title="唤出资源管理器"
-                onClick={() => { onToggleExplorerCollapsed(true) }}
+                onMouseEnter={(e) => showOpenExplorerTooltip(e.currentTarget)}
+                onMouseLeave={() => setOpenExplorerTooltipPos(null)}
+                onFocus={(e) => showOpenExplorerTooltip(e.currentTarget)}
+                onBlur={() => setOpenExplorerTooltipPos(null)}
+                onClick={() => { setOpenExplorerTooltipPos(null); onToggleExplorerCollapsed(true) }}
               >
                 <PanelRightOpen size={15} strokeWidth={1.8} />
               </button>
@@ -711,9 +749,12 @@ function EditorTabStrip({
             type="button"
             className={`${css.editorAction} ${css.btnOpenExplorer} ${css.btnOpenExplorerSplit}`}
             aria-label="唤出资源管理器"
-            title="唤出资源管理器"
             data-open-explorer-b=""
-            onClick={() => { onFocusGroup(groupId); onToggleExplorerCollapsed(true) }}
+            onMouseEnter={(e) => showOpenExplorerTooltip(e.currentTarget)}
+            onMouseLeave={() => setOpenExplorerTooltipPos(null)}
+            onFocus={(e) => showOpenExplorerTooltip(e.currentTarget)}
+            onBlur={() => setOpenExplorerTooltipPos(null)}
+            onClick={() => { setOpenExplorerTooltipPos(null); onFocusGroup(groupId); onToggleExplorerCollapsed(true) }}
           >
             <PanelRightOpen size={13} strokeWidth={1.8} />
           </button>
@@ -749,6 +790,7 @@ function EditorTabStrip({
         </div>,
         document.body,
       )}
+      {openExplorerTooltip}
     </div>
   )
 }
@@ -758,6 +800,9 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   const cached = useMemo(() => projectStates.get(projectKey(projectRoot)), [projectStates, projectRoot])
   const persisted = useMemo(() => cached ?? loadPersisted(projectRoot), [cached, projectRoot])
   const [explorerWidth, setExplorerWidth] = useState(() => Math.min(EXPLORER_MAX_WIDTH, Math.max(EXPLORER_MIN_WIDTH, persisted.explorerWidth ?? EXPLORER_DEFAULT_WIDTH)))
+  // 最近一次合法展开宽度（160–360）：拖到 <160 松手收起时用它回填 explorerWidth，保证唤出/⌘B 按上次宽度恢复。
+  const lastExplorerWidthRef = useRef(explorerWidth)
+  if (explorerWidth >= EXPLORER_MIN_WIDTH && explorerWidth <= EXPLORER_MAX_WIDTH) lastExplorerWidthRef.current = explorerWidth
   const [explorerCollapsed, setExplorerCollapsed] = useState(persisted.explorerCollapsed ?? false)
   // 分栏 <760 自动收起前的用户原状（非 null 表示当前收起是分栏自动收起的，关闭分栏时据此恢复；仅会话内存，绝不写入 localStorage 覆盖用户原偏好）。
   const explorerBeforeAutoCollapseRef = useRef<{ collapsed: boolean; width: number } | null>(null)
@@ -935,6 +980,8 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
 
   // 文件树展开的目录（持久化 + tab 激活自动展开）。
   const [expandedDirs, setExpandedDirs] = useState<string[]>(persisted.expandedDirs ?? [])
+  // 树内手动多选集合提到 EditorColumn 持有：收起时 ExplorerPane 卸载也不丢「展开态与选中项都记住」（会话内保持，不落 localStorage）。
+  const [explorerSelection, setExplorerSelection] = useState<string[]>([])
   // 文件树刷新生成号（watch / 新建 / 删除 / 重命名后 bump → ExplorerPane 重载受影响目录）。
   const [treeRefreshGen, setTreeRefreshGen] = useState(0)
 
@@ -1882,13 +1929,18 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     }
   }, [startWatch, readFile, onFileChanged, explorer.generation])
 
-  // Sash drag (resource manager width).
+  // Sash drag (resource manager width)：`QwfTB`/`p03QQ9` 拖到 160 以下松手即收起。
+  // 拖拽中允许视觉宽度低于 160（下限 EXPLORER_DRAG_MIN_WIDTH=80，不为负/不为 0）让用户看到收起手势；
+  // 松手判定：<160（严格小于，=160 不收起）→ 收起并保留拖前合法宽度；≥160 → 夹紧在 [160, 360] 保持展开。
+  // 不碰 S6 分栏 <760 自动收起机制（`explorerBeforeAutoCollapseRef` 仅在用户手动收起时清空，不写入自动收起快照）。
   const sashDragWidth = useRef(EXPLORER_DEFAULT_WIDTH)
   sashDragWidth.current = explorerWidth
   const onSashMouseDown = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0) return
     e.preventDefault()
     let origin = e.clientX
+    // 拖拽前的合法宽度：拖到 <160 松手时回写它，不记忆 <160 的非法宽度。
+    const widthBeforeDrag = lastExplorerWidthRef.current
     // 拖动手势开始时吸附一次（避免历史持久化宽度超过新上限）。
     const style = document.createElement('style')
     style.textContent = '* { cursor: col-resize !important; user-select: none !important; -webkit-user-select: none !important; }'
@@ -1897,7 +1949,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       ev.preventDefault()
       const delta = ev.clientX - origin
       origin = ev.clientX
-      const next = Math.min(EXPLORER_MAX_WIDTH, Math.max(EXPLORER_MIN_WIDTH, sashDragWidth.current - delta))
+      const next = Math.min(EXPLORER_MAX_WIDTH, Math.max(EXPLORER_DRAG_MIN_WIDTH, sashDragWidth.current - delta))
       sashDragWidth.current = next
       setExplorerWidth(next)
     }
@@ -1905,6 +1957,12 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       window.removeEventListener('mousemove', onMove, true)
       window.removeEventListener('mouseup', onUp, true)
       style.remove()
+      if (sashDragWidth.current < EXPLORER_MIN_WIDTH) {
+        lastExplorerWidthRef.current = widthBeforeDrag
+        setExplorerWidth(widthBeforeDrag)
+        explorerBeforeAutoCollapseRef.current = null
+        setExplorerCollapsed(true)
+      }
     }
     window.addEventListener('mousemove', onMove, true)
     window.addEventListener('mouseup', onUp, true)
@@ -2382,6 +2440,43 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [toggleSplitEditor, copyTabPathToClipboard, splitEditor, effectiveFocusGroup, groupA.activePath, groupB.activePath])
+
+  /**
+   * `⌘B` / `Ctrl+B` 唤出或收起资源管理器（稿面 `QwfTB`/`spaQ2`/`uQm8b`「点它或 ⌘B 按上次宽度回来」）：
+   * - 展开态按下 → `onToggleExplorerCollapsed()` 收起；收起态按下 → 展开，`explorerWidth` 未被 <160 拖拽污染即上次合法宽度。
+   * - 挂 capture 阶段（与 F5/F6 先例一致）：在窗口捕获期拦截，避免 Monaco / xterm / 其它内层 keydown 处理器先消费或冒泡干扰；
+   *   严格排除 shift/alt/ctrl+meta 双修饰（`⌘⇧B` 等不响应）。
+   * - 作用域守卫与 S6 完全相同（`isEditableOutsideMonaco` + `inEditorScope`）：焦点须在 `[data-code-editor-column]` 内，
+   *   且在 Monaco 之外的 input/textarea/contenteditable 内不触发。
+   * - Monaco `⌘K ⌘B` chord 取舍：capture 阶段 `stopPropagation` 优先保证 ⌘B 切资源管理器；单独 ⌘B 不会命中 Monaco 的 chord 第二拍，
+   *   仅「先按 ⌘K 再按 ⌘B」这一低频 anchorSelect 序列会被让位给 ⌘B（明确取舍，避免依赖 Monaco 内部 chord 计时器状态）。
+   */
+  useEffect(() => {
+    const isEditableOutsideMonaco = (target: EventTarget | null): boolean => {
+      const el = target as HTMLElement | null
+      if (el === null || typeof el.closest !== 'function') return false
+      if (el.closest('[data-monaco-editor]') !== null) return false
+      return el.closest('input, textarea, [contenteditable="true"]') !== null
+    }
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.repeat) return
+      if (isEditableOutsideMonaco(e.target)) return
+      const editorColumn = editorMainRef.current?.closest('[data-code-editor-column]') ?? document.querySelector('[data-code-editor-column]')
+      const targetNode = e.target instanceof Node ? e.target : null
+      const inEditorScope = editorColumn !== null && (
+        (targetNode !== null && editorColumn.contains(targetNode))
+        || (targetNode === null && (document.activeElement === null || document.activeElement === document.body))
+      )
+      if (!inEditorScope) return
+      const isToggleExplorerChord = e.key.toLowerCase() === 'b' && !e.shiftKey && !e.altKey && ((e.metaKey && !e.ctrlKey) || (e.ctrlKey && !e.metaKey))
+      if (!isToggleExplorerChord) return
+      e.preventDefault()
+      e.stopPropagation()
+      onToggleExplorerCollapsed()
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [onToggleExplorerCollapsed])
 
   // S6 分栏 sash 拖拽（`Nu3PI` / `TYIU8` 共用同一 `splitRatio` ⇒ 两条 sash 天然同步对齐）：
   // - 两侧实时改宽：每次 pointermove 用事件 clientX 相对容器左缘重算 ratio 并 setState（不等松手）；
@@ -2973,6 +3068,8 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
               activeFilePath={activePath !== null && isNonTreeEditorPath(activePath) ? null : activePath}
               expandedPaths={expandedDirs}
               onExpandedChange={setExpandedDirs}
+              selectionPaths={explorerSelection}
+              onSelectionChange={setExplorerSelection}
               refreshGen={treeRefreshGen}
               onCreateFile={onCreateFile}
               onCreateFolder={onCreateFolder}

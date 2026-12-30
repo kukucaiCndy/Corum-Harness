@@ -458,11 +458,51 @@ describe('S6 不回归：状态栏唯一、资源管理器 sash 160–360 不变
       window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: 450 }))
     })
     expect(container.querySelector<HTMLElement>('[data-explorer-right-pane]')!.style.width).toBe('330px')
-    // 向右拖 1000px → 下限 160 不变成负数
+  })
+
+  it('≥160 精确停在 160 不收起、保持 160px', async () => {
+    editorMainWidth = 826
+    await mount({ splitEditor: false, explorerCollapsed: false, explorerWidth: 280 })
+    const explorerSash = container.querySelector<HTMLElement>('[data-explorer-sash]')!
     act(() => {
-      window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: 1450 }))
-      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }))
+      explorerSash.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: 500, button: 0 }))
+      // 向右拖 120px（clientX 500→620）→ 目标宽 280-120=160 精确值
+      window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: 620 }))
     })
     expect(container.querySelector<HTMLElement>('[data-explorer-right-pane]')!.style.width).toBe('160px')
+    act(() => {
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: 620 }))
+    })
+    expect(container.querySelector<HTMLElement>('[data-explorer-right-pane]')!.style.width).toBe('160px')
+    expect(container.querySelector('[data-explorer-sash]')).not.toBeNull()
+    expect(JSON.parse(localStorage.getItem('corum.ide.editor.v1:/proj')!).explorerCollapsed).toBe(false)
+  })
+
+  it('<160 拖拽中视觉下限不为负、松手即收起、唤出恢复拖前合法宽度', async () => {
+    editorMainWidth = 826
+    await mount({ splitEditor: false, explorerCollapsed: false, explorerWidth: 280 })
+    const explorerSash = container.querySelector<HTMLElement>('[data-explorer-sash]')!
+    act(() => {
+      explorerSash.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: 500, button: 0 }))
+      // 向右拖远超 160（目标宽 280 - 950 = -670）→ 拖拽中视觉下限停在 80px，不为 0 或负数
+      window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: 1450 }))
+    })
+    expect(container.querySelector<HTMLElement>('[data-explorer-right-pane]')!.style.width).toBe('80px')
+    act(() => {
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: 1450 }))
+    })
+    // 松手即收起：右列与 sash 消失，唤出第 3 钮出现，不弹确认
+    expect(container.querySelector('[data-explorer-right-pane]')).toBeNull()
+    expect(container.querySelector('[data-explorer-sash]')).toBeNull()
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+    const openBtn = container.querySelector<HTMLButtonElement>('button[aria-label="唤出资源管理器"]')!
+    expect(openBtn).not.toBeNull()
+    // explorerWidth 未被 <160 非法值污染，持久化仍是拖前合法值 280 与 collapsed=true
+    const stored = JSON.parse(localStorage.getItem('corum.ide.editor.v1:/proj')!)
+    expect(stored.explorerWidth).toBe(280)
+    expect(stored.explorerCollapsed).toBe(true)
+    // 点唤出钮按上次宽度 280 回来
+    act(() => { openBtn.click() })
+    expect(container.querySelector<HTMLElement>('[data-explorer-right-pane]')!.style.width).toBe('280px')
   })
 })
