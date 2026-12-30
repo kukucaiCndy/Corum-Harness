@@ -930,6 +930,8 @@ test('S1 tab 条图标守卫（jg7WK）：普通文件 file-code 12×12、图片
   assert.doesNotMatch(colTsx, /<FileTypeIcon\b/, 'EditorColumn 非资源管理器树内不得再使用 FileTypeIcon')
   assert.doesNotMatch(colTsx, /import\s*\{[^}]*\bFileTypeIcon\b[^}]*\}\s*from\s*'\.\/ExplorerPane\.tsx'/, 'EditorColumn 不应再从 ExplorerPane 引入 FileTypeIcon')
   assert.match(colTsx, /<span className=\{css\.tabFileIcon\}><TabFileIcon tab=\{tab\} \/><\/span>/)
+  // S10 `IwN1h` 事实变更：Markdown tab 在普通 file-code / image 之前单独返回 book-open 12×12（$file-md）。
+  assert.match(colTsx, /<BookOpen size=\{12\} strokeWidth=\{1\.8\} className=\{css\.tabFileIconMd\}/)
   assert.match(colTsx, /<ImageIcon size=\{12\} strokeWidth=\{1\.8\} \/> : <FileCode size=\{12\} strokeWidth=\{1\.8\} \/>/)
   assert.match(colTsx, /<span className=\{css\.tabOverflowItemIcon\}><FileCode size=\{12\} strokeWidth=\{1\.8\} \/><\/span>/)
 })

@@ -36,7 +36,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { ArrowDown, ArrowUp, ChevronRight, CircleAlert, Code, Columns2, CornerDownRight, Eye, FileCode, FileDiff, FolderTree, GitBranch, Globe, Highlighter, Image as ImageIcon, Lock, PanelBottom, PanelRightOpen, Plus, TriangleAlert, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, BookOpen, ChevronRight, CircleAlert, Code, Columns2, CornerDownRight, Eye, FileCode, FileDiff, FolderTree, GitBranch, Globe, Highlighter, Image as ImageIcon, Lock, PanelBottom, PanelRightOpen, Plus, TriangleAlert, X } from 'lucide-react'
 import type {} from '@corum/corum-ide-ui/client'
 import { ConfirmDialog } from '@corum/corum-ui-base/client'
 import { MonacoEditor, languageFromPath, type EditorSelection } from './MonacoEditor.tsx'
@@ -81,10 +81,16 @@ function previewKindFromPath(path: string): PreviewKind {
   return null
 }
 
-/** tab 条文件图标：diff tab 用 `file-diff` 12×12（S2 `ItHsZ`）；普通文件 `file-code`、图片 `image`（S1 `jg7WK`，不动）。 */
+/** Markdown 默认显示方式（S10 `i39Jd` 首屏即源码态）。 */
+function initialViewModeForKind(kind: PreviewKind): 'source' | 'preview' {
+  return kind === 'markdown' ? 'source' : 'preview'
+}
+
+/** tab 条文件图标：diff tab 用 `file-diff` 12×12（S2 `ItHsZ`）；Markdown 用 `book-open` 12×12 `$file-md`（S10 `IwN1h` `XiNYy`）；普通文件 `file-code`、图片 `image`（S1 `jg7WK`，不动）。 */
 function TabFileIcon({ tab }: { tab: EditorTab }): React.ReactElement {
   if (tab.diff !== undefined) return <FileDiff size={12} strokeWidth={1.8} />
   const previewKind = previewKindFromPath(tab.title)
+  if (tab.kind === 'markdown' || previewKind === 'markdown') return <BookOpen size={12} strokeWidth={1.8} className={css.tabFileIconMd} data-md-tab-icon="" />
   const isImage = tab.kind === 'image' || tab.kind === 'svg' || previewKind === 'image' || previewKind === 'svg'
   return isImage ? <ImageIcon size={12} strokeWidth={1.8} /> : <FileCode size={12} strokeWidth={1.8} />
 }
@@ -440,7 +446,6 @@ function EditorTabStrip({
   onActivateTab,
   onPinTab,
   onCloseTab,
-  onToggleViewMode,
   onContextMenu,
   onFocusGroup,
   onToggleExplorerCollapsed,
@@ -466,7 +471,6 @@ function EditorTabStrip({
   onActivateTab: (groupId: EditorGroupId, path: string) => void
   onPinTab: (groupId: EditorGroupId, path: string) => void
   onCloseTab: (groupId: EditorGroupId, path: string) => void
-  onToggleViewMode: (groupId: EditorGroupId, path: string) => void
   onContextMenu: (e: React.MouseEvent, groupId: EditorGroupId, path: string) => void
   onFocusGroup: (groupId: EditorGroupId) => void
   onToggleExplorerCollapsed: (forceOpen?: boolean) => void
@@ -573,7 +577,8 @@ function EditorTabStrip({
     document.body,
   )
 
-  const widths = tabs.map(t => measuredWidths[t.path] ?? estimateTabWidth(t.title, t.content !== t.savedContent, t.kind === 'markdown' || t.kind === 'svg'))
+  // S10 稿面所有 tab 均无视图切换钮（`.tabViewModeBtn` 已删），宽度估算不再计入该项。
+  const widths = tabs.map(t => measuredWidths[t.path] ?? estimateTabWidth(t.title, t.content !== t.savedContent))
   // 当 stripWidth 测得 0（jsdom 无布局）时不做估算折叠，保持原有全渲染行为；
   // 真实浏览器里 clientWidth 一旦 >0 立即按真实宽度折叠（首帧 useLayoutEffect 在 paint 前量好）。
   const availableForTabs = stripWidth > 0 ? Math.max(0, stripWidth - 25) : Number.POSITIVE_INFINITY
@@ -650,16 +655,6 @@ function EditorTabStrip({
               <span className={css.tabFileIcon}><TabFileIcon tab={tab} /></span>
               <span className={css.tabTitle}>{tab.title}</span>
               {dirty && <span className={css.tabDirty} aria-label="未保存" />}
-              {(tab.kind === 'markdown' || tab.kind === 'svg') && (
-                <button
-                  type="button"
-                  className={css.tabViewModeBtn}
-                  title={tab.viewMode === 'preview' ? '查看源码' : '预览'}
-                  onClick={(e) => { e.stopPropagation(); onToggleViewMode(groupId, tab.path) }}
-                >
-                  {tab.viewMode === 'preview' ? <Code size={11} strokeWidth={2} /> : <Eye size={11} strokeWidth={2} />}
-                </button>
-              )}
               <button
                 type="button"
                 className={css.tabCloseBtn}
@@ -1141,7 +1136,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
           error: null,
           externalChanged: false,
           preview: false,
-          ...(kind !== null ? { kind, viewMode: 'preview' as const } : {}),
+          ...(kind !== null ? { kind, viewMode: initialViewModeForKind(kind) } : {}),
         }
         setter(prev => prev.tabs.some(t => t.path === path) ? prev : { ...prev, tabs: [...prev.tabs, placeholder] })
         // 图片/视频是二进制——不 read（host 也会拒绝），内容恒空。
@@ -1198,7 +1193,8 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       externalChanged: false,
       preview: wantPreview,
       ...(isExternalPreviewPath(path) ? { previewRevision: (existing?.previewRevision ?? 0) + 1 } : {}),
-      ...(kind !== null ? { kind, viewMode: 'preview' as const } : {}),
+      // 用户裁决 2026-12-30：`.md` 打开默认源码态（S10 首屏），svg 等其它预览仍默认预览态。
+      ...(kind !== null ? { kind, viewMode: initialViewModeForKind(kind) } : {}),
     }
     // 预览位被顶替的旧 tab 也是一次「关闭」：外部预览令牌一并撤销
     // （否则「单预览位替换」会让登记只增不减）。
@@ -1485,16 +1481,25 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     setter(prev => ({ ...prev, tabs: prev.tabs.map(t => t.path === path && t.preview ? { ...t, preview: false } : t) }))
   }, [])
 
-  /** 源码 ⟷ 预览切换（md/svg tab；VS Code Ctrl+Shift+V 语义）。 */
-  const toggleViewMode = useCallback((groupId: EditorGroupId, path: string) => {
+  /** 指定组激活 Markdown tab 切到明确的源码 / 预览态（工具条 seg 段点击）。 */
+  const setMarkdownViewMode = useCallback((groupId: EditorGroupId, mode: 'source' | 'preview') => {
     const setter = groupId === 'B' ? setGroupB : setGroupA
     setter(prev => ({
       ...prev,
-      tabs: prev.tabs.map(t => t.path === path && (t.kind === 'markdown' || t.kind === 'svg')
+      tabs: prev.tabs.map(t => t.path === prev.activePath && t.kind === 'markdown' && t.viewMode !== mode ? { ...t, viewMode: mode } : t),
+    }))
+  }, [])
+
+  /** 聚焦组激活 Markdown tab 在源码 ⟷ 预览间切换（`⌘⇧V`；split 态切到源码）。 */
+  const toggleFocusedMarkdownViewMode = useCallback(() => {
+    const setter = effectiveFocusGroup === 'B' ? setGroupB : setGroupA
+    setter(prev => ({
+      ...prev,
+      tabs: prev.tabs.map(t => t.path === prev.activePath && t.kind === 'markdown'
         ? { ...t, viewMode: t.viewMode === 'preview' ? 'source' : 'preview' }
         : t),
     }))
-  }, [])
+  }, [effectiveFocusGroup])
 
   /** 打开 diff tab（VS Code「与已选项目比较」）：只读双侧 diff，内容立即从
    *  磁盘读取。已存在同对 tab 则激活。 */
@@ -1871,16 +1876,17 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     if (previewContextRef.current?.pinned !== true) setCtxPanelOpen(false)
   }, [activePath, effectiveFocusGroup])
 
-  // S5 查找计数段只在「查找横幅打开 + 当前普通代码 tab + 聚焦组」显示；
-  // 切文件 / 切分栏焦点 / 切到预览或 diff 时隐藏（Monaco find state 对该组 Monaco 关闭仍保留由 Monaco 自管）。
+  // S5 查找计数段只在「查找横幅打开 + 当前有 Monaco 的代码 tab（普通代码 / Markdown 源码·分栏）+ 聚焦组」显示；
+  // 切文件 / 切分栏焦点 / 切到预览或 diff 时隐藏（预览态 Monaco 卸载回调上报 null，横幅随之关闭；Markdown 源码重新挂载后由用户再按 ⌘F 打开）。
   const activeFindSession = effectiveFocusGroup === 'B' ? findSessions.B : findSessions.A
   const activeTabForFind = (effectiveFocusGroup === 'B' ? groupB : groupA).activePath
   const activeTabObjForFind = (effectiveFocusGroup === 'B' ? groupB : groupA).tabs.find(t => t.path === activeTabForFind) ?? null
+  // P0（S10）：普通代码 tab 与 Markdown 非预览态（source / split，有 Monaco）允许弹自建查找横幅；
+  // 预览态（Markdown preview、SVG/图片预览）没有 Monaco 实例，不能弹查找横幅。
   const findBannerEligible = activeFindSession !== null
     && activeTabObjForFind !== null
     && activeTabObjForFind.diff === undefined
-    && activeTabObjForFind.kind === undefined
-    && activeTabObjForFind.viewMode !== 'preview'
+    && (activeTabObjForFind.kind === undefined || (activeTabObjForFind.kind === 'markdown' && activeTabObjForFind.viewMode !== 'preview'))
     && !isExternalPreviewPath(activeTabObjForFind.path)
   const findCountLabel = findBannerOpen && findBannerEligible ? (findBreadcrumbCount ?? '0 / 0 匹配') : null
 
@@ -2560,6 +2566,46 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [onToggleExplorerCollapsed])
 
+  /**
+   * `⌘⇧V` / `Ctrl+Shift+V` 切换 Markdown 源码 ⟷ 预览（稿面 S10 `BLBpD` 快捷键提示）。
+   * - Monaco 0.56 无 `CtrlCmd+Shift+KeyV` 键绑（KeyV=52 仅粘贴 `CtrlCmd+V` 使用，见 clipboard.js:110），capture 阶段不冲突；
+   * - 守卫以 `⌘B` 为基础：`isEditableOutsideMonaco` + `inEditorScope` + 排除 `e.repeat`；
+   *   额外放行「target 为 body/html 且 activeElement 也为 body/html」——切预览会卸载 Monaco，焦点必然回落到 body；
+   * - 仅聚焦组激活 tab `kind === 'markdown'` 时切换 source ↔ preview（非 markdown 或编辑器列外不响应）。
+   */
+  useEffect(() => {
+    const isEditableOutsideMonaco = (target: EventTarget | null): boolean => {
+      const el = target as HTMLElement | null
+      if (el === null || typeof el.closest !== 'function') return false
+      if (el.closest('[data-monaco-editor]') !== null) return false
+      return el.closest('input, textarea, [contenteditable="true"]') !== null
+    }
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.repeat) return
+      if (isEditableOutsideMonaco(e.target)) return
+      const editorColumn = editorMainRef.current?.closest('[data-code-editor-column]') ?? document.querySelector('[data-code-editor-column]')
+      const targetNode = e.target instanceof Node ? e.target : null
+      // 预览态卸载 Monaco 后焦点落 body，事件 target 也是 body（非 null）；须同时满足 activeElement 也在 body，
+      // 避免焦点在列外真实元素但事件目标写成 body 时误触发。
+      const isBodyTarget = targetNode === null || targetNode === document.body || targetNode === document.documentElement
+      const inEditorScope = editorColumn !== null && (
+        (targetNode !== null && editorColumn.contains(targetNode))
+        || (isBodyTarget && (document.activeElement === null || document.activeElement === document.body || document.activeElement === document.documentElement))
+      )
+      if (!inEditorScope) return
+      const isToggleMarkdownChord = e.key.toLowerCase() === 'v' && e.shiftKey && !e.altKey && ((e.metaKey && !e.ctrlKey) || (e.ctrlKey && !e.metaKey))
+      if (!isToggleMarkdownChord) return
+      const focusedGroupState = effectiveFocusGroup === 'B' ? groupB : groupA
+      const focusedTab = focusedGroupState.tabs.find(t => t.path === focusedGroupState.activePath) ?? null
+      if (focusedTab?.kind !== 'markdown') return
+      e.preventDefault()
+      e.stopPropagation()
+      toggleFocusedMarkdownViewMode()
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [effectiveFocusGroup, groupA, groupB, toggleFocusedMarkdownViewMode])
+
   // S6 分栏 sash 拖拽（`Nu3PI` / `TYIU8` 共用同一 `splitRatio` ⇒ 两条 sash 天然同步对齐）：
   // - 两侧实时改宽：每次 pointermove 用事件 clientX 相对容器左缘重算 ratio 并 setState（不等松手）；
   // - 下限 380：`clampSplitRatio` 保证 A、B 任一侧不小于 `SPLIT_PANE_MIN_WIDTH`（容器过窄时两侧取中不折叠成 0）；
@@ -3009,22 +3055,46 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
         )}
         {tab?.kind === 'markdown' && (
           <div className={css.previewToolbar} role="group" aria-label="Markdown 显示方式">
-            {(['source', 'split', 'preview'] as const).map(mode => (
-              <button
-                key={mode}
-                type="button"
-                className={css.modeButton}
-                aria-label={`Markdown ${{ source: '源码', split: '分栏预览', preview: '预览' }[mode]}`}
-                aria-pressed={(tab.viewMode ?? 'preview') === mode}
-                onClick={() => {
-                  setFocusedGroup(groupId)
-                  const setter = groupId === 'B' ? setGroupB : setGroupA
-                  setter(prev => ({ ...prev, tabs: prev.tabs.map(item => item.path === tab.path ? { ...item, viewMode: mode } : item) }))
-                }}
-              >
-                {{ source: '源码', split: '分栏', preview: '预览' }[mode]}
-              </button>
-            ))}
+            <div className={css.mdToolbarLeft}>
+              <BookOpen size={13} strokeWidth={1.8} className={css.mdToolbarBookIcon} data-md-toolbar-icon="book-open" />
+              <span className={css.mdToolbarFileName}>{tab.title}</span>
+              <span className={css.mdToolbarStatus} data-md-toolbar-status="">{tab.viewMode === 'preview' ? '预览' : tab.viewMode === 'split' ? '分栏' : '源码'}</span>
+            </div>
+            {/* S23「分栏」第三键保留在 seg 外框之外（裁决 3：行为本轮不动；稿面 `YUpaK` 只放源码/预览两段）。 */}
+            <button
+              type="button"
+              className={css.mdSplitBtn}
+              aria-label="Markdown 分栏预览"
+              aria-pressed={tab.viewMode === 'split'}
+              onClick={() => {
+                setFocusedGroup(groupId)
+                const setter = groupId === 'B' ? setGroupB : setGroupA
+                setter(prev => ({ ...prev, tabs: prev.tabs.map(item => item.path === tab.path ? { ...item, viewMode: 'split' } : item) }))
+              }}
+            >分栏</button>
+            <div className={css.mdViewSeg} data-md-view-seg="">
+              {(['source', 'preview'] as const).map(mode => {
+                const active = (tab.viewMode ?? 'source') === mode
+                const Icon = mode === 'source' ? Code : Eye
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    className={`${css.mdSegBtn}${active ? ` ${css.mdSegBtnActive}` : ''}`}
+                    aria-label={`Markdown ${mode === 'source' ? '源码' : '预览'}`}
+                    aria-pressed={active}
+                    onClick={() => {
+                      setFocusedGroup(groupId)
+                      setMarkdownViewMode(groupId, mode)
+                    }}
+                  >
+                    <Icon size={11} strokeWidth={1.8} className={css.mdSegIcon} />
+                    <span>{mode === 'source' ? '源码' : '预览'}</span>
+                  </button>
+                )
+              })}
+            </div>
+            <span className={css.mdShortcutHint} data-md-shortcut-hint="">⌘⇧V</span>
           </div>
         )}
         <div className={css.code}>
@@ -3103,6 +3173,9 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
                       editable={!isExternalPreviewPath(file.path)}
                       onContentChange={(v) => onContentChangeFor(groupId, v)}
                       onCursorChange={(pos) => { if (isFocused) setCursorPos(pos) }}
+                      onLineEndingChange={(eol) => { if (isFocused) setLineEnding(eol) }}
+                      {...(isFocused ? { onDiagnosticsCount: setDiagnosticsCount } : {})}
+                      onFindSessionChange={session => handleFindSessionChange(groupId, session)}
                       disposePaths={disposePaths}
                       registerBridge={isFocused}
                     />
@@ -3164,7 +3237,6 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
         onActivateTab={activateGroupTab}
         onPinTab={pinTab}
         onCloseTab={closeTab}
-        onToggleViewMode={toggleViewMode}
         onContextMenu={(e, gid, p) => {
           setFocusedGroup(gid)
           setTabMenu({ x: e.clientX, y: e.clientY, path: p, groupId: gid })

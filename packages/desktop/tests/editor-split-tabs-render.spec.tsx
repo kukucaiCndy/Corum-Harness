@@ -286,7 +286,7 @@ describe('编辑器 tab 条三项改造渲染验证', () => {
     expect(document.querySelector('[data-explorer-right-pane]')).not.toBeNull()
   })
 
-  it('tab 条图标按稿面 jg7WK：普通文件统一 file-code 12×12（非 atom/palette/braces/book-open 后缀彩色），图片用 image 12×12，切换选中态同步', async () => {
+  it('tab 条图标按稿面 jg7WK + S10 IwN1h：普通文件统一 file-code 12×12，Markdown 用 book-open 12×12，图片用 image 12×12，切换选中态同步', async () => {
     projectStates.set('/proj', {
       tabs: ['/src/sidebar.tsx', '/src/panel.tsx', '/styles/theme.css', '/docs/README.md', '/assets/logo.png'],
       activePath: '/src/sidebar.tsx',
@@ -309,13 +309,16 @@ describe('编辑器 tab 条三项改造渲染验证', () => {
     for (const p of nonImagePaths) {
       const tab = container.querySelector(`[data-editor-tab="${p}"]`)!
       const iconWrap = tab.querySelector('[class*="tabFileIcon"]')!
-      const svg = iconWrap.querySelector('svg.lucide-file-code') as SVGElement | null
-      expect(svg, `${p} tab 图标必须是 file-code`).not.toBeNull()
+      // S10 `IwN1h` `XiNYy` 事实变更：`.md` tab 图标改为 book-open 12×12（非普通代码文件的 file-code）。
+      const expectedClass = p.endsWith('.md') ? 'svg.lucide-book-open' : 'svg.lucide-file-code'
+      const svg = iconWrap.querySelector(expectedClass) as SVGElement | null
+      expect(svg, `${p} tab 图标必须是 ${expectedClass}`).not.toBeNull()
       expect(svg!.getAttribute('width')).toBe('12')
       expect(svg!.getAttribute('height')).toBe('12')
       expect(svg!.getAttribute('data-tone')).toBeNull()
-      for (const colored of ['lucide-atom', 'lucide-palette', 'lucide-braces', 'lucide-book-open']) {
-        expect(iconWrap.querySelector(`svg.${colored}`), `${p} tab 不得用后缀彩色图标 ${colored}`).toBeNull()
+      const forbidden = p.endsWith('.md') ? ['lucide-atom', 'lucide-palette', 'lucide-braces', 'lucide-file-code'] : ['lucide-atom', 'lucide-palette', 'lucide-braces', 'lucide-book-open']
+      for (const colored of forbidden) {
+        expect(iconWrap.querySelector(`svg.${colored}`), `${p} tab 不得混用图标 ${colored}`).toBeNull()
       }
     }
 

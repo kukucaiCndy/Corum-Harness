@@ -108,8 +108,12 @@ test('cF5Mq 溢出菜单定位：chip 底 +4px、右缘距列右 12px、视口�
   assert.equal(tinyViewport.x, 0)
 })
 
-test('estimateTabWidth：hasViewModeToggle 额外宽与 .tabViewModeBtn 实际宽一致（gap 2 + svg 11 = 13，不多估）', () => {
-  const base = estimateTabWidth('a.md', false, false)
-  const withToggle = estimateTabWidth('a.md', false, true)
-  assert.equal(withToggle - base, 13, 'view mode 切换钮额外宽必须为 13px（gap 2 + 11px 图标）')
+test('estimateTabWidth：S10 起 tab 无 .tabViewModeBtn，宽度估算不再包含视图切换钮宽度（仅 dirty 点 8px 增量）', () => {
+  // 事实变更（用户裁决 2）：稿面 S10 `IwN1h` 的 Markdown tab 只有 book-open + 文件名，无 `.tabViewModeBtn`；
+  // estimateTabWidth 已删除第三个 hasViewModeToggle 参数，传入 true 也不再产生 13px 额外宽。
+  const clean = estimateTabWidth('a.md', false)
+  const dirty = estimateTabWidth('a.md', true)
+  assert.equal(dirty - clean, 8, 'dirty 点额外宽为 gap 2 + 6px = 8px')
+  assert.equal(estimateTabWidth('a.md', false, true), clean, '不再因 hasViewModeToggle 参数计入额外 13px')
+  assert.equal(clean, Math.min(200, Math.ceil(10 + 12 + 2 + 4 * 6.8 + 2 + 11)))
 })

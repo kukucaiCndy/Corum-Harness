@@ -11,13 +11,12 @@ export const DEFAULT_OVERFLOW_CHIP_WIDTH = 52
 /** tab 条子项间距（`$glass-1` tab 条 gap 1）。 */
 export const TAB_STRIP_GAP = 1
 
-/** 未测量到真实 DOM 宽度时的 tab 宽度估算（12px Inter + 12 图标 + 11 关闭钮 + pad[0,5]）。 */
-export function estimateTabWidth(title: string, dirty = false, hasViewModeToggle = false): number {
+/** 未测量到真实 DOM 宽度时的 tab 宽度估算（12px Inter + 12 图标 + 11 关闭钮 + pad[0,5]；S10 起 tab 无 `.tabViewModeBtn`，不计该项）。 */
+export function estimateTabWidth(title: string, dirty = false): number {
   // CJK 全角字按 ~12px，ASCII 按 ~6.8px 估；与 `.tab` 的 max-width: 200px 对齐封顶。
   let textWidth = 0
   for (const ch of title) textWidth += ch.charCodeAt(0) > 0x2e80 ? 12 : 6.8
-  // `.tabViewModeBtn` 实测宽 = svg 11px（padding/border 均 0），再加 `.tab` 的 gap 2px = 13px。
-  const extra = (dirty ? 2 + 6 : 0) + (hasViewModeToggle ? 2 + 11 : 0)
+  const extra = dirty ? 2 + 6 : 0
   return Math.min(200, Math.ceil(10 + 12 + 2 + textWidth + extra + 2 + 11))
 }
 
