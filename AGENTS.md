@@ -400,3 +400,24 @@
 - On-device verification / CDP: see the `corum-cdp-verify` skill
   (`./scripts/corum-instance.sh start|status|stop --home=dev`；验证实例加 `--home=verify`。
   2026-09-25 由 cdp.sh / verify-instance.sh / dev-ide.sh / combo.sh / pack-instance.sh 五个脚本合并而来).
+
+## 待决事项：真实 TypeScript 语言服务（TS language service）
+
+**登记日期**：2026-12-30
+**背景**：S9「参考引用与定义预览」屏需要跨文件符号引用（稿面画了 4 个文件组 / 「5 处 · 4 文件」/ 定义·导入·调用 标签）。已实现客户端侧方案：
+
+- `createModel` 传真实 `file://` URI（`model-uri.ts`，用 `modelScope` 同步拼绝对路径，零异步）
+- `setEagerModelSync(true)` + `moduleResolution: NodeJs`
+- 未打开文件用 `addExtraLib` 注入（`ts-extra-libs.ts`，上限 2000 文件 / 单文件 1 MiB / 总量 32 MiB / 10s 墙钟；忽略 `node_modules`/`dist`/`build`/`lib`/点开头；fs watch 同步；与已打开 tab 去重）
+- 跨文件读取 `cross-file-references.ts`：`getReferencesAtPosition` + `getDefinitionAtPosition` 比对 textSpan 判「定义」、`contextSpan` 前导判「导入」、标识符后跟 `(` 判「调用」，判不出标 `unknown`；**降级路径保留**（worker 不可用 → 回落单文件整词匹配）
+
+**已知的架构限制**（这就是为什么关了语义诊断）：Monaco 的 TS worker 跑在浏览器、**读不到宿主机磁盘**（`tsWorker.js` 的 `fileExists` 只查 `_extraLibs` 与已同步模型，不查磁盘）⇒ 开语义诊断后所有外部依赖报假错误（实机 `EditorColumn.tsx` 报 **237 个问题**：`react` / `react-dom` / `lucide-react` / `@deepseek-ai/*` / `@corum/*` 全报 TS2307，`.tsx` 后缀报 TS5097，缺 `jsx` 报 TS6142）。
+
+**当前处置（2026-12-30 用户裁决「先关闭，保证交互」）**：`setDiagnosticsOptions({ noSemanticValidation: true })` —— 消掉 237 个假错误；**跨文件引用不受影响**（`getReferencesAtPosition` / `getDefinitionAtPosition` / `getNavigationTree` 都直接调 language service、不依赖 diagnostics，见 `tsWorker.js:233-241`）。代价：**没有真实类型错误提示**（但改动前 `inmemory://` 时也没有，不算功能倒退）。
+
+**待决**：是否做 **host 侧真实 TS language service / LSP**（跑在 Node 侧，能读磁盘 `node_modules` 与项目 `tsconfig`）？
+- **做**：可同时拿到「真实类型诊断」+「全项目跨文件引用（含未打开文件）」+「准确的定义/导入/调用语义分类」，无需 `addExtraLib` 注入与上限妥协
+- **不做**：维持客户端侧方案；真实类型诊断永久缺失（或需另找方案）
+- **注意**：这**不是**纯 UI 整改能完成的，属独立工程线；`addExtraLib` 路线在依赖升级后可能再次失效（`node_modules` 结构变化、peer 依赖变化）
+
+**相关文件**：`packages/desktop/src/client/editor/{MonacoEditor.tsx, model-uri.ts, ts-extra-libs.ts, cross-file-references.ts, breadcrumb-nav.ts}`；设计需求单 `doc/UXDesign/设计需求-2026-12-30-编辑器三处待裁决.md`

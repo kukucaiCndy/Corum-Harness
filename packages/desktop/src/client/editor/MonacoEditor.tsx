@@ -45,8 +45,33 @@ import 'monaco-editor/nls/lang/zh-cn.js'
 // side-effect import specifier 会被 bundler 原样保留为运行时 require——dsh
 // 模块表没有这些 seed（「missed the module table」白屏）。主入口是模块表
 // seed（monaco-editor 裸名），其内部依赖全部内联，不产生运行时 require。
-import { editor, KeyCode, MarkerSeverity } from 'monaco-editor'
-import type { editor as MonacoEditorApi } from 'monaco-editor'
+import { editor, KeyCode, MarkerSeverity, Uri, typescript } from 'monaco-editor'
+import type { editor as MonacoEditorApi, Uri as MonacoUri } from 'monaco-editor'
+import { createModelUri } from './model-uri.ts'
+import { acquireProjectExtraLibs, setExtraLibRuntimeHooks } from './ts-extra-libs.ts'
+
+// 注入 extraLib 运行时钩子（纯同 bundle 模块调用，不挂 window 全局；测试可独立调用该模块）。
+try {
+  setExtraLibRuntimeHooks({
+    uriFactory: Uri,
+    defaults: () => typescript?.typescriptDefaults ?? null,
+    listModelUris: () => editor.getModels().filter(m => !m.isDisposed() && m.uri.scheme === 'file').map(m => m.uri.toString()),
+    onModelCreated: (listener) => {
+      const sub = editor.onDidCreateModel(model => {
+        if (model.uri.scheme === 'file') listener(model.uri.toString())
+      })
+      return () => sub.dispose()
+    },
+    onModelDisposed: (listener) => {
+      const sub = editor.onWillDisposeModel(model => {
+        if (model.uri.scheme === 'file') listener(model.uri.toString())
+      })
+      return () => sub.dispose()
+    },
+  })
+} catch {
+  // monaco 部分 mock 环境缺少对应 API 时跳过 extraLib 同步，不影响编辑器。
+}
 import { applyCorumTheme, corumThemeName, defineCorumThemes } from './monaco-theme.ts'
 import { installMonacoWorkerEnvironment } from './worker.ts'
 import { getCorumMonacoInstance, setCorumMonacoInstance, type CorumMonacoInstance } from './monaco-bridge.ts'
@@ -145,14 +170,14 @@ export function languageFromPath(path: string, fallback: string): string {
 const modelCache = new Map<string, MonacoEditorApi.ITextModel>()
 const viewStates = new Map<string, MonacoEditorApi.ICodeEditorViewState>()
 
-function acquireModel(file: MonacoFileModel): MonacoEditorApi.ITextModel {
+function acquireModel(file: MonacoFileModel, uri?: MonacoUri): MonacoEditorApi.ITextModel {
   const cached = modelCache.get(file.path)
   if (cached !== undefined && !cached.isDisposed()) {
     if (cached.getLanguageId() !== file.language) {
       // Language re-detected (host override): re-create, undo history is lost
       // but this only happens once right after load.
       cached.dispose()
-      const fresh = editor.createModel(file.value, file.language)
+      const fresh = editor.createModel(file.value, file.language, uri)
       modelCache.set(file.path, fresh)
       return fresh
     }
@@ -162,9 +187,69 @@ function acquireModel(file: MonacoFileModel): MonacoEditorApi.ITextModel {
     // 污染撤销栈。
     return cached
   }
-  const model = editor.createModel(file.value, file.language)
+  const model = editor.createModel(file.value, file.language, uri)
   modelCache.set(file.path, model)
   return model
+}
+
+/**
+ * 只做一次的 TS worker 配置（S9 跨文件引用基础设施）：
+ * - `setEagerModelSync(true)`：worker 首次启动即同步所有 typescript 模型；
+ * - `moduleResolution: NodeJs`：在既有 compilerOptions 上增量合并，不覆盖既有项。
+ * 不动 `javascriptDefaults`（本批跨文件引用目标为 TS/TSX，JS 侧未验证）。
+ * 任何异常均静默吞掉，绝不因 TS contribution 缺失而炸掉编辑器创建。
+ */
+function configureTypeScriptWorkerDefaults(): void {
+  try {
+    if (typescript?.typescriptDefaults === undefined) return
+    const defaults = typescript.typescriptDefaults
+    defaults.setEagerModelSync(true)
+    defaults.setCompilerOptions({
+      ...defaults.getCompilerOptions(),
+      moduleResolution: typescript.ModuleResolutionKind.NodeJs,
+    })
+    // CSS 类型声明（与 src/client/css-modules.d.ts 同源）：
+    // 开启跨文件语义诊断后，worker 遇到 `import css from './X.module.css'` 或副作用导入
+    // `'@xterm/xterm/css/xterm.css'` 会因磁盘无对应文件报 TS2307（严格副作用检查下为 TS2882）。
+    const assetTypesContent = [
+      "declare module '*.module.css' {",
+      '  const classes: Record<string, string>',
+      '  export default classes',
+      '}',
+      '',
+      "declare module '*.css'",
+      '',
+    ].join('\n')
+    // 幂等：固定 filePath（不用 Monaco 缺省随机 ts:extralib-* 路径），注入前先查 getExtraLibs()；
+    // 已存在且内容一致时不再调 addExtraLib，多个编辑器实例重复配置不会累积 extraLib。
+    const assetTypesFilePath = 'ts:corum-asset-modules.d.ts'
+    const existingLibs = defaults.getExtraLibs?.()
+    if (existingLibs?.[assetTypesFilePath]?.content !== assetTypesContent) {
+      defaults.addExtraLib(assetTypesContent, assetTypesFilePath)
+    }
+    // 关闭语义诊断（用户 2026-12-30 裁决「先关闭，保证交互」）：
+    // 开启 file:// URI + eager sync + moduleResolution: NodeJs 后，TS worker 开始做跨文件语义检查，
+    // 但 worker 跑在浏览器、读不到磁盘 node_modules ⇒ react / react-dom / lucide-react / @deepseek-ai/* /
+    // @corum/* 全部报 TS2307，.tsx 后缀报 TS5097，缺 jsx 报 TS6142 —— 实机 EditorColumn.tsx 报 237 个问题
+    // （改动前 inmemory:// 时是 0 个问题）。
+    // 关键：getReferencesAtPosition / getDefinitionAtPosition / getNavigationTree 都直接调
+    // language service、不依赖 diagnostics（tsWorker.js:233-241），故关掉语义诊断不影响 S9 跨文件引用。
+    // 保留 noSyntaxValidation 默认（语法错误仍要提示）。
+    // 幂等：setDiagnosticsOptions 是覆盖式赋值，多个编辑器实例重复调用只覆盖同一份配置，不累积。
+    defaults.setDiagnosticsOptions({ noSemanticValidation: true })
+  } catch {
+    // TS 贡献未加载或 API 变化时静默保持现状。
+  }
+}
+
+/** 计算 file URI（`Uri` 缺席或构造异常时回落 undefined ⇒ 模型沿用 `inmemory://`）。 */
+function safeModelUri(modelScope: string, filePath: string): MonacoUri | undefined {
+  try {
+    if (typeof Uri?.file !== 'function') return undefined
+    return (createModelUri(Uri, modelScope, filePath) as MonacoUri | null) ?? undefined
+  } catch {
+    return undefined
+  }
 }
 
 function disposeModels(paths: readonly string[]): void {
@@ -248,6 +333,7 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
     const editorFont = fontPrefs?.getPrefs().editor
     let disposeMinimapViewport: (() => void) | undefined
     try {
+      configureTypeScriptWorkerDefaults()
       const instance = editor.create(host, {
         value: '',
         language: 'plaintext',
@@ -593,6 +679,12 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
     // **不重建实例**（重建会丢撤销栈/光标/滚动/选中）。
   }, [])
 
+  // S9 未打开项目源文件 extraLib 供给：按 modelScope（即 projectRoot 绝对路径）引用计数启停。
+  useEffect(() => {
+    if (modelScope === '' || modelScope.includes('\0')) return
+    return acquireProjectExtraLibs(modelScope)
+  }, [modelScope])
+
   // 读写态同步（防御修复）：此前 `readOnly` 只在 create 时按 `!editable` 设过一次，
   // updateOptions 那条路从不更新它 ⇒ editable 能否生效全取决于「create effect 会不会
   // 因 editable 重建实例」这条隐式耦合。现在改成显式同步：只写 readOnly 键，其它选项
@@ -638,7 +730,7 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
     if (currentModel === null || lastExternalValueRef.current?.path !== modelPath) {
       const previousView = instance.saveViewState()
       if (previousView !== null && boundPath.current !== null) viewStates.set(boundPath.current, previousView)
-      const model = acquireModel({ path: modelPath, value: file.value, language: file.language })
+      const model = acquireModel({ path: modelPath, value: file.value, language: file.language }, safeModelUri(modelScope, file.path))
       // 脏模型重置（第二十二轮）：缓存模型内容与磁盘 file.value 不一致（上次
       // 会话残留的未保存编辑 / HMR 热更新跨模型缓存）→ setValue 清撤销栈重置
       // 为磁盘内容（文件以磁盘为准，undo 历史从干净开始）。否则 ⌘Z 会撤到
@@ -684,7 +776,7 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
     // 用户输入/撤销/重做引起的 file.value 变化（currentModel.getValue() ===
     // file.value 或 lastExternalValueRef.current.value === file.value 的同步
     // 投影）→ 不回写，模型已是正确内容。
-  }, [modelPath, file.value, file.language])
+  }, [modelPath, modelScope, file.path, file.value, file.language])
 
   // Dispose models of closed tabs.
   useEffect(() => {

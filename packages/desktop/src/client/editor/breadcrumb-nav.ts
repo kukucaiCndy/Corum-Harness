@@ -7,11 +7,10 @@
  *   返回 null ⇒ 面包屑不画符号段与「行 N」段。
  * - 「N 处引用」：读光标处词在当前 Monaco 模型里的真实整词出现次数（`findMatches` 传真实词分隔符做整词匹配，
  *   上限 999 条，达到上限时 `truncated: true` ⇒ UI 显示 `999+ 处引用` 而非把截断值当成精确数字）。
- *   注意：这是**当前文件内**的出现次数。跨文件引用拿不到的真实原因在客户端侧：MonacoEditor 用
- *   `editor.createModel(value, language)` 未传 uri ⇒ 模型是 `inmemory://model/N` 内存文件，且未开
- *   `typescriptDefaults.setEagerModelSync`、未配 moduleResolution，TS 语言服务无法把内存模型映射到项目磁盘文件。
- *   monaco TS worker 本身提供 `getReferencesAtPosition`（跨文件引用），本轮未接入；光标处无词（空行/空白）时
- *   返回 null ⇒ 省略「N 处引用」文本。
+ *   注意：这里统计的仍是**当前文件内**的出现次数（S1 面包屑计数语义保持不变）。跨文件引用（含未打开文件）
+ *   由同层新增的 `./cross-file-references.ts` 提供：已打开模型带 `file://` URI + `typescriptDefaults` eager sync
+ *   + `addExtraLib` 项目源文件供给，worker `getReferencesAtPosition` 返回按文件分组与 `kind`；worker 不可用时
+ *   回落到下面的单文件整词匹配。光标处无词（空行/空白）时返回 null ⇒ 省略「N 处引用」文本。
  * - 回溯栈：记录真实光标落点（文件 path + 行 + 列，无合成项），←/→ 在栈内移动并真实调用编辑器跳转；
  *   栈顶/栈底不可走时禁用对应按钮；计数按稿面 `EcFGL` 显示回溯栈长度 `entries.length`（栈空 `0`），不伪造稿面的 `12`。
  */
@@ -200,9 +199,8 @@ export interface WordOccurrenceCount {
 /**
  * 光标处标识符在当前模型内的整词出现次数（大小写敏感整词匹配；统计范围为当前模型全文）。
  * 上限 `WORD_OCCURRENCE_LIMIT`（999），达到上限时返回 `{ count: 999, truncated: true }` ⇒ UI 显示 `999+ 处引用`。
- * 注意统计的是**当前内存模型**（`inmemory://` URI，未开 eager model sync / 未配 moduleResolution，
- * 非项目全量引用；monaco TS worker 的 `getReferencesAtPosition` 虽支持跨文件引用，本轮未接）。
- * 光标不在词上时返回 null，上层省略「N 处引用」。
+ * 注意统计的是**当前模型**（非项目全量引用；项目级跨文件引用见 `cross-file-references.ts` 的
+ * `readCrossFileReferencesOrFallback`）。光标不在词上时返回 null，上层省略「N 处引用」。
  */
 export function countWordOccurrencesInModel(model: editor.ITextModel, position: IPosition): WordOccurrenceCount | null {
   const word = model.getWordAtPosition(position)
@@ -210,3 +208,14 @@ export function countWordOccurrencesInModel(model: editor.ITextModel, position: 
   const matches = model.findMatches(word.word, false, false, true, USUAL_WORD_SEPARATORS, false, WORD_OCCURRENCE_LIMIT)
   return { count: matches.length, truncated: matches.length >= WORD_OCCURRENCE_LIMIT }
 }
+
+// S9 跨文件引用数据层：统一从 breadcrumb-nav 与独立模块两处可导入，不改动 ReferenceBrowser 的现有 props。
+export {
+  readCrossFileReferencesAtPosition,
+  readCrossFileReferencesOrFallback,
+  type CrossFileReferenceGroup,
+  type CrossFileReferenceItem,
+  type CrossFileReferenceDeps,
+  type CrossFileReferencesResult,
+  type ReferenceKind,
+} from './cross-file-references.ts'
