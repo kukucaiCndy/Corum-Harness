@@ -220,7 +220,7 @@ describe('MYnDM 只读大文件横幅（r23edE）', () => {
     expect(col.getAttribute('data-inline-banner-col')).not.toBeNull()
     expect(col.children[0].textContent).toBe('以只读方式打开（6.4 MB）')
     expect(col.children[0].className).toContain('inlineBannerTitle')
-    expect(col.children[1].textContent).toBe('超过 5 MB 的文件不启用语法高亮与编辑；前 20,000 行可滚动查看。')
+    expect(col.children[1].textContent).toBe('超过 8 MB 的文件不启用语法高亮与编辑；前 20,000 行可滚动查看。')
     expect(col.children[1].className).toContain('inlineBannerDesc')
     const btn = el.children[2] as HTMLButtonElement
     expect(btn.tagName).toBe('BUTTON')
@@ -235,7 +235,7 @@ describe('MYnDM 只读大文件横幅（r23edE）', () => {
   })
 
   it('文案真实性：MB 数来自真实大小；拿不到大小只显示「以只读方式打开」/「只读」，不含 undefined / NaN / 硬编码 6.4；description 逐字照稿', () => {
-    expect(READONLY_LARGE_FILE_DESCRIPTION).toBe('超过 5 MB 的文件不启用语法高亮与编辑；前 20,000 行可滚动查看。')
+    expect(READONLY_LARGE_FILE_DESCRIPTION).toBe('超过 8 MB 的文件不启用语法高亮与编辑；前 20,000 行可滚动查看。')
     // 真实大小换算（6.4 MB ≈ 6710886 B → 6.4 MB；其它大小随输入变化）
     expect(formatReadonlySizeMb(6.4 * 1024 * 1024)).toBe('6.4 MB')
     expect(formatReadonlySizeMb(12.5 * 1024 * 1024)).toBe('12.5 MB')
@@ -270,7 +270,7 @@ describe('MYnDM 只读大文件横幅（r23edE）', () => {
     expect(icon.getAttribute('class')).toContain('inlineBannerIconAccent')
     expect(el!.children[1].children[0].textContent).toBe('以只读方式打开')
     expect(el!.children[1].children[0].textContent).not.toMatch(/undefined|NaN|6\.4|8MB/)
-    expect(el!.children[1].children[1].textContent).toBe('超过 5 MB 的文件不启用语法高亮与编辑；前 20,000 行可滚动查看。')
+    expect(el!.children[1].children[1].textContent).toBe('超过 8 MB 的文件不启用语法高亮与编辑；前 20,000 行可滚动查看。')
     expect((el!.children[2] as HTMLButtonElement).textContent).toBe('在系统中打开')
 
     // 面包屑只读段 `pfrRj`：spacer 之后、nav-history 之前；拿不到真实大小只显示「只读」

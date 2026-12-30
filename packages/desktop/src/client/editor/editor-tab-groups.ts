@@ -124,3 +124,34 @@ export function formatOverflowTabLabel(path: string, title: string): string {
   if (path.includes('://')) return title
   return path.replace(/^\/+/, '') || title
 }
+
+// ── S6 左右分栏：窄工作区自动收起右侧面板 + 分栏 sash 比例计算（纯函数，供组件与单测共用） ──
+
+/** 工作区可用宽度阈值（稿面 `YQMvB` / `J9fxW`：工作区可用宽度 < 760 时触发左右分栏自动收起右侧面板）。 */
+export const SPLIT_AUTO_COLLAPSE_WORKSPACE_MAX_WIDTH = 760
+/** 分栏单栏最小宽度（稿面动作表 `lylz8`「窄到 380 停住，不折叠成 0」/ `izprU`「单栏 < 380」）。 */
+export const SPLIT_PANE_MIN_WIDTH = 380
+
+/**
+ * 开启分栏时判断是否需要因 `<760` 自动收起右侧面板。
+ * 判据宽度 = 开启分栏前「工作区分配给编辑器的可用宽度」（即 `editorMain` 外宽：826 面板扣掉资源管理器 281 后 = 545 < 760）。
+ * 760 = 2 × 380（`SPLIT_PANE_MIN_WIDTH`）：编辑器可用宽度 < 760 时两栏各分不到 380，故收起右侧面板释放全部面板宽（826 → 每栏 413）。
+ * 注意：只在开启瞬间（DOM 尚未重排成双栏时）求值一次，不用开启后变化后的宽度反复判断，避免抖动。
+ */
+export function shouldAutoCollapseExplorerForSplit(workspaceAvailableWidth: number): boolean {
+  return workspaceAvailableWidth < SPLIT_AUTO_COLLAPSE_WORKSPACE_MAX_WIDTH
+}
+
+/**
+ * 分栏 A 栏 flex-grow 份额的边界夹紧（B 栏份额 = 1 - 返回值）。
+ * `totalWidth` = 双栏容器扣掉 1px sash 后的可分配宽度。
+ * 两侧均不小于 minPaneWidth（默认 380），拖动到边界即停住、不折叠成 0；若容器本身不足 2*380，两侧取等宽中值（仍不小于 0）。
+ */
+export function clampSplitRatio(ratio: number, totalWidth: number, minPaneWidth: number = SPLIT_PANE_MIN_WIDTH): number {
+  if (!(totalWidth > 0)) return 0.5
+  const clampedMin = Math.min(minPaneWidth, totalWidth / 2)
+  const lo = clampedMin / totalWidth
+  const hi = 1 - lo
+  if (!Number.isFinite(ratio)) return Math.min(hi, Math.max(lo, 0.5))
+  return Math.min(hi, Math.max(lo, ratio))
+}

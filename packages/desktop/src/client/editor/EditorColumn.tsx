@@ -61,7 +61,7 @@ import { ContextWindow, ReferenceBrowser } from './SymbolSurfaces.tsx'
 import { ProjectSearchPanel } from './ProjectSearchPanel.tsx'
 import type { ProjectSearchOptions, ProjectSearchResult } from './corum-fs-client.ts'
 import { EXPLORER_FIXED_DEFAULT_HEIGHT, clampExplorerFixedHeight, deriveReferenceBrowserView, deriveWordHighlightHudView, pinReferenceBrowser, stepWordHighlightIndex, type PinnedReferenceSnapshot } from './symbol-surfaces-state.ts'
-import { computeTabOverflow, estimateTabWidth, formatOverflowTabLabel, mergeTabGroups, type EditorGroupId, type TabOverflowResult } from './editor-tab-groups.ts'
+import { SPLIT_PANE_MIN_WIDTH, clampSplitRatio, computeTabOverflow, estimateTabWidth, formatOverflowTabLabel, mergeTabGroups, shouldAutoCollapseExplorerForSplit, type EditorGroupId, type TabOverflowResult } from './editor-tab-groups.ts'
 import { fetchGitStatusSummary, type GitStatusSummary } from './git-status.ts'
 
 /** 文件预览类型（HANDOFF §七.6）：md/svg 双模式可切；图片/视频仅预览。 */
@@ -258,6 +258,9 @@ const EXPLORER_DEFAULT_WIDTH = 280
 const EXPLORER_MIN_WIDTH = 160
 const EXPLORER_MAX_WIDTH = 360
 
+/** S6 分栏等宽初值：A 份额 = 0.5（826 宽时扣 1px sash 后 A 413 / B 412）。分栏比例只在当前会话内保持，不落 localStorage。 */
+const DEFAULT_SPLIT_RATIO = 0.5
+
 /** localStorage 持久化键（编辑器视图状态，不含文件内容——内容启动时从磁盘重载）。 */
 const STORAGE_KEY = 'corum.ide.editor.v1'
 
@@ -406,6 +409,8 @@ interface BrowserModeProps {
  */
 function EditorTabStrip({
   groupId,
+  isFocused,
+  splitFlexGrow,
   tabs,
   activePath,
   dragTabPath,
@@ -425,6 +430,10 @@ function EditorTabStrip({
   onCreateUntitled,
 }: {
   groupId: EditorGroupId
+  /** 本 tab 条所属组是否为当前聚焦组（非分栏单栏态恒 true，保持原 `.tabActive` 不变）。 */
+  isFocused: boolean
+  /** 分栏态本组 flex-grow 份额（与下方编辑区 pane 同源 `splitRatio` 保证上下 1px sash 对齐）；单栏态不传。 */
+  splitFlexGrow?: number
   tabs: EditorTab[]
   activePath: string | null
   dragTabPath: string | null
@@ -528,7 +537,12 @@ function EditorTabStrip({
   )
 
   return (
-    <div className={css.tabs} data-tab-strip={groupId}>
+    <div
+      className={`${css.tabs}${!isFocused ? ` ${css.tabsUnfocused}` : ''}`}
+      style={splitFlexGrow !== undefined ? { flex: `${splitFlexGrow} 1 0px` } : undefined}
+      data-tab-strip={groupId}
+      data-tab-strip-focused={isFocused ? 'true' : 'false'}
+    >
       <div className={css.tabList} aria-label={groupId === 'A' ? '已打开的文件' : '已打开的文件（B 组）'} ref={tabListRef} onMouseDown={() => onFocusGroup(groupId)}>
         {overflowResult.overflow && btnAdd}
         {overflowResult.visibleTabs.map((tab) => {
@@ -643,17 +657,34 @@ function EditorTabStrip({
         >
           <PanelBottom size={15} strokeWidth={1.8} />
         </button>
-        {/* `JZbkt`：唤出资源管理器只在资源管理器收起态出现在 tab-actions 第 3 位；
-            收起钮按稿面 `w3WL0` 放在资源管理器头内最后一位。 */}
-        {explorerCollapsed && (
+        {/* 单栏态保持原 `JZbkt` 门控：仅 `explorerCollapsed` 时出现在 tab-actions 第 3 位。 */}
+        {!splitEditor && (
+          <>
+            {explorerCollapsed && (
+              <button
+                type="button"
+                className={`${css.editorAction} ${css.btnOpenExplorer}`}
+                aria-label="唤出资源管理器"
+                title="唤出资源管理器"
+                onClick={() => { onToggleExplorerCollapsed(true) }}
+              >
+                <PanelRightOpen size={15} strokeWidth={1.8} />
+              </button>
+            )}
+          </>
+        )}
+        {/* S6 `I8QIW`/`ipkgA`：分栏态第 3 钮「唤出资源管理器」只在 B 组渲染（A 组保持 2 钮），
+            26×26 · `panel-right-open` 13×13 `$label-secondary`（样式由 `.btnOpenExplorerSplit` 覆写单栏 `.btnOpenExplorer`）。 */}
+        {splitEditor && groupId === 'B' && (
           <button
             type="button"
-            className={`${css.editorAction} ${css.btnOpenExplorer}`}
+            className={`${css.editorAction} ${css.btnOpenExplorer} ${css.btnOpenExplorerSplit}`}
             aria-label="唤出资源管理器"
             title="唤出资源管理器"
-            onClick={() => { onToggleExplorerCollapsed(true) }}
+            data-open-explorer-b=""
+            onClick={() => { onFocusGroup(groupId); onToggleExplorerCollapsed(true) }}
           >
-            <PanelRightOpen size={15} strokeWidth={1.8} />
+            <PanelRightOpen size={13} strokeWidth={1.8} />
           </button>
         )}
       </div>
@@ -697,7 +728,11 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   const persisted = useMemo(() => cached ?? loadPersisted(projectRoot), [cached, projectRoot])
   const [explorerWidth, setExplorerWidth] = useState(() => Math.min(EXPLORER_MAX_WIDTH, Math.max(EXPLORER_MIN_WIDTH, persisted.explorerWidth ?? EXPLORER_DEFAULT_WIDTH)))
   const [explorerCollapsed, setExplorerCollapsed] = useState(persisted.explorerCollapsed ?? false)
+  // 分栏 <760 自动收起前的用户原状（非 null 表示当前收起是分栏自动收起的，关闭分栏时据此恢复；仅会话内存，绝不写入 localStorage 覆盖用户原偏好）。
+  const explorerBeforeAutoCollapseRef = useRef<{ collapsed: boolean; width: number } | null>(null)
   const onToggleExplorerCollapsed = useCallback((forceOpen?: boolean) => {
+    // 用户在分栏期间手动唤出/收起资源管理器：清除自动收起快照，尊重其最新选择，关闭分栏时不再回滚覆盖。
+    explorerBeforeAutoCollapseRef.current = null
     setExplorerCollapsed((prev) => forceOpen === true ? false : !prev)
   }, [])
 
@@ -711,6 +746,11 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   })
   const [focusedGroup, setFocusedGroup] = useState<EditorGroupId>(() => persisted.focusedGroup === 'B' ? 'B' : 'A')
   const [splitEditor, setSplitEditor] = useState(() => persisted.splitEditor ?? false)
+  const editorMainRef = useRef<HTMLDivElement | null>(null)
+  // 分栏 A 栏份额（0.5 = 等宽 413 | 412）；仅会话内保持，不持久化（每次新开分栏回到等宽）。
+  const [splitRatio, setSplitRatio] = useState(DEFAULT_SPLIT_RATIO)
+  const splitRatioRef = useRef(splitRatio)
+  splitRatioRef.current = splitRatio
   // 聚焦栏跟随分栏开关约束：非分栏态只有 A 组。
   const effectiveFocusGroup: EditorGroupId = splitEditor && focusedGroup === 'B' ? 'B' : 'A'
   const activeGroup = effectiveFocusGroup === 'B' ? groupB : groupA
@@ -845,6 +885,46 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   // 文件树刷新生成号（watch / 新建 / 删除 / 重命名后 bump → ExplorerPane 重载受影响目录）。
   const [treeRefreshGen, setTreeRefreshGen] = useState(0)
 
+  /**
+   * S6 `YQMvB` / `J9fxW`：开启左右分栏时若「工作区可用宽度 < 760」自动收起右侧面板。
+   * 宽度测量方案：只读编辑器列容器 `editorMainRef.current.getBoundingClientRect().width`（编辑器区当前实际可用外宽，
+   * 已扣除左侧栏/会话栏与右侧资源管理器占位：826 面板展开 280 资源管理器时为 545 < 760 ⇒ 收起后释放为 826 → 每栏 413）。
+   * 不用 `window.innerWidth` 兜底：整窗宽还包含左栏/会话栏（合计可达 772px），不能代表编辑器工作区可用宽度；
+   * 测得 ≤ 0（jsdom 无布局等未测量环境）时不触发自动收起，避免误判把用户展开的资源管理器收掉。
+   * 只在**开启分栏前**（`setSplitEditor(true)` 同一拍、DOM 尚未重排成 50/50 分栏时）求值一次并保存原状态快照，
+   * 绝不拿开启分栏后变化后的宽度反复判断（本回调由 `explorerBeforeAutoCollapseRef` 保证每次分栏会话最多触发一次），
+   * 因此不会在 760 临界附近来回抖动。
+   */
+  const applySplitAutoCollapse = useCallback(() => {
+    if (explorerBeforeAutoCollapseRef.current !== null) return
+    const available = editorMainRef.current?.getBoundingClientRect().width ?? 0
+    if (available <= 0) return
+    if (shouldAutoCollapseExplorerForSplit(available)) {
+      explorerBeforeAutoCollapseRef.current = { collapsed: explorerCollapsed, width: explorerWidth }
+      setExplorerCollapsed(true)
+    }
+  }, [explorerCollapsed, explorerWidth])
+
+  /** 关闭分栏时恢复自动收起前的资源管理器原收起态与原宽度（若用户分栏期间手动改过则快照已清空、不动）。 */
+  const restoreExplorerAfterSplit = useCallback(() => {
+    const snapshot = explorerBeforeAutoCollapseRef.current
+    explorerBeforeAutoCollapseRef.current = null
+    if (snapshot === null) return
+    setExplorerCollapsed(snapshot.collapsed)
+    setExplorerWidth(snapshot.width)
+  }, [])
+
+  // 刷新恢复场景：localStorage 已记 splitEditor=true 时，挂载首帧按持久化的用户原 `explorerCollapsed` 补做一次 <760 判定。
+  const didInitialSplitCollapseCheckRef = useRef(false)
+  useLayoutEffect(() => {
+    if (didInitialSplitCollapseCheckRef.current) return
+    didInitialSplitCollapseCheckRef.current = true
+    if (splitEditor) applySplitAutoCollapse()
+  }, [splitEditor, applySplitAutoCollapse])
+
+  // 持久化给用户的资源管理器收起态：分栏自动收起只是临时视图态，写盘/缓存时记用户原收起态，避免刷新后把临时收起固化成用户偏好。
+  const persistedExplorerCollapsed = explorerBeforeAutoCollapseRef.current?.collapsed ?? explorerCollapsed
+
   // 持久化到 projectStates：openTabs/tabs/activePath 为 A 组（与既有脏检查/缓存契约兼容），
   // B 组独立写 openTabsB/tabsB/activePathB/splitEditor/focusedGroup。
   // 外部只读预览与未命名内存 tab（`untitled://`）都不进持久化缓存（重启后不恢复）。
@@ -857,14 +937,14 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       activePath: cleanPath(groupA.activePath),
       expandedDirs,
       explorerWidth,
-      explorerCollapsed,
+      explorerCollapsed: persistedExplorerCollapsed,
       splitEditor,
       openTabsB: groupB.tabs.filter(persistable),
       tabsB: groupB.tabs.filter(persistable).map(t => t.path),
       activePathB: cleanPath(groupB.activePath),
       focusedGroup: effectiveFocusGroup,
     })
-  }, [projectStates, projectRoot, groupA, groupB, effectiveFocusGroup, splitEditor, expandedDirs, explorerWidth, explorerCollapsed])
+  }, [projectStates, projectRoot, groupA, groupB, effectiveFocusGroup, splitEditor, expandedDirs, explorerWidth, persistedExplorerCollapsed])
 
   // ── 持久化（localStorage：A/B 两组 tabs/activePath + splitEditor + 资源管理器状态） ──
   useEffect(() => {
@@ -873,7 +953,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       tabs: groupA.tabs.filter(t => !isExternalPreviewPath(t.path) && !isUntitledPath(t.path)).map(t => t.path),
       activePath: cleanPath(groupA.activePath),
       explorerWidth,
-      explorerCollapsed,
+      explorerCollapsed: persistedExplorerCollapsed,
       expandedDirs,
       splitEditor,
       tabsB: groupB.tabs.filter(t => !isExternalPreviewPath(t.path) && !isUntitledPath(t.path)).map(t => t.path),
@@ -885,7 +965,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     } catch {
       // localStorage 写失败（隐私模式）不影响功能
     }
-  }, [projectRoot, groupA, groupB, effectiveFocusGroup, splitEditor, explorerWidth, explorerCollapsed, expandedDirs])
+  }, [projectRoot, groupA, groupB, effectiveFocusGroup, splitEditor, explorerWidth, persistedExplorerCollapsed, expandedDirs])
 
   // 两组共享的「外部重读并回写」逻辑：同 path 同时出现在 A/B 组时同步刷新两组内容。
   const reloadPathsIntoGroups = useCallback((paths: readonly string[]) => {
@@ -2124,28 +2204,31 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     })
   }, [])
 
-  /** 关闭左右分栏：把 B 组 tab 合并回 A 组（去重不丢 tab），并收起分栏。 */
+  /** 关闭左右分栏：把 B 组 tab 合并回 A 组（去重不丢 tab），并收起分栏、恢复自动收起前的资源管理器状态。 */
   const closeSplitEditor = useCallback(() => {
     const merged = mergeTabGroups(groupA.tabs, groupA.activePath, groupB.tabs, groupB.activePath, effectiveFocusGroup)
     setGroupA({ tabs: merged.tabs, activePath: merged.activePath })
     setGroupB({ tabs: [], activePath: null })
     setFocusedGroup('A')
+    restoreExplorerAfterSplit()
     setSplitEditor(false)
-  }, [groupA, groupB, effectiveFocusGroup])
+  }, [groupA, groupB, effectiveFocusGroup, restoreExplorerAfterSplit])
 
-  /** 切换「拆分编辑器」（columns-2）：开启时 B 组默认取当前激活文件；关闭时合并 B 回 A。 */
+  /** 切换「拆分编辑器」（columns-2）：开启时 B 组默认取当前激活文件（工作区 <760 自动收起右侧面板）；关闭时合并 B 回 A。 */
   const toggleSplitEditor = useCallback(() => {
     if (splitEditor) {
       closeSplitEditor()
       return
     }
+    applySplitAutoCollapse()
+    setSplitRatio(DEFAULT_SPLIT_RATIO)
     setSplitEditor(true)
     setGroupB(prev => {
       if (prev.tabs.length > 0 && prev.activePath !== null && prev.tabs.some(t => t.path === prev.activePath)) return prev
       if (activeTab !== null) return { tabs: [...prev.tabs, ...prev.tabs.some(t => t.path === activeTab.path) ? [] : [activeTab]], activePath: activeTab.path }
       return prev
     })
-  }, [splitEditor, closeSplitEditor, activeTab])
+  }, [splitEditor, closeSplitEditor, activeTab, applySplitAutoCollapse])
 
   /** tab 右键「在右侧拆分」：打开分栏并把该 tab 放进 B 组激活。 */
   const splitTabToRight = useCallback((sourceGroup: EditorGroupId, path: string) => {
@@ -2153,13 +2236,14 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     const tab = sourceTabs.find(t => t.path === path)
     if (tab === undefined) return
     setTabMenu(null)
+    applySplitAutoCollapse()
     setSplitEditor(true)
     setGroupB(prev => ({
       tabs: prev.tabs.some(t => t.path === path) ? prev.tabs : [...prev.tabs, tab],
       activePath: path,
     }))
     setFocusedGroup('B')
-  }, [groupA, groupB])
+  }, [groupA, groupB, applySplitAutoCollapse])
 
   /** 写系统剪贴板（navigator.clipboard → execCommand 兜底），用于 tab 右键「复制路径」。 */
   const copyTabPathToClipboard = useCallback((path: string) => {
@@ -2180,6 +2264,105 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       }
     }).catch(() => {})
   }, [getAbsolutePath])
+
+  /**
+   * S6 快捷键（稿面 `kPdlD`/`jATQj`「拆分编辑器 ⌘\」、`lRJ4I`/`GhO8X`「复制路径 ⇧⌥⌘C」）：
+   * - `⌘\`（mac metaKey）/ `Ctrl+\`（win/linux ctrlKey）⇒ `toggleSplitEditor`（等价 tab 条「拆分编辑器」按钮）。
+   *   Monaco 0.56 源码核查：`CtrlCmd+Backslash` **未占用**（仅 `CtrlCmd+Shift+Backslash` 为跳括号
+   *   `bracketMatching.js:40`，不带 shift 的本组合在 `vs/` 下零命中）；此处 capture 阶段处理并 `stopPropagation`，
+   *   不触发 Monaco 键绑，也不误触 `⇧⌘\`（纵向分栏占位，严格排除 `shiftKey`/`altKey`）。
+   * - `⇧⌥⌘C`（mac meta+shift+alt+c）/ `Ctrl+Shift+Alt+C` ⇒ 复制当前聚焦组 active tab 路径。
+   *   注意避开 Monaco `Alt+C`（win/linux 查找大小写，findModel.js:29）与 mac `⌘⌥C`（⌘+Alt+C 不带 Shift 不响应）：
+   *   mac 走 meta+alt+shift，win/linux 走 ctrl+alt+shift（查找开关无 Shift，故严格组合不冲突）。
+   * - 作用域：仅焦点在编辑器区内（`data-code-editor-column` 内）时触发；若焦点在 input/textarea 等非编辑器输入框内不抢。
+   */
+  useEffect(() => {
+    const isEditableOutsideMonaco = (target: EventTarget | null): boolean => {
+      const el = target as HTMLElement | null
+      if (el === null || typeof el.closest !== 'function') return false
+      if (el.closest('[data-monaco-editor]') !== null) return false
+      return el.closest('input, textarea, [contenteditable="true"]') !== null
+    }
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (isEditableOutsideMonaco(e.target)) return
+      // 焦点在编辑器列外（例如左侧会话输入区）不响应拆分/复制路径，避免跨面板误触。
+      const editorColumn = editorMainRef.current?.closest('[data-code-editor-column]') ?? document.querySelector('[data-code-editor-column]')
+      // 注意：直接往 window 派发合成事件时 e.target 是 Window 而非 Node，传进 Node.contains 会抛 TypeError，必须先判 `instanceof Node`。
+      const targetNode = e.target instanceof Node ? e.target : null
+      const inEditorScope = editorColumn !== null && (
+        (targetNode !== null && editorColumn.contains(targetNode))
+        || (targetNode === null && (document.activeElement === null || document.activeElement === document.body))
+      )
+      if (!inEditorScope) return
+      const key = e.key.toLowerCase()
+      const isSplitChord = e.key === '\\' && !e.shiftKey && !e.altKey && ((e.metaKey && !e.ctrlKey) || (e.ctrlKey && !e.metaKey))
+      if (isSplitChord) {
+        e.preventDefault()
+        e.stopPropagation()
+        toggleSplitEditor()
+        return
+      }
+      const isCopyPathChord = key === 'c' && e.shiftKey && e.altKey && (e.metaKey || e.ctrlKey)
+      if (isCopyPathChord) {
+        const currentActive = (splitEditor && effectiveFocusGroup === 'B' ? groupB.activePath : groupA.activePath)
+        if (currentActive === null) return
+        e.preventDefault()
+        e.stopPropagation()
+        copyTabPathToClipboard(currentActive)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [toggleSplitEditor, copyTabPathToClipboard, splitEditor, effectiveFocusGroup, groupA.activePath, groupB.activePath])
+
+  // S6 分栏 sash 拖拽（`Nu3PI` / `TYIU8` 共用同一 `splitRatio` ⇒ 两条 sash 天然同步对齐）：
+  // - 两侧实时改宽：每次 pointermove 用事件 clientX 相对容器左缘重算 ratio 并 setState（不等松手）；
+  // - 下限 380：`clampSplitRatio` 保证 A、B 任一侧不小于 `SPLIT_PANE_MIN_WIDTH`（容器过窄时两侧取中不折叠成 0）；
+  // - 比例持久化选择：**不持久化**（每次开启分栏回到等宽 50/50），理由：稿面等宽 `413｜412` 是基线形态，
+  //   不写入 localStorage 可避免项目切换/窗口变宽后遗留旧比例；会话内切分栏开关外保持当前比例。
+  // - 焦点跟随：sash 本身不属于 A/B pane，点击 sash 不改 `focusedGroup`；点哪一栏仍由 `.editorPane` 的 `onMouseDownCapture` 决定。
+  const onSplitSashPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    e.stopPropagation()
+    const handle = e.currentTarget
+    const row = handle.parentElement
+    if (row === null) return
+    const pointerId = e.pointerId
+    // setPointerCapture 在合成事件 / 指针已释放时可能抛 NotFoundError，必须 try/catch；另有 window 级监听兜底。
+    try { if (pointerId !== undefined) handle.setPointerCapture(pointerId) } catch { /* 忽略捕获失败，走 window 监听 */ }
+    const prevCursor = document.body.style.cursor
+    const prevUserSelect = document.body.style.userSelect
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+
+    const updateFromClientX = (clientX: number): void => {
+      const rect = row.getBoundingClientRect()
+      const usableWidth = rect.width - 1 // 减去 1px 可视 sash，与 flex-basis 0 + grow 分配口径一致
+      if (usableWidth <= 0) return
+      // 点 sash 热区某点 x 对应的 A 栏目标宽 = clientX - rect.left（扣除 sash 左缘 0.5px 偏差可忽略）。
+      // 先用像素层夹紧到 [min, usableWidth - min] 再折回份额，保证 826 宽下精确停在 380，不随浮点除法误差偏移。
+      const aWidthPx = Math.min(usableWidth - Math.min(SPLIT_PANE_MIN_WIDTH, usableWidth / 2), Math.max(Math.min(SPLIT_PANE_MIN_WIDTH, usableWidth / 2), clientX - rect.left))
+      const nextRatio = clampSplitRatio(aWidthPx / usableWidth, usableWidth, SPLIT_PANE_MIN_WIDTH)
+      splitRatioRef.current = nextRatio
+      setSplitRatio(nextRatio)
+    }
+    const onMove = (ev: PointerEvent): void => {
+      ev.preventDefault()
+      updateFromClientX(ev.clientX)
+    }
+    const onUp = (): void => {
+      window.removeEventListener('pointermove', onMove, true)
+      window.removeEventListener('pointerup', onUp, true)
+      window.removeEventListener('pointercancel', onUp, true)
+      try { if (pointerId !== undefined) handle.releasePointerCapture(pointerId) } catch { /* 已释放时忽略 */ }
+      document.body.style.cursor = prevCursor
+      document.body.style.userSelect = prevUserSelect
+    }
+    window.addEventListener('pointermove', onMove, true)
+    window.addEventListener('pointerup', onUp, true)
+    window.addEventListener('pointercancel', onUp, true)
+  }, [])
 
   /** 判断 tab 路径是否不在项目文件树内（合成 diff / 外部只读预览 / 未命名内存 tab）。 */
   const isNonTreePath = (path: string): boolean => isNonTreeEditorPath(path)
@@ -2542,6 +2725,8 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     return (
       <EditorTabStrip
         groupId={groupId}
+        isFocused={!splitEditor || groupId === effectiveFocusGroup}
+        {...(splitEditor ? { splitFlexGrow: groupId === 'A' ? splitRatio : 1 - splitRatio } : {})}
         tabs={g.tabs}
         activePath={g.activePath}
         dragTabPath={dragTabPath}
@@ -2571,12 +2756,20 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       {browserOpen && <BrowserPanel onClose={onBrowserClose} {...(browserUrl === null ? {} : { initialUrl: browserUrl })} />}
       {!browserOpen && (
       <div className={css.mainRow}>
-      <div className={css.editorMain} data-split-editor={splitEditor || undefined}>
-        {/* S6 `HwW7a`：双栏时渲染 A 组 tab 条 + 1px sash（`Nu3PI`）+ B 组 tab 条；单栏时只有一条 tab 条。 */}
+      <div className={css.editorMain} ref={editorMainRef} data-split-editor={splitEditor || undefined}>
+        {/* S6 `HwW7a`：双栏时渲染 A 组 tab 条 + 1px sash（`Nu3PI`）+ B 组 tab 条；单栏时只有一条 tab 条。
+            两条分栏 sash 共享 `splitRatio`（flexGrow A=ratio / B=1-ratio），视觉保持 1px 宽，热区由 ::after 提供。 */}
         {splitEditor ? (
           <div className={css.tabBarsRow} data-editor-split-tabs="">
             {renderTabStrip('A')}
-            <div className={css.tabBarSash} data-editor-tab-sash="" />
+            <div
+              className={css.tabBarSash}
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="调节分栏宽度"
+              data-editor-tab-sash=""
+              onPointerDown={onSplitSashPointerDown}
+            />
             {renderTabStrip('B')}
           </div>
         ) : (
@@ -2609,14 +2802,21 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
           document.body,
         )}
 
-        {/* 编辑区：双栏时 `IDlOi`（A 编辑区 `flex:1 1 0` + 1px sash `TYIU8` + B 编辑区），各自吃本组 activeTab。 */}
+        {/* 编辑区：双栏时 `IDlOi`（A 编辑区 + 1px sash `TYIU8` + B 编辑区），各自吃本组 activeTab；宽度份额与 tab 条同源 `splitRatio`。 */}
         {splitEditor ? (
           <div className={css.editorSplitRow} data-editor-split-editors="">
-            <div className={css.editorPane} data-editor-group="A" onMouseDownCapture={() => { if (effectiveFocusGroup !== 'A') setFocusedGroup('A') }}>
+            <div className={css.editorPane} data-editor-group="A" style={{ flexGrow: splitRatio, flexBasis: 0 }} onMouseDownCapture={() => { if (effectiveFocusGroup !== 'A') setFocusedGroup('A') }}>
               {renderGroupSurface('A')}
             </div>
-            <div className={css.tabBarSash} data-editor-split-sash="" />
-            <div className={css.editorPane} data-editor-group="B" onMouseDownCapture={() => { if (effectiveFocusGroup !== 'B') setFocusedGroup('B') }}>
+            <div
+              className={css.tabBarSash}
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="调节分栏宽度"
+              data-editor-split-sash=""
+              onPointerDown={onSplitSashPointerDown}
+            />
+            <div className={css.editorPane} data-editor-group="B" style={{ flexGrow: 1 - splitRatio, flexBasis: 0 }} onMouseDownCapture={() => { if (effectiveFocusGroup !== 'B') setFocusedGroup('B') }}>
               {renderGroupSurface('B')}
             </div>
           </div>

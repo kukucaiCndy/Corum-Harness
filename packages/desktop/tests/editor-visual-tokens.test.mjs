@@ -326,10 +326,10 @@ test('只读大文件屏 `r23edE`：banner `MYnDM` 挂载 Lock+accent 与逐字�
   assert.match(colTsx, /actionLabel="在系统中打开"/)
   assert.match(colTsx, /onAction=\{\(\) => \{ setFocusedGroup\(groupId\); revealInFinder\(tab\.path\) \}\}/)
 
-  // 稿面说明文案与「实际 host 门禁当前是 8MB，见待裁决」注释要求：说明常量在纯模块中定义且注明门禁差异
+  // 用户 2026-12-30 裁决按 8MB 口径（与 host 门禁一致）：说明常量在纯模块中定义且注释注明门禁对齐
   const readonlySrc = read('src/client/editor/readonly-large-file.ts')
-  assert.ok(readonlySrc.includes("export const READONLY_LARGE_FILE_DESCRIPTION = '超过 5 MB 的文件不启用语法高亮与编辑；前 20,000 行可滚动查看。'"), 'description 必须逐字照稿')
-  assert.ok(readonlySrc.includes('稿面文案，实际 host 门禁当前是 8MB，见待裁决'), '代码注释必须标注稿面文案与实际 8MB 门禁差异')
+  assert.ok(readonlySrc.includes("export const READONLY_LARGE_FILE_DESCRIPTION = '超过 8 MB 的文件不启用语法高亮与编辑；前 20,000 行可滚动查看。'"), 'description 必须与 8MB 门禁口径一致')
+  assert.ok(readonlySrc.includes('用户 2026-12-30 裁决：**按 8 MB**'), '代码注释必须标注用户已裁决按 8MB 门禁口径')
 
   // 面包屑 `pfrRj`：Inter 10.5 normal `$label-tertiary`（复用 `.crumbExternal` 规格），位于 spacer 之后、nav-history 之前
   const editorCss = read('src/client/editor/EditorColumn.module.css')
@@ -1113,4 +1113,60 @@ test('S5 查找替换横幅 CSS 守卫（C7DXv）：文档流内嵌、padding 8-
   assert.match(findTsx, /placeholder="查找"/)
   assert.match(findTsx, /placeholder="替换为"/)
   assert.match(read('src/client/editor/EditorColumn.tsx'), /<FindReplaceBanner/)
+})
+
+test('S6 分栏整改 CSS 守卫：非焦点栏 tab 无 accent 下划无整栏描边、sash 1px 透明热区、B 组 26×26 唤出钮 13×13 图标', () => {
+  const editorCss = read('src/client/editor/EditorColumn.module.css')
+  const colTsx = read('src/client/editor/EditorColumn.tsx')
+
+  // 1. 非焦点栏 active tab：glass-2 下缘面 + 代码同底色 bg-deep、box-shadow: none（无 accent 下划）、无 border/outline 整栏描边
+  const unfocusedBlock = editorCss.match(/\.tabsUnfocused\s+\.tabActive\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.notEqual(unfocusedBlock, '', '缺少 .tabsUnfocused .tabActive 规则')
+  assert.match(unfocusedBlock, /var\(--corum-glass-2\)/, '非焦点栏 active tab 需含 $glass-2')
+  assert.match(unfocusedBlock, /var\(--corum-bg-deep\)/, '非焦点栏 active tab 需代码同底色 $bg-deep')
+  assert.doesNotMatch(unfocusedBlock, /inset\s+0\s+-2px|brand-accent/, '非焦点栏 active tab 禁止 accent 下划线')
+  assert.doesNotMatch(unfocusedBlock, /(?:^|;)\s*(?:border|outline)(?:-[\w-]+)?\s*:/, '非焦点栏 tab 禁止整栏描边')
+  // 非焦点 tab 条容器不挂抢焦点 border 样式
+  const unfocusedLines = editorCss.split('\n').filter(l => l.trim().startsWith('.tabsUnfocused'))
+  assert.ok(unfocusedLines.length >= 1)
+  for (const line of unfocusedLines) {
+    assert.doesNotMatch(line, /border|outline/, '不得在 tab 条容器上写 border/outline 抢焦点')
+  }
+
+  // 2. 分栏 sash：可视宽仍 1px `$glass-border`（既有守卫不放宽），热区 ::after 透明左右各扩 4px，cursor col-resize
+  const sashBlock = editorCss.match(/\.tabBarSash\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(sashBlock, /width:\s*1px/)
+  assert.match(sashBlock, /background:\s*var\(--corum-glass-border\)/)
+  assert.match(sashBlock, /cursor:\s*col-resize/)
+  assert.match(sashBlock, /position:\s*relative/, 'sash 自身必须有 position: relative，使 ::after 相对 sash 而非父容器解析')
+  const sashAfterBlock = editorCss.match(/\.tabBarSash::after\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.notEqual(sashAfterBlock, '', '缺少 .tabBarSash::after 热区规则')
+  assert.match(sashAfterBlock, /position:\s*absolute/)
+  assert.match(sashAfterBlock, /left:\s*-4px/)
+  assert.match(sashAfterBlock, /right:\s*-4px/)
+  assert.doesNotMatch(sashAfterBlock, /background\s*:/, 'sash 热区必须透明不加宽可见色带')
+  assert.doesNotMatch(sashAfterBlock, /width:\s*100%/, 'sash 热区不得 width: 100% 铺满父容器')
+  assert.doesNotMatch(sashAfterBlock, /(?:^|;)\s*inset\s*:/, 'sash 热区不得 inset: 0 铺满父容器')
+  // 资源管理器之间的 .sash 160–360 原逻辑不动
+  assert.match(editorCss, /\.sash\s*\{[^}]*width:\s*1px[^}]*cursor:\s*col-resize/)
+  assert.match(colTsx, /onSashMouseDown/, '资源管理器 sash 拖拽处理器保留')
+  assert.match(colTsx, /EXPLORER_MIN_WIDTH = 160/)
+  assert.match(colTsx, /EXPLORER_MAX_WIDTH = 360/)
+
+  // 3. B 组分栏第 3 钮 `ipkgA`：26×26 · panel-right-open 13×13 · `$label-secondary`（CSS 变量 `--dsw-alias-label-secondary`）· 无 $glass-3 底
+  const bBtnBlock = editorCss.match(/\.editorActions\s*>\s*\.btnOpenExplorerSplit,\s*\.editorActions\s*>\s*\.btnOpenExplorerSplit:not\(:disabled\)\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.notEqual(bBtnBlock, '', '缺少 B 组 .btnOpenExplorerSplit 26×26 覆写规则')
+  assert.match(bBtnBlock, /width:\s*26px/)
+  assert.match(bBtnBlock, /height:\s*26px/)
+  assert.match(bBtnBlock, /color:\s*var\(--dsw-alias-label-secondary\)/)
+  assert.doesNotMatch(bBtnBlock, /--corum-glass-3/)
+  const bBtnSvgBlock = editorCss.match(/\.editorActions\s*>\s*\.btnOpenExplorerSplit svg\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(bBtnSvgBlock, /width:\s*13px/)
+  assert.match(bBtnSvgBlock, /height:\s*13px/)
+  assert.match(colTsx, /splitEditor\s*&&\s*groupId\s*===\s*'B'[\s\S]*?<PanelRightOpen size=\{13\}/, '分栏态只有 B 组渲染 13px 的 PanelRightOpen')
+  assert.match(colTsx, /isFocused=\{!splitEditor\s*\|\|\s*groupId\s*===\s*effectiveFocusGroup\}/, 'EditorTabStrip 必须收到基于聚焦组的 isFocused')
+  // 状态栏仍全局唯一 1 个（data-editor-statusbar 在 EditorColumn.tsx 只出现一次）
+  assert.equal((colTsx.match(/data-editor-statusbar=""/g) ?? []).length, 1, '状态栏必须全局唯一 1 个')
+  // 右键「在下方拆分」disabled 占位保留未删
+  assert.match(colTsx, /<button type="button" className=\{css\.tabMenuItem\} disabled title="下方拆分（纵向分栏）尚未实现">/)
 })

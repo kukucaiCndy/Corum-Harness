@@ -310,6 +310,7 @@
 
 /* S6 `HwW7a` 双栏 tab 条（h36）与 `IDlOi` 双栏编辑区：两条 A/B tab 条 + 中间 1px sash（`Nu3PI` / `TYIU8`）。 */
 .tabBarsRow {
+  position: relative;
   display: flex;
   flex-direction: row;
   align-items: stretch;
@@ -321,13 +322,34 @@
   flex: 1 1 0;
   min-width: 0;
 }
+/* S6 分栏两条 1px sash（`Nu3PI` / `TYIU8`）：可视宽严格 1px `$glass-border`，透明 ::after 向左右各扩 4px 提供 9px 命中热区（不额外占宽）。
+   ::after 的 containing block 是 sash 自身（position: relative），left/right: -4px 只向 sash 两侧各扩 4px（总命中宽 9px），
+   不铺满整行；早前版本未给 sash 加 position: relative 导致 ::after 相对父容器解析、横向铺满整行、吃掉 B 栏点击。 */
 .tabBarSash {
+  position: relative;
   width: 1px;
   flex: none;
   align-self: stretch;
   background: var(--corum-glass-border);
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  z-index: 5;
+}
+.tabBarSash::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  right: -4px;
+  /* 热区：sash 两侧各扩 4px（总命中宽 1+4+4 = 9px），高度贴合 sash 自身（36 / 923） */
+}
+.tabBarSash:hover {
+  background: var(--corum-brand-accent);
 }
 .editorSplitRow {
+  position: relative;
   display: flex;
   flex-direction: row;
   flex: 1;
@@ -335,6 +357,7 @@
   min-width: 0;
   overflow: hidden;
 }
+/* 分栏时由 JS 写入 A/B 栏 flexGrow 份额（A = ratio / B = 1 - ratio，两栏之和恒 1；扣掉 1px sash 后默认 A=413 / B=412 等宽）。 */
 .editorPane {
   flex: 1 1 0;
   display: flex;
@@ -388,6 +411,23 @@
 .btnOpenExplorer svg {
   width: 15px;
   height: 15px;
+}
+/* S6 `ipkgA`（B 组 tab-actions 第 3 钮「唤出资源管理器」）：26×26 · 图标 panel-right-open 13×13 `$label-secondary` · 无 `$glass-3` 底。
+   放在单栏 `.btnOpenExplorer` 规则之后以覆盖其 24/15 与 `$glass-3` 底色（单栏规则不受影响）。 */
+.editorActions > .btnOpenExplorerSplit,
+.editorActions > .btnOpenExplorerSplit:not(:disabled) {
+  width: 26px;
+  height: 26px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+}
+.editorActions > .btnOpenExplorerSplit svg {
+  width: 13px;
+  height: 13px;
+}
+/* S6 分栏 tab 动作组 `I8QIW`：height 36 · gap 2 · padding [0, 6]（经父级 `.tabBarsRow` 限定，单栏 tab 动作组不变）。 */
+.tabBarsRow .editorActions {
+  padding: 0 6px;
 }
 
 .editorAction:focus-visible,
@@ -465,6 +505,14 @@
   color: var(--dsw-alias-label-primary);
 }
 .tabActive .tabFileIcon {
+  color: var(--dsw-alias-label-primary);
+}
+/* S6 非焦点栏 tab 视觉（`Q61elJ` / `f4FoyY`「当前 tab 用 glass-2、无 accent 下划、代码同底色」「不要用整栏描边抢焦点」）：
+   下缘过渡面取 `$glass-2`（与稿面非焦点栏 active tab fill 同 token），tab 本身铺代码同底色 `$bg-deep`，
+   且 `box-shadow: none` 去掉 accent 下划；纯背景分层，绝不加任何整栏 border / outline。 */
+.tabsUnfocused .tabActive {
+  background: linear-gradient(to top, var(--corum-glass-2) 0%, var(--corum-glass-2) 2px, var(--corum-bg-deep) 2px);
+  box-shadow: none;
   color: var(--dsw-alias-label-primary);
 }
 

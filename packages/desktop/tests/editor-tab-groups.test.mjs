@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-const { computeTabOverflow, mergeTabGroups, formatOverflowTabLabel } = await import('../lib/types/client/editor/editor-tab-groups.js')
+const { computeTabOverflow, mergeTabGroups, formatOverflowTabLabel, SPLIT_PANE_MIN_WIDTH, SPLIT_AUTO_COLLAPSE_WORKSPACE_MAX_WIDTH, clampSplitRatio, shouldAutoCollapseExplorerForSplit } = await import('../lib/types/client/editor/editor-tab-groups.js')
 
 test('溢出折叠：全部放得下不折叠；超出后收进 ⋯ 并预留折叠组宽度，绝不横向滚动压扁 tab', () => {
   const tabs = [
@@ -57,4 +57,32 @@ test('溢出菜单文案带目录前缀：去前导 /，合成 diff tab 用标�
   assert.equal(formatOverflowTabLabel('/services/sidebar-service.ts', 'sidebar-service.ts'), 'services/sidebar-service.ts')
   assert.equal(formatOverflowTabLabel('/assets/celer-mark-1024.png', 'celer-mark-1024.png'), 'assets/celer-mark-1024.png')
   assert.equal(formatOverflowTabLabel('diff:///a.ts::/b.ts', 'a.ts ↔ b.ts'), 'a.ts ↔ b.ts')
+})
+
+test('S6 分栏阈值常量：<760 触发自动收起右侧面板，单栏下限 380（不折叠成 0）', () => {
+  assert.equal(SPLIT_AUTO_COLLAPSE_WORKSPACE_MAX_WIDTH, 760)
+  assert.equal(SPLIT_PANE_MIN_WIDTH, 380)
+  // 826 面板展开 280 资源管理器后编辑器可用宽 545（<760 ⇒ 自动收起，释放为 826 每栏 413）
+  assert.equal(shouldAutoCollapseExplorerForSplit(545), true)
+  assert.equal(shouldAutoCollapseExplorerForSplit(759), true)
+  // ≥760 不自动收起（826 不收资源管理器 / 窗口加宽后）
+  assert.equal(shouldAutoCollapseExplorerForSplit(760), false)
+  assert.equal(shouldAutoCollapseExplorerForSplit(826), false)
+})
+
+test('S6 分栏 sash 比例夹紧：拖到哪实时算哪，两侧最小 380，极端窄容器也不折叠成 0', () => {
+  // 826 可用（扣 1px sash 后 825）：等宽份额 0.5 → 两侧各 412.5 ≈ 稿面 413|412
+  assert.equal(clampSplitRatio(0.5, 825, 380), 0.5)
+  // 拖到左边 100px 处：夹紧到 A=380，B = 825-380 = 445
+  const loRatio = clampSplitRatio(100 / 825, 825, 380)
+  assert.ok(Math.abs(loRatio * 825 - 380) < 1e-9, '拖到最左 A 必须精确停在 380')
+  assert.ok((1 - loRatio) * 825 > 380)
+  // 拖到右边 900px 处：夹紧到 B=380，A = 445
+  const hiRatio = clampSplitRatio(900 / 825, 825, 380)
+  assert.ok(Math.abs(hiRatio * 825 - 445) < 1e-9, '拖到最右 A 必须精确为 445')
+  assert.ok(Math.abs((1 - hiRatio) * 825 - 380) < 1e-9, '拖到最右 B 必须精确停在 380')
+  // 极端窄容器（<760，未收起资源管理器，如 545 可用宽）：仍不折叠成 0（两侧各 ≥ 0，非负不消失）
+  const narrow = clampSplitRatio(0, 300, 380)
+  assert.ok(narrow >= 0 && narrow <= 1)
+  assert.equal(clampSplitRatio(Number.NaN, 825), clampSplitRatio(0.5, 825))
 })
