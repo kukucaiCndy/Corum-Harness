@@ -199,6 +199,14 @@ export interface TerminalOutputEvent {
   readonly seq: number
 }
 
+/** corum/terminal/exit：终端 pty 退出推送（host corumTerminal 在 proc.onExit 里 emit）。 */
+export interface TerminalExitEvent {
+  /** 终端会话 id（corumTerminal/create 返回）。 */
+  readonly id: string
+  /** 子进程退出码（0 正常退出；非 0 失败，供 renderer 结束码绿/红展示）。 */
+  readonly exitCode: number
+}
+
 /** corum/file/changed 单条变更（与 host corum-fs changeLog 条目同构）。 */
 export interface FileChangeEntry {
   /** 相对项目根的路径（/ 开头）。 */
@@ -814,6 +822,8 @@ declare module '@deepseek-ai/cordis' {
     'corum/group/member-removed'(data: GroupMemberRemovedEvent): void
     /** corum/terminal/output：终端 pty 输出推送（统一事件中心一期；终端轮询迁移的承载事件）。 */
     'corum/terminal/output'(data: TerminalOutputEvent): void
+    /** corum/terminal/exit：终端 pty 退出推送（renderer 据此展示结束码绿/红，免轮询）。 */
+    'corum/terminal/exit'(data: TerminalExitEvent): void
     /** corum/file/changed：项目根递归 watch 去抖批量变更推送（统一事件中心二期；文件 watch 轮询迁移的承载事件）。 */
     'corum/file/changed'(data: FileChangedEvent): void
     /** corum/subagent/progress：子 Agent 会话进度增量推送（统一事件中心三期；SubagentCard 进度轮询迁移的承载事件）。 */
@@ -915,6 +925,7 @@ export type CorumForwardedEvent =
   | 'corum/group/member-added'
   | 'corum/group/member-removed'
   | 'corum/terminal/output'
+  | 'corum/terminal/exit'
   | 'corum/file/changed'
   | 'corum/subagent/progress'
   | 'corum/subagent/child'

@@ -132,6 +132,15 @@ async function mount(): Promise<void> {
     releaseExternalPreview: async () => {},
     startWatch: async () => ({ ok: true }),
     onFileChanged: () => () => {},
+    terminal: {
+      create: async () => ({ ok: true, value: { id: 'mock-pty' } }),
+      write: async () => ({ ok: true, value: { written: true } }),
+      resize: async () => ({ ok: true, value: { resized: true } }),
+      kill: async () => ({ ok: true, value: { killed: true } }),
+      snapshot: async () => ({ ok: true, value: { seq: 0, data: '', truncated: false } }),
+      onOutput: () => () => {},
+      onExit: () => () => {},
+    },
   }
   await act(async () => { root.render(createElement(EditorColumn as never, injected)) })
 }
@@ -249,7 +258,7 @@ describe('编辑器 tab 条三项改造渲染验证', () => {
     expect(container.querySelector(`[data-editor-tab="${targetPath}"]`)).not.toBeNull()
   })
 
-  it('tab 右键菜单包含稿面顺序的全部 8 项（在下方拆分 / 在下方打开终端 disabled 如实禁用）', async () => {
+  it('tab 右键菜单包含稿面顺序的全部 8 项（在下方拆分 disabled 如实禁用；在下方打开终端 S7 已接通可用）', async () => {
     projectStates.set('/proj', { ...(projectStates.get('/proj') as object), splitEditor: false })
     await mount()
     const tabEl = container.querySelector<HTMLElement>('[data-editor-tab]')!
@@ -263,7 +272,7 @@ describe('编辑器 tab 条三项改造渲染验证', () => {
       '关闭', '关闭其他', '关闭右侧', '在右侧拆分', '在下方拆分', '在下方打开终端', '复制路径', '在资源管理器中显示',
     ])
     expect(items[4].disabled).toBe(true)
-    expect(items[5].disabled).toBe(true)
+    expect(items[5].disabled).toBe(false)
     // 「在资源管理器中显示」（items[7]）：普通文件 tab 可用、无快捷键，紧跟复制路径后无分隔线
     expect(items[7].disabled).toBe(false)
     expect(items[7].querySelectorAll('[class*="tabMenuShortcut"]').length).toBe(0)

@@ -63,6 +63,8 @@ import type { ProjectSearchOptions, ProjectSearchResult } from './corum-fs-clien
 import { EXPLORER_FIXED_DEFAULT_HEIGHT, clampExplorerFixedHeight, deriveReferenceBrowserView, deriveWordHighlightHudView, pinReferenceBrowser, stepWordHighlightIndex, type PinnedReferenceSnapshot } from './symbol-surfaces-state.ts'
 import { SPLIT_PANE_MIN_WIDTH, clampSplitRatio, computeTabOverflow, estimateTabWidth, formatOverflowTabLabel, mergeTabGroups, shouldAutoCollapseExplorerForSplit, type EditorGroupId, type TabOverflowResult } from './editor-tab-groups.ts'
 import { fetchGitStatusSummary, type GitStatusSummary } from './git-status.ts'
+import { TerminalPanel, TERMINAL_DEFAULT_HEIGHT, clampTerminalHeight } from './TerminalPanel.tsx'
+import type { TerminalCapability } from './corum-terminal-client.ts'
 
 /** 文件预览类型（HANDOFF §七.6）：md/svg 双模式可切；图片/视频仅预览。 */
 type PreviewKind = 'markdown' | 'svg' | 'image' | 'video' | null
@@ -248,6 +250,21 @@ export interface EditorColumnInjected {
    * 返回 dispose。缺省未提供时 EditorColumn 只是一个普通编辑器卡（单元测试夹具可用最小注入面）。
    */
   onBuiltinBrowserPanelRequest?: (handler: (request: { url?: string }) => void) => () => void
+  /** S7 底部终端（host corumTerminal RPC + corum/terminal/output·exit 推送；缺省时入口如实禁用）。 */
+  terminal?: TerminalCapability
+}
+
+/** 终端面板高度持久化键（仅用户拖好的高度；显隐每次会话默认收起）。 */
+const TERMINAL_HEIGHT_STORAGE_KEY = 'corum.ide.terminal.height'
+
+function loadTerminalHeight(): number {
+  try {
+    const raw = localStorage.getItem(TERMINAL_HEIGHT_STORAGE_KEY)
+    if (raw === null) return TERMINAL_DEFAULT_HEIGHT
+    return clampTerminalHeight(Number(raw))
+  } catch {
+    return TERMINAL_DEFAULT_HEIGHT
+  }
 }
 
 /** Full composed props of the root-scope editor slot. */
@@ -428,6 +445,9 @@ function EditorTabStrip({
   activeTab,
   onToggleSplitEditor,
   onCreateUntitled,
+  terminalEnabled,
+  terminalOpen,
+  onToggleTerminal,
 }: {
   groupId: EditorGroupId
   /** 本 tab 条所属组是否为当前聚焦组（非分栏单栏态恒 true，保持原 `.tabActive` 不变）。 */
@@ -451,6 +471,9 @@ function EditorTabStrip({
   activeTab: EditorTab | null
   onToggleSplitEditor: () => void
   onCreateUntitled: (groupId: EditorGroupId) => void
+  terminalEnabled: boolean
+  terminalOpen: boolean
+  onToggleTerminal: () => void
 }): React.ReactElement {
   const tabListRef = useRef<HTMLDivElement | null>(null)
   const chipRef = useRef<HTMLButtonElement | null>(null)
@@ -652,8 +675,10 @@ function EditorTabStrip({
           type="button"
           className={css.editorAction}
           aria-label="终端面板"
-          title="终端面板（当前 celer 面板容器未挂载底部终端，暂不可用）"
-          disabled
+          aria-pressed={terminalOpen}
+          title={terminalEnabled ? '终端面板（⌃`）' : '终端面板（当前环境未接入终端服务）'}
+          disabled={!terminalEnabled}
+          onClick={() => { onFocusGroup(groupId); onToggleTerminal() }}
         >
           <PanelBottom size={15} strokeWidth={1.8} />
         </button>
@@ -722,7 +747,7 @@ function EditorTabStrip({
   )
 }
 
-function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi, explorer, readFile, searchProject, readBinary, writeFile, saveFileDialog, mkdirp, deletePath, renamePath, absolutePath, revealPath, addToConversation, addSelectionToConversation, releaseExternalPreview, startWatch, onFileChanged, browserOpen, browserUrl, onBrowserOpen, onBrowserClose }: EditorColumnProps & BrowserModeProps & { projectRoot: string }): React.ReactElement {
+function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi, explorer, readFile, searchProject, readBinary, writeFile, saveFileDialog, mkdirp, deletePath, renamePath, absolutePath, revealPath, addToConversation, addSelectionToConversation, releaseExternalPreview, startWatch, onFileChanged, terminal, browserOpen, browserUrl, onBrowserOpen, onBrowserClose }: EditorColumnProps & BrowserModeProps & { projectRoot: string }): React.ReactElement {
   const dark = useDarkTheme()
   const cached = useMemo(() => projectStates.get(projectKey(projectRoot)), [projectStates, projectRoot])
   const persisted = useMemo(() => cached ?? loadPersisted(projectRoot), [cached, projectRoot])
@@ -828,6 +853,28 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   }, [refPanelOpen])
   /** 底部上下文窗可见开关（F6 切换；光标进入函数体时自动展开，取不到函数体范围则不显示）。 */
   const [ctxPanelOpen, setCtxPanelOpen] = useState(true)
+  // S7 底部终端面板（PPTfv）：默认收起（与稿面显式打开态区分，不影响未开终端的 S6/S20 等屏）；高度持久化到 localStorage。
+  const terminalEnabled = terminal !== undefined
+  const [terminalOpen, setTerminalOpen] = useState(false)
+  const [terminalHeight, setTerminalHeightState] = useState(loadTerminalHeight)
+  const [terminalMaximized, setTerminalMaximized] = useState(false)
+  const [terminalFocusSeq, setTerminalFocusSeq] = useState(0)
+  const setTerminalHeight = useCallback((next: number) => {
+    const clamped = clampTerminalHeight(next)
+    setTerminalHeightState(clamped)
+    try { localStorage.setItem(TERMINAL_HEIGHT_STORAGE_KEY, String(clamped)) } catch { /* 隐私模式等写失败不影响拖拽 */ }
+  }, [])
+  /** 打开终端：点亮编辑器区域、收起互斥的底部上下文窗（PPw9H），并在挂载后把焦点送进 shell（I3mG0Q）。 */
+  const openTerminalPanel = useCallback(() => {
+    showEditor()
+    setCtxPanelOpen(false)
+    setTerminalOpen(true)
+    setTerminalFocusSeq(n => n + 1)
+  }, [showEditor])
+  const toggleTerminalPanel = useCallback(() => {
+    if (terminalOpen) setTerminalOpen(false)
+    else openTerminalPanel()
+  }, [terminalOpen, openTerminalPanel])
   /** F8 词高亮开关（由聚焦 MonacoEditor 回传；驱动 F8 导航 HUD 与 F3 步进）。 */
   const [wordHighlightEnabled, setWordHighlightEnabled] = useState(false)
   /** 上一个 / 下一个显式跳转后的命中序号（1 起）；光标或命中词变化时清回 null 按光标位置推导。 */
@@ -1157,19 +1204,34 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   }, [activePath, cursorPos.line, cursorPos.column])
 
   // F5 切换参考浏览器、F6 切换底部上下文窗（稿面交互整理：「F5 / F6 切换参考与上下文」）。
+  // 必须挂 capture 阶段（与 ⌘S / ⌘\ 一致）：焦点在 xterm（textarea.xterm-helper-textarea）时，
+  // xterm 在 textarea 自己的 keydown 监听里把 F5–F12 当成终端功能键（\x1b[17~ 等）并 cancel(force=true)
+  // （preventDefault + stopPropagation，见 CoreBrowserTerminal.ts:1061/1099/1325-1326），bubble 阶段收不到。
+  // window capture 先于 xterm 触发，preventDefault + stopPropagation 同时阻止 F6 写进 shell。
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'F5' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault()
+        e.stopPropagation()
         toggleReferenceBrowser()
       } else if (e.key === 'F6' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault()
+        e.stopPropagation()
+        // F6 底部上下文窗与底部终端互斥（PPw9H）：打开上下文窗时收起终端。
+        if (terminalOpen) setTerminalOpen(false)
         setCtxPanelOpen(v => !v)
+      } else if (e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'Backquote') {
+        // Ctrl+Backquote（⌃`）：开关底部终端（Monaco 0.56 未绑定 KeyCode.Backquote，见核查记录）。
+        if (terminalEnabled) {
+          e.preventDefault()
+          e.stopPropagation()
+          toggleTerminalPanel()
+        }
       }
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [toggleReferenceBrowser])
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [toggleReferenceBrowser, terminalEnabled, terminalOpen, toggleTerminalPanel])
 
   // S20 项目搜索面板显隐（默认关闭 ⇒ 未打开时与 S9/S19 的 tab 条/面包屑/状态栏/右列完全 0 差异）。
   const [projectSearchOpen, setProjectSearchOpen] = useState(false)
@@ -2747,6 +2809,9 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
         activeTab={g.tabs.find(t => t.path === g.activePath) ?? null}
         onToggleSplitEditor={toggleSplitEditor}
         onCreateUntitled={createUntitledTab}
+        terminalEnabled={terminalEnabled}
+        terminalOpen={terminalOpen}
+        onToggleTerminal={toggleTerminalPanel}
       />
     )
   }
@@ -2786,8 +2851,14 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
             {/* 「在下方拆分」为纵向分栏，本轮按稿做左右分栏，未做纵向分栏 ⇒ 禁用占位如实说明 */}
             <button type="button" className={css.tabMenuItem} disabled title="下方拆分（纵向分栏）尚未实现"><span>在下方拆分</span><span className={css.tabMenuShortcut}>⇧⌘\</span></button>
             <div className={css.tabMenuDivider} />
-            {/* 终端面板在 celer 下为 disabled 占位（无底部终端容器） ⇒ 同步禁用 */}
-            <button type="button" className={css.tabMenuItem} disabled title="当前 celer 面板容器未挂载底部终端，暂不可用"><span>在下方打开终端</span><span className={css.tabMenuShortcut}>⌃`</span></button>
+            {/* 在下方打开终端（动作表 KU0qA 第三入口）：在编辑器列底部打开终端并聚焦 shell */}
+            <button
+              type="button"
+              className={css.tabMenuItem}
+              disabled={!terminalEnabled}
+              title={terminalEnabled ? undefined : '当前环境未接入终端服务'}
+              onClick={() => { setTabMenu(null); openTerminalPanel() }}
+            ><span>在下方打开终端</span><span className={css.tabMenuShortcut}>⌃`</span></button>
             <div className={css.tabMenuDivider} />
             <button type="button" className={css.tabMenuItem} onClick={() => copyTabPathToClipboard(tabMenu.path)}><span>复制路径</span><span className={css.tabMenuShortcut}>⇧⌥⌘C</span></button>
             {/* 稿面 ECw0I：无快捷键，紧跟复制路径（不加分隔线）；合成 diff / 外部预览不在项目树内 ⇒ 如实禁用 */}
@@ -2827,12 +2898,25 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
         )}
         {/* d6Vs9F 底部上下文窗：位于编辑器列底部（编辑区之下、状态栏之上，横贯编辑器列不压资源管理器）；
             当前符号函数体取不到时不渲染（如实降级，不编造函数体）。 */}
-        {showContextWindow && contextBody !== null && (
+        {showContextWindow && contextBody !== null && !terminalOpen && (
           <ContextWindow
             symbolName={contextBody.name}
             declLine={contextBody.startLine}
             bodyLines={contextBody.lines}
             onClose={() => setCtxPanelOpen(false)}
+          />
+        )}
+        {/* S7 `PPTfv` 底部终端：文档流内嵌在 `.editorMain` 内（编辑区之下、状态栏之上），横贯 A/B 两栏（不压资源管理器），不盖状态栏。 */}
+        {terminalOpen && terminal !== undefined && (
+          <TerminalPanel
+            terminal={terminal}
+            cwd={projectRoot}
+            height={terminalHeight}
+            maximized={terminalMaximized}
+            focusSeq={terminalFocusSeq}
+            onHeightChange={setTerminalHeight}
+            onToggleMaximize={() => setTerminalMaximized(v => !v)}
+            onClose={() => setTerminalOpen(false)}
           />
         )}
       </div>

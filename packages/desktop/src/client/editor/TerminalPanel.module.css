@@ -1,0 +1,224 @@
+/* S7 底部终端面板（稿面 `jeAqi`）：
+   - `tH4cM` sash：fill_container × 1 · `$glass-border`（可视 1px，`::after` 透明热区 ±4px；
+     sash 自身 `position: relative` 是热区 containing block，防铺满整行吃点击）。
+   - `PPTfv` panel：fill_container × 240（行内高度由拖拽实时写 120–520）· `$orch-code` · vertical · r0 · 文档流内嵌。
+     `$orch-code` 在全局 token 表中无 `--corum-orch-code` / `--dsw-alias-orch-code`，与 `.pen` variables 核对：
+     light `#F1EDE2` / dark `#101018`，恰与 `--dsw-alias-markdown-code-block` 同值；此处显式声明 `--corum-orch-code`
+     双主题值（见下 body[data-ds-dark-theme] 覆写），不借其它别名顶替。 */
+
+.termSash {
+  position: relative;
+  flex: none;
+  width: 100%;
+  height: 1px;
+  background: var(--corum-glass-border);
+  cursor: row-resize;
+  touch-action: none;
+  user-select: none;
+  z-index: 5;
+}
+.termSash::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -4px;
+  bottom: -4px;
+}
+.termSash:hover {
+  background: var(--corum-glass-border-active);
+}
+
+.termPanel {
+  --corum-orch-code: #F1EDE2;
+  flex: none;
+  align-self: stretch;
+  width: 100%;
+  height: 240px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--corum-orch-code);
+  border-radius: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+:global(body[data-ds-dark-theme]) .termPanel {
+  --corum-orch-code: #101018;
+}
+
+/* `evjyh` 面板 tabs：fill_container × 30 · `$glass-2` · gap 2 · pad[0,8] · alignItems center */
+.termTabs {
+  flex: none;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  gap: 2px;
+  background: var(--corum-glass-2);
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+/* `yfmEQ` 激活 tab / `N27cmZ`·`oITWR` 未激活 tab：h26 · gap 7 · pad[0,9] · r0 */
+.termTab {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 9px;
+  gap: 7px;
+  flex: none;
+  border: 1px solid transparent;
+  border-radius: 0;
+  background: #00000000;
+  color: var(--dsw-alias-label-secondary);
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  line-height: 1;
+  cursor: pointer;
+  box-sizing: border-box;
+  white-space: nowrap;
+}
+.termTabOn {
+  border: 1px solid var(--corum-glass-border-active);
+  background: var(--corum-glass-2);
+  color: var(--dsw-alias-label-primary);
+}
+.termTab:disabled {
+  cursor: not-allowed;
+  opacity: 0.85;
+}
+.termTabIcon {
+  display: inline-flex;
+  width: 12px;
+  height: 12px;
+  align-items: center;
+  justify-content: center;
+  color: var(--dsw-alias-label-tertiary);
+  flex: none;
+}
+.termTabOn .termTabIcon {
+  color: var(--dsw-alias-label-primary);
+}
+.termTabLabel {
+  color: var(--dsw-alias-label-secondary);
+}
+.termTabOn .termTabLabel {
+  color: var(--dsw-alias-label-primary);
+}
+.termTabClose {
+  display: inline-flex;
+  width: 9px;
+  height: 9px;
+  align-items: center;
+  justify-content: center;
+  color: var(--dsw-alias-label-tertiary);
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  flex: none;
+}
+
+/* 结束码：fOkyU「结束码绿 / 失败红」（token 在面板内呈现，不进状态栏 n5Z1R） */
+.termExitCode {
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+}
+.termExitOk {
+  color: var(--dsw-alias-state-success-primary, #1F6B4F);
+}
+.termExitErr {
+  color: var(--dsw-alias-state-error-primary, #B3261E);
+}
+
+/* `VS1OB` tab-add：44×22 · gap 2 · center/center */
+.termTabAdd {
+  display: inline-flex;
+  width: 44px;
+  height: 22px;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  flex: none;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  padding: 0;
+  box-sizing: border-box;
+}
+.termTabAdd:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+.termTabAdd:hover:not(:disabled) {
+  background: var(--corum-glass-3, transparent);
+}
+
+/* `gYPRQ` sp：fill_container × 1 */
+.termSpacer {
+  flex: 1 1 0;
+  height: 1px;
+  background: #00000000;
+  min-width: 0;
+}
+
+/* 右端 4 钮：26×26，图标 13×13 `$label-secondary` */
+.termPanelActions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+.termPanelBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  box-sizing: border-box;
+}
+.termPanelBtn:hover:not(:disabled) {
+  background: var(--corum-glass-3, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+.termPanelBtn:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+/* `Tgtv1` 终端内容区：fill_container × fill_container · vertical · pad [8,12] */
+.termBody {
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 12px;
+  box-sizing: border-box;
+}
+.termHost {
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+}
+.termHost[hidden] {
+  display: none;
+}
+.termHost :global(.xterm) {
+  height: 100%;
+}
+.termHost :global(.xterm-viewport) {
+  background-color: transparent !important;
+}

@@ -30,6 +30,7 @@ import { createCorumEditor, createEditorReadySource, type CorumEditorService } f
 import { createFontPrefs, setFontPrefsInstance, type FontPrefsStore } from './editor/font-prefs.ts'
 import { createDisplayPrefs, setDisplayPrefsInstance, type DisplayPrefsStore } from './editor/display-prefs.ts'
 import { createCorumFsClient, type CorumFsClient } from './editor/corum-fs-client.ts'
+import { createCorumTerminalClient } from './editor/corum-terminal-client.ts'
 import type { FsEntry } from './editor/ExplorerPane.tsx'
 import { createWorkspaceSource } from './editor/project-workspace.ts'
 import { workspaceRelativePath } from '../shared/preview-path.ts'
@@ -175,6 +176,8 @@ export function apply(ctx: Context): void {
     // 供任意 bundle inject；本 bundle 的 EditorColumn 注入面经同一实例转调。
     const corumFs = createCorumFsClient(connection)
     editorCtx.provide('corumFsClient', corumFs)
+    // S7 底部终端：host corumTerminal RPC + 'corum/terminal/output'·'corum/terminal/exit' 推送。
+    const corumTerminal = createCorumTerminalClient(connection, editorCtx.remote)
 
     // ── 资源管理器根目录跟随当前工作区/会话（2026-09-04 用户定调：空态不该
     // 默认打开 host cwd——树/编辑器必须关联当前项目/任务
@@ -372,6 +375,7 @@ export function apply(ctx: Context): void {
           // corumFs 在 watcher 去抖回调里 emit 批量 changes；真实推送——三期已删
           // 2s pollChanges 兜底 + host 端点）。$on 返回的 dispose 由组件 unmount 时调用。
           onFileChanged: (listener) => editorCtx.remote.$on('corum/file/changed', listener),
+          terminal: corumTerminal,
           addSelectionToConversation: async (path, selection) => {
             const sessions = editorCtx.get('sessions') as unknown as {
               scope(id: string): Context

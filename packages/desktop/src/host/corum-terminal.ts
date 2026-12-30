@@ -155,6 +155,9 @@ export class CorumTerminalService extends TypertRemoteService {
     proc.onExit(({ exitCode }) => {
       session.exited = true
       session.exitCode = exitCode
+      // 退出事件推给 renderer（与 corum/terminal/output 同一事件中心路径）：客户端据此显示
+      // 结束码（稿面状态表 fOkyU「结束码绿 / 失败红」），否则 renderer 只能轮询。
+      this.ctx.emit('corum/terminal/exit', { id, exitCode })
     })
     this.sessions.set(id, session)
     return { id }
