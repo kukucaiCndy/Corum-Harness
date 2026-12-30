@@ -45,6 +45,7 @@ const { createManualWorkspaceSource } = await import('../src/client/editor/proje
 const emptyCss = readFileSync(join(process.cwd(), 'src/client/editor/EditorEmptyState.module.css'), 'utf8')
 const explorerCss = readFileSync(join(process.cwd(), 'src/client/editor/ExplorerPane.module.css'), 'utf8')
 const editorTsx = readFileSync(join(process.cwd(), 'src/client/editor/EditorColumn.tsx'), 'utf8')
+const editorCss = readFileSync(join(process.cwd(), 'src/client/editor/EditorColumn.module.css'), 'utf8')
 
 function cssRule(source: string, selector: string): string {
   const escaped = selector.replace('.', '\\.')
@@ -436,5 +437,40 @@ describe('4 · ⌘O / ⌘N / 窗口拖入文件；⌘P 与 ⇧⌘P 不接监听'
     }
     expect(pickFileMock).not.toHaveBeenCalled()
     expect(container.innerHTML).toBe(before)
+  })
+})
+
+describe('5 · 无根空态 Globe 钮不压 tabActions', () => {
+  it('`.emptyBrowserEntryBtn` right 避让 tabActions 实算宽度，`.editorActions` 尺寸未动且 Globe 钮仍渲染', async () => {
+    await mountEmpty(null)
+    const actions = container.querySelector('[class*="editorActions"]')!
+    // 无根单栏态 explorerCollapsed 初值 false ⇒ 仅「拆分编辑器」「终端面板」2 个钮；
+    // 即便 explorerCollapsed=true（N=3，多出「唤出资源管理器」）也不重叠，断言取最坏 N=3 宽度下界或实测宽度。
+    const buttonCount = actions.querySelectorAll('button').length
+    expect(container.querySelector('button[aria-label="拆分编辑器"]')).not.toBeNull()
+    expect(container.querySelector('button[aria-label="终端面板"]')).not.toBeNull()
+    expect(container.querySelector('button[aria-label="唤出资源管理器"]')).toBeNull()
+    expect(buttonCount).toBe(2)
+
+    const editorCssNoComments = editorCss.replace(/\/\*[\s\S]*?\*\//g, '')
+    const actionsCss = cssRule(editorCssNoComments, '.editorActions')
+    // `.editorActions` 的 padding / gap 未被改动
+    expect(actionsCss).toMatch(/padding:\s*0 6px/)
+    expect(actionsCss).toMatch(/gap:\s*2px/)
+
+    const entryCss = cssRule(editorCssNoComments, '.emptyBrowserEntryBtn')
+    const rightMatch = entryCss.match(/right:\s*(\d+(?:\.\d+)?)px/)
+    expect(rightMatch).not.toBeNull()
+    const rightPx = Number(rightMatch![1])
+    // 公式：左右 padding 各 6px = 12px + 24N + 2(N-1)
+    const expectedBoxWidth = 12 + 24 * buttonCount + 2 * (buttonCount - 1)
+    expect(expectedBoxWidth).toBe(62)
+    expect(rightPx).toBeGreaterThanOrEqual(expectedBoxWidth + 2)
+    // 即便 N=3（多一个「唤出资源管理器」钮，盒宽 88px、最左钮左缘在 right 82px 处），84px 仍不压任何按钮
+    expect(rightPx).toBeGreaterThanOrEqual(82 + 2)
+    expect(entryCss).not.toMatch(/right:\s*8px/)
+
+    // Globe 钮仍然渲染（未删除入口）
+    expect(container.querySelector('[data-editor-action="open-builtin-browser"]')).not.toBeNull()
   })
 })

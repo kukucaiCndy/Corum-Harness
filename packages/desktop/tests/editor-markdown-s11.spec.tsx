@@ -370,4 +370,66 @@ describe('S11 预览排版与状态栏', () => {
     const linkSvg = single(/a svg/)
     expect(linkSvg).toMatch(/display:\s*none/)
   })
+
+  it('引用块 font-style: italic 对齐稿面 drHJV / KCM21，且 S11 与 split 态字号规则互不污染', () => {
+    const cssText = readFileSync(join(process.cwd(), 'src/client/editor/EditorColumn.module.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    const blocks: Array<{ sel: string; body: string }> = []
+    const re = /([^{}]+)\{([^}]*)\}/g
+    let m: RegExpExecArray | null
+    while ((m = re.exec(cssText)) !== null) blocks.push({ sel: m[1].trim(), body: m[2] })
+
+    // 1. S11 整页预览态 blockquote 含 font-style: italic
+    const s11Bq = blocks.find(b => b.sel === '.previewMarkdown.previewMarkdown blockquote')?.body
+    expect(s11Bq).toBeDefined()
+    expect(s11Bq!).toMatch(/font-style:\s*italic/)
+
+    // 2. S11 blockquote（含 blockquote > p）不含 split 专用 font-size: 12px / line-height: 1.6（保持正文变量 13px/1.7 继承）
+    const s11BqP = blocks.find(b => b.sel === '.previewMarkdown.previewMarkdown blockquote > p')?.body
+    expect(s11BqP).toBeDefined()
+    for (const body of [s11Bq!, s11BqP!]) {
+      expect(body).not.toMatch(/font-size:\s*12px\b/)
+      expect(body).not.toMatch(/line-height:\s*1\.6\b/)
+    }
+
+    // 3. split 态规则保持原样：font-size: 12px + font-style: italic + line-height: 1.6
+    const splitBqBlocks = blocks.filter(b => b.sel.includes("[data-markdown-mode='split']") && b.sel.includes('blockquote')).map(b => b.body)
+    expect(splitBqBlocks.length).toBeGreaterThan(0)
+    expect(splitBqBlocks.some(b => /font-size:\s*12px\b/.test(b) && /font-style:\s*italic/.test(b) && /line-height:\s*1\.6\b/.test(b))).toBe(true)
+  })
+
+  it('引用块 12.5px italic 显式落到 blockquote 与 blockquote > p，且不破坏正文基线与 split 12px 规则', () => {
+    const cssText = readFileSync(join(process.cwd(), 'src/client/editor/EditorColumn.module.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    const blocks: Array<{ sel: string; body: string }> = []
+    const re = /([^{}]+)\{([^}]*)\}/g
+    let m: RegExpExecArray | null
+    while ((m = re.exec(cssText)) !== null) blocks.push({ sel: m[1].trim(), body: m[2] })
+
+    // 1. blockquote 规则同时含 font-size: 12.5px 与 font-style: italic
+    const bq = blocks.find(b => b.sel === '.previewMarkdown.previewMarkdown blockquote')?.body
+    expect(bq).toBeDefined()
+    expect(bq!).toMatch(/font-size:\s*12\.5px\b/)
+    expect(bq!).toMatch(/font-style:\s*italic\b/)
+
+    // 2. blockquote > p 规则同时含 font-size: 12.5px 与 font-style: italic
+    const bqP = blocks.find(b => b.sel === '.previewMarkdown.previewMarkdown blockquote > p')?.body
+    expect(bqP).toBeDefined()
+    expect(bqP!).toMatch(/font-size:\s*12\.5px\b/)
+    expect(bqP!).toMatch(/font-style:\s*italic\b/)
+
+    // 3. blockquote > p 不含 split 专用的 line-height: 1.6
+    expect(bqP!).not.toMatch(/line-height:\s*1\.6\b/)
+
+    // 4. split 态 blockquote 规则未被改动（仍为 12px + italic + 1.6）
+    const splitBqP = blocks.find(b => b.sel.includes(".markdownLayout[data-markdown-mode='split'] .previewMarkdown.previewMarkdown blockquote p"))?.body
+    expect(splitBqP).toBeDefined()
+    expect(splitBqP!).toMatch(/font-size:\s*12px\b/)
+    expect(splitBqP!).toMatch(/font-style:\s*italic\b/)
+    expect(splitBqP!).toMatch(/line-height:\s*1\.6\b/)
+
+    // 5. 正文 p 基线规则未被改动（shorthand font 仍为 --dsw-font-markdown-base）
+    const bodyP = blocks.find(b => b.sel === '.previewMarkdown.previewMarkdown p')?.body
+    expect(bodyP).toBeDefined()
+    expect(bodyP!).toMatch(/font:\s*var\(--dsw-font-markdown-base\)/)
+    expect(bodyP!).toMatch(/color:\s*var\(--dsw-alias-label-secondary\)/)
+  })
 })

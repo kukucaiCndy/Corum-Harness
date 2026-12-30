@@ -56,7 +56,11 @@
 .emptyBrowserEntryBtn {
   position: absolute;
   top: 6px;
-  right: 8px;
+  /* 无根态 tab 条右端被 `.editorActions`（padding 0 6px + gap 2px + 2~3 个 24px 钮）占据；
+     Globe 钮放 right: 8px 会 24px 全宽压在最右一个钮上（z-index:3 盖住）。
+     挪到 84px：N=2 时 tabActions 盒宽 62px（84 = 62 + 22px 余量），即便收起资源管理器 N=3
+     最左钮也起于 right 82px 处，84px 仍留 2px 间隙不压任何钮。 */
+  right: 84px;
   z-index: 3;
   background: var(--corum-glass-1);
 }
@@ -1269,8 +1273,17 @@ body[data-ds-dark-theme] .mdToolbarBookIcon {
   margin: 0;
   border-radius: 0;
   color: var(--dsw-alias-label-secondary);
+  font-size: 12.5px;
+  /* 稿面 `drHJV` / `KCM21` 均 fontStyle: italic */
+  font-style: italic;
 }
-.previewMarkdown.previewMarkdown blockquote > p { margin: 0; }
+/* 稿面 `drHJV` 12.5px italic：blockquote 内的 `<p>` 会被上面 `p { font: ... }` 的
+   shorthand 重置 font-style，故必须显式给 `blockquote > p` 设 italic 与 12.5px。 */
+.previewMarkdown.previewMarkdown blockquote > p {
+  margin: 0;
+  font-size: 12.5px;
+  font-style: italic;
+}
 
 /* 链接：无前置图标 / 字重 600 / 无透明 border / $brand-accent（本地链接官方渲染为 button.fileLink，一并覆盖） */
 .previewMarkdown.previewMarkdown a,
