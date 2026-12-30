@@ -26,6 +26,7 @@ import {
   resolveMarkdownLocalPath,
   useMarkdownCodeChrome,
 } from './markdown-preview-runtime.tsx'
+import { MARKDOWN_SYNC_SCROLL_HINT, useMarkdownScrollSyncPreview, type MarkdownSyncSourceEditor } from './markdown-scroll-sync.ts'
 
 /** Markdown chrome 文案（无 locale 服务可用——中文环境硬编码，与 chat 包同形）。
  *  code 块 chrome 由本文件自绘（官方 banner 在 CSS 隐藏），这里保留 labels 以满足 `MarkdownLabels` 必填类型。 */
@@ -51,6 +52,10 @@ export interface MarkdownPreviewProps {
   readBinary?: ((relPath: string) => Promise<{ ok: boolean; value?: { mime: string; base64: string } }>) | undefined
   /** 测试注入：覆盖运行期 window.location.protocol（`corumapp:` 触发 data: URL 分支）。 */
   imageOriginProtocol?: string | undefined
+  /** 预览形态：`page`（S11 整页预览，默认）/ `split`（S23 双栏预览，窄栏密度 + 同步滚动 + 提示行）。 */
+  variant?: 'page' | 'split' | undefined
+  /** S23 双栏态左侧 Monaco 实例（用于双向同步滚动；`null` / 未就绪时不挂载同步桥）。 */
+  syncSourceEditor?: MarkdownSyncSourceEditor | null | undefined
 }
 
 /**
@@ -69,6 +74,8 @@ export function MarkdownPreview({
   onRevealLine,
   readBinary,
   imageOriginProtocol,
+  variant = 'page',
+  syncSourceEditor = null,
 }: MarkdownPreviewProps): React.ReactElement {
   const [dataUrls, setDataUrls] = useState<Record<string, string>>({})
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -143,6 +150,7 @@ export function MarkdownPreview({
     lang: css.mdCodeLang,
     copyBtn: css.mdCodeCopyBtn,
   })
+  useMarkdownScrollSyncPreview(containerRef, text, syncSourceEditor, variant === 'split')
 
   return (
     <div className={css.previewMarkdown} ref={containerRef}>
@@ -152,6 +160,8 @@ export function MarkdownPreview({
       >
         <MarkdownText text={text} labels={MD_LABELS} pathImages={pathImages} />
       </MarkdownDelegateProvider>
+      {/* S23 `iyCYE`：预览内容末尾文档流内的一行 11px `$label-dimmed` 状态字（非浮层、无开关、无卡片底）。 */}
+      {variant === 'split' && <div className={css.mdSyncHint} data-md-sync-hint="">{MARKDOWN_SYNC_SCROLL_HINT}</div>}
     </div>
   )
 }

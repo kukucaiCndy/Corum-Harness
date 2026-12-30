@@ -911,29 +911,38 @@ body[data-ds-dark-theme] .mdToolbarBookIcon {
   height: 100%;
   min-height: 0;
 }
+/* S23 `G2u9q`：`B8WI25`（fill_container）+ `Ei87I`（1px `$glass-border` 独立 sash）+ `iZ8XS`（fill_container）。
+   1px sash 作为独立 grid track 居中，两侧各 `(列宽 − 1) / 2`（826 独占时 = 412.5px 严格 1:1）。
+   不加拖拽手柄（稿面未画热区与比例值）。 */
 .markdownLayout[data-markdown-mode='split'] {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) 1px minmax(0, 1fr);
+}
+.markdownSash {
+  display: none;
+}
+.markdownLayout[data-markdown-mode='split'] .markdownSash {
+  display: block;
+  width: 1px;
+  height: 100%;
+  background: var(--corum-glass-border);
 }
 .markdownSource,
 .markdownRendered {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  background: var(--corum-bg-deep);
 }
-.markdownLayout[data-markdown-mode='split'] .markdownRendered {
-  border-left: 1px solid var(--corum-glass-border);
-  padding-left: 12px;
-}
+/* `@container (max-width: 560px)` 的基准容器是 `.code`（`:777` `container-type: inline-size`）。
+   Markdown 双栏在窄窗口/窄工作区下仍可上下堆叠，但两栏仍 1:1 等宽、无左右 padding 与额外内垫。 */
 @container (max-width: 560px) {
   .markdownLayout[data-markdown-mode='split'] {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) 1px minmax(0, 1fr);
   }
-  .markdownLayout[data-markdown-mode='split'] .markdownRendered {
-    border-left: 0;
-    border-top: 1px solid var(--corum-glass-border);
-    padding-left: 0;
-    padding-top: 12px;
+  .markdownLayout[data-markdown-mode='split'] .markdownSash {
+    width: 100%;
+    height: 1px;
   }
 }
 
@@ -1424,6 +1433,79 @@ body[data-ds-dark-theme] .mdToolbarBookIcon {
   border: none;
   margin: 0;
   background: var(--corum-glass-border);
+}
+
+/* ── S23 `iZ8XS` 双栏预览窄栏密度分档（只在 split 态生效，S11 `.previewMarkdown` 原值一字不动） ── */
+.markdownLayout[data-markdown-mode='split'] .previewMarkdown {
+  padding: 20px 24px;
+  gap: 12px;
+  --corum-orch-code: #F1EDE2;
+  --dsw-font-markdown-base: 13px/1.6 var(--dsw-font-family);
+  --dsw-font-markdown-base-line-height: 1.6;
+  --dsw-font-markdown-base-strong: 600 13px/1.6 var(--dsw-font-family);
+  --dsw-font-markdown-h1: 700 22px/30px var(--dsw-font-family);
+  --dsw-font-markdown-h1-font-size: 22px;
+  --dsw-font-markdown-h1-font-weight: 700;
+  --dsw-font-markdown-h2: 600 16px/24px var(--dsw-font-family);
+  --dsw-font-markdown-h2-font-size: 16px;
+  --dsw-font-markdown-h2-font-weight: 600;
+  line-height: 1.6;
+}
+/* 段落 lineHeight 1.6、H1 22/700、H2 16/600（h3 稿面未画，沿用 `--dsw-font-markdown-h3` 15/700）。 */
+.markdownLayout[data-markdown-mode='split'] .previewMarkdown.previewMarkdown p {
+  font: var(--dsw-font-markdown-base);
+  line-height: 1.6;
+}
+.markdownLayout[data-markdown-mode='split'] .previewMarkdown.previewMarkdown h1 {
+  font: 700 22px/30px var(--dsw-font-family);
+  font-weight: 700;
+}
+.markdownLayout[data-markdown-mode='split'] .previewMarkdown.previewMarkdown h2 {
+  font: 600 16px/24px var(--dsw-font-family);
+  font-weight: 600;
+}
+/* 引用文字 `KCM21`：12px italic `$label-secondary`（S11 为 12.5px）。 */
+.markdownLayout[data-markdown-mode='split'] .previewMarkdown.previewMarkdown blockquote p,
+.markdownLayout[data-markdown-mode='split'] .previewMarkdown.previewMarkdown blockquote {
+  font-size: 12px;
+  font-style: italic;
+  line-height: 1.6;
+}
+/* 代码块 `OoeXc`：padding [10,12]、内部 gap 4、fill `$orch-code`（light #F1EDE2 / dark #101018，与 TerminalPanel 同源显式声明）、1px inner 边框。
+   代码行字 12px；自绘 header 按 brief 保留（S23 只画了 6 个样本块，header 判为未画差异）。 */
+:global(body[data-ds-dark-theme]) .markdownLayout[data-markdown-mode='split'] .previewMarkdown {
+  --corum-orch-code: #101018;
+}
+.markdownLayout[data-markdown-mode='split'] .previewMarkdown.previewMarkdown :global(.md-code-block) {
+  --dsl-code-block-background: var(--corum-orch-code);
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid var(--corum-glass-border);
+  background: var(--corum-orch-code);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.markdownLayout[data-markdown-mode='split'] .previewMarkdown.previewMarkdown :global(.md-code-block) :where(pre) {
+  background: var(--corum-orch-code) !important;
+  font-size: 12px;
+  line-height: 18px;
+}
+/* header 与内容间距改由父级 `gap: 4px` 承担（S11 是 margin-bottom: 6px）。 */
+.markdownLayout[data-markdown-mode='split'] .mdCodeHeader {
+  margin-bottom: 0;
+}
+/* S23 `iyCYE` 同步滚动提示：11px `$label-dimmed`、文档流内（非 absolute）、无卡片底/边框/图标/按钮。 */
+.mdSyncHint {
+  margin-top: 12px;
+  font-family: 'Inter', var(--dsw-font-family);
+  font-size: 11px;
+  font-weight: normal;
+  line-height: 16px;
+  color: var(--dsw-alias-label-dimmed);
+  background: transparent;
+  border: none;
+  position: static;
 }
 
 .previewMedia {

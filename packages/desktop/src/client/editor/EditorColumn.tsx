@@ -63,6 +63,7 @@ import { READONLY_LARGE_FILE_DESCRIPTION, isFileTooLargeError, readonlyBreadcrum
 import { ContextWindow, ReferenceBrowser, type ReferenceTargetLocation } from './SymbolSurfaces.tsx'
 import type { CrossFileReferencesResult } from './cross-file-references.ts'
 import { ProjectSearchPanel } from './ProjectSearchPanel.tsx'
+import type { MarkdownSyncSourceEditor } from './markdown-scroll-sync.ts'
 import type { ProjectSearchOptions, ProjectSearchResult } from './corum-fs-client.ts'
 import { clampExplorerPinnedHeight, deriveWordHighlightHudView, pinReferenceBrowser, referenceItemWorkspacePath, sliceContextAroundLine, stepWordHighlightIndex, uriToWorkspacePath, type PinnedReferenceSnapshot, type ReferenceGroupWithPath } from './symbol-surfaces-state.ts'
 import { SPLIT_PANE_MIN_WIDTH, clampSplitRatio, computeOverflowMenuPosition, computeTabOverflow, estimateTabWidth, formatOverflowTabLabel, mergeTabGroups, shouldAutoCollapseExplorerForSplit, type EditorGroupId, type TabOverflowResult } from './editor-tab-groups.ts'
@@ -1044,6 +1045,33 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     didInitialSplitCollapseCheckRef.current = true
     if (splitEditor) applySplitAutoCollapse()
   }, [splitEditor, applySplitAutoCollapse])
+
+  // ── S23 `FkQSZ`「Markdown 双栏同步预览（S23）时，自动释放全部 826 宽」 ──
+  // 与 S6 `splitEditor` 共用 `explorerBeforeAutoCollapseRef` 快照通道但互不覆盖快照：
+  // ① 首次进入 Markdown 双栏时若资源管理器处于展开态，记录 `{collapsed, width}` 快照并收起；
+  //    已处于自动收起（快照非 null）或用户本来就收起时不重复触发、不覆盖原快照。
+  // ② Markdown 双栏退出且 S6 分栏未接管时，按快照恢复原收起态与原宽度；用户在双栏期间手动唤出/收起过资源管理器
+  //    （`onToggleExplorerCollapsed` 已把快照清空）则尊重用户最新选择、不回滚。
+  // ③ 持久化沿用 `persistedExplorerCollapsed`（快照存在期间写用户原收起态），绝不把临时收起写进 localStorage。
+  // S23 双栏 Monaco 实例引用（A/B 两组各自保存，避免 S6 分栏时跨组串线；离开 split 态由 Monaco 卸载回调清空）。
+  const [mdSyncEditors, setMdSyncEditors] = useState<Record<EditorGroupId, MarkdownSyncSourceEditor | null>>({ A: null, B: null })
+  const activeMarkdownSplit = activeTab?.kind === 'markdown' && activeTab.viewMode === 'split'
+  const applyMarkdownSplitAutoCollapse = useCallback(() => {
+    if (explorerBeforeAutoCollapseRef.current !== null || explorerCollapsed) return
+    explorerBeforeAutoCollapseRef.current = { collapsed: explorerCollapsed, width: explorerWidth }
+    setExplorerCollapsed(true)
+  }, [explorerCollapsed, explorerWidth])
+  const prevMarkdownSplitRef = useRef(false)
+  useLayoutEffect(() => {
+    const wasSplit = prevMarkdownSplitRef.current
+    prevMarkdownSplitRef.current = activeMarkdownSplit
+    // 只在「进入 split」的沿触发收起、在「退出 split」的沿恢复；用户在 split 期间手动唤出资源管理器时
+    // `activeMarkdownSplit` 仍为 true，effect 不重复触发，不会把用户刚展开的面板又收回去。
+    if (activeMarkdownSplit && !wasSplit) applyMarkdownSplitAutoCollapse()
+    else if (!activeMarkdownSplit && wasSplit && !splitEditor) restoreExplorerAfterSplit()
+    // 若退出 Markdown split 时 S6 `splitEditor` 仍开着，快照保留不释放，待 `splitEditor` 关闭时由其既有
+    // `closeSplitEditor` → `restoreExplorerAfterSplit` 统一恢复（避免两套分栏互相提前弹开面板）。
+  }, [activeMarkdownSplit, splitEditor, applyMarkdownSplitAutoCollapse, restoreExplorerAfterSplit])
 
   // 持久化给用户的资源管理器收起态：分栏自动收起只是临时视图态，写盘/缓存时记用户原收起态，避免刷新后把临时收起固化成用户偏好。
   const persistedExplorerCollapsed = explorerBeforeAutoCollapseRef.current?.collapsed ?? explorerCollapsed
@@ -3299,9 +3327,13 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
                       onFindSessionChange={session => handleFindSessionChange(groupId, session)}
                       disposePaths={disposePaths}
                       registerBridge={isFocused}
+                      onEditorInstance={(inst) => {
+                        setMdSyncEditors(prev => (prev[groupId] === inst ? prev : { ...prev, [groupId]: inst }))
+                      }}
                     />
                   </div>
                 )}
+                {tab.viewMode === 'split' && <div className={css.markdownSash} role="separator" aria-orientation="vertical" data-markdown-sash="" />}
                 {tab.viewMode !== 'source' && (
                   <div className={css.markdownRendered}>
                     <MarkdownPreview
@@ -3310,6 +3342,8 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
                       path={tab.path}
                       workspaceRoot={projectRoot}
                       readBinary={readBinary}
+                      variant={tab.viewMode === 'split' ? 'split' : 'page'}
+                      syncSourceEditor={tab.viewMode === 'split' ? mdSyncEditors[groupId] : null}
                       onOpenFile={relPath => openFileInGroup(groupId, relPath, { pin: true })}
                       onRevealLine={(line) => {
                         // 等目标 tab 的 Monaco 挂载并注册桥后再跳行（最多重试 15 次，约 1.5s）

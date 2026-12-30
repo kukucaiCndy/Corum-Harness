@@ -123,6 +123,8 @@ export interface MonacoEditorProps {
   registerBridge?: boolean
   /** 自建查找替换会话回调：会话创建后交给外层（驱动文档流内嵌 `FindReplaceBanner`）。 */
   onFindSessionChange?: ((session: FindSession | null) => void) | undefined
+  /** 可选：编辑器实例创建完成后回调（传实例本身，供 S23 双栏同步滚动读取/写入滚动位置；dispose 时回调 null）。不传不影响既有调用方。 */
+  onEditorInstance?: ((instance: MonacoEditorApi.IStandaloneCodeEditor | null) => void) | undefined
 }
 
 export interface EditorSelection {
@@ -268,7 +270,7 @@ function disposeModels(paths: readonly string[]): void {
  * @param props - see {@link MonacoEditorProps}.
  * @returns the host div Monaco mounts into.
  */
-export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = true, className, editable = false, onContentChange, onCursorChange, onLineEndingChange, onSymbolInfo, onWordHighlightEnabledChange, onWordHighlightStep, onDiagnosticsCount, disposePaths, registerBridge = true, onFindSessionChange }: MonacoEditorProps): React.ReactElement {
+export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = true, className, editable = false, onContentChange, onCursorChange, onLineEndingChange, onSymbolInfo, onWordHighlightEnabledChange, onWordHighlightStep, onDiagnosticsCount, disposePaths, registerBridge = true, onFindSessionChange, onEditorInstance }: MonacoEditorProps): React.ReactElement {
   const modelPath = `${modelScope}\0${file.path}`
   const boundPath = useRef<string | null>(null)
   const onAddSelectionRef = useRef(onAddSelection)
@@ -312,6 +314,8 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
   onDiagnosticsCountRef.current = onDiagnosticsCount
   const onFindSessionChangeRef = useRef(onFindSessionChange)
   onFindSessionChangeRef.current = onFindSessionChange
+  const onEditorInstanceRef = useRef(onEditorInstance)
+  onEditorInstanceRef.current = onEditorInstance
 
   // One-time: install the worker environment before the first editor exists.
   useEffect(() => {
@@ -406,6 +410,7 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
         formatOnType: false,
       })
       editorRef.current = instance
+      onEditorInstanceRef.current?.(instance)
       disposeMinimapViewport = installMinimapViewport(instance)
       // S5 自建查找替换横幅：覆盖 `actions.find` / `actions.findWithSelection` /
       // `editor.action.startFindReplaceAction`（含 ⌘F / ⌘⌥F / Ctrl+H 键绑）为打开自建横幅，
@@ -672,6 +677,7 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
       if (getCorumMonacoInstance() === bridgeInstanceRef.current) setCorumMonacoInstance(undefined)
       const view = editorRef.current?.saveViewState()
       if (view && boundPath.current !== null) viewStates.set(boundPath.current, view)
+      onEditorInstanceRef.current?.(null)
       editorRef.current?.dispose()
       editorRef.current = null
     }

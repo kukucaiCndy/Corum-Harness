@@ -820,6 +820,21 @@ importers:
       lucide-react:
         specifier: ^0.460.0
         version: 0.460.0(react@18.3.1)
+      mdast-util-from-markdown:
+        specifier: ^2.0.2
+        version: 2.1.0
+      mdast-util-gfm:
+        specifier: ^3.0.0
+        version: 3.1.0
+      mdast-util-math:
+        specifier: ^3.0.0
+        version: 3.0.0
+      micromark-extension-gfm:
+        specifier: ^3.0.0
+        version: 3.0.0
+      micromark-extension-math:
+        specifier: ^3.1.0
+        version: 3.1.0
       monaco-editor:
         specifier: 0.56.0
         version: 0.56.0
@@ -842,6 +857,9 @@ importers:
       '@tsdown/css':
         specifier: ^0.22.14
         version: 0.22.14(jiti@2.7.0)(postcss@8.5.30)(tsdown@0.22.14)(tsx@4.23.15)(yaml@2.9.1)
+      '@types/mdast':
+        specifier: ^4.0.0
+        version: 4.0.4
       '@types/node':
         specifier: ^22.20.0
         version: 22.20.5
@@ -2765,7 +2783,7 @@ importers:
         version: 0.2.1-rc.3(@deepseek-ai/cordis@4.0.5)(@deepseek-ai/dsh-brand@0.2.1-rc.3(@deepseek-ai/cordis@4.0.5))(@deepseek-ai/dsh-session@0.2.1-rc.3(@deepseek-ai/cordis@4.0.5)(@deepseek-ai/dsh-scope@0.2.1-rc.3(@deepseek-ai/cordis@4.0.5)))(@deepseek-ai/dsh-timeout@0.2.1-rc.3(@deepseek-ai/cordis@4.0.5))
       '@deepseek-ai/dsh-session-query':
         specifier: 0.2.1-rc.3
-        version: 0.2.1-rc.3(d77e1b30e5c6adab45f7965577d18280)
+        version: 0.2.1-rc.3(f147644aea94227549cce5a398340771)
       '@deepseek-ai/schemastery':
         specifier: 3.18.5
         version: 3.18.5
