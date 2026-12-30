@@ -13,7 +13,7 @@
  * 右键菜单、行内重命名与拖拽移动全部保留。
  * @module corum-desktop/client/editor/ExplorerPane
  */
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { ConnectionGenerationState } from '@deepseek-ai/dsh-client-connection/client'
 import type { LucideIcon } from 'lucide-react'
@@ -58,14 +58,14 @@ export interface ExplorerPaneInjected {
   onSelectionChange?: (paths: string[]) => void
   /** 刷新生成号（watch/新建/删除/重命名 bump → 局部重载已展开目录）。 */
   refreshGen: number
-  /** 新建文件（父目录 + 文件名）。 */
-  onCreateFile: (parentDir: string, name: string) => void
-  /** 新建文件夹（父目录 + 文件夹名）。 */
-  onCreateFolder: (parentDir: string, name: string) => void
+  /** 新建文件（父目录 + 文件名）；返回 Promise<boolean> 时输入行据其成败决定关闭或保留并报错。 */
+  onCreateFile: (parentDir: string, name: string) => void | Promise<boolean | void>
+  /** 新建文件夹（父目录 + 文件夹名）；返回 Promise<boolean> 时输入行据其成败决定关闭或保留并报错。 */
+  onCreateFolder: (parentDir: string, name: string) => void | Promise<boolean | void>
   /** 删除路径（EditorColumn confirm + tab 联动）。 */
   onDeletePath: (path: string, isDir: boolean) => void
-  /** 重命名路径（EditorColumn RPC + tab 路径同步）。 */
-  onRenamePath: (from: string, newName: string) => void
+  /** 重命名路径（EditorColumn RPC + tab 路径同步）；返回 Promise<boolean> 时据其成败关行或留行报错。 */
+  onRenamePath: (from: string, newName: string) => void | Promise<boolean | void>
   /** 移动路径（跨目录拖拽；to = 完整目标路径）。 */
   onMovePath: (from: string, to: string) => void
   /** 复制文件/目录（VS Code「复制」+「粘贴」语义：同目录自动加「 副本」后缀）。 */
@@ -141,6 +141,28 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 /** Join a relative path under the root ('/' = root). */
 function joinPath(parent: string, name: string): string {
   return parent === '/' ? `/${name}` : `${parent}/${name}`
+}
+
+/** 行内新建/重命名单个文件名的长度上限（字符数；跨平台常见单段上限 255 以内再留安全余量取 255）。 */
+export const MAX_INLINE_NAME_LENGTH = 255
+
+/**
+ * 行内新建/重命名客户端文件名预检（纯函数，返回错误文案或 null）：
+ * - 空串（trim 后）/ `.` / `..`；
+ * - 含 `/` 或 `\`（防 host `mkdir(dirname(target), {recursive:true})` 顺带创建多级目录）；
+ * - 控制字符 / NUL / 结尾空格或点（Windows 不兼容）；
+ * - 超长名（>255 字符）。
+ * 注意：重名预检另在组件内做（`listDir` 会过滤 `.` 开头的隐藏项，隐藏点文件重名须靠 host `wx` 根治）。
+ */
+export function validateInlineName(rawName: string): string | null {
+  if (typeof rawName !== 'string' || rawName.trim() === '') return '名称不能为空'
+  const name = rawName.trim()
+  if (name === '.' || name === '..') return '名称不能是 . 或 ..'
+  if (name.includes('/') || name.includes('\\')) return '名称不能包含 / 或 \\'
+  if (/[\u0000-\u001f]/.test(name)) return '名称不能包含控制字符'
+  if (name.endsWith(' ') || name.endsWith('.')) return '名称不能以空格或点结尾'
+  if (name.length > MAX_INLINE_NAME_LENGTH) return `名称过长（不能超过 ${MAX_INLINE_NAME_LENGTH} 个字符）`
+  return null
 }
 
 /** `soe23` 图标条目：lucide 组件 + 稿面轮廓名 + 稿面 token 名（`data-tone`）。 */
@@ -293,6 +315,8 @@ interface ContextMenuState {
 interface RenamingState {
   path: string
   draft: string
+  /** 提交失败/校验未过的内联错误提示（输入行保留）。 */
+  error?: string | null
 }
 
 /** The resource manager sub-pane (see module doc). */
@@ -468,23 +492,55 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, projectRoot, 
     }
   }, [moreMenuOpen])
 
-  // 重命名 input 自动 focus + 选中主名（不含扩展名）。
+  // 重命名 input 自动 focus + 选中主名（不含扩展名）；仅切换目标路径时重选，避免每次按键改选区。
+  const renamingPath = renaming?.path ?? null
   useEffect(() => {
-    if (renaming === null || renameInputRef.current === null) return
+    if (renamingPath === null || renameInputRef.current === null) return
     const input = renameInputRef.current
     input.focus()
-    const dot = renaming.draft.lastIndexOf('.')
-    input.setSelectionRange(0, dot > 0 ? dot : renaming.draft.length)
-  }, [renaming])
+    const dot = input.value.lastIndexOf('.')
+    input.setSelectionRange(0, dot > 0 ? dot : input.value.length)
+  }, [renamingPath])
 
-  const commitRename = useCallback(() => {
+  /** Escape 取消后 input 会随卸载触发 blur——用 ref 标记本次卸载属取消，避免 blur 再触发一次提交。 */
+  const escapeCloseRef = useRef(false)
+
+  /** 在当前目录的可见条目里查重名（dirCache 优先，根目录回退 rootEntries）。 */
+  const siblingNames = useCallback((parentDir: string): string[] | null => {
+    const entries = dirCache[parentDir] ?? (parentDir === '/' ? rootEntries ?? undefined : undefined)
+    return entries === undefined ? null : entries.map(e => e.name)
+  }, [dirCache, rootEntries])
+
+  const commitRename = useCallback(async () => {
     if (renaming === null) return
     const name = renaming.draft.trim()
-    if (name !== '' && name !== renaming.path.split('/').pop()) {
-      onRenamePath(renaming.path, name)
+    const invalid = validateInlineName(name)
+    if (invalid !== null) {
+      setRenaming(prev => prev === null ? null : { ...prev, error: invalid })
+      return
     }
-    setRenaming(null)
-  }, [renaming, onRenamePath])
+    const currentName = renaming.path.split('/').pop() ?? ''
+    if (name === currentName) {
+      setRenaming(null)
+      return
+    }
+    const parentDir = renaming.path.slice(0, renaming.path.lastIndexOf('/')) || '/'
+    const siblings = siblingNames(parentDir)
+    if (siblings !== null && siblings.includes(name)) {
+      setRenaming(prev => prev === null ? null : { ...prev, error: `已存在同名文件/文件夹「${name}」` })
+      return
+    }
+    try {
+      const ok = await onRenamePath(renaming.path, name)
+      if (ok === false) {
+        setRenaming(prev => prev === null ? null : { ...prev, error: prev?.error ?? '重命名失败，请重试' })
+        return
+      }
+      setRenaming(null)
+    } catch (err) {
+      setRenaming(prev => prev === null ? null : { ...prev, error: `重命名失败：${err instanceof Error ? err.message : String(err)}` })
+    }
+  }, [renaming, onRenamePath, siblingNames])
 
   /** tree-header 新建钮：VS Code 语义——优先树选中项（目录→其内；文件→所在
    *  目录），无选中回退激活文件父目录，最后根目录。
@@ -538,18 +594,20 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, projectRoot, 
 
   // ── 新建行内输入（VS Code 语义：在目标目录下插一个 input 行；window.prompt
   // 在 Electron renderer 被禁用「prompt() is not supported」，不可用）。 ──
-  const [creating, setCreating] = useState<{ parentDir: string; kind: 'file' | 'dir'; draft: string } | null>(null)
+  const [creating, setCreating] = useState<{ parentDir: string; kind: 'file' | 'dir'; draft: string; error?: string | null } | null>(null)
   const createInputRef = useRef<HTMLInputElement | null>(null)
+  const creatingKey = creating === null ? null : `${creating.parentDir}\0${creating.kind}`
   useEffect(() => {
-    if (creating === null || createInputRef.current === null) return
+    if (creatingKey === null || createInputRef.current === null) return
     createInputRef.current.focus()
-  }, [creating])
+  }, [creatingKey])
   const startCreate = useCallback((kind: 'file' | 'dir', parentDir: string) => {
     // 确保父目录展开（新建行要显示在其子级首位）
     if (parentDir !== '/' && !expanded.has(parentDir)) {
       onExpandedChange([...expandedPaths, parentDir])
     }
-    setCreating({ parentDir, kind, draft: '' })
+    setRenaming(null)
+    setCreating({ parentDir, kind, draft: '', error: null })
   }, [expanded, expandedPaths, onExpandedChange])
   // 外部 tab 条 `btn-add`（`QLOSG`）触发新建：信号 +1 时在根目录插入真实新建输入行。
   const lastCreateSignalRef = useRef(createRequestSignal ?? 0)
@@ -559,15 +617,51 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, projectRoot, 
     lastCreateSignalRef.current = sig
     if (!noWorkspace) startCreate('file', '/')
   }, [createRequestSignal, noWorkspace, startCreate])
-  const commitCreate = useCallback(() => {
+  const commitCreate = useCallback(async () => {
     if (creating === null) return
     const name = creating.draft.trim()
-    if (name !== '') {
-      if (creating.kind === 'file') onCreateFile(creating.parentDir, name)
-      else onCreateFolder(creating.parentDir, name)
+    const invalid = validateInlineName(name)
+    if (invalid !== null) {
+      setCreating(prev => prev === null ? null : { ...prev, error: invalid })
+      return
     }
+    const siblings = siblingNames(creating.parentDir)
+    if (siblings !== null && siblings.includes(name)) {
+      setCreating(prev => prev === null ? null : { ...prev, error: `已存在同名文件/文件夹「${name}」` })
+      return
+    }
+    try {
+      const ok = creating.kind === 'file'
+        ? await onCreateFile(creating.parentDir, name)
+        : await onCreateFolder(creating.parentDir, name)
+      if (ok === false) {
+        setCreating(prev => prev === null ? null : { ...prev, error: prev?.error ?? '新建失败，请重试' })
+        return
+      }
+      setCreating(null)
+    } catch (err) {
+      setCreating(prev => prev === null ? null : { ...prev, error: `${creating.kind === 'file' ? '新建文件' : '新建文件夹'}失败：${err instanceof Error ? err.message : String(err)}` })
+    }
+  }, [creating, onCreateFile, onCreateFolder, siblingNames])
+
+  /** 进入行内重命名（右键菜单 / F2 共用）：清掉未决新建行，聚焦由 renaming.path effect 处理。 */
+  const startRename = useCallback((path: string) => {
     setCreating(null)
-  }, [creating, onCreateFile, onCreateFolder])
+    setRenaming({ path, draft: path.split('/').pop() ?? '', error: null })
+  }, [])
+
+  /** 三个行内 input 共用的键盘处理：首行 stopPropagation 阻断 Backspace/方向键冒泡到 onTreeKeyDown（P0-1）。 */
+  const onInlineInputKeyDown = useCallback((e: React.KeyboardEvent<HTMLInputElement>, onCommit: () => Promise<void>, onCancel: () => void) => {
+    e.stopPropagation()
+    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+      e.preventDefault()
+      void onCommit()
+    } else if (e.key === 'Escape') {
+      e.preventDefault()
+      escapeCloseRef.current = true
+      onCancel()
+    }
+  }, [])
 
   // ── 树内搜索（VS Code filter：tree-header 下方搜索框，匹配名过滤可见节点）。 ──
   const [filterText, setFilterText] = useState('')
@@ -626,6 +720,9 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, projectRoot, 
   /** 键盘导航（↑↓ 移动 / → 展开或进子 / ← 折叠或回父 / Enter 打开 / F2 重命名 /
    *  Delete 删除 / ⌘C ⌘X ⌘V 复制剪切粘贴——VS Code 树快捷键）。 */
   const onTreeKeyDown = useCallback((e: React.KeyboardEvent) => {
+    // 输入框内按键一律交给输入框自身处理（防 Backspace 冒泡删文件、方向键跳树选中、Enter 误打开）。
+    const target = e.target as HTMLElement | null
+    if (target !== null && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
     // ⌘ 系快捷键（复制/剪切/粘贴）——不依赖可见列表，先处理。
     if (e.metaKey || e.ctrlKey) {
       const key = e.key.toLowerCase()
@@ -701,7 +798,7 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, projectRoot, 
       }
       case 'F2': {
         e.preventDefault()
-        setRenaming({ path: cur.path, draft: cur.path.split('/').pop() ?? '' })
+        startRename(cur.path)
         break
       }
       case 'Delete':
@@ -711,7 +808,7 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, projectRoot, 
         break
       }
     }
-  }, [flattenVisible, selection, expanded, toggle, onOpenFile, onDeletePath, clipboard, pasteInto, selectedDirForCreate])
+  }, [flattenVisible, selection, expanded, toggle, onOpenFile, onDeletePath, clipboard, pasteInto, selectedDirForCreate, startRename])
 
   /** 多选点击（⌘ 切换 / ⇧ 范围 / 普通单选）。 */
   const onNodeClick = useCallback((e: React.MouseEvent, path: string, isDir: boolean) => {
@@ -762,6 +859,71 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, projectRoot, 
     setDragPath(null)
   }, [dragPath, onMovePath])
 
+  /** 过滤态匹配项计数：统计名称自身命中过滤串的节点（不含仅作为祖先被保留显示的目录）。 */
+  const filterMatchCount = useMemo(() => {
+    if (filterText === '') return 0
+    let count = 0
+    const walkFrom = (parentPath: string, entries: FsEntry[]): void => {
+      for (const e of entries) {
+        if (filterMatch(e.name)) count++
+        const childPath = joinPath(parentPath, e.name)
+        if (e.type === 'dir' && dirCache[childPath] !== undefined) {
+          walkFrom(childPath, dirCache[childPath]!)
+        }
+      }
+    }
+    if (rootEntries !== null) walkFrom('/', rootEntries)
+    return count
+  }, [filterText, rootEntries, dirCache, filterMatch])
+
+  /** `zU705` 行内新建/重命名共用行：h26 · `$accent-tint` · accent inner 描边 · 图标 12 · JetBrains Mono 12 · `⏎ 确认`。 */
+  const renderInlineInputRow = (opts: {
+    kind: 'create' | 'rename'
+    isDirIcon: boolean
+    iconName: string
+    draft: string
+    placeholder: string
+    paddingLeft: number
+    error?: string | null | undefined
+    inputRef: { current: HTMLInputElement | null }
+    onChange: (next: string) => void
+    onCommit: () => Promise<void>
+    onCancel: () => void
+  }) => (
+    <Fragment>
+      <div
+        className={css.renameRow}
+        style={{ paddingLeft: opts.paddingLeft }}
+        data-inline-input-row={opts.kind}
+        data-inline-invalid={opts.error ? 'true' : undefined}
+      >
+        {opts.isDirIcon
+          ? <Folder size={12} strokeWidth={1.8} className={css.dirIcon} data-tone="folder-icon" />
+          : <FileTypeIcon name={opts.iconName || 'file.ts'} size={12} />}
+        <input
+          ref={opts.inputRef}
+          className={css.renameInput}
+          placeholder={opts.placeholder}
+          value={opts.draft}
+          onChange={(e) => opts.onChange(e.target.value)}
+          onBlur={() => {
+            if (escapeCloseRef.current) {
+              escapeCloseRef.current = false
+              return
+            }
+            void opts.onCommit()
+          }}
+          onKeyDown={(e) => onInlineInputKeyDown(e, opts.onCommit, opts.onCancel)}
+          onClick={(e) => e.stopPropagation()}
+        />
+        <span className={css.renameHint}>⏎ 确认</span>
+      </div>
+      {opts.error != null && opts.error !== '' && (
+        <div className={css.inlineError} role="alert" data-inline-error={opts.kind}>{opts.error}</div>
+      )}
+    </Fragment>
+  )
+
   const filtered = filteredVisible()
   const renderNode = (path: string, entry: FsEntry, depth: number) => {
     // 过滤态：不在 filtered 集合内的节点不渲染
@@ -778,25 +940,19 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, projectRoot, 
     return (
       <div key={path}>
         {isRenaming ? (
-          <div className={css.renameRow} style={{ paddingLeft: 6 + depth * 14 }}>
-            {isDir
-              ? <Folder size={11} strokeWidth={1.8} className={css.dirIcon} data-tone="folder-icon" />
-              : <FileTypeIcon name={entry.name} size={11} />}
-            <input
-              ref={renameInputRef}
-              className={css.renameInput}
-              value={renaming.draft}
-              onChange={(e) => setRenaming({ path: renaming.path, draft: e.target.value })}
-              onBlur={commitRename}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') commitRename()
-                if (e.key === 'Escape') setRenaming(null)
-                // IME composition（中文输入 Enter 确认候选不误提交）
-                if (e.key === 'Enter' && e.nativeEvent.isComposing) return
-              }}
-              onClick={(e) => e.stopPropagation()}
-            />
-          </div>
+          renderInlineInputRow({
+            kind: 'rename',
+            isDirIcon: isDir,
+            iconName: renaming.draft.trim(),
+            draft: renaming.draft,
+            placeholder: '新名称',
+            paddingLeft: 6 + depth * 14,
+            error: renaming.error,
+            inputRef: renameInputRef,
+            onChange: (draft) => setRenaming(prev => prev === null ? null : { ...prev, draft, error: null }),
+            onCommit: commitRename,
+            onCancel: () => setRenaming(null),
+          })
         ) : (
           <button
             type="button"
@@ -859,26 +1015,19 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, projectRoot, 
         {isDir && isExpanded && children !== undefined && (
           <div>
             {/* 新建行（在本目录下创建时插入子级首位） */}
-            {creating !== null && creating.parentDir === path && (
-              <div className={css.renameRow} style={{ paddingLeft: 6 + (depth + 1) * 14 }}>
-                {creating.kind === 'dir'
-                  ? <Folder size={11} strokeWidth={1.8} className={css.dirIcon} data-tone="folder-icon" />
-                  : <FileTypeIcon name="untitled" size={11} />}
-                <input
-                  ref={createInputRef}
-                  className={css.renameInput}
-                  placeholder={creating.kind === 'dir' ? '文件夹名' : '文件名'}
-                  value={creating.draft}
-                  onChange={(e) => setCreating({ ...creating, draft: e.target.value })}
-                  onBlur={commitCreate}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) commitCreate()
-                    if (e.key === 'Escape') setCreating(null)
-                  }}
-                  onClick={(e) => e.stopPropagation()}
-                />
-              </div>
-            )}
+            {creating !== null && creating.parentDir === path && renderInlineInputRow({
+              kind: 'create',
+              isDirIcon: creating.kind === 'dir',
+              iconName: creating.draft.trim(),
+              draft: creating.draft,
+              placeholder: creating.kind === 'dir' ? '文件夹名' : '文件名',
+              paddingLeft: 6 + (depth + 1) * 14,
+              error: creating.error,
+              inputRef: createInputRef,
+              onChange: (draft) => setCreating(prev => prev === null ? null : { ...prev, draft, error: null }),
+              onCommit: commitCreate,
+              onCancel: () => setCreating(null),
+            })}
             {children.map(child => renderNode(joinPath(path, child.name), child, depth + 1))}
             {children.length === 0 && creating?.parentDir !== path && <div className={css.emptyDir}>空目录</div>}
           </div>
@@ -992,22 +1141,26 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, projectRoot, 
         </div>,
         document.body,
       )}
-      {/* 树内搜索框（VS Code filter：点击搜索钮展开/收起；Escape 清空并收起）。 */}
+      {/* 树过滤条 `W1UU5S`：h30 · `$bg-deep` · bottom 1px `$glass-border` · sliders-horizontal 11 `$brand-accent` · JetBrains Mono 11.5 · 「N 项匹配」。 */}
       {showFilter && (
-        <div className={css.filterRow}>
+        <div className={css.filterRow} data-explorer-filter="">
+          <SlidersHorizontal size={11} strokeWidth={1.8} className={css.filterIcon} aria-hidden="true" />
           <input
             ref={filterInputRef}
             className={css.filterInput}
-            placeholder="搜索文件名…"
+            placeholder="过滤文件名…"
             value={filterText}
             onChange={(e) => setFilterText(e.target.value)}
             onKeyDown={(e) => {
+              e.stopPropagation()
               if (e.key === 'Escape') {
+                e.preventDefault()
                 setFilterText('')
                 setShowFilter(false)
               }
             }}
           />
+          {filterText !== '' && <span className={css.filterCount} data-filter-match-count="">{filterMatchCount} 项匹配</span>}
         </div>
       )}
       {/* QdSbb — tree-body。 */}
@@ -1049,26 +1202,19 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, projectRoot, 
         )}
         {!noWorkspace && rootEntries === null && rootError === null && <div className={css.emptyDir}>加载中…</div>}
         {/* 根目录新建行（在根下创建时插入首位） */}
-        {creating !== null && creating.parentDir === '/' && (
-          <div className={css.renameRow} style={{ paddingLeft: 6 }}>
-            {creating.kind === 'dir'
-              ? <Folder size={11} strokeWidth={1.8} className={css.dirIcon} data-tone="folder-icon" />
-              : <FileTypeIcon name="untitled" size={11} />}
-            <input
-              ref={createInputRef}
-              className={css.renameInput}
-              placeholder={creating.kind === 'dir' ? '文件夹名' : '文件名'}
-              value={creating.draft}
-              onChange={(e) => setCreating({ ...creating, draft: e.target.value })}
-              onBlur={commitCreate}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing) commitCreate()
-                if (e.key === 'Escape') setCreating(null)
-              }}
-              onClick={(e) => e.stopPropagation()}
-            />
-          </div>
-        )}
+        {creating !== null && creating.parentDir === '/' && renderInlineInputRow({
+          kind: 'create',
+          isDirIcon: creating.kind === 'dir',
+          iconName: creating.draft.trim(),
+          draft: creating.draft,
+          placeholder: creating.kind === 'dir' ? '文件夹名' : '文件名',
+          paddingLeft: 6,
+          error: creating.error,
+          inputRef: createInputRef,
+          onChange: (draft) => setCreating(prev => prev === null ? null : { ...prev, draft, error: null }),
+          onCommit: commitCreate,
+          onCancel: () => setCreating(null),
+        })}
         {!noWorkspace && rootEntries?.map(entry => renderNode(joinPath('/', entry.name), entry, 0))}
       </div>
       {/* 右键菜单 `cmvPu`（$menu-bg 不透明底，fixed + portal 到 body；边缘翻转）。 */}
@@ -1105,7 +1251,7 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, projectRoot, 
               <div className={css.contextMenuDivider} />
               <button type="button" className={`${css.contextMenuItem} ${css.contextMenuAccent}`} onClick={() => { onAddToChat(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}><MessageSquarePlus size={12} width={12} height={12} style={{ flex: 'none' }} />引用到上下文</span></button>
               <div className={css.contextMenuDivider} />
-              <button type="button" className={css.contextMenuItem} onClick={() => { setRenaming({ path: contextMenu.path, draft: contextMenu.path.split('/').pop() ?? '' }); setContextMenu(null) }}><span className={css.contextMenuLabel}>重命名</span></button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { startRename(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>重命名</span></button>
               <button type="button" className={css.contextMenuItem} onClick={() => { loadDir(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>刷新</span></button>
               <button type="button" className={`${css.contextMenuItem} ${css.contextMenuDanger}`} onClick={() => { onDeletePath(contextMenu.path, true); setContextMenu(null) }}><span className={css.contextMenuLabel}>删除</span></button>
             </>
@@ -1132,7 +1278,7 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, projectRoot, 
                 <button type="button" className={css.contextMenuItem} onClick={() => { onCompare(compareSource, contextMenu.path); setCompareSource(null); setContextMenu(null) }}><span className={css.contextMenuLabel}>与已选项目比较</span></button>
               )}
               <div className={css.contextMenuDivider} />
-              <button type="button" className={css.contextMenuItem} onClick={() => { setRenaming({ path: contextMenu.path, draft: contextMenu.path.split('/').pop() ?? '' }); setContextMenu(null) }}><span className={css.contextMenuLabel}>重命名</span></button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { startRename(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>重命名</span></button>
               <button type="button" className={`${css.contextMenuItem} ${css.contextMenuDanger}`} onClick={() => { onDeletePath(contextMenu.path, false); setContextMenu(null) }}><span className={css.contextMenuLabel}>删除</span></button>
             </>
           )}

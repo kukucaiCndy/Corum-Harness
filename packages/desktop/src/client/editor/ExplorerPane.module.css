@@ -498,29 +498,57 @@ body[data-ds-dark-theme] .moreMenu {
   background: var(--corum-glass-border);
 }
 
-/* ── 行内重命名 / 新建（与树行同高 24、同缩进） ── */
+/* ── 行内重命名 / 新建 `zU705`（新建与重命名共用同一套）：
+   h26 · fill `$accent-tint` · 1px `$brand-accent` inner 描边（box-shadow inset 不占布局盒）
+   · gap 6 · pad [0,8,0,34]（paddingLeft 由内联「6 + depth×14」覆盖，根目录 6）
+   · 图标 12×12 · JetBrains Mono 12 · input 去框透明底 + caret accent · 右侧「⏎ 确认」Inter 10。 ── */
 .renameRow {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   width: 100%;
-  height: 24px;
-  padding: 0 8px 0 6px;
+  height: 26px;
+  flex: none;
+  padding: 0 8px 0 34px;
+  border-radius: 0;
+  background: var(--corum-accent-tint);
+  box-shadow: inset 0 0 0 1px var(--corum-brand-accent);
   box-sizing: border-box;
+}
+.renameRow .fileIcon,
+.renameRow .dirIcon {
+  width: 12px !important;
+  height: 12px !important;
 }
 .renameInput {
   flex: 1;
   min-width: 0;
-  padding: 0 4px;
-  height: 20px;
-  border: 1px solid var(--corum-brand-accent);
+  padding: 0;
+  height: 24px;
+  border: none;
   border-radius: 0;
-  background: var(--corum-glass-1);
+  background: transparent;
+  caret-color: var(--corum-brand-accent);
   color: var(--dsw-alias-label-primary);
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
-  font-family: var(--corum-ui-font-family, inherit);
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
   outline: none;
   box-sizing: border-box;
+}
+.renameHint {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--corum-brand-accent);
+  white-space: nowrap;
+}
+.inlineError {
+  flex: none;
+  padding: 2px 8px 4px 34px;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  line-height: 1.4;
+  color: var(--dsw-alias-state-error-primary);
 }
 
 .nodeDropTarget {
@@ -536,29 +564,57 @@ body[data-ds-dark-theme] .moreMenu {
   outline-offset: -1px;
 }
 
+/* ── 树过滤条 `W1UU5S`：h30 · fill `$bg-deep`（light #E6E0D0 / dark #08080F）· bottom 1px `$glass-border`
+   · pad [0,10] · gap 6 · 左 sliders-horizontal 11 `$brand-accent` · input JetBrains Mono 11.5 无边框透明底
+   · 右侧「N 项匹配」Inter 10.5 `$label-tertiary`。 ── */
 .filterRow {
   flex: none;
-  padding: 4px 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--corum-glass-border);
+  background: var(--corum-bg-deep, #E6E0D0);
   box-sizing: border-box;
 }
+body[data-ds-dark-theme] .filterRow {
+  background: var(--corum-bg-deep, #08080F);
+}
+.filterIcon {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  color: var(--corum-brand-accent);
+}
 .filterInput {
-  width: 100%;
-  height: 24px;
-  padding: 0 8px;
-  border: 1px solid var(--corum-glass-border);
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0;
+  border: none;
   border-radius: 0;
-  background: var(--corum-glass-1);
+  background: transparent;
   color: var(--dsw-alias-label-primary);
-  font-size: calc(12px * var(--corum-ui-font-scale, 1));
-  font-family: var(--corum-ui-font-family, inherit);
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
   outline: none;
   box-sizing: border-box;
 }
 .filterInput:focus {
-  border-color: var(--corum-brand-accent);
+  border: none;
+  outline: none;
 }
 .filterInput::placeholder {
   color: var(--dsw-alias-label-tertiary);
+}
+.filterCount {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
 }
 .tbActive {
   background: var(--corum-accent-tint);

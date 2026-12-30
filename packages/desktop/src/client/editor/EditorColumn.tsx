@@ -50,6 +50,7 @@ import { ImagePreview, MarkdownPreview, SvgPreview, VideoPreview, formatAssetByt
 import { BrowserPanel } from './BrowserPanel.tsx'
 import { SaveAsPanel, isWorkspaceRelPathSafe } from './SaveAsPanel.tsx'
 import { UnsavedCloseDialog } from './UnsavedCloseDialog.tsx'
+import { DeleteConfirmDialog } from './DeleteConfirmDialog.tsx'
 import css from './EditorColumn.module.css'
 import { isExternalPreviewPath, workspaceRelativePath } from '../../shared/preview-path.ts'
 import { formatDiffBreadcrumbCount } from './diff-summary.ts'
@@ -865,6 +866,7 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
   // ── 统一弹窗（替原生 alert/confirm）：confirm=双键确认执行 / info=单键错误告知。
   const [dialog, setDialog] = useState<
     | { kind: 'confirm'; title: string; message: string; warning?: string; confirmLabel: string; danger?: boolean; onConfirm: () => void; onCancel?: () => void }
+    | { kind: 'delete'; fileName: string; isDir: boolean; onConfirm: () => void }
     | { kind: 'info'; title: string; message: string }
     | null
   >(null)
@@ -2297,33 +2299,129 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
   const comparisonTabs = groupA.tabs.filter(tab => tab.diff !== undefined)
   const [showComparisons, setShowComparisons] = useState(true)
   // ── 文件树联动回调 ──
-  /** 新建文件（tree-header 钮 / 右键菜单）：父目录下创建空文件并打开。 */
-  const onCreateFile = useCallback(async (parentDir: string, name: string) => {
-    if (projectRoot === null) return
-    const path = parentDir === '/' ? `/${name}` : `${parentDir}/${name}`
-    const result = await writeFile(path, '')
-    if (result.ok) {
+  /**
+   * 移动路径（跨目录拖拽 / 同目录重命名共用）。to = 完整目标路径。
+   * - 成功后把 `from` 及所有已打开子文件的旧路径推入 `disposePaths` 释放旧 Monaco model（防 modelCache 泄漏）；
+   * - 按新路径重算 `language` / `kind` / `viewMode`，并从磁盘重新 `readFile` 刷新 `content` / `savedContent`
+   *   （保证新路径 model 以磁盘内容创建、未 dirty，⌘S 不会拿旧缓冲回退覆盖磁盘）；
+   * - 返回成败（true 成功 / false 失败），失败文案区分「重命名失败」与「移动失败」。
+   */
+  const movePath = useCallback(async (from: string, to: string, action: 'move' | 'rename' = 'move'): Promise<boolean> => {
+    if (projectRoot === null || to === from) return false
+    const label = action === 'rename' ? '重命名' : '移动'
+    try {
+      const result = await renamePath(from, to)
+      if (!result.ok) {
+        console.error(`[explorer] ${label}失败`, from, '→', to, result.error?.message)
+        showError(`${label}失败：${result.error?.message ?? '未知错误'}`)
+        return false
+      }
       setTreeRefreshGen(g => g + 1)
-      // 新文件直接打开
-      void openFile(path)
-    } else {
+      // 收集受影响的已打开旧路径（去重；含目录下已打开子文件）
+      const oldPaths = Array.from(new Set(
+        tabsRef.current
+          .map(t => t.path)
+          .filter(p => p === from || p.startsWith(`${from}/`)),
+      ))
+      // 逐个按新路径读盘刷新缓冲与语言/预览类型（图片/视频为二进制，跳过 read）
+      const loadedByOldPath = new Map<string, { content: string; savedContent: string; language: string; error: string | null; kind: PreviewKind; viewMode: 'source' | 'preview' }>()
+      await Promise.all(oldPaths.map(async (oldPath) => {
+        const newPath = to + oldPath.slice(from.length)
+        const kind = previewKindFromPath(newPath)
+        if (kind === 'image' || kind === 'video') {
+          loadedByOldPath.set(oldPath, { content: '', savedContent: '', language: languageFromPath(newPath, 'plaintext'), error: null, kind, viewMode: initialViewModeForKind(kind) })
+          return
+        }
+        try {
+          const r = await readFile(newPath)
+          if (r.ok && r.value !== undefined) {
+            loadedByOldPath.set(oldPath, {
+              content: r.value.content,
+              savedContent: r.value.content,
+              language: r.value.language || languageFromPath(newPath, 'plaintext'),
+              error: null,
+              kind,
+              viewMode: initialViewModeForKind(kind),
+            })
+          } else {
+            loadedByOldPath.set(oldPath, { content: '', savedContent: '', language: languageFromPath(newPath, 'plaintext'), error: r.error?.message ?? '读取失败', kind, viewMode: initialViewModeForKind(kind) })
+          }
+        } catch (err) {
+          loadedByOldPath.set(oldPath, { content: '', savedContent: '', language: languageFromPath(newPath, 'plaintext'), error: String(err), kind, viewMode: initialViewModeForKind(kind) })
+        }
+      }))
+      // 先推旧路径进 disposePaths（Monaco bind effect 先于 disposePaths effect 执行，会先绑到新路径 model 再 dispose 旧 model）
+      if (oldPaths.length > 0) {
+        setDisposePaths(prev => [...prev, ...oldPaths.filter(p => !prev.includes(p))])
+      }
+      // 已打开 tab 路径同步（含目录下所有文件，A/B 两组一起改）
+      const remapTabs = (prev: EditorGroupState): EditorGroupState => ({
+        activePath: mapActivePath(prev.activePath, from, to),
+        tabs: prev.tabs.map(t => {
+          if (t.path !== from && !t.path.startsWith(`${from}/`)) return t
+          const newPath = to + t.path.slice(from.length)
+          const loaded = loadedByOldPath.get(t.path)
+          return {
+            ...t,
+            path: newPath,
+            title: newPath.split('/').pop() ?? t.title,
+            language: languageFromPath(newPath, loaded?.language ?? t.language),
+            content: loaded?.content ?? t.content,
+            savedContent: loaded?.savedContent ?? t.savedContent,
+            error: loaded !== undefined ? loaded.error : t.error,
+            externalChanged: false,
+            ...(loaded !== undefined ? { kind: loaded.kind, viewMode: loaded.viewMode } : {}),
+          }
+        }),
+      })
+      setGroupA(remapTabs)
+      setGroupB(remapTabs)
+      return true
+    } catch (err) {
+      showError(`${label}失败：${err instanceof Error ? err.message : String(err)}`)
+      return false
+    }
+  }, [projectRoot, renamePath, readFile, showError])
+
+  /** 新建文件（tree-header 钮 / 右键菜单）：父目录下创建空文件并打开；返回成败供行内输入行决定是否关闭。 */
+  const onCreateFile = useCallback(async (parentDir: string, name: string): Promise<boolean> => {
+    if (projectRoot === null) return false
+    const path = parentDir === '/' ? `/${name}` : `${parentDir}/${name}`
+    try {
+      const result = await writeFile(path, '')
+      if (result.ok) {
+        setTreeRefreshGen(g => g + 1)
+        // 新文件直接打开
+        void openFile(path)
+        return true
+      }
       console.error('[explorer] 新建文件失败', path, result.error?.message)
       showError(`新建文件失败：${result.error?.message ?? '未知错误'}`)
+      return false
+    } catch (err) {
+      showError(`新建文件失败：${err instanceof Error ? err.message : String(err)}`)
+      return false
     }
-  }, [writeFile, openFile, showError])
+  }, [projectRoot, writeFile, openFile, showError])
 
-  /** 新建文件夹。 */
-  const onCreateFolder = useCallback(async (parentDir: string, name: string) => {
-    if (projectRoot === null) return
+  /** 新建文件夹；返回成败供行内输入行决定是否关闭。 */
+  const onCreateFolder = useCallback(async (parentDir: string, name: string): Promise<boolean> => {
+    if (projectRoot === null) return false
     const path = parentDir === '/' ? `/${name}` : `${parentDir}/${name}`
-    const result = await mkdirp(path)
-    if (result.ok) {
-      setTreeRefreshGen(g => g + 1)
-    } else {
+    try {
+      const result = await mkdirp(path)
+      if (result.ok) {
+        setTreeRefreshGen(g => g + 1)
+        return true
+      }
       console.error('[explorer] 新建文件夹失败', path, result.error?.message)
       showError(`新建文件夹失败：${result.error?.message ?? '未知错误'}`)
+      return false
+    } catch (err) {
+      showError(`新建文件夹失败：${err instanceof Error ? err.message : String(err)}`)
+      return false
     }
-  }, [mkdirp, showError])
+  }, [projectRoot, mkdirp, showError])
 
   /** 删除文件/文件夹。若文件已打开，关闭其 tab。 */
   const onDeletePath = useCallback(async (path: string, isDir: boolean) => {
@@ -2354,24 +2452,21 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
       }
     }
     setDialog({
-      kind: 'confirm',
-      title: `删除${isDir ? '文件夹' : '文件'}`,
-      message: `确定删除${isDir ? '文件夹' : '文件'}「${name}」？`,
-      ...(isDir ? { warning: '目录内所有内容将被删除。' } : {}),
-      confirmLabel: '删除',
-      danger: true,
+      kind: 'delete',
+      fileName: name,
+      isDir,
       onConfirm: () => { void doDelete() },
     })
-  }, [deletePath, activePath, showError, tabs, releaseExternalTabs])
+  }, [projectRoot, deletePath, showError, releaseExternalTabs])
 
-  /** 重命名文件/文件夹（newName = 新文件名，同目录改名）。已打开 tab 路径同步更新。 */
-  const onRenamePath = useCallback(async (from: string, newName: string) => {
-    if (projectRoot === null) return
+  /** 重命名文件/文件夹（newName = 新文件名，同目录改名）。已打开 tab 路径同步更新；返回成败供行内输入行决定是否关闭。 */
+  const onRenamePath = useCallback(async (from: string, newName: string): Promise<boolean> => {
+    if (projectRoot === null) return false
     const parent = from.slice(0, from.lastIndexOf('/'))
     const to = parent === '' ? `/${newName}` : `${parent}/${newName}`
-    if (to === from) return
-    await movePath(from, to)
-  }, [renamePath])
+    if (to === from) return true
+    return movePath(from, to, 'rename')
+  }, [projectRoot, movePath])
 
   /** 复制文件/文件夹（VS Code「复制」+「粘贴」：同目录自动加「 副本」后缀，
    *  冲突再递增「 副本 2」…）。实现 = read + write（文本级复制；目录暂不支持
@@ -2423,33 +2518,6 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
       showError(`添加到对话失败：${result.error ?? '未知错误'}`)
     }
   }, [addToConversation, showError])
-
-  /** 移动路径（跨目录拖拽 / 同目录重命名共用）。to = 完整目标路径。 */
-  const movePath = useCallback(async (from: string, to: string) => {
-    if (projectRoot === null || to === from) return
-    const result = await renamePath(from, to)
-    if (result.ok) {
-      setTreeRefreshGen(g => g + 1)
-      const newTitle = to.split('/').pop() ?? to
-      // 已打开 tab 路径同步（含目录下所有文件，A/B 两组一起改）
-      const remapTabs = (prev: EditorGroupState): EditorGroupState => ({
-        activePath: mapActivePath(prev.activePath, from, to),
-        tabs: prev.tabs.map(t => {
-          if (t.path === from) return { ...t, path: to, title: newTitle }
-          if (t.path.startsWith(`${from}/`)) {
-            const newPath = to + t.path.slice(from.length)
-            return { ...t, path: newPath, title: newPath.split('/').pop() ?? t.title }
-          }
-          return t
-        }),
-      })
-      setGroupA(remapTabs)
-      setGroupB(remapTabs)
-    } else {
-      console.error('[explorer] 移动失败', from, '→', to, result.error?.message)
-      showError(`移动失败：${result.error?.message ?? '未知错误'}`)
-    }
-  }, [renamePath, showError])
 
   /** tab 激活 → 文件树自动展开父级目录。 */
   useEffect(() => {
@@ -3632,7 +3700,7 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
               onCreateFolder={onCreateFolder}
               onDeletePath={onDeletePath}
               onRenamePath={onRenamePath}
-              onMovePath={movePath}
+              onMovePath={(from, to) => { void movePath(from, to) }}
               onCopyPath={onCopyPath}
               getAbsolutePath={getAbsolutePath}
               revealInFinder={revealInFinder}
@@ -3818,9 +3886,18 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
         />
       )}
 
-      {/* 统一弹窗（替原生 alert/confirm）：confirm=确认执行 / info=错误告知。 */}
+      {/* 统一弹窗：delete=资源管理器删除确认（本屏专用 `dHgst`，不动共享 ConfirmDialog）/ confirm=确认执行 / info=错误告知。 */}
       {dialog !== null && (
-        dialog.kind === 'confirm'
+        dialog.kind === 'delete'
+          ? (
+            <DeleteConfirmDialog
+              fileName={dialog.fileName}
+              isDir={dialog.isDir}
+              onConfirm={() => { const fn = dialog.onConfirm; setDialog(null); fn() }}
+              onCancel={() => { setDialog(null) }}
+            />
+          )
+          : dialog.kind === 'confirm'
           ? (
             <ConfirmDialog
               title={dialog.title}
