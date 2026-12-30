@@ -49,6 +49,7 @@ import { DiffViewer } from './DiffViewer.tsx'
 import { ImagePreview, MarkdownPreview, SvgPreview, VideoPreview, formatAssetByteSize, formatAssetFormat, type AssetPreviewSummary } from './PreviewView.tsx'
 import { BrowserPanel } from './BrowserPanel.tsx'
 import { SaveAsPanel, isWorkspaceRelPathSafe } from './SaveAsPanel.tsx'
+import { UnsavedCloseDialog } from './UnsavedCloseDialog.tsx'
 import css from './EditorColumn.module.css'
 import { isExternalPreviewPath, workspaceRelativePath } from '../../shared/preview-path.ts'
 import { formatDiffBreadcrumbCount } from './diff-summary.ts'
@@ -954,8 +955,11 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       if (isExternalPreviewPath(path)) void releaseExternalPreview(path).catch(() => {})
     }
   }, [releaseExternalPreview])
-  /** 未命名 tab 的「保存到」面板状态（null = 关闭；非 null 时渲染 SaveAsPanel）。 */
-  const [saveAsPanelState, setSaveAsPanelState] = useState<{ tabPath: string; defaultName: string } | null>(null)
+  /** 未命名 tab 的「保存到」面板状态（null = 关闭；非 null 时渲染 SaveAsPanel）。closeOnSave=「保存并关闭」串联：保存成功后关该 tab。 */
+  const [saveAsPanelState, setSaveAsPanelState] = useState<{ tabPath: string; defaultName: string; closeOnSave?: boolean } | null>(null)
+  /** 单个脏 tab 关闭确认目标（`CHvqi` 三键对话框；null = 不弹）。 */
+  const [unsavedCloseTarget, setUnsavedCloseTarget] = useState<{ groupId: EditorGroupId; path: string; title: string } | null>(null)
+  const [unsavedCloseBusy, setUnsavedCloseBusy] = useState(false)
   /** 保存面板正在写盘（busy 时禁用面板输入/按钮并禁止 Esc 取消）。 */
   const [saveAsBusy, setSaveAsBusy] = useState(false)
   /** 保存反馈（每次保存动作重置；「已保存」1.6s 后自动消失）。 */
@@ -1520,41 +1524,35 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
    * `note` 非空表示重建不完整（该文件被整文件覆盖写过等），作为横幅提示如实
    * 告知用户「左侧是尽力重建、可能不等于会话开始时的内容」。
    */
-  /** Close a tab in the owning group. If dirty, confirm first (save / discard / cancel). */
+  /** 立即关闭指定 tab（不弹确认；干净 tab 直关、「不保存」与另存成功后的收口共用）。 */
+  const closeTabNow = useCallback((groupId: EditorGroupId, path: string) => {
+    const otherTabs = groupId === 'B' ? groupA.tabs : groupB.tabs
+    const groupSetter = groupId === 'B' ? setGroupB : setGroupA
+    groupSetter(prev => {
+      const idx = prev.tabs.findIndex(t => t.path === path)
+      if (idx < 0) return prev
+      const next = prev.tabs.filter(t => t.path !== path)
+      const nextActive = prev.activePath === path ? (next[idx] ?? next[idx - 1] ?? null)?.path ?? null : prev.activePath
+      return { tabs: next, activePath: nextActive }
+    })
+    // 同一文件仍开在另一组时保留共享 Monaco model 与外部预览令牌，避免另一组被销毁模型。
+    if (!otherTabs.some(t => t.path === path)) {
+      setDisposePaths(prev => prev.includes(path) ? prev : [...prev, path])
+      releaseExternalTabs([path])
+    }
+  }, [groupA, groupB, releaseExternalTabs])
+
+  /** Close a tab in the owning group. If dirty, ask with CHvqi 三键确认（保存并关闭 / 不保存 / 取消）。 */
   const closeTab = useCallback((groupId: EditorGroupId, path: string) => {
     const targetTabs = groupId === 'B' ? groupB.tabs : groupA.tabs
-    const otherTabs = groupId === 'B' ? groupA.tabs : groupB.tabs
-    const doClose = (): void => {
-      const groupSetter = groupId === 'B' ? setGroupB : setGroupA
-      groupSetter(prev => {
-        const idx = prev.tabs.findIndex(t => t.path === path)
-        if (idx < 0) return prev
-        const next = prev.tabs.filter(t => t.path !== path)
-        const nextActive = prev.activePath === path ? (next[idx] ?? next[idx - 1] ?? null)?.path ?? null : prev.activePath
-        return { tabs: next, activePath: nextActive }
-      })
-      // 同一文件仍开在另一组时保留共享 Monaco model 与外部预览令牌，避免另一组被销毁模型。
-      if (!otherTabs.some(t => t.path === path)) {
-        setDisposePaths(prev => prev.includes(path) ? prev : [...prev, path])
-        releaseExternalTabs([path])
-      }
-    }
     const tab = targetTabs.find(t => t.path === path)
     if (tab === undefined) return
     if (tab.content !== tab.savedContent) {
-      setDialog({
-        kind: 'confirm',
-        title: '关闭标签页',
-        message: `「${tab.title}」有未保存的修改。`,
-        warning: '关闭将丢弃这些修改。',
-        confirmLabel: '仍要关闭',
-        danger: true,
-        onConfirm: doClose,
-      })
+      setUnsavedCloseTarget({ groupId, path, title: tab.title })
       return
     }
-    doClose()
-  }, [groupA, groupB, releaseExternalTabs])
+    closeTabNow(groupId, path)
+  }, [groupA, groupB, closeTabNow])
 
   /** Update content when the user types in Monaco (dirty = differs from disk baseline).
    *  编辑预览 tab → 自动固定；同 path 在另一组也开着时同步 content 投影（同一磁盘文件）。 */
@@ -1624,9 +1622,10 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
    * 未命名 tab 选定工作区相对路径后的保存前检查：
    * 二次校验 → 冲突预检（已被另一 tab 打开）→ 存在性检查（readFile / 图片 readBinary 兜底）→ 覆盖确认 → performSaveUnnamedTab。
    * 返回 true 表示流程已收口（调用方可关保存面板）；返回 false 表示取消/未写盘且保存面板仍需保留。
+   * `onSaved` 仅在 `performSaveUnnamedTab` 真正写盘成功（返回 true）时触发（供「保存并关闭」串联关 tab 用，不受「未写盘也关面板」分支干扰）。
    * 注意：React 状态驱动的 ConfirmDialog 不 await —— 用户点「覆盖」时在 onConfirm 里调 performSaveUnnamedTab。
    */
-  const saveUnnamedTabToRelPath = useCallback(async (tab: EditorTab, relPath: string): Promise<boolean> => {
+  const saveUnnamedTabToRelPath = useCallback(async (tab: EditorTab, relPath: string, onSaved?: () => void): Promise<boolean> => {
     // 防御性二次校验（不信任面板返回值）：必须单 `/` 开头、非空目录/文件段，不含 `..` / `.` / 空段 / 反斜杠 / 盘符 / 协议头。
     if (!isWorkspaceRelPathSafe(relPath)) {
       flashSaveFeedback({ kind: 'failed', message: '保存路径必须在当前项目目录内' })
@@ -1663,7 +1662,9 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
         confirmLabel: '覆盖',
         danger: true,
         onConfirm: () => {
-          void performSaveUnnamedTab(tab, relPath).finally(() => {
+          void performSaveUnnamedTab(tab, relPath).then((ok) => {
+            if (ok) onSaved?.()
+          }).finally(() => {
             setSaveAsBusy(false)
           })
         },
@@ -1676,10 +1677,16 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       return false
     }
 
-    return await performSaveUnnamedTab(tab, relPath)
+    const ok = await performSaveUnnamedTab(tab, relPath)
+    if (ok) onSaved?.()
+    return ok
   }, [readFile, readBinary, groupA.tabs, groupB.tabs, flashSaveFeedback, performSaveUnnamedTab])
 
-  /** SaveAsPanel 结果回调：null=取消（静默、保留 dirty）；否则二次校验后复用未命名写盘流程。 */
+  /** closeTabNow ref：另存成功回调里关 tab，不依赖 useCallback 声明顺序。 */
+  const closeTabNowRef = useRef(closeTabNow)
+  closeTabNowRef.current = closeTabNow
+
+  /** SaveAsPanel 结果回调：null=取消（静默、保留 dirty、不关 tab）；否则二次校验后复用未命名写盘流程。 */
   const handleSaveAsResult = useCallback((result: { relPath: string } | null): void => {
     if (result === null) {
       setSaveAsPanelState(null)
@@ -1695,7 +1702,12 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       return
     }
     setSaveAsBusy(true)
-    void saveUnnamedTabToRelPath(targetTab, result.relPath).then((closePanel) => {
+    void saveUnnamedTabToRelPath(targetTab, result.relPath, pending.closeOnSave === true ? () => {
+      // 仅在 performSaveUnnamedTab 真写盘成功后触发（返回 true 即写盘成功且 savedContent 已对齐）：
+      // untitled://N 已改名为 result.relPath，按新路径在对应组函数式 updater 中关闭（路径不合法/冲突走不到这里）。
+      const inA = groupA.tabs.some(t => t.path === targetTab.path)
+      closeTabNowRef.current(inA ? 'A' : 'B', result.relPath)
+    } : undefined).then((closePanel) => {
       if (closePanel) {
         setSaveAsPanelState(null)
         setSaveAsBusy(false)
@@ -1706,6 +1718,39 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       flashSaveFeedback({ kind: 'failed', message: '保存文件失败，请重试或重启应用' })
     })
   }, [saveAsPanelState, groupA.tabs, groupB.tabs, activeTab, saveUnnamedTabToRelPath, flashSaveFeedback])
+
+  /**
+   * 指定 tab 写盘保存（供 `CHvqi`「保存并关闭」使用，返回真实成败）：
+   * 复用 `saveActive` 同一写盘与 markSaved 口径，但不依赖 activeTab（关闭的可能是非聚焦组的后台 tab）。
+   */
+  const saveTabContent = useCallback(async (tab: EditorTab): Promise<boolean> => {
+    if (tab.diff !== undefined || isExternalPreviewPath(tab.path)) return false
+    if (tab.content === tab.savedContent) return true
+    flashSaveFeedback({ kind: 'saving' })
+    try {
+      const result = await writeFile(tab.path, tab.content)
+      if (result.ok) {
+        const markSaved = (prev: EditorGroupState): EditorGroupState => ({
+          ...prev,
+          tabs: prev.tabs.map(t => t.path === tab.path ? { ...t, savedContent: tab.content, externalChanged: false } : t),
+        })
+        setGroupA(markSaved)
+        setGroupB(markSaved)
+        flashSaveFeedback({ kind: 'saved' }, 1600)
+        return true
+      }
+      const msg = result.error?.message ?? '未知错误'
+      console.error('[editor] 保存失败', tab.path, msg)
+      flashSaveFeedback({ kind: 'failed', message: msg })
+      showError(`保存「${tab.title}」失败：${msg}`)
+      return false
+    } catch (err) {
+      console.error('[editor] 保存异常', tab.path, err)
+      flashSaveFeedback({ kind: 'failed', message: String(err) })
+      showError(`保存「${tab.title}」失败：${String(err)}`)
+      return false
+    }
+  }, [writeFile, flashSaveFeedback, showError])
 
   /** Save the focused active file (⌘S)。 */
   const saveActive = useCallback(async () => {
@@ -3219,6 +3264,39 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
             )}
           </div>
         </div>
+      )}
+
+      {/* 单个脏 tab 关闭确认（稿面 CHvqi 三键：不保存 / 取消 / 保存并关闭；接入点全部汇聚到 closeTab）。 */}
+      {unsavedCloseTarget !== null && (
+        <UnsavedCloseDialog
+          fileName={unsavedCloseTarget.title}
+          busy={unsavedCloseBusy}
+          onDiscard={() => {
+            const { groupId, path } = unsavedCloseTarget
+            setUnsavedCloseTarget(null)
+            closeTabNow(groupId, path)
+          }}
+          onCancel={() => { setUnsavedCloseTarget(null) }}
+          onSaveAndClose={() => {
+            if (unsavedCloseBusy) return
+            const { groupId, path } = unsavedCloseTarget
+            const tab = (groupId === 'B' ? groupB.tabs : groupA.tabs).find(t => t.path === path)
+              ?? groupA.tabs.find(t => t.path === path)
+              ?? groupB.tabs.find(t => t.path === path)
+            setUnsavedCloseTarget(null)
+            if (tab === undefined) return
+            if (isUntitledPath(tab.path)) {
+              // 未命名 tab：复用 SaveAsPanel 另存链路；保存成功才关原 tab，取消面板保留 tab。
+              setSaveFeedback(null)
+              setSaveAsPanelState(prev => prev ?? { tabPath: tab.path, defaultName: tab.title, closeOnSave: true })
+              return
+            }
+            setUnsavedCloseBusy(true)
+            void saveTabContent(tab).then((ok) => {
+              if (ok) closeTabNow(groupId, tab.path)
+            }).finally(() => { setUnsavedCloseBusy(false) })
+          }}
+        />
       )}
 
       {/* 未命名 tab「保存到」面板（portal 到 body；目录树仅限工作区内目录，无绝对路径输入框）。 */}

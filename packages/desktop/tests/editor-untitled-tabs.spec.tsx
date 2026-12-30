@@ -3,7 +3,7 @@
  * 编辑器 `+` 号行为与未命名 tab 保存面板守卫（MonacoEditor / ExplorerPane / ConfirmDialog 用可控桩替换，不启动真实 Monaco）：
  * 1. 点 `+` → 当前组新增 `untitled://1` 并成为 active；再点一次 → `untitled://2`（A/B 组共用序号空间）。
  * 2. 未命名 tab 可编辑：`onContentChange` 后 content !== savedContent ⇒ dirty。
- * 3. 关闭 dirty 的未命名 tab → 复用 ConfirmDialog 弹确认（标题/文案/「仍要关闭」），取消保留、确认关闭。
+ * 3. 关闭 dirty 的未命名 tab → 弹 CHvqi 三键确认（UnsavedCloseDialog），取消保留、「不保存」直接关闭。
  * 4. ⌘S 未命名 tab → 打开应用内 SaveAsPanel（**不调 saveFileDialog**）：
  *    - 目录树只列工作区内目录（listDir，'/' = 工作区根），文件不渲染；
  *    - 无路径输入框、无「上一级」出根入口；
@@ -264,7 +264,7 @@ describe('编辑器 + 新建未命名内存 tab', () => {
     expect(container.querySelector('[data-tab-strip="B"] [data-editor-tab="untitled://3"]')?.getAttribute('data-tab-active')).toBe('true')
   })
 
-  it('关闭 dirty 未命名 tab → 复用 ConfirmDialog（标题/文案/仍要关闭 + danger）；取消保留、确认关闭', async () => {
+  it('关闭 dirty 未命名 tab → 弹 CHvqi 三键确认（保存对 … 的修改？ / 不保存·取消·保存并关闭）；取消保留、「不保存」关闭', async () => {
     await mount()
     clickAdd('A')
     typeInActiveMonaco('未保存内容')
@@ -273,24 +273,27 @@ describe('编辑器 + 新建未命名内存 tab', () => {
     const closeBtn = tabEl.querySelector<HTMLButtonElement>('button[title="关闭"]')!
     act(() => { closeBtn.click() })
 
-    const dialog = document.querySelector('[data-mock-confirm]')!
+    const dialog = document.querySelector<HTMLElement>('[data-unsaved-close-dialog]')!
     expect(dialog).not.toBeNull()
-    expect(dialog.getAttribute('data-tone')).toBe('danger')
-    expect(dialog.querySelector('[data-dialog-title]')?.textContent).toBe('关闭标签页')
-    expect(dialog.querySelector('[data-dialog-message]')?.textContent).toBe('「未命名-1」有未保存的修改。')
-    expect(dialog.querySelector('[data-dialog-warning]')?.textContent).toBe('关闭将丢弃这些修改。')
-    expect(dialog.querySelector('[data-dialog-confirm]')?.textContent).toBe('仍要关闭')
+    expect(document.querySelector('[data-mock-confirm]')).toBeNull()
+    expect(dialog.querySelector('[data-unsaved-close-title]')?.textContent).toBe('保存对 未命名-1 的修改？')
+    expect(dialog.querySelector('[data-unsaved-close-desc]')?.textContent?.trim()).toBe('这个文件有未保存的修改；不保存会丢掉它们，且无法从历史恢复。')
+    expect(dialog.querySelector('[data-unsaved-close-discard]')?.textContent).toBe('不保存')
+    expect(dialog.querySelector('[data-unsaved-close-cancel]')?.textContent).toBe('取消')
+    expect(dialog.querySelector('[data-unsaved-close-save]')?.textContent).toBe('保存并关闭')
     expect(container.querySelector('[data-editor-tab="untitled://1"]')).not.toBeNull()
 
     // 取消 → 保留 tab
-    act(() => { (dialog.querySelector('[data-dialog-cancel]') as HTMLButtonElement).click() })
-    expect(document.querySelector('[data-mock-confirm]')).toBeNull()
+    act(() => { (dialog.querySelector('[data-unsaved-close-cancel]') as HTMLButtonElement).click() })
+    expect(document.querySelector('[data-unsaved-close-dialog]')).toBeNull()
     expect(container.querySelector('[data-editor-tab="untitled://1"]')).not.toBeNull()
 
-    // 再点关闭 → 点「仍要关闭」→ 关闭 tab
+    // 再点关闭 → 点「不保存」→ 直接关闭 tab（不写盘）
     act(() => { closeBtn.click() })
-    act(() => { (document.querySelector('[data-dialog-confirm]') as HTMLButtonElement).click() })
+    act(() => { (document.querySelector('[data-unsaved-close-discard]') as HTMLButtonElement).click() })
+    expect(document.querySelector('[data-unsaved-close-dialog]')).toBeNull()
     expect(container.querySelector('[data-editor-tab="untitled://1"]')).toBeNull()
+    expect(writeFileMock).not.toHaveBeenCalled()
 
     // tab 右键菜单「关闭」也走同一 closeTab 确认路径（重新建一个验证）
     clickAdd('A')
@@ -302,7 +305,7 @@ describe('编辑器 + 新建未命名内存 tab', () => {
     const menu = document.querySelector('[data-tab-context-menu]')!
     const closeMenuItem = Array.from(menu.querySelectorAll('button')).find(b => b.textContent?.includes('关闭'))!
     act(() => { closeMenuItem.click() })
-    expect(document.querySelector('[data-dialog-message]')?.textContent).toBe('「未命名-1」有未保存的修改。')
+    expect(document.querySelector('[data-unsaved-close-title]')?.textContent).toBe('保存对 未命名-1 的修改？')
   })
 
   it('⌘S 未命名 tab → 打开应用内面板（不调 saveFileDialog）；默认根目录与默认文件名；目录树只列目录；保存 /src/hello.ts 成功并更新全部状态', async () => {

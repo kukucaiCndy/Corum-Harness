@@ -1,0 +1,129 @@
+/* UnsavedCloseDialog — `CHvqi` 脏文件关闭确认（yYUQN scrim / MsM5e dialog / wBHeO acts）。 */
+
+/* `yYUQN` scrim：1600×1000 覆盖整窗 · #0E0E1C99 · 无 effect（无 blur）· r0。 */
+.scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0;
+  background: #0E0E1C99;
+  backdrop-filter: none;
+}
+
+/* `MsM5e` dialog：460 宽 · 高自适应 · 1px $glass-border · pad 20 · gap 14 · r0 · 阴影 0 16 40 #00000080。
+   底色 `$menu-bg`（本仓无对应 CSS 变量：light #FFFFFF / dark #1B1B27，同 .tabContextMenu 惯例）。
+   位置按裁决 1 整窗居中（同屏外同行 `Q6OAi8` 的 `tHB8S` 中心 x=800），不写死 x=421（中心 651 不等于任何中心）。 */
+.dialog {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 460px;
+  max-width: calc(100vw - 48px);
+  box-sizing: border-box;
+  padding: 20px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: #FFFFFF;
+  box-shadow: 0 16px 40px #00000080;
+}
+
+:global(body[data-ds-dark-theme]) .dialog {
+  background: #1B1B27;
+}
+
+/* `WgTnj` 标题行：gap 8 · alignItems center。 */
+.header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* `eeJmf` file-pen 15×15 `$state-warn`。 */
+.icon {
+  flex-shrink: 0;
+  width: 15px;
+  height: 15px;
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+/* `u3UKub` Inter 15 / 700 `$label-primary`。 */
+.title {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(15px * var(--corum-ui-font-scale, 1));
+  font-weight: 700;
+  color: var(--dsw-alias-label-primary);
+}
+
+/* `s4F9i` Inter 12.5 / normal `$label-secondary` · lineHeight 1.6 · 宽 fill。 */
+.desc {
+  width: 100%;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  line-height: 1.6;
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* `wBHeO` 按钮组：宽 fill · gap 8 · alignItems center。 */
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+/* `x3pdWP` sp：把三按钮推到右侧。 */
+.spacer {
+  flex: 1 1 0;
+  height: 1px;
+  background: transparent;
+}
+
+/* 三按钮公共：h32 · r0 · 不设固定宽（内容 hug）· Inter 12.5 / 600。 */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  height: 32px;
+  border-radius: 0;
+  cursor: pointer;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* `kmnRY` 不保存：fill `$state-error-tint`（稿面变量，corum-ui-base 无同名变量，用色板同值
+   `--dsw-alias-code-diff-deleted`：light #B3261E14 / dark #FF7B6E1F）· pad [0,12] · 文字 `$state-error`。 */
+.btnDiscard {
+  padding: 0 12px;
+  border: none;
+  background: var(--dsw-alias-code-diff-deleted, #FF7B6E1F);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+/* `s7Yzb` 取消：1px `$glass-border` · fill `$glass-2` · pad [0,14] · 文字 `$label-primary`。 */
+.btnCancel {
+  padding: 0 14px;
+  border: 1px solid var(--corum-glass-border);
+  background: var(--corum-glass-2);
+  color: var(--dsw-alias-label-primary);
+}
+
+/* `ClKfL` 保存并关闭：fill `$brand-primary` · pad [0,14] · 文字 `$label-on-brand`。 */
+.btnSave {
+  padding: 0 14px;
+  border: none;
+  background: var(--dsw-alias-brand-primary);
+  color: var(--corum-label-on-brand);
+}
