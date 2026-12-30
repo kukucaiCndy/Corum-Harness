@@ -36,7 +36,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { ArrowDown, ArrowUp, ChevronUp, CircleAlert, Code, Columns2, CornerDownRight, Eye, FileCode, FileDiff, FolderTree, GitBranch, Globe, Highlighter, Image as ImageIcon, Lock, PanelBottom, PanelRightOpen, Plus, TriangleAlert, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronRight, CircleAlert, Code, Columns2, CornerDownRight, Eye, FileCode, FileDiff, FolderTree, GitBranch, Globe, Highlighter, Image as ImageIcon, Lock, PanelBottom, PanelRightOpen, Plus, TriangleAlert, X } from 'lucide-react'
 import type {} from '@corum/corum-ide-ui/client'
 import { ConfirmDialog } from '@corum/corum-ui-base/client'
 import { MonacoEditor, languageFromPath, type EditorSelection } from './MonacoEditor.tsx'
@@ -54,14 +54,15 @@ import css from './EditorColumn.module.css'
 import { isExternalPreviewPath, workspaceRelativePath } from '../../shared/preview-path.ts'
 import { formatDiffBreadcrumbCount } from './diff-summary.ts'
 import { projectKey, type WorkspaceSource } from './project-workspace.ts'
-import { pushNavHistory, stepNavHistory, type NavHistoryState, type SymbolBodySnapshot, type WordOccurrenceCount, type WordOccurrenceItem } from './breadcrumb-nav.ts'
+import { pushNavHistory, stepNavHistory, type NavHistoryState, type WordOccurrenceCount, type WordOccurrenceItem } from './breadcrumb-nav.ts'
 import { EditorBreadcrumb } from './Breadcrumb.tsx'
 import { EditorInlineBanner } from './EditorInlineBanner.tsx'
 import { READONLY_LARGE_FILE_DESCRIPTION, isFileTooLargeError, readonlyBreadcrumbLabel, readonlyLargeFileBannerTitle } from './readonly-large-file.ts'
-import { ContextWindow, ReferenceBrowser } from './SymbolSurfaces.tsx'
+import { ContextWindow, ReferenceBrowser, type ReferenceTargetLocation } from './SymbolSurfaces.tsx'
+import type { CrossFileReferencesResult } from './cross-file-references.ts'
 import { ProjectSearchPanel } from './ProjectSearchPanel.tsx'
 import type { ProjectSearchOptions, ProjectSearchResult } from './corum-fs-client.ts'
-import { EXPLORER_FIXED_DEFAULT_HEIGHT, clampExplorerFixedHeight, deriveReferenceBrowserView, deriveWordHighlightHudView, pinReferenceBrowser, stepWordHighlightIndex, type PinnedReferenceSnapshot } from './symbol-surfaces-state.ts'
+import { clampExplorerPinnedHeight, deriveWordHighlightHudView, pinReferenceBrowser, referenceItemWorkspacePath, sliceContextAroundLine, stepWordHighlightIndex, uriToWorkspacePath, type PinnedReferenceSnapshot, type ReferenceGroupWithPath } from './symbol-surfaces-state.ts'
 import { SPLIT_PANE_MIN_WIDTH, clampSplitRatio, computeOverflowMenuPosition, computeTabOverflow, estimateTabWidth, formatOverflowTabLabel, mergeTabGroups, shouldAutoCollapseExplorerForSplit, type EditorGroupId, type TabOverflowResult } from './editor-tab-groups.ts'
 import { fetchGitStatusSummary, type GitStatusSummary } from './git-status.ts'
 import { TerminalPanel, TERMINAL_DEFAULT_HEIGHT, clampTerminalHeight } from './TerminalPanel.tsx'
@@ -881,30 +882,45 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   /** 预览态实时摘要（按 tab.path 记录，由 PreviewView 回传）：状态栏右侧四项用。 */
   const [previewSummaries, setPreviewSummaries] = useState<Record<string, AssetPreviewSummary>>({})
   /**
-   * 光标处符号与当前文件整词出现次数（`breadcrumb-nav.ts` 真数据；仅当前 `inmemory://` 模型内的整词计数，
-   * 非跨文件引用投影——跨文件拿不到是因为模型未传 uri 且未开 eager model sync，详见 `breadcrumb-nav.ts`）。
+   * 光标处符号与当前文件整词出现次数（面包屑「N 处引用」与 F8 词高亮同源真数据）。
+   * 参考引用面板跨文件分组另由 `crossRefs`（`readCrossFileReferencesOrFallback`）提供。
    */
   const [symbolInfo, setSymbolInfo] = useState<{
     symbol: { name: string; line: number } | null
     refCount: WordOccurrenceCount | null
     occurrences: WordOccurrenceItem[]
-    body: SymbolBodySnapshot | null
     word: string | null
   } | null>(null)
-  /** 参考浏览器可见开关（F5 / 面包屑符号切换；稿面：右列出或收起引用列表，不改变编辑器宽度）。 */
-  const [refPanelOpen, setRefPanelOpen] = useState(true)
-  /** 参考栏折叠成右列底部 24px 标题条（chevron-down 折叠、点标题条展开；不清 refPanelOpen 与钉住快照）。 */
-  const [refCollapsed, setRefCollapsed] = useState(false)
-  /** 点参考面板 loc 行后钉住的符号快照（仅属于当前 activePath；光标移动不再改变参考面板内容）。 */
+  /** TS worker 跨文件引用（按文件分组 + definition/import/call/unknown；不可用时回落单文件 `occurrences`）。 */
+  const [crossRefs, setCrossRefs] = useState<{ activePath: string; word: string | null; result: CrossFileReferencesResult } | null>(null)
+  /**
+   * 参考引用手风琴展开状态（S9 20:20 版 `ckJ3N` / `WmQHA`）：默认折叠（常驻资源管理器底部 28px）。
+   * F5、面包屑符号点击、展开头 chevron 统一调 `setRefExpanded(v => !v)` —— 不关手风琴存在性、不清 `pinnedReference`。
+   */
+  const [refExpanded, setRefExpanded] = useState(false)
+  /** 显式 Pin（锁定参考面板当前展示的符号与分组）：切 F5 折叠/展开不清；切文件时清。 */
   const [pinnedReference, setPinnedReference] = useState<PinnedReferenceSnapshot | null>(null)
-  /** 切换参考浏览器（F5 / 面包屑符号）：关闭整个参考栏；重新打开时展开并解除钉住，回到跟随光标语义。 */
   const toggleReferenceBrowser = useCallback(() => {
-    setPinnedReference(null)
-    if (!refPanelOpen) setRefCollapsed(false)
-    setRefPanelOpen(v => !v)
-  }, [refPanelOpen])
-  /** 底部上下文窗可见开关（F6 切换；光标进入函数体时自动展开，取不到函数体范围则不显示）。 */
-  const [ctxPanelOpen, setCtxPanelOpen] = useState(true)
+    setRefExpanded(v => !v)
+  }, [])
+  /**
+   * 底部「定义预览」（`d6Vs9F`）可见开关：默认收起（`false`），仅 F6 或单击引用 loc 显式唤出；
+   * 光标进入函数体绝不自动弹出（持续跟随是旧稿错误语义）。
+   */
+  const [ctxPanelOpen, setCtxPanelOpen] = useState(false)
+  /** 定义预览内容快照（被点引用/定义处前后各 6 行上下文 + 来源路径/行号/语言 + Pin 冻结标记）。 */
+  const [previewContext, setPreviewContext] = useState<{
+    path: string
+    symbolName: string
+    focusLine: number
+    column: number
+    startLine: number
+    endLine: number
+    bodyLines: string[]
+    languageId: string
+    pinned: boolean
+  } | null>(null)
+  const previewSeqRef = useRef(0)
   // S7 底部终端面板（PPTfv）：默认收起（与稿面显式打开态区分，不影响未开终端的 S6/S20 等屏）；高度持久化到 localStorage。
   const terminalEnabled = terminal !== undefined
   const [terminalOpen, setTerminalOpen] = useState(false)
@@ -1274,9 +1290,12 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       } else if (e.key === 'F6' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault()
         e.stopPropagation()
-        // F6 底部上下文窗与底部终端互斥（PPw9H）：打开上下文窗时收起终端。
-        if (terminalOpen) setTerminalOpen(false)
-        setCtxPanelOpen(v => !v)
+        // F6 定义预览与底部终端互斥（PPw9H / bzmjh）：仅打开预览时收起终端；关闭预览不影响终端。
+        if (ctxPanelOpen) setCtxPanelOpen(false)
+        else {
+          setTerminalOpen(false)
+          setCtxPanelOpen(true)
+        }
       } else if (e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'Backquote') {
         // Ctrl+Backquote（⌃`）：开关底部终端（Monaco 0.56 未绑定 KeyCode.Backquote，见核查记录）。
         if (terminalEnabled) {
@@ -1288,7 +1307,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [toggleReferenceBrowser, terminalEnabled, terminalOpen, toggleTerminalPanel])
+  }, [toggleReferenceBrowser, ctxPanelOpen, terminalEnabled, terminalOpen, toggleTerminalPanel])
 
   // S20 项目搜索面板显隐（默认关闭 ⇒ 未打开时与 S9/S19 的 tab 条/面包屑/状态栏/右列完全 0 差异）。
   const [projectSearchOpen, setProjectSearchOpen] = useState(false)
@@ -1842,10 +1861,14 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   const activeTabRef = useRef(activeTab)
   activeTabRef.current = activeTab
 
-  // 切文件 / 切聚焦栏立即清空上一文件的符号/函数体快照与参考钉住快照。
+  const previewContextRef = useRef(previewContext)
+  previewContextRef.current = previewContext
+  // 切文件 / 切聚焦栏立即清空上一文件的符号快照与参考钉住快照；未 Pin 的定义预览一并收起（不拿旧文件上下文冒充新文件）。
   useEffect(() => {
     setSymbolInfo(null)
     setPinnedReference(null)
+    setPreviewContext(prev => (prev !== null && prev.pinned ? prev : null))
+    if (previewContextRef.current?.pinned !== true) setCtxPanelOpen(false)
   }, [activePath, effectiveFocusGroup])
 
   // S5 查找计数段只在「查找横幅打开 + 当前普通代码 tab + 聚焦组」显示；
@@ -2013,21 +2036,24 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     window.addEventListener('mouseup', onUp, true)
   }, [])
 
-  // 资源管理器固定高度（参考栏展开时生效）：默认 353，叠在参考栏顶边分隔线上的透明命中区可拖，双击复位 353。
-  const [explorerFixedHeight, setExplorerFixedHeight] = useState(EXPLORER_FIXED_DEFAULT_HEIGHT)
-  const explorerFixedHeightRef = useRef(explorerFixedHeight)
-  explorerFixedHeightRef.current = explorerFixedHeight
+  // 右列高度模型（稿面 `mJAfJ` fill_container + `WmQHA` 内容撑高，原则 `PPw9H`「可拖分界线调高」）：
+  // - 未拖过时 `explorerDragHeight === null`：上段资源管理器 `flex: 1` 吃满剩余，下手风琴按内容自适应（展开上限 60%）。
+  // - 拖动分界线后 `explorerDragHeight` 写像素值，下手风琴吃剩余高度；双击分界复位 `null` 回到稿面自适应模型。
+  const [explorerDragHeight, setExplorerDragHeight] = useState<number | null>(null)
+  const explorerTopRef = useRef<HTMLDivElement | null>(null)
+  const explorerDragHeightRef = useRef(explorerDragHeight)
+  explorerDragHeightRef.current = explorerDragHeight
   useEffect(() => () => {
     document.body.style.cursor = ''
     document.body.style.userSelect = ''
   }, [])
-  const onExplorerFixedResizeMouseDown = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+  const onExplorerDividerResizeMouseDown = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0) return
     e.preventDefault()
     const handle = e.currentTarget
     const startY = e.clientY
-    const startHeight = explorerFixedHeightRef.current
-    // setPointerCapture 在合成事件 / 指针已释放时可能抛 NotFoundError，必须 try/catch；另有 window 级监听兜底。
+    const measured = explorerTopRef.current?.getBoundingClientRect().height ?? 0
+    const startHeight = explorerDragHeightRef.current ?? (measured > 0 ? measured : 600)
     const pointerId = (e.nativeEvent as Partial<PointerEvent>).pointerId
     try { if (pointerId !== undefined) handle.setPointerCapture(pointerId) } catch { /* 忽略捕获失败，走 window 监听 */ }
     const prevCursor = document.body.style.cursor
@@ -2036,8 +2062,8 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     document.body.style.userSelect = 'none'
     const onMove = (ev: MouseEvent): void => {
       ev.preventDefault()
-      // 资源管理器在上、参考栏在下：向上拖增高资源管理器，参考栏吃剩余高度。
-      setExplorerFixedHeight(clampExplorerFixedHeight(startHeight + (startY - ev.clientY)))
+      // 资源管理器在上、参考手风琴在下：向上拖增高资源管理器，手风琴吃剩余高度。
+      setExplorerDragHeight(clampExplorerPinnedHeight(startHeight + (startY - ev.clientY)))
     }
     const onUp = (): void => {
       window.removeEventListener('mousemove', onMove, true)
@@ -2049,8 +2075,8 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     window.addEventListener('mousemove', onMove, true)
     window.addEventListener('mouseup', onUp, true)
   }, [])
-  const onExplorerFixedResizeDoubleClick = useCallback((): void => {
-    setExplorerFixedHeight(EXPLORER_FIXED_DEFAULT_HEIGHT)
+  const onExplorerDividerResizeDoubleClick = useCallback((): void => {
+    setExplorerDragHeight(null)
   }, [])
 
   const activeDirty = activeTab !== null && activeTab.content !== activeTab.savedContent
@@ -2621,19 +2647,80 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     window.setTimeout(tryScroll, 0)
   }, [onToggleExplorerCollapsed, activateGroupTab])
 
-  // 参考浏览器（当前文件内整词引用，跨文件拿不到 ⇒ 只有当前文件一组）与底部上下文窗（当前符号完整函数体）派生数据。
-  // 钉住期间（pinnedReference 非空且属于当前 activePath）参考面板内容与显隐只读快照，不随光标 symbolInfo 变化。
   const isPlainCodeTab = activeTab !== null && activeTab.diff === undefined && activeTab.kind === undefined && !isExternalPreviewPath(activeTab.path)
-  const refView = deriveReferenceBrowserView({
-    refPanelOpen,
-    isPlainCodeTab,
-    activePath,
-    symbolInfo: symbolInfo === null ? null : { word: symbolInfo.word, occurrences: symbolInfo.occurrences, refCount: symbolInfo.refCount },
-    pinnedSnapshot: pinnedReference,
-  })
-  const showReferenceSplit = refView !== null && !refCollapsed
-  const contextBody = isPlainCodeTab ? symbolInfo?.body ?? null : null
-  const showContextWindow = ctxPanelOpen && contextBody !== null
+  const modelScopeKey = projectKey(projectRoot)
+
+  // 跨文件引用订阅（`cross-file-references.ts`）：光标处 word 去抖稳定后才查 worker；
+  // 竞态防护：单调递增 `crossSeq` + `cancelled` 双保险，且结果只在 `word === symbolInfo.word` 且 `activePath` 匹配时采用（绝不用旧请求覆盖新光标结果）。
+  useEffect(() => {
+    const word = isPlainCodeTab ? symbolInfo?.word ?? null : null
+    if (activePath === null || word === null || !refExpanded) {
+      if (activePath === null || word === null) setCrossRefs(null)
+      return
+    }
+    let cancelled = false
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          const monaco = await import('monaco-editor')
+          const expectedUriPrefix = modelScopeKey + '/'
+          const model = monaco.editor.getModels().find(m => {
+            if (m.isDisposed()) return false
+            const fsPath = m.uri.scheme === 'file' ? m.uri.path : ''
+            return uriToWorkspacePath(m.uri.toString(), modelScopeKey) === activePath
+              || (fsPath.startsWith('/') && referenceItemWorkspacePath(m.uri.toString(), modelScopeKey) === activePath)
+          })
+          if (model === undefined) return
+          // 行号定位：以面包屑同源 position 找不到时回落首行 1 列找词位置（光标去抖期间 pos 已变时用 model.findMatches 定位当前词）。
+          const pos = { lineNumber: cursorPos.line, column: cursorPos.column }
+          const wordAtPos = model.getWordAtPosition(pos)?.word
+          const anchor = wordAtPos === word
+            ? pos
+            : (() => {
+                const matches = model.findMatches(word, false, false, true, '`~!@#$%^&*()-=+[{]}\\|;:\'",.<>/?', false, 1)
+                const first = matches[0]
+                return first !== undefined ? { lineNumber: first.range.startLineNumber, column: first.range.startColumn } : pos
+              })()
+          const mod = await import('./cross-file-references.ts')
+          const res = await mod.readCrossFileReferencesOrFallback(model, anchor)
+          if (cancelled) return
+          setCrossRefs({ activePath, word, result: res })
+        } catch {
+          // worker / 动态 import 异常：crossRefs 保持 null，UI 回落单文件 occurrences（kind unknown），不伪造跨文件数据。
+        }
+      })()
+    }, 180)
+    return () => { cancelled = true; clearTimeout(timer) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activePath, symbolInfo?.word, isPlainCodeTab, refExpanded, modelScopeKey])
+
+  // 参考手风琴展示模型（常驻右列底部：无引用时 `symbolName=''`，`groups=[]` 仍渲染 28px 折叠条）。
+  // Pin（显式锁定）期间：`pinnedReference` 属于当前 activePath 时只读快照，不随光标 `crossRefs` / `symbolInfo` 变化。
+  const liveRefGroups: ReferenceGroupWithPath[] = useMemo(() => {
+    if (pinnedReference !== null && pinnedReference.activePath === activePath) return pinnedReference.groups
+    if (crossRefs !== null && crossRefs.activePath === activePath && crossRefs.word === (symbolInfo?.word ?? null) && crossRefs.result.groups.length > 0) {
+      return crossRefs.result.groups.map(g => ({
+        ...g,
+        path: referenceItemWorkspacePath(g.uri, modelScopeKey),
+      }))
+    }
+    if (activePath !== null && symbolInfo !== null && symbolInfo.word !== null && symbolInfo.occurrences.length > 0) {
+      return [{
+        uri: activePath,
+        path: activePath,
+        languageId: activeTab?.language ?? 'typescript',
+        isCurrentFile: true,
+        items: symbolInfo.occurrences.map(o => ({ ...o, kind: 'unknown' as const })),
+      }]
+    }
+    return []
+  }, [pinnedReference, activePath, crossRefs, symbolInfo, modelScopeKey, activeTab?.language])
+
+  const refPanelPinned = pinnedReference !== null && pinnedReference.activePath === activePath
+  const refSymbolName = refPanelPinned ? pinnedReference.symbolName : (symbolInfo?.word ?? '')
+  const refTotalCount = useMemo(() => liveRefGroups.reduce((sum, g) => sum + g.items.length, 0), [liveRefGroups])
+  // 定义预览：只有显式打开（`ctxPanelOpen=true`）且已有上下文快照（单击引用或 F6 当前光标上下文）时才渲染。
+  const showContextWindow = ctxPanelOpen && previewContext !== null && !terminalOpen
 
   // 光标位置（行/列）或高亮词变化时清除上一个/下一个手动序号，回到光标当前所在命中。
   useEffect(() => { setHighlightStepIndex(null) }, [activePath, cursorPos.line, cursorPos.column, symbolInfo?.word])
@@ -2670,14 +2757,137 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     setHighlightStepIndex(null)
   }, [wordHighlightEnabled])
 
-  /** 返回资源管理器：关闭参考栏（清空折叠态与钉住快照）并展开资源管理器面板。 */
-  const backToExplorer = useCallback(() => {
-    setPinnedReference(null)
-    setRefCollapsed(false)
-    setRefPanelOpen(false)
-    setShowComparisons(false)
-    onToggleExplorerCollapsed(true)
-  }, [onToggleExplorerCollapsed])
+  /** 切换参考 Pin（显式锁定当前展示的引用分组快照；解除后回到跟随光标）。 */
+  const togglePinReference = useCallback((): void => {
+    if (pinnedReference !== null) {
+      setPinnedReference(null)
+      return
+    }
+    if (activePath === null || refSymbolName === '') return
+    const snapshot = pinReferenceBrowser({ pinned: false, activePath, symbolName: refSymbolName, groups: liveRefGroups, totalCount: refTotalCount, fileCount: liveRefGroups.length })
+    if (snapshot !== null) setPinnedReference(snapshot)
+  }, [pinnedReference, activePath, refSymbolName, liveRefGroups, refTotalCount])
+
+  /** 把 `file://` URI 或绝对路径换算成 `openFile` 用的工作区相对路径（工作区外 URI 转成去 scheme 的路径）。 */
+  const resolvePreviewFsPath = useCallback((uriOrPath: string): string => {
+    const rel = uriToWorkspacePath(uriOrPath, modelScopeKey)
+    if (rel !== null) return rel
+    if (uriOrPath.startsWith('file://')) {
+      return decodeURIComponent(uriOrPath.slice('file://'.length)).replace(/\\/g, '/')
+    }
+    return referenceItemWorkspacePath(uriOrPath, modelScopeKey)
+  }, [modelScopeKey])
+
+  /** 由文本 + 行号生成「定义预览」快照（保留目标 path/symbol/line/col，body 取前后各 6 行）。 */
+  const makePreviewSnapshot = useCallback((input: {
+    path: string
+    content: string
+    focusLine: number
+    column: number
+    symbolName: string
+    languageId?: string | undefined
+    pinned?: boolean | undefined
+  }) => {
+    const slice = sliceContextAroundLine(input.content, input.focusLine)
+    return {
+      path: input.path,
+      symbolName: input.symbolName,
+      focusLine: Math.max(1, input.focusLine),
+      column: Math.max(1, input.column),
+      startLine: slice.startLine,
+      endLine: slice.endLine,
+      bodyLines: slice.bodyLines,
+      languageId: input.languageId || languageFromPath(input.path, 'plaintext'),
+      pinned: input.pinned ?? false,
+    }
+  }, [])
+
+  /** F6 打开预览时若无既有快照，用当前光标位置前后 6 行生成初始预览（不自动随光标移动刷新）。 */
+  useEffect(() => {
+    if (!ctxPanelOpen || previewContext !== null || activePath === null || !isPlainCodeTab) return
+    const openTab = activeGroup.tabs.find(t => t.path === activePath)
+    if (openTab === undefined) return
+    setPreviewContext(makePreviewSnapshot({
+      path: activePath,
+      content: openTab.content,
+      focusLine: cursorPos.line,
+      column: cursorPos.column,
+      symbolName: symbolInfo?.word ?? symbolInfo?.symbol?.name ?? '',
+      languageId: openTab.language,
+    }))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ctxPanelOpen, previewContext, activePath, isPlainCodeTab])
+
+  /**
+   * 单击参考 loc 行：取目标文件前后各 6 行打开底部「定义预览」，并与终端互斥（`setTerminalOpen(false)`）。
+   * **绝不移动主编辑器光标、不 `openFile`、不抢焦点**（不调 `revealWordOccurrence` / `revealLine`）。
+   * 同文件优先用内存 tab 内容（未保存改动一致）；跨文件用 `readFile` 读磁盘，竞态用 `previewSeqRef` 防旧请求覆盖新点击。
+   */
+  const previewReferenceItem = useCallback((target: ReferenceTargetLocation): void => {
+    const seq = ++previewSeqRef.current
+    const path = resolvePreviewFsPath(target.uri || target.path)
+    const symbolName = symbolInfo?.word ?? refSymbolName
+    const applyContent = (content: string, languageId?: string): void => {
+      if (seq !== previewSeqRef.current) return
+      setPreviewContext(makePreviewSnapshot({ path, content, focusLine: target.line, column: target.column, symbolName, languageId }))
+      setCtxPanelOpen(true)
+      setTerminalOpen(false)
+    }
+    const openTab = groupA.tabs.find(t => t.path === path) ?? groupB.tabs.find(t => t.path === path)
+    if (openTab !== undefined) {
+      applyContent(openTab.content, openTab.language)
+      return
+    }
+    void readFile(path).then(result => {
+      if (seq !== previewSeqRef.current) return
+      if (result.ok && result.value !== undefined) {
+        applyContent(result.value.content, result.value.language)
+      } else {
+        showError(`无法读取引用所在文件：${result.error?.message ?? path}`)
+      }
+    }).catch(error => {
+      if (seq === previewSeqRef.current) showError(String(error))
+    })
+  }, [resolvePreviewFsPath, symbolInfo?.word, refSymbolName, groupA.tabs, groupB.tabs, makePreviewSnapshot, readFile, showError])
+
+  /**
+   * 双击参考 loc 行：在主编辑器 `openFile` 打开并 `revealWordOccurrence(line, column)` 跳行（真实列号，不是列 1），
+   * 保持参考手风琴展开（不调 `setRefExpanded(false)`），也不动预览 Pin 状态。
+   */
+  const jumpReferenceItem = useCallback((target: ReferenceTargetLocation): void => {
+    const path = resolvePreviewFsPath(target.uri || target.path)
+    void openFile(path, { pin: true }).then(() => {
+      requestAnimationFrame(() => {
+        const monaco = getCorumMonacoInstance()
+        if (monaco?.revealWordOccurrence !== undefined) {
+          monaco.revealWordOccurrence(target.line, target.column)
+        } else {
+          monaco?.revealLine?.(target.line)
+        }
+      })
+    })
+  }, [resolvePreviewFsPath, openFile])
+
+  /** 定义预览「引用到上下文」：把当前预览的上下文行（来源文件 + 行号区间）经统一入口 `addSelectionToConversation` 送入会话。 */
+  const referencePreviewToConversation = useCallback((): void => {
+    if (previewContext === null) return
+    const normalized = previewContext.path.replace(/\\/g, '/')
+    const absolute = workspaceRelativePath(projectRoot, normalized) !== null
+      ? normalized
+      : `${projectRoot.replace(/\\/g, '/').replace(/\/+$/, '')}/${normalized.replace(/^\/+/, '')}`
+    void addSelectionToConversation(absolute, {
+      startLine: previewContext.startLine,
+      endLine: previewContext.endLine,
+      text: previewContext.bodyLines.join('\n'),
+    }).then(result => {
+      if (!result.ok) showError(result.error ?? '无法添加预览引用')
+    }).catch(error => showError(String(error)))
+  }, [previewContext, projectRoot, addSelectionToConversation, showError])
+
+  /** 定义预览 Pin：锁定当前预览内容不随下一次单击变化（快照已在 state 中，Pin 仅控制切文件保留语义）。 */
+  const togglePinPreview = useCallback((): void => {
+    setPreviewContext(prev => (prev === null ? prev : { ...prev, pinned: !prev.pinned }))
+  }, [])
 
   /** diff tab 的增删行统计（由 DiffViewer 同一 `summarizeLineChanges` 数据源同步给面包屑 `f1ez7`）。 */
   const [diffSummaries, setDiffSummaries] = useState<Record<string, { added: number; removed: number }>>({})
@@ -3053,13 +3263,20 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
             {renderGroupSurface('A')}
           </div>
         )}
-        {/* d6Vs9F 底部上下文窗：位于编辑器列底部（编辑区之下、状态栏之上，横贯编辑器列不压资源管理器）；
-            当前符号函数体取不到时不渲染（如实降级，不编造函数体）。 */}
-        {showContextWindow && contextBody !== null && !terminalOpen && (
+        {/* d6Vs9F 底部「定义预览」：位于编辑器列 `.editorMain` 内（编辑区之下、状态栏之上），只横贯 545 编辑器列不横贯 826、不压资源管理器；
+            默认收起，仅 F6 或单击参考引用行显式唤出，与终端互斥。 */}
+        {showContextWindow && previewContext !== null && (
           <ContextWindow
-            symbolName={contextBody.name}
-            declLine={contextBody.startLine}
-            bodyLines={contextBody.lines}
+            symbolName={previewContext.symbolName}
+            sourcePath={previewContext.path}
+            focusLine={previewContext.focusLine}
+            startLine={previewContext.startLine}
+            bodyLines={previewContext.bodyLines}
+            languageId={previewContext.languageId}
+            highlightWord={wordHighlightEnabled ? (symbolInfo?.word ?? null) : null}
+            pinned={previewContext.pinned}
+            onTogglePin={togglePinPreview}
+            onReferenceToContext={referencePreviewToConversation}
             onClose={() => setCtxPanelOpen(false)}
           />
         )}
@@ -3093,8 +3310,13 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       ) : !explorerCollapsed && !browserOpen && (
         <>
           <div className={css.sash} onMouseDown={onSashMouseDown} data-explorer-sash="" />
-          <div className={`${css.explorerPane}${showReferenceSplit ? ` ${css.explorerPaneSplit}` : ''}`} style={{ width: explorerWidth }} data-explorer-right-pane="">
-            <div className={showReferenceSplit ? css.explorerFixed : css.explorerFull} style={showReferenceSplit ? { height: explorerFixedHeight } : undefined} data-explorer-fixed={showReferenceSplit ? '' : undefined}>
+          <div className={css.explorerPane} style={{ width: explorerWidth }} data-explorer-right-pane="">
+            <div
+              ref={explorerTopRef}
+              className={css.explorerFull}
+              style={explorerDragHeight !== null ? { flex: 'none', height: `${explorerDragHeight}px` } : undefined}
+              data-explorer-top=""
+            >
             {showComparisons && (activeTab?.diff !== undefined || comparisonTabs.length > 0) ? (
               <aside className={css.comparisonSidebar} aria-label="已打开的对比">
                 <div className={css.comparisonHeader}>
@@ -3143,76 +3365,53 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
             />
             )}
             </div>
-            {/* xxVBF 参考浏览器：有引用数据时显示在右列下半段（自身 top 1px 边框充当分隔线，右列无 gap）；
-                F5 / 面包屑符号关闭或无引用数据时隐藏；chevron-down 折叠成底部 24px 标题条。 */}
-            {refView !== null && !refCollapsed && (
-              <>
-                <div
-                  className={css.refResizeHandle}
-                  data-ref-resize-handle=""
-                  role="separator"
-                  aria-orientation="horizontal"
-                  aria-label="调节资源管理器高度（双击复位）"
-                  title="拖拽调节资源管理器高度，双击复位"
-                  onMouseDown={onExplorerFixedResizeMouseDown}
-                  onDoubleClick={onExplorerFixedResizeDoubleClick}
-                />
+            {/* S9 参考引用手风琴（稿面 `WmQHA` / `ckJ3N`，2026-12-30 20:20 版 + 用户裁决「28px 常驻 + F5 展开/折叠」）：
+                常驻右列底部，无引用也画 28px 折叠条（不消失）；展开头 28 + symbol 36 + 按文件分组列表。
+                F5 / 面包屑符号 / chevron 统一 `setRefExpanded(v => !v)`，不清 `pinnedReference`、不关面板存在性。 */}
+            <div
+              className={css.refResizeHandle}
+              data-ref-resize-handle=""
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="拖动调整参考引用手风琴与资源管理器分界（双击复位自适应）"
+              title="拖拽调整上区高度，双击恢复自适应"
+              onMouseDown={onExplorerDividerResizeMouseDown}
+              onDoubleClick={onExplorerDividerResizeDoubleClick}
+            />
+            <div className={css.refAccordionShell} data-ref-accordion="">
+              {refExpanded ? (
                 <ReferenceBrowser
-                  activePath={refView.activePath}
-                  symbolName={refView.symbolName}
-                  occurrences={refView.occurrences}
-                  refCount={refView.refCount}
-                  onRevealLine={(line) => {
-                    // 点引用跳回定义所在行后钉住当前面板展示的符号：光标落到空白处也不消失、不换内容。
-                    if (!refView.pinned) {
-                      const snapshot = pinReferenceBrowser(refView)
-                      if (snapshot !== null) setPinnedReference(snapshot)
-                    }
-                    getCorumMonacoInstance()?.revealLine?.(line)
-                  }}
-                  onClose={() => { setRefCollapsed(true) }}
-                  onBackToExplorer={backToExplorer}
+                  activePath={activePath ?? ''}
+                  symbolName={refSymbolName}
+                  groups={liveRefGroups}
+                  pinned={refPanelPinned}
+                  onTogglePin={togglePinReference}
+                  onToggleExpanded={toggleReferenceBrowser}
+                  onPreviewItem={previewReferenceItem}
+                  onJumpItem={jumpReferenceItem}
                 />
-              </>
-            )}
-            {refView !== null && refCollapsed && (() => {
-              // 计数口径与 ReferenceBrowser 一致（truncated 显示 `999+`）。
-              const countLabel = refView.refCount !== null
-                ? `${refView.refCount.truncated ? `${refView.refCount.count}+` : refView.refCount.count} 处`
-                : `${refView.occurrences.length} 处`
-              const expand = (): void => { setRefCollapsed(false) }
-              return (
+              ) : (
                 <div
                   className={css.refCollapsedBar}
                   data-ref-collapsed-bar=""
                   role="button"
                   tabIndex={0}
-                  aria-label="展开参考浏览器标题条"
-                  style={{ height: 24 }}
-                  onClick={expand}
-                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); expand() } }}
+                  aria-expanded={false}
+                  aria-label="展开参考引用手风琴"
+                  style={{ height: 28 }}
+                  onClick={() => setRefExpanded(v => !v)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setRefExpanded(v => !v) } }}
                 >
-                  <CornerDownRight size={11} strokeWidth={1.8} className={css.refCollapsedIcon} />
-                  <div className={css.refCollapsedLabelGroup}>
-                    <span className={css.refCollapsedTitle}>参考</span>
-                    <span className={css.refCollapsedSep}>·</span>
-                    <span className={css.refCollapsedSymbol}>{refView.symbolName}()</span>
-                    <span className={css.refCollapsedSep}>·</span>
-                    <span className={css.refCollapsedCount}>{countLabel}</span>
-                  </div>
+                  <ChevronRight size={12} strokeWidth={1.8} className={css.refCollapsedIcon} />
+                  <span className={css.refCollapsedTitle}>参考引用</span>
                   <div className={css.refCollapsedSpacer} />
-                  <button
-                    type="button"
-                    className={css.refCollapsedBtn}
-                    aria-label="展开参考浏览器"
-                    title="展开参考浏览器"
-                    onClick={(e) => { e.stopPropagation(); expand() }}
-                  >
-                    <ChevronUp size={11} strokeWidth={1.8} className={css.refCollapsedIcon} />
-                  </button>
+                  {refTotalCount > 0 && (
+                    <span className={css.refCollapsedCount} data-ref-collapsed-count="">{refTotalCount} 处</span>
+                  )}
+                  <span className={css.refCollapsedShortcut}>F5</span>
                 </div>
-              )
-            })()}
+              )}
+            </div>
           </div>
         </>
       )}

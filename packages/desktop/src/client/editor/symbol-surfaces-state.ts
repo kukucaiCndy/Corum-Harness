@@ -1,7 +1,9 @@
 /**
- * 参考面板钉住与上下文窗高度的纯逻辑（无 DOM / CSS 依赖，供组件与单测共用）。
+ * 参考面板钉住、定义预览上下文切片与右列拖分界高度的纯逻辑（无 DOM / CSS 依赖，供组件与单测共用）。
  */
 import type { WordOccurrenceCount, WordOccurrenceItem } from './breadcrumb-nav.ts'
+import type { CrossFileReferenceGroup, ReferenceKind } from './cross-file-references.ts'
+import { workspaceRelativePath } from '../../shared/preview-path.ts'
 
 /** 光标处符号快照（`EditorColumn` 的 `symbolInfo` 中参考面板用到的字段）。 */
 export interface SymbolReferenceSnapshot {
@@ -10,93 +12,205 @@ export interface SymbolReferenceSnapshot {
   refCount: WordOccurrenceCount | null
 }
 
-/** 钉住的参考面板快照：点 loc 行时记录「当前面板正在展示的」那份数据。 */
-export interface PinnedReferenceSnapshot {
-  activePath: string
-  symbolName: string
-  occurrences: readonly WordOccurrenceItem[]
-  refCount: WordOccurrenceCount | null
-}
+/** 一组跨文件引用 + 所属分组文件路径（参考面板按文件分组渲染的数据单元）。 */
+export type ReferenceGroupWithPath = CrossFileReferenceGroup & { path: string }
 
-/** 参考面板当前实际渲染的数据（pinned 时来自快照，否则跟随光标符号）。 */
+/** 参考面板当前渲染的数据模型（按文件分组；未钉住时跟随光标符号）。 */
 export interface ReferenceBrowserViewModel {
   pinned: boolean
   activePath: string
   symbolName: string
-  occurrences: readonly WordOccurrenceItem[]
-  refCount: WordOccurrenceCount | null
+  groups: readonly ReferenceGroupWithPath[]
+  totalCount: number
+  /** 存在非空文件分组的文件数（与 symbol 条「N 处 · M 文件」一致）。 */
+  fileCount: number
 }
 
 /**
- * 从当前正在展示的面板数据生成钉住快照（无有效符号/引用时不钉）。
+ * 把 TS worker 返回的 `file://` URI 映射为 corumFs 相对路径（如 `/src/service.ts`）。
+ * 工作区外 URI 或非法 URI 返回 null（不伪造路径）。
  */
-export function pinReferenceBrowser(view: ReferenceBrowserViewModel | null): PinnedReferenceSnapshot | null {
-  if (view === null || view.symbolName === '' || view.occurrences.length === 0) return null
+export function uriToWorkspacePath(uri: string, projectRoot: string): string | null {
+  const raw = uri.startsWith('file://') ? decodeURIComponent(uri.slice('file://'.length)) : uri
+  const normalized = raw.replace(/\\/g, '/')
+  const rel = workspaceRelativePath(projectRoot, normalized)
+  if (rel !== null && rel !== '/') return rel
+  // Windows 盘符被 `workspaceRelativePath` 处理为 `/C:/...` 的情况兜底：若本身已在根下则直接返回。
+  if (projectRoot !== '' && normalized.startsWith(projectRoot.replace(/\\/g, '/').replace(/\/+$/, '') + '/')) {
+    const p = normalized.slice(projectRoot.replace(/\\/g, '/').replace(/\/+$/, '').length)
+    return p.startsWith('/') ? p : `/${p}`
+  }
+  return null
+}
+
+/** 由 `groups` + 降级 occurrences 组装视图模型数据（空分组剔除，文件计数精确）。 */
+export function normalizeReferenceGroups(groups: readonly ReferenceGroupWithPath[]): { groups: ReferenceGroupWithPath[]; totalCount: number; fileCount: number } {
+  const nonEmpty = groups.filter(g => g.items.length > 0)
   return {
-    activePath: view.activePath,
-    symbolName: view.symbolName,
-    occurrences: [...view.occurrences],
-    refCount: view.refCount,
+    groups: nonEmpty,
+    totalCount: nonEmpty.reduce((sum, g) => sum + g.items.length, 0),
+    fileCount: nonEmpty.length,
   }
 }
 
 /**
- * 派生参考面板可见性与 props：
- * - `pinnedSnapshot !== null` 且属于当前 `activePath` 时一律用快照，不随 `symbolInfo` 变化；
- * - 快照所属文件与当前文件不一致时直接返回 null（防切文件后首帧拿旧文件引用画在新文件上）。
+ * 生成参考面板视图模型：
+ * - 有 `crossGroups`（跨文件 worker 结果）时优先使用；为空且给了降级 `symbolInfo.occurrences` 时回落当前文件一组；
+ * - 未钉住且光标不在词上（无分组）仍返回 `symbolName: ''` 的空模型，供常驻 28px 手风琴显示（不消失）。
  */
-export function deriveReferenceBrowserView(input: {
-  refPanelOpen: boolean
-  isPlainCodeTab: boolean
-  activePath: string | null
+export function buildReferenceViewModel(input: {
+  pinned: boolean
+  activePath: string
   symbolInfo: SymbolReferenceSnapshot | null
-  pinnedSnapshot: PinnedReferenceSnapshot | null
-}): ReferenceBrowserViewModel | null {
-  const { refPanelOpen, isPlainCodeTab, activePath, symbolInfo, pinnedSnapshot } = input
-  if (!refPanelOpen || !isPlainCodeTab || activePath === null) return null
-  if (pinnedSnapshot !== null) {
-    if (pinnedSnapshot.activePath !== activePath) return null
-    if (pinnedSnapshot.symbolName === '' || pinnedSnapshot.occurrences.length === 0) return null
-    return {
-      pinned: true,
-      activePath: pinnedSnapshot.activePath,
-      symbolName: pinnedSnapshot.symbolName,
-      occurrences: pinnedSnapshot.occurrences,
-      refCount: pinnedSnapshot.refCount,
-    }
+  crossGroups?: readonly ReferenceGroupWithPath[] | null | undefined
+  crossSymbolName?: string | undefined
+}): ReferenceBrowserViewModel {
+  const { pinned, activePath, symbolInfo, crossGroups, crossSymbolName } = input
+  let rawGroups: ReferenceGroupWithPath[] = []
+  if (crossGroups !== undefined && crossGroups !== null) {
+    rawGroups = crossGroups.map(g => ({ ...g, path: g.path || g.uri }))
+  } else if (symbolInfo !== null && symbolInfo.word !== null && symbolInfo.occurrences.length > 0) {
+    rawGroups = [{
+      uri: activePath,
+      path: activePath,
+      languageId: 'typescript',
+      isCurrentFile: true,
+      items: symbolInfo.occurrences.map(o => ({ ...o, kind: 'unknown' as ReferenceKind })),
+    }]
   }
-  const symbolName = symbolInfo?.word ?? ''
-  const occurrences = symbolInfo?.occurrences ?? []
-  if (symbolName === '' || occurrences.length === 0) return null
-  return {
-    pinned: false,
-    activePath,
-    symbolName,
-    occurrences,
-    refCount: symbolInfo?.refCount ?? null,
-  }
+  const norm = normalizeReferenceGroups(rawGroups)
+  const symbolName = crossSymbolName !== undefined && crossSymbolName !== ''
+    ? crossSymbolName
+    : (symbolInfo?.word ?? '')
+  return { pinned, activePath, symbolName, groups: norm.groups, totalCount: norm.totalCount, fileCount: norm.fileCount }
 }
 
-/** 上下文窗高度边界与默认值（稿面 `FH94G` 实高 200，节点名「150」为过时标签；可拖区间 [120, 480]）。 */
-export const CONTEXT_WINDOW_DEFAULT_HEIGHT = 200
+/** 上下文预览前后行数（稿面 `sNrIv`：「前后 5–8 行上下文」）。 */
+export const CONTEXT_WINDOW_RADIUS_LINES = 6
+
+export interface DefinitionPreviewContext {
+  path: string
+  symbolName: string
+  focusLine: number
+  column: number
+  startLine: number
+  endLine: number
+  bodyLines: string[]
+  languageId: string
+}
+
+/** 从完整文件文本中截取 `focusLine` 前后各 6 行（共约 12–13 行，行号区间在边界处夹紧）。 */
+export function sliceContextAroundLine(content: string, focusLine: number, radius = CONTEXT_WINDOW_RADIUS_LINES): { startLine: number; endLine: number; bodyLines: string[] } {
+  const all = content.replace(/\r\n/g, '\n').split('\n')
+  const lineCount = Math.max(1, all.length)
+  const center = Math.min(lineCount, Math.max(1, Math.round(focusLine)))
+  const startLine = Math.max(1, center - radius)
+  const endLine = Math.min(lineCount, center + radius)
+  const bodyLines: string[] = []
+  for (let l = startLine; l <= endLine; l++) bodyLines.push(all[l - 1] ?? '')
+  return { startLine, endLine, bodyLines }
+}
+
+/** 把 URI 或相对路径统一换算为工作区相对路径（无法归入工作区时保留原值供展示）。 */
+export function referenceItemWorkspacePath(uriOrPath: string, projectRoot: string): string {
+  if (uriOrPath.startsWith('file://')) {
+    const p = uriToWorkspacePath(uriOrPath, projectRoot)
+    if (p !== null) return p
+    const raw = decodeURIComponent(uriOrPath.slice('file://'.length)).replace(/\\/g, '/')
+    return raw
+  }
+  if (uriOrPath.startsWith('/')) {
+    const rel = workspaceRelativePath(projectRoot, uriOrPath)
+    if (rel !== null && rel !== '/') return rel
+    return uriOrPath
+  }
+  return `/${uriOrPath}`
+}
+
+/** 上下文预览高度边界与默认值（稿面 `d6Vs9F` 与 `FH94G` `height` 均为 210；可拖区间 [120, 480]）。 */
+export const CONTEXT_WINDOW_DEFAULT_HEIGHT = 210
 export const CONTEXT_WINDOW_MIN_HEIGHT = 120
 export const CONTEXT_WINDOW_MAX_HEIGHT = 480
 
-/** 上下文窗高度 clamp 到 [120, 480]（非有限数回落默认 200，结果取整像素）。 */
+/** 上下文预览高度 clamp 到 [120, 480]（非有限数回落默认 210，结果取整像素）。 */
 export function clampContextWindowHeight(height: number): number {
   if (!Number.isFinite(height)) return CONTEXT_WINDOW_DEFAULT_HEIGHT
   return Math.min(CONTEXT_WINDOW_MAX_HEIGHT, Math.max(CONTEXT_WINDOW_MIN_HEIGHT, Math.round(height)))
 }
 
-/** 右列上段资源管理器固定高度边界与默认值（稿面 `PbLto` 默认 353；用户拍板可拖区间 [120, 600]）。 */
-export const EXPLORER_FIXED_DEFAULT_HEIGHT = 353
-export const EXPLORER_FIXED_MIN_HEIGHT = 120
-export const EXPLORER_FIXED_MAX_HEIGHT = 600
+/**
+ * 右列上段资源管理器拖分界高度（「可拖分界线调高」覆盖值）：
+ * 默认 `null` = 不固定像素，资源管理器 `flex: 1` 吃满、手风琴按内容自适应（稿面 `mJAfJ` fill_container + `WmQHA` 内容撑高）。
+ * 拖动后写入像素值（区间 [120, 900]），手风琴以 `flex: 1` 吃剩余高度；双击分界恢复 `null`（自适应）。
+ */
+export const EXPLORER_PINNED_MIN_HEIGHT = 120
+export const EXPLORER_PINNED_MAX_HEIGHT = 900
 
-/** 资源管理器固定高度 clamp 到 [120, 600]（非有限数回落默认 353，结果取整像素）。 */
+export function clampExplorerPinnedHeight(height: number): number {
+  if (!Number.isFinite(height)) return EXPLORER_PINNED_MIN_HEIGHT
+  return Math.min(EXPLORER_PINNED_MAX_HEIGHT, Math.max(EXPLORER_PINNED_MIN_HEIGHT, Math.round(height)))
+}
+
+/** 兼容既有导出别名（语义更新为「拖分界覆盖高度」而非固定 353）。 */
+export const EXPLORER_FIXED_DEFAULT_HEIGHT: number | null = null
+export const EXPLORER_FIXED_MIN_HEIGHT = EXPLORER_PINNED_MIN_HEIGHT
+export const EXPLORER_FIXED_MAX_HEIGHT = EXPLORER_PINNED_MAX_HEIGHT
 export function clampExplorerFixedHeight(height: number): number {
-  if (!Number.isFinite(height)) return EXPLORER_FIXED_DEFAULT_HEIGHT
-  return Math.min(EXPLORER_FIXED_MAX_HEIGHT, Math.max(EXPLORER_FIXED_MIN_HEIGHT, Math.round(height)))
+  return clampExplorerPinnedHeight(height)
+}
+
+/** 钉住的参考面板快照（显式 Pin 按钮触发；F5 / chevron 折叠展开不清，切文件清）。 */
+export interface PinnedReferenceSnapshot {
+  activePath: string
+  symbolName: string
+  groups: ReferenceGroupWithPath[]
+  totalCount: number
+}
+
+/** 由当前展示的参考面板视图生成 Pin 快照（深拷贝分组 items，防外部原地修改；空符号不 Pin）。 */
+export function pinReferenceBrowser(view: ReferenceBrowserViewModel): PinnedReferenceSnapshot | null {
+  if (view.symbolName === '') return null
+  const groups = view.groups.map(g => ({ ...g, items: [...g.items] }))
+  return { activePath: view.activePath, symbolName: view.symbolName, groups, totalCount: view.totalCount }
+}
+
+/** 参考面板内 `unknown` 标签中性文案（与稿面「定义 / 导入 / 调用」三标签区分）。 */
+export const REFERENCE_KIND_LABEL: Record<ReferenceKind, string> = {
+  definition: '定义',
+  import: '导入',
+  call: '调用',
+  unknown: '其它',
+}
+
+/**
+ * 保留 `deriveReferenceBrowserView` 兼容入口（纯函数测试与既有调用方共用）：
+ * 未展开（`refExpanded=false`）时不返回引用组；空引用时仍返回空模型供常驻手风琴使用。
+ */
+export function deriveReferenceBrowserView(input: {
+  refPanelOpen?: boolean
+  refExpanded?: boolean
+  isPlainCodeTab: boolean
+  activePath: string | null
+  symbolInfo: SymbolReferenceSnapshot | null
+  pinnedSnapshot?: { activePath: string; symbolName: string; groups?: readonly ReferenceGroupWithPath[]; totalCount?: number } | null
+  crossGroups?: readonly ReferenceGroupWithPath[] | null | undefined
+  crossSymbolName?: string | undefined
+}): ReferenceBrowserViewModel | null {
+  const { refPanelOpen = true, refExpanded, isPlainCodeTab, activePath, symbolInfo, pinnedSnapshot = null, crossGroups, crossSymbolName } = input
+  if (refExpanded !== undefined ? !refExpanded : !refPanelOpen) return null
+  if (!isPlainCodeTab || activePath === null) return null
+  if (pinnedSnapshot !== null) {
+    if (pinnedSnapshot.activePath !== activePath) return null
+    const groups = pinnedSnapshot.groups ?? [{
+      uri: activePath,
+      path: activePath,
+      languageId: 'typescript',
+      isCurrentFile: true,
+      items: [],
+    }]
+    return { pinned: true, activePath, symbolName: pinnedSnapshot.symbolName, ...normalizeReferenceGroups(groups) }
+  }
+  return buildReferenceViewModel({ pinned: false, activePath, symbolInfo, crossGroups, crossSymbolName })
 }
 
 /** F8 高亮 HUD 视图模型（稿面 `h2WChW`「hud · F8 高亮」）。 */

@@ -193,28 +193,61 @@ test('回溯箭头 disabled 分态 CSS：底色透明 + 图标 $label-dimmed + o
   assert.doesNotMatch(navBtnBlock, /color:\s*var\(--dsw-alias-label-dimmed\)/)
 })
 
-test('参考浏览器 / 底部上下文窗结构 CSS 守卫：refHead 36（S19 `d0GDnl`）/ ctxHead 26、symbol 34、file 24、loc 22、dot 5×5 圆形、ctx 高 200', () => {
+test('参考引用手风琴（S9 20:20 `WmQHA`）/ 底部定义预览（`d6Vs9F`）结构 CSS 守卫：refHead 28 / ctxHead 30、symbol 36、file 24、loc 24 无圆点、ctx 高 210', () => {
   const css = read('src/client/editor/SymbolSurfaces.module.css')
-  assert.match(css, /\.refBrowser\s*\{[^}]*border-top:\s*1px solid var\(--corum-glass-border\)/)
-  assert.match(css, /\.refHead\s*\{[^}]*height:\s*36px[^}]*padding:\s*0 8px 0 12px[^}]*border-radius:\s*0[^}]*border-bottom:\s*1px solid var\(--corum-glass-border\)/)
-  assert.match(css, /\.refBackBtn\s*\{[^}]*width:\s*24px[^}]*height:\s*24px[^}]*border-radius:\s*0/)
-  assert.match(css, /\.refTitle\s*\{[^}]*font-family:\s*'Inter'[^}]*font-size:\s*calc\(12px \* var\(--corum-ui-font-scale, 1\)\)[^}]*font-weight:\s*500[^}]*color:\s*var\(--dsw-alias-label-primary\)/)
+  const refBrowserBlock = css.match(/\.refBrowser\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.notEqual(refBrowserBlock, '')
+  assert.doesNotMatch(refBrowserBlock, /border-top:\s*1px solid/, '分隔线由外层常驻手风琴容器承担，内层 `.refBrowser` 不重复画顶线')
+  assert.match(css, /\.refHead\s*\{[^}]*height:\s*28px[^}]*padding:\s*0 8px 0 10px[^}]*border-radius:\s*0[^}]*border-bottom:\s*1px solid var\(--corum-glass-border\)/)
+  assert.doesNotMatch(css, /\.refBackBtn\s*\{/)
+  assert.match(css, /\.refTitle\s*\{[^}]*font-family:\s*'Inter'[^}]*font-size:\s*calc\(11\.5px \* var\(--corum-ui-font-scale, 1\)\)[^}]*font-weight:\s*600[^}]*color:\s*var\(--dsw-alias-label-primary\)/)
+  assert.match(css, /\.refHeadBtn\s*\{[^}]*width:\s*24px[^}]*height:\s*24px[^}]*border-radius:\s*0/)
+  assert.match(css, /\.refHeadBtnOn\s*\{[^}]*background:\s*var\(--corum-accent-tint\)/)
   assert.match(css, /\.refIconSecondary\s*\{[^}]*color:\s*var\(--dsw-alias-label-secondary\)/)
-  assert.match(css, /\.refSymbol\s*\{[^}]*height:\s*34px[^}]*background:\s*var\(--corum-glass-2\)/)
-  assert.match(css, /\.refFile\s*\{[^}]*height:\s*24px/)
-  assert.match(css, /\.refLoc\s*\{[^}]*height:\s*22px/)
-  assert.match(css, /\.refDot\s*\{[^}]*width:\s*5px[^}]*height:\s*5px[^}]*border-radius:\s*(?:999px|50%)[^}]*background:\s*var\(--corum-brand-accent\)/)
-  assert.match(css, /\.ctxWindow\s*\{[^}]*height:\s*200px[^}]*background:\s*var\(--corum-bg-deep\)[^}]*border-top:\s*1px solid var\(--corum-glass-border\)/)
-  assert.match(css, /\.ctxHead\s*\{[^}]*height:\s*26px[^}]*background:\s*var\(--corum-glass-1\)/)
-  assert.match(css, /\.ctxLine\s*\{[^}]*height:\s*21px/)
-  assert.match(css, /\.ctxCloseBtn\s*\{[^}]*width:\s*24px[^}]*height:\s*24px[^}]*border-radius:\s*0[^}]*background:\s*transparent/)
+  assert.match(css, /\.refSymbol\s*\{[^}]*height:\s*36px[^}]*background:\s*var\(--corum-glass-2\)/)
+  assert.match(css, /\.refSymbolName\s*\{[^}]*font-family:\s*'JetBrains Mono'[^}]*font-weight:\s*600[^}]*color:\s*var\(--corum-brand-accent\)/)
+  assert.match(css, /\.refCount\s*\{[^}]*font-family:\s*'Inter'[^}]*font-size:\s*calc\(11px \* var\(--corum-ui-font-scale, 1\)\)/)
+  const refFileBlock = css.match(/\.refFile\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(refFileBlock, /height:\s*24px/)
+  assert.match(refFileBlock, /gap:\s*4px/)
+  assert.match(css, /\.refFileName\s*\{[^}]*font-size:\s*calc\(11\.5px \* var\(--corum-ui-font-scale, 1\)\)[^}]*font-weight:\s*500/)
+  const refLocBlock = css.match(/\.refLoc\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(refLocBlock, /height:\s*24px/)
+  assert.match(refLocBlock, /padding:\s*0 10px 0 18px/)
+  assert.doesNotMatch(css, /\.refDot\s*\{/)
+  assert.match(css, /\.refLocSelected(?:,|\s*\{)[^}]*\{?[^}]*background:\s*var\(--corum-glass-3\)/)
+  assert.match(css, /\.refSnippet\s*\{[^}]*font-family:\s*'JetBrains Mono'[^}]*font-size:\s*calc\(11px \* var\(--corum-ui-font-scale, 1\)\)/)
+  const refGroupsBlock = css.match(/\.refGroups\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(refGroupsBlock, /gap:\s*2px/)
+  assert.match(refGroupsBlock, /padding:\s*4px 0/)
+  // 定义预览：默认 210 + top 仅一条 1px + head 30 + 行 22 + 当前行 accent-tint + 词高亮 #F0B25C40 + 行号 w22 右对齐
+  const ctxWindowBlock = css.match(/\.ctxWindow\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(ctxWindowBlock, /height:\s*210px/)
+  assert.match(ctxWindowBlock, /background:\s*var\(--corum-bg-deep\)/)
+  assert.match(ctxWindowBlock, /border-top:\s*1px solid var\(--corum-glass-border\)/)
+  assert.doesNotMatch(ctxWindowBlock, /border:\s*1px/)
+  const ctxHeadBlock = css.match(/\.ctxHead\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(ctxHeadBlock, /height:\s*30px/)
+  assert.match(ctxHeadBlock, /background:\s*var\(--corum-glass-1\)/)
+  assert.doesNotMatch(ctxHeadBlock, /border-top/, '稿面 `d6Vs9F` + `w8VGj` 双线裁决只留一条：`.ctxHead` 不画 border-top')
+  assert.match(css, /\.ctxCodeIcon\s*\{[^}]*color:\s*var\(--corum-brand-accent\)/)
+  assert.match(css, /\.ctxTitle\s*\{[^}]*font-size:\s*calc\(11\.5px \* var\(--corum-ui-font-scale, 1\)\)[^}]*font-weight:\s*600/)
+  assert.match(css, /\.ctxQuoteBtn\s*\{[^}]*height:\s*22px[^}]*border:\s*1px solid var\(--corum-brand-border-30\)[^}]*background:\s*var\(--corum-accent-tint\)/)
+  const ctxPinBlock = css.match(/\.ctxPinBtn\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(ctxPinBlock, /width:\s*22px/)
+  assert.match(ctxPinBlock, /height:\s*22px/)
+  assert.match(css, /\.ctxLine\s*\{[^}]*height:\s*22px[^}]*line-height:\s*22px/)
+  assert.match(css, /\.ctxLineCurrent\s*\{[^}]*background:\s*var\(--corum-accent-tint\)/)
+  assert.match(css, /\.ctxLineNo\s*\{[^}]*width:\s*22px[^}]*text-align:\s*right/)
+  assert.match(css, /\.ctxWordHl\s*\{[^}]*background:\s*#F0B25C40/)
+  assert.match(css, /\.ctxCloseBtn\s*\{[^}]*width:\s*22px[^}]*height:\s*22px[^}]*border-radius:\s*0[^}]*background:\s*transparent/)
   assert.doesNotMatch(css, /\.ctxNavText\s*\{|\.ctxNavBtn\s*\{|\.ctxSep\s*\{/)
   const symTsx = read('src/client/editor/SymbolSurfaces.tsx')
-  assert.ok(symTsx.indexOf('className={css.refHead}') < symTsx.indexOf('className={css.refSymbol}') && symTsx.indexOf('className={css.refSymbol}') < symTsx.indexOf('data-ref-groups=""'), '参考浏览器 DOM 顺序必须是 head → symbol → references')
+  assert.ok(symTsx.indexOf('className={css.refHead}') < symTsx.indexOf('className={css.refSymbol}') && symTsx.indexOf('className={css.refSymbol}') < symTsx.indexOf('data-ref-groups=""'), '参考手风琴 DOM 顺序必须是 head → symbol → references')
   const ctxHeadIdx = symTsx.indexOf('className={css.ctxHead}')
   const ctxCodeIdx = symTsx.indexOf('data-ctx-code=""')
-  assert.ok(ctxHeadIdx !== -1 && ctxCodeIdx !== -1 && ctxHeadIdx < ctxCodeIdx, '上下文窗 DOM 顺序必须是 head → code-scroll')
-  assert.doesNotMatch(symTsx, /ctxNavText|ctxNavBtn|ctxSep|formatRelativeMinutes/)
+  assert.ok(ctxHeadIdx !== -1 && ctxCodeIdx !== -1 && ctxHeadIdx < ctxCodeIdx, '定义预览 DOM 顺序必须是 head → code-scroll')
+  assert.doesNotMatch(symTsx, /ctxNavText|ctxNavBtn|ctxSep|formatRelativeMinutes|onBackToExplorer|onSearch/)
 })
 
 test('S19 F8 导航 HUD `h2WChW` CSS 与位置守卫：文档流内嵌 30 高 / $menu-bg 双主题 / 1px $glass-border / gap 8 / 各子项尺寸字号', () => {
@@ -357,9 +390,9 @@ function navAfter(src, idx) {
   return src.indexOf('className={css.crumbNav}', idx) > idx
 }
 
-test('上下文窗高度拖拽命中区守卫：ns-resize、0 高透明（不新增可见元素）、顶边 8px ::after 热区、默认高 200', () => {
+test('定义预览高度拖拽命中区守卫：ns-resize、0 高透明（不新增可见元素）、顶边 8px ::after 热区、默认高 210', () => {
   const css = read('src/client/editor/SymbolSurfaces.module.css')
-  assert.match(css, /\.ctxWindow\s*\{[^}]*height:\s*200px/)
+  assert.match(css, /\.ctxWindow\s*\{[^}]*height:\s*210px/)
   const handleBlock = css.match(/\.ctxResizeHandle\s*\{([^}]*)\}/)?.[1] ?? ''
   assert.notEqual(handleBlock, '', '缺少 .ctxResizeHandle 规则')
   assert.match(handleBlock, /height:\s*0\b/)
@@ -375,12 +408,16 @@ test('上下文窗高度拖拽命中区守卫：ns-resize、0 高透明（不新
   assert.match(symTsx, /try \{[^}]*handle\.setPointerCapture/)
 })
 
-test('参考栏高度拖拽命中区与折叠标题条 CSS 守卫：0 高透明 8px 热区、24 高 $glass-1 top 1px、.explorerFixed 默认 353', () => {
+test('手风琴常驻 28px（`ckJ3N`）与拖分界高度模型 CSS 守卫：上区 fill、分界 top 1px 由手风琴承担、无固定 353、默认折叠 false', () => {
   const editorCss = read('src/client/editor/EditorColumn.module.css')
-  const fixedBlock = editorCss.match(/\.explorerPaneSplit\s*>\s*\.explorerFixed\s*\{([^}]*)\}/)?.[1] ?? ''
-  assert.notEqual(fixedBlock, '', '缺少 .explorerPaneSplit > .explorerFixed 规则')
-  assert.match(fixedBlock, /height:\s*353px/)
-  assert.match(fixedBlock, /flex:\s*none/)
+  assert.doesNotMatch(editorCss, /\.explorerPaneSplit|\.explorerFixed\b/, '旧「固定 353px 资源管理器」规则已废弃')
+  const topBlock = editorCss.match(/\.explorerFull\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.notEqual(topBlock, '', '缺少 .explorerFull 规则')
+  assert.match(topBlock, /flex:\s*1 1 auto/)
+  const shellBlock = editorCss.match(/\.refAccordionShell\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.notEqual(shellBlock, '', '缺少 .refAccordionShell 规则')
+  assert.match(shellBlock, /border-top:\s*1px solid var\(--corum-glass-border\)/)
+  assert.match(shellBlock, /flex:\s*none/)
 
   const handleBlock = editorCss.match(/\.refResizeHandle\s*\{([^}]*)\}/)?.[1] ?? ''
   assert.notEqual(handleBlock, '', '缺少 .refResizeHandle 规则')
@@ -394,31 +431,83 @@ test('参考栏高度拖拽命中区与折叠标题条 CSS 守卫：0 高透明 
 
   const barBlock = editorCss.match(/\.refCollapsedBar\s*\{([^}]*)\}/)?.[1] ?? ''
   assert.notEqual(barBlock, '', '缺少 .refCollapsedBar 规则')
-  assert.match(barBlock, /height:\s*24px/)
+  assert.match(barBlock, /height:\s*28px/)
   assert.match(barBlock, /background:\s*var\(--corum-glass-1\)/)
-  assert.match(barBlock, /border-top:\s*1px solid var\(--corum-glass-border\)/)
   assert.match(barBlock, /padding:\s*0 10px/)
-  assert.match(barBlock, /gap:\s*8px/)
+  assert.match(barBlock, /gap:\s*6px/)
   assert.match(barBlock, /align-items:\s*center/)
   const titleBlock = editorCss.match(/\.refCollapsedTitle\s*\{([^}]*)\}/)?.[1] ?? ''
   assert.match(titleBlock, /font-family:\s*'Inter',/)
-  assert.match(titleBlock, /font-size:\s*calc\(11px\s*\*\s*var\(--corum-ui-font-scale,\s*1\)\)/)
-  assert.match(titleBlock, /color:\s*var\(--dsw-alias-label-tertiary\)/)
-  const symbolBlock = editorCss.match(/\.refCollapsedSymbol\s*\{([^}]*)\}/)?.[1] ?? ''
-  assert.match(symbolBlock, /font-family:\s*'JetBrains Mono',/)
-  assert.match(symbolBlock, /font-size:\s*calc\(11px\s*\*\s*var\(--corum-ui-font-scale,\s*1\)\)/)
-  assert.match(symbolBlock, /color:\s*var\(--dsw-alias-label-primary\)/)
-  const countBlock = editorCss.match(/\.refCollapsedCount\s*\{([^}]*)\}/)?.[1] ?? ''
-  assert.match(countBlock, /font-family:\s*'Inter',/)
-  assert.match(countBlock, /font-size:\s*calc\(10\.5px\s*\*\s*var\(--corum-ui-font-scale,\s*1\)\)/)
-  assert.match(countBlock, /color:\s*var\(--dsw-alias-label-tertiary\)/)
+  assert.match(titleBlock, /font-size:\s*calc\(11\.5px\s*\*\s*var\(--corum-ui-font-scale,\s*1\)\)/)
+  assert.match(titleBlock, /font-weight:\s*600/)
+  assert.match(titleBlock, /color:\s*var\(--dsw-alias-label-secondary\)/)
+  const shortcutBlock = editorCss.match(/\.refCollapsedShortcut\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(shortcutBlock, /font-family:\s*'JetBrains Mono',/)
+  assert.match(shortcutBlock, /font-size:\s*calc\(10px\s*\*\s*var\(--corum-ui-font-scale,\s*1\)\)/)
+  assert.match(shortcutBlock, /color:\s*var\(--dsw-alias-label-dimmed\)/)
 
   const colTsx = read('src/client/editor/EditorColumn.tsx')
   assert.match(colTsx, /data-ref-resize-handle=""/)
   assert.match(colTsx, /data-ref-collapsed-bar=""/)
-  assert.match(colTsx, /aria-label="展开参考浏览器"/)
-  assert.match(colTsx, /onClose=\{\(\) => \{ setRefCollapsed\(true\) \}\}/)
+  assert.match(colTsx, /const \[refExpanded, setRefExpanded\] = useState\(false\)/)
+  assert.match(colTsx, /const \[ctxPanelOpen, setCtxPanelOpen\] = useState\(false\)/)
+  assert.match(colTsx, /style=\{\{ height: 28 \}\}/)
   assert.match(colTsx, /try \{[^}]*handle\.setPointerCapture/)
+  // 预览定义只挂在 `.editorMain` 内（`</div>` 收口 `.editorMain` 之前），不横贯 826。
+  const mainCloseIdx = colTsx.indexOf('S7 `PPTfv` 底部终端')
+  const previewIdx = colTsx.indexOf('<ContextWindow')
+  assert.ok(previewIdx > 0 && mainCloseIdx > previewIdx, 'ContextWindow 必须位于 .editorMain（545 编辑器列）内')
+})
+
+test('S9 交互接线源码守卫：单击 loc 只预览不跳行不抢焦点 / 双击 revealWordOccurrence 真实列 / F6 只打开时关终端 / crossRefs 竞态防护', () => {
+  const colTsx = read('src/client/editor/EditorColumn.tsx')
+  const sliceFn = (startMark, endMark) => {
+    const s = colTsx.indexOf(startMark)
+    const e = colTsx.indexOf(endMark, s)
+    assert.ok(s !== -1 && e > s, `找不到代码段 ${startMark} → ${endMark}`)
+    return colTsx.slice(s, e).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+  }
+
+  // 1. 定义预览默认收起 `ctxPanelOpen = useState(false)` + 手风琴默认折叠 `refExpanded = useState(false)`。
+  assert.ok(colTsx.includes('const [ctxPanelOpen, setCtxPanelOpen] = useState(false)'))
+  assert.ok(colTsx.includes('const [refExpanded, setRefExpanded] = useState(false)'))
+  assert.ok(!colTsx.includes('contextBody !== null'), '绝不再以 `contextBody !== null` 自动显示定义预览')
+
+  // 2. 单击 loc 回调 `previewReferenceItem`：无 `openFile` / `revealLine` / `revealWordOccurrence` / `.focus(`；包含 `setTerminalOpen(false)` + `setCtxPanelOpen(true)`。
+  const previewFn = sliceFn('const previewReferenceItem = useCallback(', 'const jumpReferenceItem = useCallback(')
+  assert.ok(!/openFile\(|revealLine|revealWordOccurrence|\.focus\(/.test(previewFn), '单击 loc 不得移动主编辑器光标或抢焦点')
+  assert.ok(previewFn.includes('setCtxPanelOpen(true)'))
+  assert.ok(previewFn.includes('setTerminalOpen(false)'))
+  assert.ok(previewFn.includes('readFile(path)'))
+  assert.ok(previewFn.includes('previewSeqRef.current'))
+
+  // 3. 双击 loc 回调 `jumpReferenceItem`：`openFile(path, { pin: true })` + `revealWordOccurrence(target.line, target.column)` + 不调 `setRefExpanded(false)`。
+  const jumpFn = sliceFn('const jumpReferenceItem = useCallback(', 'const referencePreviewToConversation = useCallback(')
+  assert.ok(jumpFn.includes('openFile(path, { pin: true })'))
+  assert.ok(jumpFn.includes('revealWordOccurrence(target.line, target.column)'))
+  assert.ok(!jumpFn.includes('setRefExpanded(false)'))
+
+  // 4. F5 统一 `setRefExpanded(v => !v)`（不清 pinned）；F6 分支只打开预览时 `setTerminalOpen(false)`。
+  const toggleFn = sliceFn('const toggleReferenceBrowser = useCallback(', '/**\n   * 底部「定义预览」')
+  assert.ok(toggleFn.includes('setRefExpanded(v => !v)'))
+  assert.ok(!toggleFn.includes('setPinnedReference'))
+  assert.ok(!colTsx.includes('setRefPanelOpen'))
+
+  const f6Idx = colTsx.indexOf("e.key === 'F6' && !e.metaKey")
+  const f6Branch = colTsx.slice(f6Idx, colTsx.indexOf("e.code === 'Backquote'", f6Idx))
+  assert.ok(f6Branch.includes('if (ctxPanelOpen) setCtxPanelOpen(false)'))
+  assert.ok(f6Branch.includes('setTerminalOpen(false)'))
+  assert.ok(f6Branch.includes('e.preventDefault()') && f6Branch.includes('e.stopPropagation()'))
+  assert.ok(f6Branch.includes("window.addEventListener('keydown', onKey, true)") || colTsx.slice(colTsx.lastIndexOf('useEffect(() => {', f6Idx), colTsx.indexOf("window.removeEventListener('keydown', onKey, true)", f6Idx)).includes("window.addEventListener('keydown', onKey, true)"))
+
+  // 5. 跨文件订阅 `cross-file-references.ts` + 竞态 `cancelled` 守卫。
+  assert.ok(colTsx.includes("./cross-file-references.ts") && colTsx.includes('readCrossFileReferencesOrFallback'))
+  assert.ok(colTsx.includes('if (cancelled) return'))
+
+  // 6. 手风琴渲染：无条件渲染容器（非 `refView !== null` 条件），且不再传 `onBackToExplorer` / `onSearch`。
+  assert.ok(colTsx.includes('data-ref-accordion=""'))
+  assert.ok(!colTsx.includes('onBackToExplorer=') && !colTsx.includes('onSearch='))
+  assert.ok(!colTsx.includes('explorerFixedHeight'))
 })
 
 test('收起/展开资源管理器位置守卫：收起在 ExplorerPane 头内末位，唤出仅收起态在 tab 动作组第 3 位', () => {

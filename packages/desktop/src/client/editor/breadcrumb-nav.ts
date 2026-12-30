@@ -22,7 +22,7 @@ export interface CursorSymbolInfo {
   line: number
 }
 
-/** 带结束行号的符号范围（底部上下文窗取完整函数体用）。 */
+/** 带结束行号的符号范围（供调用方查询光标所在符号区间；S9 定义预览已改用前后 5–8 行上下文）。 */
 export interface CursorSymbolRange extends CursorSymbolInfo {
   endLine: number
 }
@@ -126,7 +126,7 @@ export async function readSymbolAtCursor(model: editor.ITextModel, position: IPo
   return findDeepestSymbol(convertTsTree(model, tree.childItems), position.lineNumber)
 }
 
-/** 当前符号的函数体快照（底部上下文窗数据；行号从 `startLine` 起连续）。 */
+/** 当前符号的函数体快照（供 `MonacoEditor` 的 `onSymbolInfo` 透传；S9 定义预览不自动展示该 body，只取被点引用前后 5–8 行）。 */
 export interface SymbolBodySnapshot {
   name: string
   startLine: number
@@ -136,7 +136,7 @@ export interface SymbolBodySnapshot {
 
 /**
  * 单次 `getNavigationTree` 同时取光标所在符号 + 完整函数体行（底部上下文窗用，避免两次 worker 往返）。
- * 非 TS/JS 或取不到符号范围时 `body` 为 null ⇒ 不显示上下文窗（如实降级，绝不拿附近行冒充函数体）。
+ * 非 TS/JS 或取不到符号范围时 `body` 为 null（如实降级，绝不拿附近行冒充函数体；S9 定义预览已不消费此 body）。
  */
 export async function readSymbolWithBodyAtCursor(
   model: editor.ITextModel,
@@ -209,7 +209,7 @@ export function countWordOccurrencesInModel(model: editor.ITextModel, position: 
   return { count: matches.length, truncated: matches.length >= WORD_OCCURRENCE_LIMIT }
 }
 
-// S9 跨文件引用数据层：统一从 breadcrumb-nav 与独立模块两处可导入，不改动 ReferenceBrowser 的现有 props。
+// S9 跨文件引用数据层：统一从 breadcrumb-nav 与独立模块两处可导出；ReferenceBrowser props 已改为接收多文件 `groups`。
 export {
   readCrossFileReferencesAtPosition,
   readCrossFileReferencesOrFallback,
