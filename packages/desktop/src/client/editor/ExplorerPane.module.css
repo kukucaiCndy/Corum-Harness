@@ -141,6 +141,67 @@
   box-sizing: border-box;
 }
 
+/* `emUDg` `bnElO`「空态 · 未打开文件夹」：fill_container · 顶对齐 · pad 16 · gap 6。 */
+.emptyFolderState {
+  width: 100%;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 16px;
+  box-sizing: border-box;
+}
+
+.emptyFolderHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.emptyFolderHead svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+
+.emptyFolderTitle {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.emptyFolderDesc {
+  width: 100%;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* `GBfcx` 文字链接：Inter 11 normal `$brand-accent`（纯文字外观，不是带框按钮）。 */
+.emptyFolderLink {
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  line-height: 1.5;
+  color: var(--corum-brand-accent);
+  cursor: pointer;
+}
+
+.emptyFolderLink:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 /* 树行 `fOOhE`：h24 · pad[0,8,0,6]（inline paddingLeft = 6 + indent）· gap 4 · Inter 12 normal · r0。 */
 .node {
   display: flex;

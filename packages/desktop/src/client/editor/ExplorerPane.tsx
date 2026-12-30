@@ -78,6 +78,8 @@ export interface ExplorerPaneInjected {
   onCompare?: ((original: string, modified: string) => void) | undefined
   /** 把文件加入当前对话上下文（cordis 事件桥；会话插件消费）。 */
   onAddToChat: (path: string) => void
+  /** 编辑器当前项目根（受控）：null = 无根空态（`bnElO`）；缺省回退读 `workspaceRoot.get().root`。 */
+  projectRoot?: string | null | undefined
   /** 「在右侧打开」：把被右键文件放进编辑器 B 组（未传能力时不渲染该项）。 */
   onOpenInRight?: ((path: string) => void) | undefined
   /** 工作区绝对路径（gitCore 状态查询用；缺省时树内 git 徽标降级省略）。 */
@@ -86,6 +88,8 @@ export interface ExplorerPaneInjected {
   onOpenSourceControl?: () => void
   /** 外部「+」新建文件触发计数器（每次 +1 触发一次根目录新建输入行）。 */
   createRequestSignal?: number
+  /** `emUDg` `bnElO`「打开文件夹…」链接回调（与主区 `FHLi4` 共用 pickDirectory → workspace.select 链路）。 */
+  onOpenFolder?: (() => void) | undefined
 }
 
 export type ExplorerPaneProps = ExplorerPaneInjected
@@ -292,7 +296,7 @@ interface RenamingState {
 }
 
 /** The resource manager sub-pane (see module doc). */
-export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleCollapsed, onOpenFile, activeFilePath, expandedPaths, onExpandedChange, selectionPaths, onSelectionChange, refreshGen, onCreateFile, onCreateFolder, onDeletePath, onRenamePath, onMovePath, onCopyPath, getAbsolutePath, revealInFinder, onCompare, onAddToChat, onOpenInRight, workspacePath, onOpenSourceControl, createRequestSignal }: ExplorerPaneProps) {
+export function ExplorerPane({ listDir, generation, workspaceRoot, projectRoot, onToggleCollapsed, onOpenFile, activeFilePath, expandedPaths, onExpandedChange, selectionPaths, onSelectionChange, refreshGen, onCreateFile, onCreateFolder, onDeletePath, onRenamePath, onMovePath, onCopyPath, getAbsolutePath, revealInFinder, onCompare, onAddToChat, onOpenInRight, workspacePath, onOpenSourceControl, createRequestSignal, onOpenFolder }: ExplorerPaneProps) {
   /** git 状态摘要（真实 `gitCore` RPC；取不到 = null，树内徽标与头 git 钮圆点降级省略）。 */
   const [gitSummary, setGitSummary] = useState<GitStatusSummary | null>(null)
   /** 「更多」小菜单开关（`qNfz7`：新建文件 / 新建文件夹 / 在终端中显示 / 复制相对路径 / 折叠全部 / 收起资源管理器）。 */
@@ -348,8 +352,10 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
   /** 「选择以进行比较」的已选文件（VS Code 语义：右键 A 选择以进行比较 →
    *  右键 B 出现「与已选项目比较」）。 */
   const [compareSource, setCompareSource] = useState<string | null>(null)
-  // 由按项目 key 挂载的 EditorColumn 提供，根切换成功后才挂载文件树。
-  const noWorkspace = workspaceRoot?.get().root === null
+  // 由按项目 key 挂载的 EditorColumn 提供；EditorColumn 传 projectRoot（非 null）时以它为准，
+  // 兼容未把 workspaceRoot 挂根切换状态同步到 explorer 子对象的夹具；两者都没有才视为 noWorkspace。
+  const noWorkspace = projectRoot === null
+    || (projectRoot === undefined && (workspaceRoot === undefined || workspaceRoot.get().root === null))
 
   const loadDir = useCallback((path: string): void => {
     setLoading((prev) => new Set(prev).add(path))
@@ -1011,17 +1017,31 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
         tabIndex={0}
         onKeyDown={onTreeKeyDown}
         data-tree-body=""
+        style={noWorkspace ? { padding: 0 } : undefined}
         onContextMenu={(e) => {
           // 空白区右键（未命中任何节点——节点自身 stopPropagation）：
-          // VS Code 根菜单（新建/粘贴/刷新/折叠全部）。
+          // VS Code 根菜单（新建/粘贴/刷新/折叠全部）；未打开文件夹空态不弹新建菜单。
+          if (noWorkspace) return
           e.preventDefault()
           setContextMenu({ x: e.clientX, y: e.clientY, path: '/', isDir: true, blank: true })
         }}
       >
         {noWorkspace && (
-          <div className={css.emptyDir} style={{ padding: '24px 16px', textAlign: 'center', lineHeight: 1.6 }}>
-            未打开项目<br />
-            <span style={{ fontSize: 12, opacity: 0.7 }}>在侧栏打开项目或开始任务后，这里显示对应工作区的文件</span>
+          <div className={css.emptyFolderState} data-explorer-empty-folder="true">
+            <div className={css.emptyFolderHead}>
+              <Folder size={13} strokeWidth={1.8} />
+              <span className={css.emptyFolderTitle}>未打开文件夹</span>
+            </div>
+            <div className={css.emptyFolderDesc}>打开后在这里浏览项目文件。</div>
+            <button
+              type="button"
+              className={css.emptyFolderLink}
+              disabled={onOpenFolder === undefined}
+              data-explorer-open-folder-link="true"
+              onClick={(e) => { e.stopPropagation(); onOpenFolder?.() }}
+            >
+              打开文件夹…
+            </button>
           </div>
         )}
         {!noWorkspace && rootError !== null && (

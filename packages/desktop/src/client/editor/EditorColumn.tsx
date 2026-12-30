@@ -54,6 +54,8 @@ import css from './EditorColumn.module.css'
 import { isExternalPreviewPath, workspaceRelativePath } from '../../shared/preview-path.ts'
 import { formatDiffBreadcrumbCount } from './diff-summary.ts'
 import { projectKey, type WorkspaceSource } from './project-workspace.ts'
+import { EditorEmptyState } from './EditorEmptyState.tsx'
+import { pickFilePath, pickFolderPath, registerExternalPreview, resolveDroppedFilePath } from './open-paths.ts'
 import { pushNavHistory, stepNavHistory, type NavHistoryState, type WordOccurrenceCount, type WordOccurrenceItem } from './breadcrumb-nav.ts'
 import { EditorBreadcrumb } from './Breadcrumb.tsx'
 import { EditorInlineBanner } from './EditorInlineBanner.tsx'
@@ -189,6 +191,26 @@ function eventTargetInFindBanner(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && target.closest('[data-find-banner]') !== null
 }
 
+/** ⌘O / ⌘N 快捷键作用域守卫（与 ⌘B / ⌘⇧V 的 `isEditableOutsideMonaco` + `inEditorScope` 同款）。 */
+function isEditorShortcutInScope(target: EventTarget | null, container: HTMLElement | null): boolean {
+  const el = target as HTMLElement | null
+  if (el !== null && typeof el.closest === 'function') {
+    if (el.closest('[data-monaco-editor]') === null && el.closest('input, textarea, [contenteditable="true"]') !== null) return false
+  }
+  const editorColumn = container?.closest('[data-code-editor-column]') ?? document.querySelector('[data-code-editor-column]')
+  const targetNode = target instanceof Node ? target : null
+  const isBodyTarget = targetNode === null || targetNode === document.body || targetNode === document.documentElement
+  return editorColumn !== null && (
+    (targetNode !== null && editorColumn.contains(targetNode))
+    || (isBodyTarget && (document.activeElement === null || document.activeElement === document.body || document.activeElement === document.documentElement))
+  )
+}
+
+/** `dataTransfer` 是否携带外部文件（区别于 tab 内部拖排的 `text/plain` / `corum/` 数据）。 */
+function hasDraggedFiles(dt: DataTransfer | null): boolean {
+  return dt !== null && Array.from(dt.types).includes('Files')
+}
+
 /** 保存反馈（状态栏右侧短暂显示；失败常驻直到下次保存/编辑）。 */
 type SaveFeedback =
   | { kind: 'saving' }
@@ -211,6 +233,8 @@ export interface EditorApiRef {
 /** 本插件的注入面（见 client/index.ts apply）。 */
 export interface EditorColumnInjected {
   workspace: WorkspaceSource
+  /** 清除「手动选目录覆盖会话根」并恢复随会话跟随（client/index.ts 注入；测试最小夹具可缺省）。 */
+  clearManualWorkspaceOverride?: () => void
   projectStates: Map<string, ProjectEditorState>
   /** 关闭本区域（隐藏叶子，可在插件中心「视图管理」恢复）。 */
   closeRegion: () => void
@@ -362,10 +386,9 @@ export function EditorColumn(props: EditorColumnProps): React.ReactElement {
   /**
    * 内置浏览器模式（编辑器卡内的浏览器面板）。
    *
-   * 状态放在**外层**（不是 `ProjectEditorColumn`）：空态（未打开项目）时编辑器卡渲染的是
-   * 一行「打开项目对话后…」提示，根本不会挂 `ProjectEditorColumn` —— 若状态放在内层，
-   * 用户在没开项目时**没有任何入口**能拉起内置浏览器（实机验证时踩到：编辑器区已点亮但
-   * 找不到入口按钮）。浏览器面板与项目文件无关，本就该在空态下也可用。
+   * 状态放在**外层**（`ProjectEditorColumn` 内仍保留浏览器面板渲染与关闭）：外层订阅总线
+   * 信号（`onBuiltinBrowserPanelRequest`），没开项目时信号一到也能直接点亮 BrowserPanel；
+   * 无根空态 tab 条另保留一颗 Globe 钮供手动拉起（内置浏览器与项目文件无关）。
    */
   const [browserOpen, setBrowserOpen] = useState(false)
   /** 浏览器面板的目标地址（会话流链接点击带来；null = 默认首页）。 */
@@ -396,35 +419,10 @@ export function EditorColumn(props: EditorColumnProps): React.ReactElement {
       </div>
     )
   }
-  if (workspace.status !== 'ready' || workspace.root === null) {
-    return (
-      <div className={css.column} data-code-editor-column="" data-editor-workspace-status={workspace.status}>
-        <div className={css.editorMain}>
-          <div className={css.tabs}>
-            <div className={css.tabList} aria-label="已打开的文件" />
-            <div className={css.editorActions}>
-              <button
-                type="button"
-                className={css.editorAction}
-                aria-label="打开内置浏览器"
-                title="打开内置浏览器"
-                data-editor-action="open-builtin-browser"
-                onClick={() => { setBrowserOpen(true) }}
-              >
-                <Globe size={15} strokeWidth={1.8} />
-              </button>
-            </div>
-          </div>
-          <div className={css.emptyCode} data-editor-workspace-status={workspace.status}>
-            {workspace.status === 'loading' ? '正在切换项目…' : workspace.status === 'error'
-              ? <><span>{workspace.error}</span><button onClick={() => props.workspace.select(workspace.root, true)}>重试</button></>
-              : '打开项目对话后，即可浏览项目文件'}
-          </div>
-        </div>
-      </div>
-    )
-  }
-  return <ProjectEditorColumn key={projectKey(workspace.root)} {...props} projectRoot={workspace.root} browserOpen={browserOpen} browserUrl={browserUrl} onBrowserOpen={() => { setBrowserOpen(true) }} onBrowserClose={() => { setBrowserOpen(false); setBrowserUrl(null) }} />
+  // 无根 / loading / error 与有根走同一个 `ProjectEditorColumn` 骨架（不再提前 return 残缺结构）：
+  // 这样 36 tab 条（含 `+`）+ 1px sash + 280 资源管理器（`bnElO`）+ 28 参考引用手风琴 + 22 状态栏全部在场。
+  const root = workspace.root
+  return <ProjectEditorColumn key={projectKey(root ?? '')} {...props} projectRoot={root} workspaceStatus={workspace.status} workspaceError={workspace.error} onBrowserOpenRequest={() => { setBrowserOpen(true) }} browserOpen={browserOpen} browserUrl={browserUrl} onBrowserOpen={() => { setBrowserOpen(true) }} onBrowserClose={() => { setBrowserOpen(false); setBrowserUrl(null) }} />
 }
 
 /** 内置浏览器模式的开关面（由外层 EditorColumn 持有，见那里的注释）。 */
@@ -799,15 +797,18 @@ function EditorTabStrip({
   )
 }
 
-function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi, explorer, readFile, searchProject, readBinary, writeFile, saveFileDialog, mkdirp, deletePath, renamePath, absolutePath, revealPath, addToConversation, addSelectionToConversation, releaseExternalPreview, startWatch, onFileChanged, terminal, browserOpen, browserUrl, onBrowserOpen, onBrowserClose }: EditorColumnProps & BrowserModeProps & { projectRoot: string }): React.ReactElement {
+function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspaceSource, onBrowserOpenRequest, projectStates, showEditor, editorApi, explorer, readFile, searchProject, readBinary, writeFile, saveFileDialog, mkdirp, deletePath, renamePath, absolutePath, revealPath, addToConversation, addSelectionToConversation, releaseExternalPreview, startWatch, onFileChanged, terminal, browserOpen, browserUrl, onBrowserOpen, onBrowserClose }: EditorColumnProps & BrowserModeProps & { projectRoot: string | null; workspaceStatus: string; workspaceError?: string | undefined; onBrowserOpenRequest: () => void }): React.ReactElement {
   const dark = useDarkTheme()
-  const cached = useMemo(() => projectStates.get(projectKey(projectRoot)), [projectStates, projectRoot])
-  const persisted = useMemo(() => cached ?? loadPersisted(projectRoot), [cached, projectRoot])
+  const hasRoot = projectRoot !== null
+  const rootKey = projectKey(projectRoot ?? '')
+  const cached = useMemo(() => hasRoot ? projectStates.get(rootKey) : undefined, [projectStates, rootKey, hasRoot])
+  const persisted = useMemo(() => projectRoot !== null ? (cached ?? loadPersisted(projectRoot)) : {}, [cached, projectRoot])
   const [explorerWidth, setExplorerWidth] = useState(() => Math.min(EXPLORER_MAX_WIDTH, Math.max(EXPLORER_MIN_WIDTH, persisted.explorerWidth ?? EXPLORER_DEFAULT_WIDTH)))
   // 最近一次合法展开宽度（160–360）：拖到 <160 松手收起时用它回填 explorerWidth，保证唤出/⌘B 按上次宽度恢复。
   const lastExplorerWidthRef = useRef(explorerWidth)
   if (explorerWidth >= EXPLORER_MIN_WIDTH && explorerWidth <= EXPLORER_MAX_WIDTH) lastExplorerWidthRef.current = explorerWidth
-  const [explorerCollapsed, setExplorerCollapsed] = useState(persisted.explorerCollapsed ?? false)
+  // 未打开文件夹（`emUDg`）稿面资源管理器展开 280（区别于用户手动收起态：无根时默认展开一次，选根后仍可由用户 ⌘B 收起）。
+  const [explorerCollapsed, setExplorerCollapsed] = useState(() => projectRoot === null ? false : (persisted.explorerCollapsed ?? false))
   // 分栏 <760 自动收起前的用户原状（非 null 表示当前收起是分栏自动收起的，关闭分栏时据此恢复；仅会话内存，绝不写入 localStorage 覆盖用户原偏好）。
   const explorerBeforeAutoCollapseRef = useRef<{ collapsed: boolean; width: number } | null>(null)
   const onToggleExplorerCollapsed = useCallback((forceOpen?: boolean) => {
@@ -1051,6 +1052,8 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   // B 组独立写 openTabsB/tabsB/activePathB/splitEditor/focusedGroup。
   // 外部只读预览与未命名内存 tab（`untitled://`）都不进持久化缓存（重启后不恢复）。
   useLayoutEffect(() => {
+    // 无根空态不读写项目缓存（避免用空根键污染 localStorage 与 projectStates）。
+    if (projectRoot === null) return
     const persistable = (t: EditorTab): boolean => !isExternalPreviewPath(t.path) && !isUntitledPath(t.path)
     const cleanPath = (p: string | null): string | null => p !== null && !isExternalPreviewPath(p) && !isUntitledPath(p) ? p : null
     projectStates.set(projectKey(projectRoot), {
@@ -1070,6 +1073,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
 
   // ── 持久化（localStorage：A/B 两组 tabs/activePath + splitEditor + 资源管理器状态） ──
   useEffect(() => {
+    if (projectRoot === null) return
     const cleanPath = (p: string | null): string | null => p !== null && !isExternalPreviewPath(p) && !isUntitledPath(p) ? p : null
     const state: PersistedEditorState = {
       tabs: groupA.tabs.filter(t => !isExternalPreviewPath(t.path) && !isUntitledPath(t.path)).map(t => t.path),
@@ -1119,7 +1123,8 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   }, [])
 
   useEffect(() => {
-    if (restoredRef.current) return
+    // 无根空态没有可恢复的磁盘相对路径（外部预览令牌不持久化、不随项目恢复）。
+    if (projectRoot === null || restoredRef.current) return
     restoredRef.current = true
     // 合成 tab（对比 diff `diff://…`、Review 卡的改动 diff `reviewdiff://…`、未命名 `untitled://…`）
     // 都**不能**恢复：前两者内容不在普通文件里，未命名 tab 只活在内存中，重启后按普通
@@ -1167,7 +1172,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       restoreInto(setGroupB, persisted.activePathB ?? null, persisted.tabsB ?? [])
     }
     if ((persisted.tabs?.length ?? 0) > 0 || (persisted.tabsB?.length ?? 0) > 0) showEditor()
-  }, [persisted, readFile, showEditor])
+  }, [persisted, projectRoot, readFile, showEditor])
 
   /** Open a file tab (or switch to it if already open) 到指定分组（默认当前聚焦组）。 */
   const openFileInGroup = useCallback(async (groupId: EditorGroupId, path: string, opts?: { preview?: boolean; pin?: boolean }) => {
@@ -1265,6 +1270,96 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     (path: string, opts?: { preview?: boolean; pin?: boolean }) => openFileInGroup(effectiveFocusGroup, path, opts),
     [openFileInGroup, effectiveFocusGroup],
   )
+
+  // ── 空态「打开文件夹」与「打开文件 / 新建文件 / 拖入文件」（`I2gYz` / `emUDg` 用户裁决 1/2） ──
+  const [openFolderBusy, setOpenFolderBusy] = useState(false)
+  /** 手动打开文件夹：pickDirectory → workspace.select(path, true)（ManualWorkspaceSource 的 select 即记为手动覆盖）。 */
+  const openFolderByPicker = useCallback(async (): Promise<void> => {
+    if (openFolderBusy) return
+    setOpenFolderBusy(true)
+    try {
+      const picked = await pickFolderPath()
+      if (picked === null) return
+      workspaceSource.select(picked, true)
+      showEditor()
+    } catch (err) {
+      showError(`打开文件夹失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setOpenFolderBusy(false)
+    }
+  }, [openFolderBusy, workspaceSource, showEditor, showError])
+
+  /** 打开磁盘绝对路径：在工作区根内走 `openFile`（工作区相对路径），区外走 `corumFs/openExternalPreview` 只读预览。 */
+  const openAbsoluteFilePath = useCallback(async (absolutePath: string): Promise<void> => {
+    if (absolutePath === '') return
+    const rel = workspaceRelativePath(projectRoot, absolutePath)
+    try {
+      if (rel !== null) {
+        await openFile(rel, { pin: true })
+        return
+      }
+      const previewPath = await registerExternalPreview(absolutePath)
+      await openFile(previewPath, { pin: true })
+    } catch (err) {
+      showError(`打开文件失败：${err instanceof Error ? err.message : String(err)}`)
+    }
+  }, [projectRoot, openFile, showError])
+
+  /** `⌘O` 打开文件：原生文件选择框 → 工作区内 openFile / 区外 openExternalPreview。 */
+  const openFileByPicker = useCallback(async (): Promise<void> => {
+    const picked = await pickFilePath()
+    if (picked !== null) await openAbsoluteFilePath(picked)
+  }, [openAbsoluteFilePath])
+
+  /** `⌘N` 新建文件：未打开文件夹时 `SaveAsPanel` 会读到 host 残留根目录，按裁决降级不建未命名 tab。 */
+  const createUntitledIfRoot = useCallback((groupId: EditorGroupId) => {
+    if (projectRoot === null) return
+    createUntitledTab(groupId)
+  }, [projectRoot, createUntitledTab])
+
+  // `⌘O` / `⌘N` 快捷键（capture 阶段，守卫同 ⌘B / ⌘⇧V）。
+  // Monaco 0.56 未占用 `CtrlCmd+KeyO` / `CtrlCmd+KeyN`（源码核查见交付）；`⇧⌘P` / `⌘P` 属 S21 屏，此处不接监听。
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.repeat) return
+      if (!isEditorShortcutInScope(e.target, editorMainRef.current)) return
+      const key = e.key.toLowerCase()
+      const cmd = (e.metaKey && !e.ctrlKey) || (e.ctrlKey && !e.metaKey)
+      if (!cmd || e.altKey) return
+      if (!e.shiftKey && key === 'o') {
+        e.preventDefault()
+        e.stopPropagation()
+        void openFileByPicker()
+        return
+      }
+      // 未打开文件夹时 `⌘N` 不响应（不 preventDefault，避免静默吞掉系统默认行为后又无反馈）。
+      if (!e.shiftKey && key === 'n' && projectRoot !== null) {
+        e.preventDefault()
+        e.stopPropagation()
+        createUntitledTab(effectiveFocusGroup)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [openFileByPicker, createUntitledTab, projectRoot, effectiveFocusGroup])
+
+  /** 拖入外部文件落点处理（只收 `dataTransfer.files`；tab 内部拖排无 Files 类型，不进入此分支）。 */
+  const handleExternalFilesDrop = useCallback((dt: DataTransfer): void => {
+    const files = Array.from(dt.files ?? [])
+    const uriList = dt.getData('text/uri-list')
+    const paths: string[] = []
+    for (const file of files) {
+      const p = resolveDroppedFilePath(file, uriList)
+      if (p !== null && !paths.includes(p)) paths.push(p)
+    }
+    if (paths.length === 0) {
+      if (files.length > 0) showError('无法获取拖入文件的磁盘路径（当前环境未暴露文件路径桥）')
+      return
+    }
+    void (async () => {
+      for (const p of paths) await openAbsoluteFilePath(p)
+    })()
+  }, [openAbsoluteFilePath, showError])
 
   // ── 面包屑回溯历史 / git 状态摘要（依赖 openFile / treeRefreshGen，放在其声明之后） ──
   // 注意：仅在「切文件 / 光标停稳 >300ms」时记一次落点，避免逐字符移动把栈刷满。
@@ -1395,6 +1490,8 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     }
   }, [navHistory, activePath, openFile])
   useEffect(() => {
+    // 无根时清空 git 摘要，不查 host 残留根（避免无仓库态画假分支/假改动数）。
+    if (projectRoot === null) { setGitSummary(null); return }
     let disposed = false
     const load = (): void => {
       void fetchGitStatusSummary(projectRoot).then(s => { if (!disposed) setGitSummary(s) })
@@ -1790,6 +1887,11 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     // 为什么不用原生 saveFileDialog：原生对话框允许导航到任意磁盘位置，选了工作区外只会被拒并浪费一次操作；
     // SaveAsPanel 的目录树只列工作区内目录、无绝对路径输入框，从结构上保证默认路径与可选范围都是当前工作区。
     if (isUntitledPath(activeTab.path)) {
+      // 无根时 SaveAsPanel 的 '/' 会列到 host 残留根目录：不弹面板，如实给出错误提示。
+      if (projectRoot === null) {
+        showError('未打开文件夹，请先「打开文件夹…」再保存未命名文件')
+        return
+      }
       setSaveFeedback(null)
       setSaveAsPanelState(prev => prev ?? { tabPath: activeTab.path, defaultName: activeTab.title })
       return
@@ -1818,7 +1920,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       console.error('[editor] 保存异常', activeTab.path, err)
       flashSaveFeedback({ kind: 'failed', message: String(err) })
     }
-  }, [activeTab, writeFile, flashSaveFeedback])
+  }, [activeTab, projectRoot, writeFile, flashSaveFeedback, showError])
 
   // ⌘S keyboard shortcut for save. Monaco 编辑器内由 Monaco keybinding service
   // 处理（MonacoEditor 注册 addCommand）；编辑器外（文件树聚焦等）由本 window
@@ -1931,6 +2033,8 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     return () => { editorApi.hasUnsavedChanges = null }
   }, [editorApi])
   useEffect(() => {
+    // 未打开文件夹（无根）时不启动项目根递归 watch（切到根后会重新挂载本 effect 启动 watch）。
+    if (projectRoot === null) return
     void startWatch()
     // 变更处理（$on 推送帧）：树局部刷新 + 已打开 tab 的外部变更检测
     // （未 dirty 自动重载 / 已 dirty 标 externalChanged 并出内嵌冲突横幅）。
@@ -2008,7 +2112,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       disposePush()
       disposeGeneration()
     }
-  }, [startWatch, readFile, onFileChanged, explorer.generation])
+  }, [startWatch, readFile, onFileChanged, explorer.generation, projectRoot])
 
   // Sash drag (resource manager width)：`QwfTB`/`p03QQ9` 拖到 160 以下松手即收起。
   // 拖拽中允许视觉宽度低于 160（下限 EXPLORER_DRAG_MIN_WIDTH=80，不为负/不为 0）让用户看到收起手势；
@@ -2155,6 +2259,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   const makeAddSelectedCode = useCallback((groupId: EditorGroupId, tab: EditorTab | null) => {
     return (selection: EditorSelection): void => {
       if (tab === null) return
+      if (projectRoot === null || isNonTreeEditorPath(tab.path)) return
       const absolute = `${projectRoot.replace(/\\/g, '/').replace(/\/+$/, '')}/${tab.path.replace(/^\/+/, '')}`
       void addSelectionToConversation(absolute, selection).then(result => {
         if (!result.ok) showError(result.error ?? '无法添加代码引用')
@@ -2166,6 +2271,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   // ── 文件树联动回调 ──
   /** 新建文件（tree-header 钮 / 右键菜单）：父目录下创建空文件并打开。 */
   const onCreateFile = useCallback(async (parentDir: string, name: string) => {
+    if (projectRoot === null) return
     const path = parentDir === '/' ? `/${name}` : `${parentDir}/${name}`
     const result = await writeFile(path, '')
     if (result.ok) {
@@ -2180,6 +2286,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
 
   /** 新建文件夹。 */
   const onCreateFolder = useCallback(async (parentDir: string, name: string) => {
+    if (projectRoot === null) return
     const path = parentDir === '/' ? `/${name}` : `${parentDir}/${name}`
     const result = await mkdirp(path)
     if (result.ok) {
@@ -2192,6 +2299,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
 
   /** 删除文件/文件夹。若文件已打开，关闭其 tab。 */
   const onDeletePath = useCallback(async (path: string, isDir: boolean) => {
+    if (projectRoot === null) return
     const name = path.split('/').pop() ?? path
     const doDelete = async (): Promise<void> => {
       const result = await deletePath(path)
@@ -2230,6 +2338,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
 
   /** 重命名文件/文件夹（newName = 新文件名，同目录改名）。已打开 tab 路径同步更新。 */
   const onRenamePath = useCallback(async (from: string, newName: string) => {
+    if (projectRoot === null) return
     const parent = from.slice(0, from.lastIndexOf('/'))
     const to = parent === '' ? `/${newName}` : `${parent}/${newName}`
     if (to === from) return
@@ -2240,6 +2349,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
    *  冲突再递增「 副本 2」…）。实现 = read + write（文本级复制；目录暂不支持
    *  递归复制——host 侧无 cp RPC，目录粘贴走 rename 分支不适用）。 */
   const onCopyPath = useCallback(async (from: string, toDir: string) => {
+    if (projectRoot === null) return
     const name = from.split('/').pop() ?? ''
     const dot = name.lastIndexOf('.')
     const stem = dot > 0 ? name.slice(0, dot) : name
@@ -2279,6 +2389,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   /** 「添加到对话」：把文件以 @引用 形式加入当前会话草稿（conversation
    *  cordis service 注入面直通；与手打 @-mention 同构，agent 侧读文件）。 */
   const onAddToChat = useCallback((path: string) => {
+    if (projectRoot === null || isNonTreeEditorPath(path)) return
     const result = addToConversation(path)
     if (!result.ok) {
       showError(`添加到对话失败：${result.error ?? '未知错误'}`)
@@ -2287,7 +2398,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
 
   /** 移动路径（跨目录拖拽 / 同目录重命名共用）。to = 完整目标路径。 */
   const movePath = useCallback(async (from: string, to: string) => {
-    if (to === from) return
+    if (projectRoot === null || to === from) return
     const result = await renamePath(from, to)
     if (result.ok) {
       setTreeRefreshGen(g => g + 1)
@@ -2701,7 +2812,9 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   }, [onToggleExplorerCollapsed, activateGroupTab])
 
   const isPlainCodeTab = activeTab !== null && activeTab.diff === undefined && activeTab.kind === undefined && !isExternalPreviewPath(activeTab.path)
-  const modelScopeKey = projectKey(projectRoot)
+  // Monaco `modelScope` 必须是磁盘绝对根路径（model-uri.ts 拼 file:// URI 用）；有根保持原 `projectKey(projectRoot)` 不变，无根传空串回落 inmemory://。
+  const modelScopeRoot = projectRoot === null ? '' : projectKey(projectRoot)
+  const modelScopeKey = modelScopeRoot
 
   // 跨文件引用订阅（`cross-file-references.ts`）：光标处 word 去抖稳定后才查 worker；
   // 竞态防护：单调递增 `crossSeq` + `cancelled` 双保险，且结果只在 `word === symbolInfo.word` 且 `activePath` 匹配时采用（绝不用旧请求覆盖新光标结果）。
@@ -2923,7 +3036,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
 
   /** 定义预览「引用到上下文」：把当前预览的上下文行（来源文件 + 行号区间）经统一入口 `addSelectionToConversation` 送入会话。 */
   const referencePreviewToConversation = useCallback((): void => {
-    if (previewContext === null) return
+    if (previewContext === null || projectRoot === null) return
     const normalized = previewContext.path.replace(/\\/g, '/')
     const absolute = workspaceRelativePath(projectRoot, normalized) !== null
       ? normalized
@@ -2947,6 +3060,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
 
   /** 「引用到上下文」：把当前 diff 的变更内容经既有 `addSelectionToConversation` 选区引用通道送入当前会话草稿。 */
   const referenceDiffToConversation = useCallback((modifiedPath: string, payload: { text: string; startLine: number; endLine: number }): void => {
+    if (projectRoot === null) return
     const normalized = modifiedPath.replace(/\\/g, '/')
     const absolute = workspaceRelativePath(projectRoot, normalized) !== null
       ? normalized
@@ -2986,7 +3100,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       <>
         {tab !== null && (
           <EditorBreadcrumb
-            projectRoot={projectRoot}
+            projectRoot={projectRoot ?? ''}
             activePath={tab.path}
             activeTitle={tab.title}
             symbol={isFocused && tab.diff === undefined ? (symbolInfo?.symbol ?? null) : null}
@@ -3174,7 +3288,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
                   <div className={css.markdownSource}>
                     <MonacoEditor
                       file={file}
-                      modelScope={projectKey(projectRoot)}
+                      modelScope={modelScopeRoot}
                       onAddSelection={isExternalPreviewPath(file.path) ? undefined : makeAddSelectedCode(groupId, tab)}
                       dark={dark}
                       editable={!isExternalPreviewPath(file.path)}
@@ -3219,7 +3333,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
             ? (
               <MonacoEditor
                 file={file}
-                modelScope={projectKey(projectRoot)}
+                modelScope={modelScopeRoot}
                 onAddSelection={isExternalPreviewPath(file.path) ? undefined : makeAddSelectedCode(groupId, tab)}
                 dark={dark}
                 className="corum-code-editor"
@@ -3239,7 +3353,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
               />
             )
             : (
-              <div className={css.emptyCode}>选择或打开一个文件开始编辑</div>
+              <EditorEmptyState hasRoot={hasRoot} onOpenFolder={() => { void openFolderByPicker() }} openFolderBusy={openFolderBusy} />
             )}
         </div>
         {tab?.error !== undefined && tab.error !== null && (
@@ -3274,7 +3388,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
         splitEditor={splitEditor}
         activeTab={g.tabs.find(t => t.path === g.activePath) ?? null}
         onToggleSplitEditor={toggleSplitEditor}
-        onCreateUntitled={createUntitledTab}
+        onCreateUntitled={createUntitledIfRoot}
         terminalEnabled={terminalEnabled}
         terminalOpen={terminalOpen}
         onToggleTerminal={toggleTerminalPanel}
@@ -3283,7 +3397,25 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
   }
 
   return (
-    <div className={css.column} data-code-editor-column="" data-editor-project={projectRoot}>
+    <div
+      className={css.column}
+      data-code-editor-column=""
+      data-editor-project={projectRoot ?? undefined}
+      data-editor-workspace-status={workspaceStatus}
+      onDragOverCapture={(e) => {
+        // 仅拦截外部文件拖入；tab 内部拖排（无 Files 类型）保持原 tab 拖排逻辑不变。
+        if (!hasDraggedFiles(e.dataTransfer)) return
+        e.preventDefault()
+        e.stopPropagation()
+        e.dataTransfer.dropEffect = 'copy'
+      }}
+      onDropCapture={(e) => {
+        if (!hasDraggedFiles(e.dataTransfer)) return
+        e.preventDefault()
+        e.stopPropagation()
+        handleExternalFilesDrop(e.dataTransfer)
+      }}
+    >
       {browserOpen && <BrowserPanel onClose={onBrowserClose} {...(browserUrl === null ? {} : { initialUrl: browserUrl })} />}
       {!browserOpen && (
       <div className={css.mainRow}>
@@ -3305,6 +3437,19 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
           </div>
         ) : (
           renderTabStrip('A')
+        )}
+        {!hasRoot && !splitEditor && (
+          /* 未打开文件夹时保留「打开内置浏览器」既有手动入口（原提前 return 骨架上的 Globe 钮）。 */
+          <button
+            type="button"
+            className={`${css.editorAction} ${css.emptyBrowserEntryBtn}`}
+            aria-label="打开内置浏览器"
+            title="打开内置浏览器"
+            data-editor-action="open-builtin-browser"
+            onClick={onBrowserOpenRequest}
+          >
+            <Globe size={15} strokeWidth={1.8} />
+          </button>
         )}
         {/* S6 `tyrTp`「menu · tab 右键」：关闭 / 关闭其他 / 关闭右侧 / sep / 在右侧拆分 / 在下方拆分 / sep / 在下方打开终端 / sep / 复制路径 / 在资源管理器中显示 */}
         {tabMenu !== null && typeof document !== 'undefined' && createPortal(
@@ -3383,7 +3528,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
         {terminalOpen && terminal !== undefined && (
           <TerminalPanel
             terminal={terminal}
-            cwd={projectRoot}
+            cwd={projectRoot ?? undefined}
             height={terminalHeight}
             maximized={terminalMaximized}
             focusSeq={terminalFocusSeq}
@@ -3439,7 +3584,8 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
               listDir={explorer.listDir}
               generation={explorer.generation}
               workspaceRoot={explorer.workspaceRoot}
-              workspacePath={projectRoot}
+              projectRoot={projectRoot}
+              workspacePath={projectRoot ?? undefined}
               onToggleCollapsed={() => { onToggleExplorerCollapsed() }}
               onOpenFile={openFile}
               activeFilePath={activePath !== null && isNonTreeEditorPath(activePath) ? null : activePath}
@@ -3461,6 +3607,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
               onOpenInRight={openExplorerFileToRight}
               onOpenSourceControl={() => { setShowComparisons(true) }}
               createRequestSignal={createRequestSignal}
+              onOpenFolder={() => { void openFolderByPicker() }}
             />
             )}
             </div>
@@ -3523,22 +3670,45 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       {!browserOpen && (
         <div className={css.statusBar} role="status" aria-live="polite" data-editor-statusbar="">
           <div className={css.statusLeft}>
-            {gitSummary !== null && gitSummary.branch !== null && (
+            {activeTab === null && !hasRoot ? (
+              /* `emUDg` `cOV1g`：未打开仓库 / 未打开文件夹（不画假分支、不画假改动数）。 */
               <>
                 <span className={css.statusIcon}><GitBranch size={11} strokeWidth={1.8} /></span>
-                <span>{gitSummary.branch} · {gitSummary.changeCount} 个改动</span>
+                <span data-status-no-repo="true">未打开仓库</span>
+                <span className={css.statusIcon}><CircleAlert size={11} strokeWidth={1.8} /></span>
+                <span data-status-no-folder="true">未打开文件夹</span>
+              </>
+            ) : activeTab === null ? (
+              /* `I2gYz` 有根 0 tab：有真 git 仓库画真分支与真改动数，无仓库画「未打开仓库」；问题数用真实 diagnostics（此时恒 0）。 */
+              <>
+                <span className={css.statusIcon}><GitBranch size={11} strokeWidth={1.8} /></span>
+                <span>{gitSummary?.branch != null ? `${gitSummary.branch} · ${gitSummary.changeCount} 个改动` : '未打开仓库'}</span>
+                <span className={css.statusIcon}><CircleAlert size={11} strokeWidth={1.8} /></span>
+                <span>{diagnosticsCount} 个问题</span>
+              </>
+            ) : (
+              <>
+                {gitSummary !== null && gitSummary.branch !== null && (
+                  <>
+                    <span className={css.statusIcon}><GitBranch size={11} strokeWidth={1.8} /></span>
+                    <span>{gitSummary.branch} · {gitSummary.changeCount} 个改动</span>
+                  </>
+                )}
+                <span className={css.statusIcon}><CircleAlert size={11} strokeWidth={1.8} /></span>
+                <span>{activeTab.diff !== undefined ? 0 : diagnosticsCount} 个问题</span>
               </>
             )}
-            <span className={css.statusIcon}><CircleAlert size={11} strokeWidth={1.8} /></span>
-            <span>{activeTab === null || activeTab.diff !== undefined ? 0 : diagnosticsCount} 个问题</span>
             {saveFeedback?.kind === 'saving' && <span className={css.savingText}>保存中…</span>}
             {saveFeedback?.kind === 'failed' && (
               <span className={css.statusAlert} title={saveFeedback.message}>保存失败：{saveFeedback.message}</span>
             )}
             {/* 稿面 `B8Ilk` 状态栏无冲突文字：`externalChanged` 改由 `a57If` 横幅（及收起后的面包屑 `eWP61` 段）呈现，不在状态栏重复显示。 */}
           </div>
-          <div className={css.statusRight} data-preview-status={isAssetPreviewTab ? '' : undefined}>
-            {isAssetPreviewTab && activeTab !== null ? (
+          <div className={css.statusRight} data-preview-status={isAssetPreviewTab ? '' : undefined} data-status-right-empty={activeTab === null ? 'true' : undefined}>
+            {activeTab === null ? (
+              /* 空态按稿面 `AB3n4`/`GFtjN` `right.enabled=false` 隐藏 Ln / UTF-8 / LF / 语言 4 项假读数。 */
+              null
+            ) : isAssetPreviewTab ? (
               (() => {
                 // 预览态右侧四项（尺寸 / 大小 / 缩放 / 格式）：缺数据项如实省略，不回退 Ln/UTF-8/Plain Text。
                 const summary = previewSummaries[activeTab.path]
@@ -3602,8 +3772,8 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
         />
       )}
 
-      {/* 未命名 tab「保存到」面板（portal 到 body；目录树仅限工作区内目录，无绝对路径输入框）。 */}
-      {saveAsPanelState !== null && (
+      {/* 未命名 tab「保存到」面板（portal 到 body；目录树仅限工作区内目录，无绝对路径输入框；无根时不挂载避免列到 host 残留根）。 */}
+      {saveAsPanelState !== null && projectRoot !== null && (
         <SaveAsPanel
           key={`${saveAsPanelState.tabPath}:${saveAsPanelState.defaultName}`}
           defaultName={saveAsPanelState.defaultName}

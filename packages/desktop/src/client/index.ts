@@ -32,7 +32,7 @@ import { createDisplayPrefs, setDisplayPrefsInstance, type DisplayPrefsStore } f
 import { createCorumFsClient, type CorumFsClient } from './editor/corum-fs-client.ts'
 import { createCorumTerminalClient } from './editor/corum-terminal-client.ts'
 import type { FsEntry } from './editor/ExplorerPane.tsx'
-import { createWorkspaceSource } from './editor/project-workspace.ts'
+import { createManualWorkspaceSource } from './editor/project-workspace.ts'
 import { workspaceRelativePath } from '../shared/preview-path.ts'
 import { resolveProjectRoot } from '../shared/project-root.ts'
 
@@ -182,8 +182,9 @@ export function apply(ctx: Context): void {
     // ── 资源管理器根目录跟随当前工作区/会话（2026-09-04 用户定调：空态不该
     // 默认打开 host cwd——树/编辑器必须关联当前项目/任务
     // 的工作区）。优先级：**当前选中会话的 cwd** > 该会话所属工作区的 path；
-    // **都没有（未打开项目/无会话）→ 广播空态**（资源管理器显示「未打开项目」
-    // 提示，不开 host cwd）。
+    // **都没有（未打开项目/无会话）→ 广播空态**（资源管理器显示「未打开文件夹」
+    // 空态，不开 host cwd）。用户在空态里手动「打开文件夹…」后进入手动覆盖态，
+    // 不再随会话事件被冲回会话 cwd。
     //
     // 「当前选中会话」的读法（2026-11 修）：rc3 的 `ISessions.list` 快照**只有**
     // `{ ids, byId, phase, projectionsBySession }`，**没有 `current` 字段**（官方把
@@ -210,7 +211,7 @@ export function apply(ctx: Context): void {
     const mainSelection = (editorCtx.get('corumNavigation') as {
       selection: { subscribe: (fn: () => void) => () => void; getSnapshot: () => { sessionId?: string } }
     } | undefined)?.selection
-    const workspaceRootSnapshot = createWorkspaceSource(async root => {
+    const workspaceRootSnapshot = createManualWorkspaceSource(async root => {
       const result = await corumFs.setRoot(root)
       return result
     })
@@ -220,13 +221,13 @@ export function apply(ctx: Context): void {
      *
      * 判据收在纯函数 `resolveProjectRoot`（`../shared/project-root.ts`）：会话行带
      * cwd 就用它；不带时按工作区注册表的 `sessionIds` 反查；**没有当前会话 → 空态**。
-     * 此前的实现读 `sessions.list.getSnapshot().current`（rc3 快照没有该字段，恒
-     * undefined）⇒ 每次回落 `workspaces.items[0]`，而它是**按创建时间倒序**的第一条
-     * ⇒ 编辑器永远停在最新创建的工作区，与当前对话无关（用户报障的现象）。
+     * 手动「打开文件夹…」覆盖优先（用户裁决 2026-12-30）：`manualOverride` 为真时
+     * `syncSessionRoot` 返回手动根不跟随会话；清除覆盖（`clearManualOverride()`）后
+     * 立即重跑 syncRoot 恢复跟随会话。
      */
     const syncRoot = (): void => {
       const sessionId = mainSelection?.getSnapshot().sessionId
-      workspaceRootSnapshot.select(resolveProjectRoot({
+      workspaceRootSnapshot.syncSessionRoot(resolveProjectRoot({
         sessionId,
         sessionsById: sessionsSvc?.list.getSnapshot().byId ?? {},
         workspaces: workspacesSvc?.list.getSnapshot().items ?? [],
@@ -237,8 +238,8 @@ export function apply(ctx: Context): void {
     const unsubWorkspaces = workspacesSvc?.list.subscribe(syncRoot)
     const unsubSelection = mainSelection?.subscribe(syncRoot)
     const unsubGeneration = connection.generation.subscribe(() => {
-      const root = workspaceRootSnapshot.get().root
-      if (root !== null) workspaceRootSnapshot.select(root, true)
+      // 重连补 setRoot 走会话根同步通道（不把当前根误标成手动覆盖）。
+      workspaceRootSnapshot.syncSessionRoot(workspaceRootSnapshot.get().root, true)
     })
     editorCtx.effect(() => () => {
       unsubSessions?.()
@@ -337,6 +338,8 @@ export function apply(ctx: Context): void {
           showEditor: () => { editorCtx.layout.setRegionHidden('corum.editor', false) },
           editorApi: editorApiRef,
           workspace: workspaceRootSnapshot,
+          // 清除手动选目录覆盖后立刻重算一次会话根，恢复随会话跟随。
+          clearManualWorkspaceOverride: () => { workspaceRootSnapshot.clearManualOverride(); syncRoot() },
           projectStates,
           // 「浏览器自动化」设置面板的「打开内置浏览器」：订阅即认领 pending，收到即
           // setBrowserOpen(true)（BrowserPanel 挂载后自己 open + 上报 bounds）。
