@@ -58,6 +58,8 @@ import { EditorBreadcrumb } from './Breadcrumb.tsx'
 import { EditorInlineBanner } from './EditorInlineBanner.tsx'
 import { READONLY_LARGE_FILE_DESCRIPTION, isFileTooLargeError, readonlyBreadcrumbLabel, readonlyLargeFileBannerTitle } from './readonly-large-file.ts'
 import { ContextWindow, ReferenceBrowser } from './SymbolSurfaces.tsx'
+import { ProjectSearchPanel } from './ProjectSearchPanel.tsx'
+import type { ProjectSearchOptions, ProjectSearchResult } from './corum-fs-client.ts'
 import { EXPLORER_FIXED_DEFAULT_HEIGHT, clampExplorerFixedHeight, deriveReferenceBrowserView, deriveWordHighlightHudView, pinReferenceBrowser, stepWordHighlightIndex, type PinnedReferenceSnapshot } from './symbol-surfaces-state.ts'
 import { computeTabOverflow, estimateTabWidth, formatOverflowTabLabel, mergeTabGroups, type EditorGroupId, type TabOverflowResult } from './editor-tab-groups.ts'
 import { fetchGitStatusSummary, type GitStatusSummary } from './git-status.ts'
@@ -162,6 +164,9 @@ export function nextUntitledNumber(groups: readonly (readonly { path: string }[]
 /** diff 布局偏好（并排/内联）的 localStorage key。 */
 const DIFF_SIDE_BY_SIDE_KEY = 'corum.diff.sideBySide'
 
+/** 请求唤出/切换项目搜索面板的窗口事件名（发完即弃的一次性信号，不承载可变共享状态；同 builtin-browser-signal 先例）。 */
+export const OPEN_PROJECT_SEARCH_EVENT = 'corum:open-project-search'
+
 /** 判断键盘事件目标是否落在自建查找替换横幅内（输入框聚焦时不触发编辑器级 ⌘Z/⌘A 兜底）。 */
 function eventTargetInFindBanner(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && target.closest('[data-find-banner]') !== null
@@ -200,6 +205,8 @@ export interface EditorColumnInjected {
   explorer: Pick<ExplorerPaneInjected, 'listDir' | 'generation' | 'workspaceRoot'>
   /** 读文件内容（corumFs/read RPC）。 */
   readFile: (path: string) => Promise<{ ok: boolean; error?: { message?: string }; value?: { content: string; language: string } }>
+  /** S20 项目级搜索（corumFs/search RPC；缺省时入口不显示/不唤出）。 */
+  searchProject?: (query: string, options: ProjectSearchOptions) => Promise<{ ok: boolean; error?: { message?: string }; value?: ProjectSearchResult }>
   /** 读图片二进制（corumFs/readBinary RPC，base64；图片预览数据源）。 */
   readBinary: (path: string) => Promise<{ ok: boolean; error?: { message?: string }; value?: { mime: string; base64: string } }>
   /** 写文件内容（corumFs/write RPC，⌘S 保存；自动建父目录）。 */
@@ -684,7 +691,7 @@ function EditorTabStrip({
   )
 }
 
-function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi, explorer, readFile, readBinary, writeFile, saveFileDialog, mkdirp, deletePath, renamePath, absolutePath, revealPath, addToConversation, addSelectionToConversation, releaseExternalPreview, startWatch, onFileChanged, browserOpen, browserUrl, onBrowserOpen, onBrowserClose }: EditorColumnProps & BrowserModeProps & { projectRoot: string }): React.ReactElement {
+function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi, explorer, readFile, searchProject, readBinary, writeFile, saveFileDialog, mkdirp, deletePath, renamePath, absolutePath, revealPath, addToConversation, addSelectionToConversation, releaseExternalPreview, startWatch, onFileChanged, browserOpen, browserUrl, onBrowserOpen, onBrowserClose }: EditorColumnProps & BrowserModeProps & { projectRoot: string }): React.ReactElement {
   const dark = useDarkTheme()
   const cached = useMemo(() => projectStates.get(projectKey(projectRoot)), [projectStates, projectRoot])
   const persisted = useMemo(() => cached ?? loadPersisted(projectRoot), [cached, projectRoot])
@@ -1083,6 +1090,72 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [toggleReferenceBrowser])
+
+  // S20 项目搜索面板显隐（默认关闭 ⇒ 未打开时与 S9/S19 的 tab 条/面包屑/状态栏/右列完全 0 差异）。
+  const [projectSearchOpen, setProjectSearchOpen] = useState(false)
+  // 再唤出：① 全局 ⇧⌘F / Ctrl+Shift+F（VS Code 项目搜索标准键位）② `corum:open-project-search` 信号事件。
+  useEffect(() => {
+    if (searchProject === undefined) return
+    const onKey = (e: KeyboardEvent) => {
+      const isSearchChord = (e.metaKey && e.shiftKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'f')
+        || (e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'f')
+      if (isSearchChord) {
+        e.preventDefault()
+        setProjectSearchOpen(true)
+      }
+    }
+    const onOpenSignal = (): void => { setProjectSearchOpen(true) }
+    window.addEventListener('keydown', onKey)
+    window.addEventListener(OPEN_PROJECT_SEARCH_EVENT, onOpenSignal)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener(OPEN_PROJECT_SEARCH_EVENT, onOpenSignal)
+    }
+  }, [searchProject])
+
+  /** 鼠标点击命中行：走既有 `openFile` 打开/激活 tab 后，经 Monaco bridge 定位并聚焦代码区（可直接编辑）。 */
+  const openProjectSearchMatch = useCallback(async (path: string, line: number, column: number) => {
+    await openFile(path, { pin: true })
+    requestAnimationFrame(() => {
+      const monaco = getCorumMonacoInstance()
+      if (monaco?.revealWordOccurrence !== undefined) monaco.revealWordOccurrence(line, column)
+      else monaco?.revealLine?.(line)
+    })
+  }, [openFile])
+
+  /**
+   * 面板内 F3 键盘步进：跳转后焦点留在面板内（不主动 focus 编辑器，定位后经 `afterReveal` 回调 `restoreFocus`
+   * 把焦点还给面板内元素/输入框），保证能连续按 F3 步进而不会被 Monaco 抢走后续 F3。
+   */
+  const stepProjectSearchMatch = useCallback(async (
+    path: string,
+    line: number,
+    column: number,
+    opts?: { restoreFocus?: () => void },
+  ) => {
+    await openFile(path, { pin: true })
+    requestAnimationFrame(() => {
+      const monaco = getCorumMonacoInstance()
+      let restored = false
+      const restoreOnce = (): void => {
+        if (restored) return
+        restored = true
+        opts?.restoreFocus?.()
+      }
+      if (monaco?.revealWordOccurrence !== undefined) {
+        monaco.revealWordOccurrence(line, column, { focus: false, afterReveal: restoreOnce })
+      } else {
+        monaco?.revealLine?.(line)
+      }
+      // 兜底（切换 tab 时 bridge 尚未切到新实例 / revealLine 回落）：本拍结束前确保焦点已回面板。
+      restoreOnce()
+    })
+  }, [openFile])
+
+  /** 面板内 F8：触发既有 S19 词高亮 action（驱动 `WordHighlightController` 与 `f8Hud` HUD）。 */
+  const triggerWordHighlightFromSearch = useCallback(() => {
+    getCorumMonacoInstance()?.trigger('keyboard', 'corum.toggle-word-highlight')
+  }, [])
   const jumpNavHistory = useCallback((delta: -1 | 1) => {
     const next = stepNavHistory(navHistory, delta)
     if (next === navHistory) return
@@ -2564,8 +2637,19 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
         )}
       </div>
 
-      {/* Sash（1px `$glass-border`） + explorer（默认 280，可拖 160–360；hidden when collapsed）。 */}
-      {!explorerCollapsed && !browserOpen && (
+      {/* S20 `odKpg` 子节点顺序：`dAHPu`（编辑器列 545）之后是 `AG1Aa`（搜索 280）；
+          稿面 `odKpg` 内无资源管理器节点，且 `dtMlT` 注明「右列 280 仅承载列表型视图（资源管理器 / 项目搜索 / 参考引用）」
+          ⇒ 搜索面板打开时占据右列 280 列表位（与代码区左右并排并存），关闭后恢复先前资源管理器显隐状态。 */}
+      {projectSearchOpen && searchProject !== undefined && !browserOpen ? (
+        <ProjectSearchPanel
+          search={searchProject}
+          onOpenMatch={openProjectSearchMatch}
+          onStepMatch={stepProjectSearchMatch}
+          onClose={() => setProjectSearchOpen(false)}
+          onTriggerWordHighlight={triggerWordHighlightFromSearch}
+          activePath={activePath}
+        />
+      ) : !explorerCollapsed && !browserOpen && (
         <>
           <div className={css.sash} onMouseDown={onSashMouseDown} data-explorer-sash="" />
           <div className={`${css.explorerPane}${showReferenceSplit ? ` ${css.explorerPaneSplit}` : ''}`} style={{ width: explorerWidth }} data-explorer-right-pane="">

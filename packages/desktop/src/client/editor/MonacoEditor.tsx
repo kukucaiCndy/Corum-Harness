@@ -54,7 +54,7 @@ import { DEFAULT_EDITOR, getFontPrefsInstance } from './font-prefs.ts'
 import { countWordOccurrencesInModel, readSymbolWithBodyAtCursor, readWordOccurrencesInModel, type SymbolBodySnapshot, type WordOccurrenceCount, type WordOccurrenceItem } from './breadcrumb-nav.ts'
 import { DEFAULT_DISPLAY_PREFS, displayOptions, getDisplayPrefsInstance } from './display-prefs.ts'
 import { EditorContextMenu, type EditorContextMenuState } from './editor-context-menu.tsx'
-import { WordHighlightController } from './word-highlight.ts'
+import { WORD_HIGHLIGHT_CLASS_NAME, WordHighlightController } from './word-highlight.ts'
 import { FindSession, installFindBannerOverrides } from './find-session.ts'
 
 /** One code file shown in the editor. */
@@ -207,6 +207,8 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
   const hostRef = useRef<HTMLDivElement | null>(null)
   const editorRef = useRef<MonacoEditorApi.IStandaloneCodeEditor | null>(null)
   const bridgeInstanceRef = useRef<CorumMonacoInstance | null>(null)
+  /** S20 项目搜索命中高亮的独立装饰集合（不与 F8 的 WordHighlightController 争用同一集合）。 */
+  const searchHighlightRef = useRef<ReturnType<MonacoEditorApi.IStandaloneCodeEditor['createDecorationsCollection']> | null>(null)
   /** 字面偏好订阅的退订函数（try 块内订阅 → 桥到 effect cleanup 退订）。 */
   const fontPrefsDisposeRef = useRef<(() => void) | null>(null)
   /** 面包屑/诊断附加订阅的清理函数列表（create effect cleanup 统一执行）。 */
@@ -437,15 +439,74 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
           instance.setPosition({ lineNumber: target, column: 1 })
           instance.focus()
         },
-        // F8 HUD 命中跳转：定位到命中行的词起始列（光标落在词上，不再触发列 1 空白导致的引用集清空）。
-        revealWordOccurrence: (line: number, column: number) => {
+        // F8 HUD / 项目搜索命中跳转：定位到命中行的词起始列（光标落在词上，不再触发列 1 空白导致的引用集清空）。
+        // 默认 `focus: true` 保持既有「跳转后焦点进代码区」；项目搜索面板内 F3 步进传 `{ focus: false }`
+        // 并传 `afterReveal`（在 Monaco 定位之后回调，供外层把焦点收回面板），避免 F3 步进把焦点抢进 Monaco。
+        revealWordOccurrence: (line: number, column: number, opts?: { focus?: boolean; afterReveal?: () => void }) => {
           const model = instance.getModel()
           if (model === null) return
           const targetLine = Math.max(1, Math.min(line, model.getLineCount()))
           const targetColumn = Math.max(1, Math.min(column, model.getLineMaxColumn(targetLine)))
           instance.revealPositionInCenter({ lineNumber: targetLine, column: targetColumn })
           instance.setPosition({ lineNumber: targetLine, column: targetColumn })
-          instance.focus()
+          if (opts?.focus !== false) instance.focus()
+          opts?.afterReveal?.()
+        },
+        // S20 项目搜索：在当前活动模型里标出项目搜索命中的位置（复用 F8 词高亮的 `$accent-tint` 类色，
+        // 不改 `createModel` 的 uri、不动 modelCache，仅 createDecorationsCollection）。
+        setSearchHighlight: (query, options) => {
+          if (searchHighlightRef.current === null) {
+            searchHighlightRef.current = instance.createDecorationsCollection()
+          }
+          const model = instance.getModel()
+          if (query === null || query === '' || model === null) {
+            searchHighlightRef.current.clear()
+            return
+          }
+          const regexMode = options?.regex ?? false
+          const matchCase = options?.matchCase ?? false
+          const wholeWord = options?.wholeWord ?? false
+          const ranges: Array<{ range: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number }; options: { className: string; isWholeLine: boolean } }> = []
+          const maxDecorations = 1000
+          const addMatch = (lineNumber: number, startIdx: number, length: number): void => {
+            if (ranges.length >= maxDecorations || length <= 0) return
+            ranges.push({
+              range: { startLineNumber: lineNumber, startColumn: startIdx + 1, endLineNumber: lineNumber, endColumn: startIdx + 1 + length },
+              options: { className: WORD_HIGHLIGHT_CLASS_NAME, isWholeLine: false },
+            })
+          }
+          const wordChar = (ch: string): boolean => /[A-Za-z0-9_$]/.test(ch)
+          for (let ln = 1; ln <= model.getLineCount() && ranges.length < maxDecorations; ln++) {
+            const lineText = model.getLineContent(ln)
+            if (regexMode) {
+              let re: RegExp
+              try {
+                const body = wholeWord ? `\\b(?:${query})\\b` : query
+                re = new RegExp(body, matchCase ? 'g' : 'gi')
+              } catch {
+                searchHighlightRef.current.clear()
+                return
+              }
+              let m: RegExpExecArray | null
+              while ((m = re.exec(lineText)) !== null && ranges.length < maxDecorations) {
+                if (m[0].length === 0) { re.lastIndex++; continue }
+                addMatch(ln, m.index, m[0].length)
+              }
+            } else {
+              const hay = matchCase ? lineText : lineText.toLowerCase()
+              const needle = matchCase ? query : query.toLowerCase()
+              let from = 0
+              while (from <= hay.length - needle.length && ranges.length < maxDecorations) {
+                const idx = hay.indexOf(needle, from)
+                if (idx < 0) break
+                const end = idx + needle.length
+                const ok = !wholeWord || ((idx === 0 || !wordChar(hay[idx - 1]!)) && (end >= hay.length || !wordChar(hay[end]!)))
+                if (ok) addMatch(ln, idx, needle.length)
+                from = idx + Math.max(1, needle.length)
+              }
+            }
+          }
+          searchHighlightRef.current.set(ranges)
         },
       } satisfies CorumMonacoInstance
       bridgeInstanceRef.current = bridgeInstance
@@ -481,7 +542,10 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
       })
       // 注册 F3 跳 F8 高亮下一个命中（稿面 `GAkOY`「F3 下一个 · F8 高亮」）：addAction 动态键位 weight1=1000，
       // 高于 Monaco 内置「查找下一个」的 EditorContrib(100)。仅在高亮开启（传了 onWordHighlightStep）时接管；
-      // 高亮关闭时 action 直接调内置 `actions.find.next`（findController `NextMatchFindAction`），保持 F3 查找下一个可用。
+      // 高亮关闭时走 S5 `FindSession.moveNext()`（内部 `CommonFindController.moveToNextMatch()`，`findController.js:287`）：
+      // 不依赖 command id 字符串查找，且 `shouldFocus: 0` 不弹内置悬浮 widget、不抢焦点。
+      // （原调用的 `actions.find.next` 在 Monaco 0.56 不存在 —— 0.56 真实 id 为 `editor.action.nextMatchFindAction`，
+      // 见 `findModel.js:52` `FIND_IDS.NextMatchFindAction` 与 `findController.js:609` 注册。）
       const highlightF3Action = instance.addAction({
         id: 'corum.word-highlight-next',
         label: '高亮下一个',
@@ -490,7 +554,7 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
         run: () => {
           const step = onWordHighlightStepRef.current
           if (step !== undefined) step(1)
-          else instance.trigger('keyboard', 'actions.find.next', null)
+          else findSession.moveNext()
         },
       })
       extraDisposablesRef.current.push(() => {
@@ -500,6 +564,8 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
         highlightF3Action.dispose()
         wordHighlight.dispose()
         wordHighlightRef.current = null
+        searchHighlightRef.current?.clear()
+        searchHighlightRef.current = null
         setHighlightEnabled(false)
         onWordHighlightEnabledChangeRef.current?.(false)
       })

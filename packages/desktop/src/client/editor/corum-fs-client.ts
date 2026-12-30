@@ -12,6 +12,37 @@
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import type { FsEntry } from './ExplorerPane.tsx'
 
+/** 项目级文本搜索入参选项（对应 host `corumFs/search` 的 `ProjectSearchOptions`）。 */
+export interface ProjectSearchOptions {
+  matchCase?: boolean
+  wholeWord?: boolean
+  regex?: boolean
+  scope?: 'project'
+}
+
+/** 单条项目搜索命中（行号/列号均 1 起；matchStart/matchEnd 为 0 起行内下标）。 */
+export interface ProjectSearchMatch {
+  line: number
+  column: number
+  text: string
+  matchStart: number
+  matchEnd: number
+}
+
+export interface ProjectSearchFileGroup {
+  path: string
+  matches: ProjectSearchMatch[]
+  truncated?: boolean
+}
+
+export interface ProjectSearchResult {
+  files: ProjectSearchFileGroup[]
+  totalMatches: number
+  fileCount: number
+  scannedFiles: number
+  truncated: boolean
+}
+
 /** corumFs RPC 统一信封（host Typert Remote 的 `{ ok, error?, value? }`）。 */
 export interface CorumFsResult<T = never> {
   ok: boolean
@@ -29,6 +60,8 @@ export interface CorumFsClient {
   list(path: string): Promise<CorumFsResult<{ entries: FsEntry[] }>>
   /** 读文本文件。 */
   read(path: string): Promise<CorumFsResult<{ content: string; language: string }>>
+  /** 项目级文本搜索（按文件分组；host 端带上限与忽略规则）。 */
+  search(query: string, options?: ProjectSearchOptions): Promise<CorumFsResult<ProjectSearchResult>>
   /** 读二进制文件（图片/PDF 预览）。 */
   readBinary(path: string): Promise<CorumFsResult<{ mime: string; base64: string }>>
   /** 写文本文件。 */
@@ -58,6 +91,7 @@ export function createCorumFsClient(connection: ConnectionHandle): CorumFsClient
     releaseExternalPreview: path => call('releaseExternalPreview', { path }),
     list: path => call('list', { path }),
     read: path => call('read', { path }),
+    search: (query, options) => call('search', { query, ...(options !== undefined ? { options } : {}) }),
     readBinary: path => call('readBinary', { path }),
     write: (path, content) => call('write', { path, content }),
     mkdir: path => call('mkdir', { path }),

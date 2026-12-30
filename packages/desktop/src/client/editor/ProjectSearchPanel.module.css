@@ -1,0 +1,417 @@
+/* S20 Source Insight 项目搜索面板（`编辑器.pen` `AG1Aa` / `t0O4T` 屏）逐值对账。
+   布局：`AG1Aa` 位于 `odKpg`（横向 row）内、`dAHPu` 编辑器列之后，与代码区左右并排。
+   圆角通则：容器/按钮一律 r0；唯一例外是 `OYBqI` 结果统计 chip —— 稿面显式 `cornerRadius: 999`（pill 徽标）。 */
+
+.searchPanel {
+  flex: none;
+  width: 280px;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--corum-glass-1);
+  border-left: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  font-family: var(--corum-ui-font-family, 'Inter', system-ui, sans-serif);
+}
+
+.spacer {
+  flex: 1 1 0;
+  height: 1px;
+  min-width: 0;
+  background: transparent;
+}
+
+/* `RpUXK` head · 36（搜索）：gap 8 · padding [0,12] · alignItems center · bottom 1px `$glass-border`。 */
+.searchHead {
+  flex: none;
+  height: 36px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+}
+.headIconBtn {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.headIconBtn:hover {
+  background: var(--corum-glass-2);
+}
+.closeIcon {
+  color: var(--dsw-alias-label-secondary);
+}
+.refreshIcon {
+  color: var(--dsw-alias-label-tertiary);
+}
+.headTitle {
+  color: var(--dsw-alias-label-primary);
+  font-family: 'Inter', sans-serif;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+}
+
+/* `OYBqI` chip · 结果统计：高 22 · 1px `$glass-border` · `$glass-2` · cornerRadius 999（稿面显式 pill）· gap 5 · padding [0,8]。 */
+.resultStatChip {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 22px;
+  box-sizing: border-box;
+  gap: 5px;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 999px;
+  background: var(--corum-glass-2);
+  white-space: nowrap;
+}
+.statChipIcon {
+  color: var(--dsw-alias-label-tertiary);
+}
+.statChipText {
+  color: var(--dsw-alias-label-secondary);
+  font-family: 'Inter', sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+}
+
+/* `WBxqn` search-form：vertical · gap 8 · padding [10,12] · bottom 1px `$glass-border`。 */
+.searchForm {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+}
+
+/* `jQBQr` search-input：30 高 · 1px `$brand-border-30` · `$bg-deep` · gap 6 · padding [0,8]。 */
+.searchInputBox {
+  width: 100%;
+  height: 30px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  background: var(--corum-bg-deep);
+  border: 1px solid var(--corum-brand-border-30);
+  border-radius: 0;
+}
+.searchInputIcon {
+  flex: none;
+  color: var(--corum-brand-accent);
+}
+.searchInput {
+  flex: 1 1 0;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+}
+.searchInput::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+  font-weight: normal;
+}
+.clearBtn {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.clearBtn:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+/* `CLI4t` options：gap 6 · alignItems center。 */
+.optionsRow {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.searchChip {
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  color: var(--dsw-alias-label-secondary);
+  font-family: 'Inter', sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  cursor: pointer;
+}
+.chipLabel {
+  color: inherit;
+  font: inherit;
+}
+/* `Ijn9l` 选中态：`$accent-tint` 底 · `$brand-accent` 文字 600（稿面无 stroke）。 */
+.searchChipOn {
+  background: var(--corum-accent-tint);
+  border-color: transparent;
+  color: var(--corum-brand-accent);
+  font-weight: 600;
+}
+.scopeLabel {
+  color: var(--dsw-alias-label-tertiary);
+  font-family: 'Inter', sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  white-space: nowrap;
+}
+
+/* `u33yi` mode-row：gap 6 · alignItems center。 */
+.modeRow {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+/* `g3QIs` seg · 文件/符号：26 高 · 1px `$glass-border` · `$bg-deep` · gap 2 · padding 2。 */
+.modeSeg {
+  height: 26px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--corum-bg-deep);
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+}
+.modeSegItem {
+  height: 20px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-family: 'Inter', sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  cursor: pointer;
+}
+.modeSegItemOn {
+  background: var(--corum-accent-tint);
+  color: var(--corum-brand-accent);
+  font-weight: 600;
+}
+.modeSegItem:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+.modeSegSymbolLabel {
+  color: inherit;
+  font: inherit;
+}
+.keyHint {
+  color: var(--dsw-alias-label-tertiary);
+  font-family: 'Inter', sans-serif;
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  white-space: nowrap;
+}
+
+/* `CBNTN` search-results：fill_container 高 · vertical · clip true。 */
+.searchResults {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 0;
+}
+.resultsScroll {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.searchMessage,
+.searchMessageError,
+.searchLoading {
+  padding: 10px 12px;
+  font-family: 'Inter', sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  line-height: 16px;
+  word-break: break-word;
+}
+.searchMessage,
+.searchLoading {
+  color: var(--dsw-alias-label-tertiary);
+}
+.searchMessageError {
+  color: var(--dsw-alias-state-error, #FF7B6E);
+}
+
+/* `yIgsO` file-head · 28：1px `$glass-border` 上下边 · `$glass-2` · gap 6 · padding [0,12] · alignItems center。 */
+.fileHead {
+  width: 100%;
+  height: 28px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  border-top: 1px solid var(--corum-glass-border);
+  border-bottom: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  cursor: pointer;
+  user-select: none;
+  overflow: hidden;
+}
+.fileHeadChevron {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+.fileHeadIcon {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.fileHeadDir {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-tertiary);
+  font-family: 'Inter', sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+}
+.fileHeadName {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-primary);
+  font-family: 'Inter', sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+}
+.fileHeadCount {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+}
+
+/* `bqy2T` 命中行：稿面无固定 height（hug 内容）· vertical · gap 2 · padding [6,12]；选中态 `V8LF3R` `$glass-3`。 */
+.resultItem {
+  width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  padding: 6px 12px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.resultItem:hover,
+.resultItemSelected {
+  background: var(--corum-glass-3);
+}
+.resultLineNo {
+  color: var(--corum-brand-accent);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  line-height: 14px;
+}
+.snippet {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  white-space: pre;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  line-height: 15px;
+}
+.snippetPre,
+.snippetSuf {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  flex: 0 1 auto;
+  color: var(--dsw-alias-label-secondary);
+  font-weight: normal;
+}
+/* 结果列表 `hl`（`c0sB64`）：fill `#F0B25C40` · padding [0,2] · token `$label-primary` 10.5/600。 */
+.searchHl {
+  flex: none;
+  padding: 0 2px;
+  background: #F0B25C40;
+  color: var(--dsw-alias-label-primary);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+}
+
+/* `BSRCL` search-foot · 28：top 1px `$glass-border` · padding [0,12] · alignItems center。 */
+.searchFoot {
+  flex: none;
+  height: 28px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  border-top: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+}
+.searchFootText {
+  color: var(--dsw-alias-label-tertiary);
+  font-family: 'Inter', sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+}

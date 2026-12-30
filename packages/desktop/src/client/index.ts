@@ -344,6 +344,8 @@ export function apply(ctx: Context): void {
             listDir: async (path) => await corumFs.list(path),
           },
           readFile: async (path) => await corumFs.read(path),
+          // S20 项目级搜索（host 未重启升级前调用会返回明确 RPC 错误，面板如实展示）。
+          searchProject: async (query, options) => await corumFs.search(query, options),
           readBinary: async (path) => await corumFs.readBinary(path),
           // 视平面资源卫生：外部只读预览的 tab 关掉后撤销 host 侧登记。
           releaseExternalPreview: async (path) => await corumFs.releaseExternalPreview(path),
