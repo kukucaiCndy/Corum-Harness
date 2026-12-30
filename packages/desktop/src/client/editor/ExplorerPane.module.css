@@ -363,6 +363,80 @@ body[data-ds-dark-theme] .contextMenu {
   background: var(--corum-glass-border);
 }
 
+/* ── 头部「更多」菜单 `qNfz7`：w220 固定（独立于 cmvPu 的 236）· fill `$menu-bg`（light #FFFFFF / dark #1B1B27）
+   · 1px `$glass-border` · r0 · 外阴影 0 12px 32px #00000080（磁盘 qNfz7.effect 实测有阴影）· pad 6 · gap 2；
+   项 h28 · gap 8（区别于 cmvPu 的 10）· pad[0,10] · Inter 12；快捷键 10.5 `$label-tertiary`；分隔线满宽 margin 0；
+   `n07qv` 的 `$glass-3` 判断为摆拍 hover 态 ⇒ 只画在 :hover，不做默认高亮。 ── */
+.moreMenu {
+  position: fixed;
+  z-index: 1000;
+  width: 220px;
+  box-sizing: border-box;
+  padding: 6px;
+  border-radius: 0;
+  background: #FFFFFF;
+  border: 1px solid var(--corum-glass-border);
+  box-shadow: 0 12px 32px #00000080;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+body[data-ds-dark-theme] .moreMenu {
+  background: #1B1B27;
+}
+.moreMenuItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  height: 28px;
+  flex: none;
+  padding: 0 10px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+.moreMenuItem:hover {
+  background: var(--corum-glass-3);
+}
+.moreMenuItem:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.moreMenuItem:disabled:hover {
+  background: transparent;
+}
+.moreMenuLabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.moreMenuShortcut {
+  flex: none;
+  margin-left: auto;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.moreMenuDivider {
+  width: 100%;
+  height: 1px;
+  flex: none;
+  margin: 0;
+  background: var(--corum-glass-border);
+}
+
 /* ── 行内重命名 / 新建（与树行同高 24、同缩进） ── */
 .renameRow {
   display: flex;

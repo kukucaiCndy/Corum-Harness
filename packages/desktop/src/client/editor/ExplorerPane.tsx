@@ -90,6 +90,28 @@ export interface ExplorerPaneInjected {
 
 export type ExplorerPaneProps = ExplorerPaneInjected
 
+/** 头部「更多」菜单 `qNfz7` 宽度（px）与菜单右缘距资源管理器右缘的内距（稿面 52 + 220 = 272，容器宽 280 ⇒ 右距 8）。 */
+export const MORE_MENU_WIDTH = 220
+export const MORE_MENU_RIGHT_INSET = 8
+
+/**
+ * 计算 `qNfz7`「更多」菜单的 fixed 定位（视口坐标，独立于 `cF5Mq` 溢出菜单的 250 宽函数）：
+ * - 垂直：top = 资源管理器头部底边（稿面 y=36 = 头高 36，顶边贴头部底边）；
+ * - 水平：优先「菜单右缘距资源管理器右缘 8px」（left = 容器右缘 − 8 − 220）；
+ * - 视口夹紧：left ≥ 0 且 left + 220 ≤ 视口宽（视口不足 220 时贴 left = 0）。
+ */
+export function computeExplorerMoreMenuPosition(
+  explorerRight: number,
+  headerBottom: number,
+  viewportWidth: number,
+): { x: number; y: number } {
+  const rawLeft = (Number.isFinite(explorerRight) ? explorerRight : 0) - MORE_MENU_RIGHT_INSET - MORE_MENU_WIDTH
+  const maxLeft = Math.max(0, (Number.isFinite(viewportWidth) ? viewportWidth : 0) - MORE_MENU_WIDTH)
+  const x = Math.min(maxLeft, Math.max(0, rawLeft))
+  const y = Number.isFinite(headerBottom) ? headerBottom : 0
+  return { x, y }
+}
+
 /** 写系统剪贴板（降级链：navigator.clipboard → execCommand 兜底）。 */
 async function copyTextToClipboard(text: string): Promise<boolean> {
   try {
@@ -273,9 +295,11 @@ interface RenamingState {
 export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleCollapsed, onOpenFile, activeFilePath, expandedPaths, onExpandedChange, selectionPaths, onSelectionChange, refreshGen, onCreateFile, onCreateFolder, onDeletePath, onRenamePath, onMovePath, onCopyPath, getAbsolutePath, revealInFinder, onCompare, onAddToChat, onOpenInRight, workspacePath, onOpenSourceControl, createRequestSignal }: ExplorerPaneProps) {
   /** git 状态摘要（真实 `gitCore` RPC；取不到 = null，树内徽标与头 git 钮圆点降级省略）。 */
   const [gitSummary, setGitSummary] = useState<GitStatusSummary | null>(null)
-  /** 「更多」小菜单开关（新建文件 / 新建文件夹 / 折叠全部 / 收起资源管理器）。 */
+  /** 「更多」小菜单开关（`qNfz7`：新建文件 / 新建文件夹 / 在终端中显示 / 复制相对路径 / 折叠全部 / 收起资源管理器）。 */
   const [moreMenuOpen, setMoreMenuOpen] = useState(false)
-  const moreMenuPosRef = useRef<{ x: number; y: number; path: string; isDir: boolean; blank: boolean }>({ x: 0, y: 0, path: '/', isDir: true, blank: true })
+  const moreMenuPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 })
+  const explorerRootRef = useRef<HTMLDivElement | null>(null)
+  const explorerHeaderRef = useRef<HTMLDivElement | null>(null)
   const loadGitSummary = useCallback(() => {
     if (workspacePath === undefined || workspacePath === '') { setGitSummary(null); return }
     void fetchGitStatusSummary(workspacePath).then(setGitSummary).catch(() => { setGitSummary(null) })
@@ -422,6 +446,21 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
       window.removeEventListener('blur', onDown)
     }
   }, [contextMenu])
+
+  // 「更多」菜单：全局点击/Escape 关闭（与右键菜单一致的关闭语义）。
+  useEffect(() => {
+    if (!moreMenuOpen) return
+    const onDown = () => setMoreMenuOpen(false)
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMoreMenuOpen(false) }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('blur', onDown)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('blur', onDown)
+    }
+  }, [moreMenuOpen])
 
   // 重命名 input 自动 focus + 选中主名（不含扩展名）。
   useEffect(() => {
@@ -846,9 +885,9 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
   }
 
   return (
-    <div className={css.explorer}>
+    <div className={css.explorer} ref={explorerRootRef}>
       {/* R8xnk 头：h36、bottom 1px、pad[0,12]、gap 8；git / refresh / search / ellipsis / 收起 五个 26×26（收起恒在头内末位）。 */}
-      <div className={css.explorerTitlebar} data-explorer-header="">
+      <div className={css.explorerTitlebar} data-explorer-header="" ref={explorerHeaderRef}>
         <span className={css.titlebarTitle}>资源管理器</span>
         <div className={css.titlebarSpacer} />
         <div className={css.titlebarActions} data-explorer-actions="">
@@ -888,8 +927,10 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
             title="更多操作"
             aria-label="更多操作"
             onClick={(e) => {
-              const rect = e.currentTarget.getBoundingClientRect()
-              moreMenuPosRef.current = { x: rect.left - 140, y: rect.bottom + 2, path: '/', isDir: true, blank: true }
+              const btnRect = e.currentTarget.getBoundingClientRect()
+              const explorerRight = explorerRootRef.current?.getBoundingClientRect().right ?? btnRect.right
+              const headerBottom = explorerHeaderRef.current?.getBoundingClientRect().bottom ?? btnRect.bottom
+              moreMenuPosRef.current = computeExplorerMoreMenuPosition(explorerRight, headerBottom, window.innerWidth)
               setMoreMenuOpen(v => !v)
             }}
           >
@@ -908,17 +949,42 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
           </button>
         </div>
       </div>
-      {moreMenuOpen && (
-        <ContextMenuView
-          state={moreMenuPosRef.current}
-          onClose={() => setMoreMenuOpen(false)}
+      {/* 头部「更多」菜单 `qNfz7`：独立 220 宽样式（不与 cmvPu 共用 .contextMenu），createPortal 到 body 防 transform 包含块偏移。
+          快捷键文案照稿面画 mac 符号（与 tab 溢出菜单一致）；「复制相对路径」对当前活动文件（方案 A），无活动文件时 disabled + title；
+          「在终端中显示」因 TerminalPanel 仅支持项目根 cwd、无按目录揭示能力且本轮不改 TerminalPanel，如实 disabled + title。
+          稿面外既有项「折叠全部」按纪律保留在 sep 2 之后、「收起资源管理器」之前（同属视图操作）。 */}
+      {moreMenuOpen && createPortal(
+        <div
+          className={css.moreMenu}
+          data-explorer-more-menu=""
+          style={{ left: moreMenuPosRef.current.x, top: moreMenuPosRef.current.y }}
+          onMouseDown={(e) => e.stopPropagation()}
         >
-          <button type="button" className={css.contextMenuItem} onClick={() => { startCreate('file', selectedDirForCreate()); setMoreMenuOpen(false) }}>新建文件</button>
-          <button type="button" className={css.contextMenuItem} onClick={() => { startCreate('dir', selectedDirForCreate()); setMoreMenuOpen(false) }}>新建文件夹</button>
-          <div className={css.contextMenuDivider} />
-          <button type="button" className={css.contextMenuItem} onClick={() => { collapseAll(); setMoreMenuOpen(false) }}>折叠全部</button>
-          <button type="button" className={css.contextMenuItem} onClick={() => { setMoreMenuOpen(false); onToggleCollapsed() }}>收起资源管理器</button>
-        </ContextMenuView>
+          <button type="button" className={css.moreMenuItem} onClick={() => { startCreate('file', selectedDirForCreate()); setMoreMenuOpen(false) }}><span className={css.moreMenuLabel}>新建文件</span><span className={css.moreMenuShortcut}>⇧⌘N</span></button>
+          <button type="button" className={css.moreMenuItem} onClick={() => { startCreate('dir', selectedDirForCreate()); setMoreMenuOpen(false) }}><span className={css.moreMenuLabel}>新建文件夹</span><span className={css.moreMenuShortcut}>⇧⌘O</span></button>
+          <div className={css.moreMenuDivider} role="separator" />
+          <button
+            type="button"
+            className={css.moreMenuItem}
+            disabled
+            title="暂不可用：缺少按目标目录打开终端的能力（当前终端仅支持项目根目录启动）"
+          >
+            <span className={css.moreMenuLabel}>在终端中显示</span>
+          </button>
+          <button
+            type="button"
+            className={css.moreMenuItem}
+            disabled={activeFilePath === null}
+            title={activeFilePath === null ? '当前没有活动文件，无法复制相对路径' : '复制当前活动文件的相对路径'}
+            onClick={() => { if (activeFilePath !== null) copyPathText(activeFilePath, false); setMoreMenuOpen(false) }}
+          >
+            <span className={css.moreMenuLabel}>复制相对路径</span>
+          </button>
+          <div className={css.moreMenuDivider} role="separator" />
+          <button type="button" className={css.moreMenuItem} onClick={() => { collapseAll(); setMoreMenuOpen(false) }}><span className={css.moreMenuLabel}>折叠全部</span></button>
+          <button type="button" className={css.moreMenuItem} onClick={() => { setMoreMenuOpen(false); onToggleCollapsed() }}><span className={css.moreMenuLabel}>收起资源管理器</span><span className={css.moreMenuShortcut}>⌘B</span></button>
+        </div>,
+        document.body,
       )}
       {/* 树内搜索框（VS Code filter：点击搜索钮展开/收起；Escape 清空并收起）。 */}
       {showFilter && (
