@@ -16,8 +16,34 @@ export function estimateTabWidth(title: string, dirty = false, hasViewModeToggle
   // CJK 全角字按 ~12px，ASCII 按 ~6.8px 估；与 `.tab` 的 max-width: 200px 对齐封顶。
   let textWidth = 0
   for (const ch of title) textWidth += ch.charCodeAt(0) > 0x2e80 ? 12 : 6.8
-  const extra = (dirty ? 2 + 6 : 0) + (hasViewModeToggle ? 2 + 13 : 0)
+  // `.tabViewModeBtn` 实测宽 = svg 11px（padding/border 均 0），再加 `.tab` 的 gap 2px = 13px。
+  const extra = (dirty ? 2 + 6 : 0) + (hasViewModeToggle ? 2 + 11 : 0)
   return Math.min(200, Math.ceil(10 + 12 + 2 + textWidth + extra + 2 + 11))
+}
+
+/** 溢出菜单 `cF5Mq` 宽度（px，与 `.tabOverflowMenu` 的 width: 250px 一致）。 */
+export const OVERFLOW_MENU_WIDTH = 250
+/** 溢出菜单顶边与 chip 底边的间隙（px，稿面 `cF5Mq` y=40 − tab 条底 y=36 = 4）。 */
+export const OVERFLOW_MENU_TOP_GAP = 4
+/** 溢出菜单右缘距编辑器列右缘的距离（px，稿面列宽 545 − 菜单右缘 533 = 12）。 */
+export const OVERFLOW_MENU_RIGHT_INSET = 12
+
+/**
+ * 计算 `cF5Mq` 溢出菜单的 fixed 定位（视口坐标）：
+ * - 垂直：top = chip 底边 + 4px 间隙（菜单恒在 chip 下方，垂直方向不会盖住 chip）；
+ * - 水平：优先对齐稿面「菜单右缘距编辑器列右缘 12px」（left = 列右缘 − 12 − 250）；
+ * - 视口夹紧：left 不小于 0，且 left + 250 不超过视口宽（视口极窄不足 250 时贴 left=0）。
+ */
+export function computeOverflowMenuPosition(
+  chipRect: { bottom: number },
+  columnRight: number,
+  viewportWidth: number,
+): { x: number; y: number } {
+  const rawLeft = columnRight - OVERFLOW_MENU_RIGHT_INSET - OVERFLOW_MENU_WIDTH
+  const maxLeft = Math.max(0, (Number.isFinite(viewportWidth) ? viewportWidth : 0) - OVERFLOW_MENU_WIDTH)
+  const x = Math.min(maxLeft, Math.max(0, Number.isFinite(rawLeft) ? rawLeft : 0))
+  const bottom = Number.isFinite(chipRect.bottom) ? chipRect.bottom : 0
+  return { x, y: bottom + OVERFLOW_MENU_TOP_GAP }
 }
 
 export interface TabOverflowResult<T> {
@@ -34,8 +60,8 @@ export interface TabOverflowResult<T> {
  *
  * - 全部放得下 → 全部可见、无折叠组；
  * - 放不下 → 预留折叠组宽度（chipWidth + 1 个 gap），枚举所有连续窗口：
- *   有 activePath 时只在「包含 active tab」的窗口里选最宽的一个（保证激活 tab 恒可见、不被塞进 `⋯`）；
- *   无 activePath 时选能放进预算的最大 tab 数窗口；同数时取更靠左（start 小）的窗口；
+ *   有 activePath 时只在「包含 active tab」的窗口里选可容纳 tab 数最多的连续窗口（保证激活 tab 恒可见、不被塞进 `⋯`）；
+ *   无 activePath 时也选可容纳 tab 数最多的连续窗口；同数时取更靠左（start 小）的窗口；
  * - 点溢出菜单里的 tab 后 activePath 变化 → 下一轮计算自动把含它的窗口滑入可见区并成为 active。
  */
 export function computeTabOverflow<T extends { path: string }>(

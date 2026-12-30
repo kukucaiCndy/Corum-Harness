@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-const { computeTabOverflow, mergeTabGroups, formatOverflowTabLabel, SPLIT_PANE_MIN_WIDTH, SPLIT_AUTO_COLLAPSE_WORKSPACE_MAX_WIDTH, clampSplitRatio, shouldAutoCollapseExplorerForSplit } = await import('../lib/types/client/editor/editor-tab-groups.js')
+const { computeTabOverflow, computeOverflowMenuPosition, estimateTabWidth, OVERFLOW_MENU_WIDTH, mergeTabGroups, formatOverflowTabLabel, SPLIT_PANE_MIN_WIDTH, SPLIT_AUTO_COLLAPSE_WORKSPACE_MAX_WIDTH, clampSplitRatio, shouldAutoCollapseExplorerForSplit } = await import('../lib/types/client/editor/editor-tab-groups.js')
 
 test('溢出折叠：全部放得下不折叠；超出后收进 ⋯ 并预留折叠组宽度，绝不横向滚动压扁 tab', () => {
   const tabs = [
@@ -85,4 +85,31 @@ test('S6 分栏 sash 比例夹紧：拖到哪实时算哪，两侧最小 380，�
   const narrow = clampSplitRatio(0, 300, 380)
   assert.ok(narrow >= 0 && narrow <= 1)
   assert.equal(clampSplitRatio(Number.NaN, 825), clampSplitRatio(0.5, 825))
+})
+
+test('cF5Mq 溢出菜单定位：chip 底 +4px、右缘距列右 12px、视口左右边界夹紧', () => {
+  assert.equal(OVERFLOW_MENU_WIDTH, 250)
+  // 稿面原样：编辑器列右缘 545、chip 底 36 ⇒ 菜单 x = 545 - 12 - 250 = 283，y = 36 + 4 = 40（稿面 x=283, y=40）
+  assert.deepEqual(computeOverflowMenuPosition({ bottom: 36 }, 545, 1440), { x: 283, y: 40 })
+  // chip 靠右（例如双栏 B 组 chip 在视口右缘附近）：菜单右缘仍对齐列右 12px，且不探出视口
+  const rightChip = computeOverflowMenuPosition({ bottom: 36 }, 1400, 1440)
+  assert.equal(rightChip.x, 1400 - 12 - 250)
+  assert.ok(rightChip.x + 250 <= 1440)
+  // 列右缘贴近视口右缘甚至超出视口右缘：右缘夹紧到 innerWidth 内
+  const overflowRight = computeOverflowMenuPosition({ bottom: 40 }, 2000, 1440)
+  assert.equal(overflowRight.x, 1440 - 250)
+  assert.ok(overflowRight.x >= 0 && overflowRight.x + 250 <= 1440)
+  // 列靠左导致算出的 left 为负（或列宽小于 262）：左缘夹紧到 0，不探出视口左缘
+  const overflowLeft = computeOverflowMenuPosition({ bottom: 36 }, 200, 1440)
+  assert.equal(overflowLeft.x, 0)
+  assert.ok(overflowLeft.x >= 0 && overflowLeft.x + 250 <= 1440)
+  // 视口本身窄于菜单宽（<250）：left 取 0 保底，不为负
+  const tinyViewport = computeOverflowMenuPosition({ bottom: 36 }, 180, 200)
+  assert.equal(tinyViewport.x, 0)
+})
+
+test('estimateTabWidth：hasViewModeToggle 额外宽与 .tabViewModeBtn 实际宽一致（gap 2 + svg 11 = 13，不多估）', () => {
+  const base = estimateTabWidth('a.md', false, false)
+  const withToggle = estimateTabWidth('a.md', false, true)
+  assert.equal(withToggle - base, 13, 'view mode 切换钮额外宽必须为 13px（gap 2 + 11px 图标）')
 })

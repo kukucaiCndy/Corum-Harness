@@ -472,8 +472,22 @@ test('tab 溢出折叠 CSS 对账：折叠组 36/$glass-2、⋯ 13、计数 10.5
   assert.match(menuBlock, /background:\s*#FFFFFF/)
   assert.doesNotMatch(menuBlock, /--corum-popup-bg/)
   assert.match(editorCss, /body\[data-ds-dark-theme\]\s+\.tabContextMenu,\s*body\[data-ds-dark-theme\]\s+\.tabOverflowMenu\s*\{\s*background:\s*#1B1B27/)
+  // cF5Mq 稿面外阴影 #00000080 dx0 dy12 blur32；菜单 max-height + overflow-y 防折叠项过多探出屏幕
+  assert.match(menuBlock, /box-shadow:\s*0 12px 32px #00000080/)
+  assert.doesNotMatch(menuBlock, /0 8px 24px/)
+  assert.match(menuBlock, /max-height:\s*calc\(100vh - 80px\)/)
+  assert.match(menuBlock, /overflow-y:\s*auto/)
+  assert.match(menuBlock, /border-radius:\s*0/)
+  assert.match(menuBlock, /scrollbar-width:\s*thin/)
   const itemBlock = editorCss.match(/\.tabOverflowItem\s*\{([^}]*)\}/)?.[1] ?? ''
   assert.match(itemBlock, /height:\s*28px/)
+  // 稿面 3 项外观不变：内容+padding 高 3×28 + 2×2 gap + 2×6 = 100px（含 1px 外边框外高 102px），远小于 max-height 上限且 item flex:none 不压缩
+  assert.equal(3 * Number(itemBlock.match(/height:\s*(\d+)px/)?.[1]) + 2 * 2 + 2 * Number(menuBlock.match(/padding:\s*(\d+)px/)?.[1]), 100, '溢出菜单 3 项高度必须保持稿面 100px')
+  assert.match(itemBlock, /flex:\s*none/)
+  // S6 tyrTp tab 右键菜单与 cF5Mq 同组外阴影 #00000080 dy12 blur32
+  const contextBlock = editorCss.match(/\.tabContextMenu\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(contextBlock, /box-shadow:\s*0 12px 32px #00000080/)
+  assert.doesNotMatch(contextBlock, /0 8px 24px/)
   assert.match(itemBlock, /width:\s*100%/)
   assert.match(itemBlock, /gap:\s*8px/)
   assert.match(itemBlock, /align-items:\s*center/)

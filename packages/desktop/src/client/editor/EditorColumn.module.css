@@ -266,7 +266,12 @@
   border-radius: 0;
   background: #FFFFFF;
   border: 1px solid var(--corum-glass-border);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  box-shadow: 0 12px 32px #00000080;
+  /* 折叠 tab 很多时限制在视口内可滚（预留顶部 tab 条 36 + 间隙 4 + 底部余量 40 = 80px）；3 项 100px 远小于上限，稿面外观不变。 */
+  max-height: calc(100vh - 80px);
+  overflow-y: auto;
+  /* 细滚动条贴合本仓窄分隔线风格，不引入带 gutter 的粗滚动条；Electron 43（Chromium 142+）原生支持。 */
+  scrollbar-width: thin;
 }
 .tabOverflowItem {
   display: flex;
@@ -1369,7 +1374,8 @@
   border-radius: 0;
   background: #FFFFFF;
   border: 1px solid var(--corum-glass-border);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  /* 稿面 S6 `tyrTp`「menu · tab 右键」外阴影与 `cF5Mq` 一致：#00000080 dy12 blur32。 */
+  box-shadow: 0 12px 32px #00000080;
 }
 .tabMenuItem {
   display: flex;

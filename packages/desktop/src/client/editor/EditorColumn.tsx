@@ -61,7 +61,7 @@ import { ContextWindow, ReferenceBrowser } from './SymbolSurfaces.tsx'
 import { ProjectSearchPanel } from './ProjectSearchPanel.tsx'
 import type { ProjectSearchOptions, ProjectSearchResult } from './corum-fs-client.ts'
 import { EXPLORER_FIXED_DEFAULT_HEIGHT, clampExplorerFixedHeight, deriveReferenceBrowserView, deriveWordHighlightHudView, pinReferenceBrowser, stepWordHighlightIndex, type PinnedReferenceSnapshot } from './symbol-surfaces-state.ts'
-import { SPLIT_PANE_MIN_WIDTH, clampSplitRatio, computeTabOverflow, estimateTabWidth, formatOverflowTabLabel, mergeTabGroups, shouldAutoCollapseExplorerForSplit, type EditorGroupId, type TabOverflowResult } from './editor-tab-groups.ts'
+import { SPLIT_PANE_MIN_WIDTH, clampSplitRatio, computeOverflowMenuPosition, computeTabOverflow, estimateTabWidth, formatOverflowTabLabel, mergeTabGroups, shouldAutoCollapseExplorerForSplit, type EditorGroupId, type TabOverflowResult } from './editor-tab-groups.ts'
 import { fetchGitStatusSummary, type GitStatusSummary } from './git-status.ts'
 import { TerminalPanel, TERMINAL_DEFAULT_HEIGHT, clampTerminalHeight } from './TerminalPanel.tsx'
 import type { TerminalCapability } from './corum-terminal-client.ts'
@@ -648,7 +648,13 @@ function EditorTabStrip({
               e.stopPropagation()
               if (overflowMenuPos !== null) { setOverflowMenuPos(null); return }
               const rect = e.currentTarget.getBoundingClientRect()
-              setOverflowMenuPos({ x: rect.left, y: rect.bottom })
+              // 稿面 cF5Mq：top = chip 底 + 4px，右缘距编辑器列（.editorMain）右缘 12px，并做视口夹紧。
+              // 菜单宽 250 大于 chip 宽，右对齐后菜单左缘可能落在 chip 左侧而遮住 chip；此时不特殊避让
+              //（菜单在 chip 下方 4px 不遮 tab 条，且菜单本身完整可用、点外部即关）。
+              const columnRight = e.currentTarget.closest('[data-editor-main]')?.getBoundingClientRect().right
+                ?? e.currentTarget.closest('[data-tab-strip]')?.getBoundingClientRect().right
+                ?? rect.right
+              setOverflowMenuPos(computeOverflowMenuPosition(rect, columnRight, window.innerWidth))
             }}
           >
             <span className={css.tabOverflowDots}>⋯</span>
@@ -2821,7 +2827,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       {browserOpen && <BrowserPanel onClose={onBrowserClose} {...(browserUrl === null ? {} : { initialUrl: browserUrl })} />}
       {!browserOpen && (
       <div className={css.mainRow}>
-      <div className={css.editorMain} ref={editorMainRef} data-split-editor={splitEditor || undefined}>
+      <div className={css.editorMain} ref={editorMainRef} data-editor-main="" data-split-editor={splitEditor || undefined}>
         {/* S6 `HwW7a`：双栏时渲染 A 组 tab 条 + 1px sash（`Nu3PI`）+ B 组 tab 条；单栏时只有一条 tab 条。
             两条分栏 sash 共享 `splitRatio`（flexGrow A=ratio / B=1-ratio），视觉保持 1px 宽，热区由 ::after 提供。 */}
         {splitEditor ? (

@@ -332,4 +332,78 @@ describe('编辑器 tab 条三项改造渲染验证', () => {
     expect(container.querySelector('[data-editor-tab="/assets/logo.png"]')?.hasAttribute('data-tab-active')).toBe(true)
     expect(container.querySelector('[data-editor-tab="/src/sidebar.tsx"]')?.hasAttribute('data-tab-active')).toBe(false)
   })
+
+  it('cF5Mq 溢出菜单定位：top = chip 底 + 4px，右缘距编辑器列右 12px，视口窄时夹紧在 [0, innerWidth] 内', async () => {
+    projectStates.set('/proj', {
+      tabs: ['/src/sidebar.tsx', '/src/panel.tsx', '/styles/theme.css', '/src/main.ts', '/services/sidebar-service.ts', '/assets/celer-mark-1024.png'],
+      activePath: '/src/sidebar.tsx',
+      openTabs: [
+        makeTab('/src/sidebar.tsx'),
+        makeTab('/src/panel.tsx'),
+        makeTab('/styles/theme.css'),
+        makeTab('/src/main.ts'),
+        makeTab('/services/sidebar-service.ts'),
+        makeTab('/assets/celer-mark-1024.png'),
+      ],
+      splitEditor: false,
+      focusedGroup: 'A',
+      explorerWidth: 280,
+      explorerCollapsed: false,
+      expandedDirs: [],
+    })
+    stripClientWidth = 360
+    let chipRect = { left: 250, bottom: 36, width: 52, height: 36 }
+    let columnRight = 545
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute('data-tab-overflow-chip')) {
+        return { ...chipRect, top: chipRect.bottom - 36, right: chipRect.left + chipRect.width } as DOMRect
+      }
+      if (this.hasAttribute('data-editor-main')) {
+        return { width: columnRight, height: 600, left: 0, top: 0, right: columnRight, bottom: 600 } as DOMRect
+      }
+      if (this.hasAttribute('data-editor-tab')) {
+        const w = Math.min(200, (this.textContent?.length ?? 8) * 8 + 35)
+        return { width: w, height: 36, left: 0, top: 0, right: w, bottom: 36 } as DOMRect
+      }
+      return { width: stripClientWidth, height: 36, left: 0, top: 0, right: stripClientWidth, bottom: 36 } as DOMRect
+    })
+
+    const getMenu = (): HTMLElement => {
+      const el = document.querySelector<HTMLElement>('[data-tab-overflow-menu]')
+      expect(el).not.toBeNull()
+      return el!
+    }
+
+    // 场景 1：稿面列宽 545、chip 底 36 ⇒ 菜单 x=283, y=40（右缘 533 = 545-12）
+    await mount()
+    const chip = container.querySelector<HTMLButtonElement>('[data-tab-overflow-chip]')!
+    expect(chip).not.toBeNull()
+    act(() => { chip.click() })
+    expect(getMenu().style.top).toBe('40px')
+    expect(getMenu().style.left).toBe('283px')
+
+    // 场景 2：视口很窄且列右缘探出视口（chip 靠右）⇒ 菜单右缘夹紧到 innerWidth，left >= 0
+    const prevInnerWidth = window.innerWidth
+    try {
+      window.innerWidth = 400
+      columnRight = 800
+      chipRect = { left: 720, bottom: 36, width: 52, height: 36 }
+      act(() => { chip.click() }) // 关
+      act(() => { chip.click() }) // 重开
+      expect(getMenu().style.left).toBe(`${400 - 250}px`)
+      expect(getMenu().style.top).toBe('40px')
+      expect(Number.parseFloat(getMenu().style.left) + 250).toBeLessThanOrEqual(window.innerWidth)
+
+      // 场景 3：列靠左导致按列右算的 left 为负 ⇒ 夹紧到 left = 0（左缘不探出视口）
+      window.innerWidth = 1440
+      columnRight = 200
+      chipRect = { left: 40, bottom: 36, width: 52, height: 36 }
+      act(() => { chip.click() })
+      act(() => { chip.click() })
+      expect(getMenu().style.left).toBe('0px')
+      expect(getMenu().style.top).toBe('40px')
+    } finally {
+      window.innerWidth = prevInnerWidth
+    }
+  })
 })
