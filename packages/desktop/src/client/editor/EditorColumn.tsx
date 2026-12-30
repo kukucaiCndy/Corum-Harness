@@ -2356,12 +2356,18 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
     })
   }, [splitEditor, closeSplitEditor, activeTab, applySplitAutoCollapse])
 
-  /** tab 右键「在右侧拆分」：打开分栏并把该 tab 放进 B 组激活。 */
+  /** tab 右键「在右侧拆分」：打开分栏并把该 tab 放进 B 组激活。
+   *  文件尚未在任一分组打开（来自资源管理器树右键）时先经 openFileInGroup 放进 B 组并开启分栏。 */
   const splitTabToRight = useCallback((sourceGroup: EditorGroupId, path: string) => {
     const sourceTabs = sourceGroup === 'B' ? groupB.tabs : groupA.tabs
     const tab = sourceTabs.find(t => t.path === path)
-    if (tab === undefined) return
     setTabMenu(null)
+    if (tab === undefined) {
+      applySplitAutoCollapse()
+      setSplitEditor(true)
+      void openFileInGroup('B', path, { preview: false })
+      return
+    }
     applySplitAutoCollapse()
     setSplitEditor(true)
     setGroupB(prev => ({
@@ -2369,7 +2375,12 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
       activePath: path,
     }))
     setFocusedGroup('B')
-  }, [groupA, groupB, applySplitAutoCollapse])
+  }, [groupA, groupB, applySplitAutoCollapse, openFileInGroup])
+
+  /** 资源管理器文件右键「在右侧打开」：复用 splitTabToRight，把该文件放进 B 组（未打开也可直接打开进 B）。 */
+  const openExplorerFileToRight = useCallback((path: string) => {
+    splitTabToRight('A', path)
+  }, [splitTabToRight])
 
   /** 写系统剪贴板（navigator.clipboard → execCommand 兜底），用于 tab 右键「复制路径」。 */
   const copyTabPathToClipboard = useCallback((path: string) => {
@@ -3081,6 +3092,7 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
               revealInFinder={revealInFinder}
               onCompare={openDiffTab}
               onAddToChat={onAddToChat}
+              onOpenInRight={openExplorerFileToRight}
               onOpenSourceControl={() => { setShowComparisons(true) }}
               createRequestSignal={createRequestSignal}
             />

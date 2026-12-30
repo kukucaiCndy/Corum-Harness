@@ -4,7 +4,7 @@
    refresh-cw / search / ellipsis 14 `$label-tertiary`。
    树 `fOOhE`：行高 24 · gap 4 · 字号 12 normal · 缩进 0/14/28（行内 paddingLeft = 6 + depth×14，与稿 indent 框 + pad-left 6 等价）
    · 文件夹图标 `$folder-icon`、文件图标 `soe23` 后缀色 · 选中 `$glass-3` 无边框 · r0。
-   底部 `O1OqBb`：h28 · top 1px `$glass-border` · pad[0,10] · gap 6 · Inter 11 `$label-tertiary`。 */
+   稿面无资源管理器底栏（原 `O1OqBb` 已删）；右键菜单对齐 `cmvPu`。 */
 
 .explorer {
   display: flex;
@@ -278,52 +278,53 @@ body[data-ds-dark-theme] .fileIcon[data-tone="file-pen"] { color: var(--corum-fi
   color: var(--dsw-alias-state-error-primary);
 }
 
-/* ── 底部 `O1OqBb`：h28 · top 1px `$glass-border` · pad[0,10] · gap 6 · Inter 11 `$label-tertiary` ── */
-.explorerFoot {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  box-sizing: border-box;
-  padding: 0 10px;
-  border-top: 1px solid var(--corum-glass-border);
-  font-size: calc(11px * var(--corum-ui-font-scale, 1));
-  font-weight: normal;
-  color: var(--dsw-alias-label-tertiary);
-  white-space: nowrap;
-  overflow: hidden;
-}
-.footSpacer {
-  flex: 1;
-  min-width: 0;
-}
-
-/* ── 右键菜单（r0） ── */
+/* ── 右键菜单 `cmvPu`：w236 固定 · fill `$menu-bg`（light #FFFFFF / dark #1B1B27，不透明）· 1px `$glass-border`
+   · r0 · 外阴影 0 12px 32px #00000080 · pad 6 · gap 2 ── */
 .contextMenu {
   position: fixed;
   z-index: 1000;
-  min-width: 140px;
-  padding: 4px;
+  width: 236px;
+  box-sizing: border-box;
+  padding: 6px;
   border-radius: 0;
-  background: var(--corum-glass-2);
+  background: #FFFFFF;
   border: 1px solid var(--corum-glass-border);
-  backdrop-filter: blur(20px) saturate(140%);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  box-shadow: 0 12px 32px #00000080;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
+}
+body[data-ds-dark-theme] .contextMenu {
+  background: #1B1B27;
+}
+/* `RP6iG` 头部标题：被右键的文件/目录名 · Inter 11 / 600 · `$label-tertiary`。 */
+.contextMenuHeader {
+  flex: none;
+  padding: 0 10px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .contextMenuItem {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   width: 100%;
-  padding: 6px 10px;
+  height: 28px;
+  flex: none;
+  padding: 0 10px;
   border: none;
   border-radius: 0;
   background: transparent;
   color: var(--dsw-alias-label-primary);
-  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
   text-align: left;
   cursor: pointer;
   box-sizing: border-box;
@@ -331,12 +332,34 @@ body[data-ds-dark-theme] .fileIcon[data-tone="file-pen"] { color: var(--corum-fi
 .contextMenuItem:hover {
   background: var(--corum-glass-3);
 }
+.contextMenuLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.contextMenuShortcut {
+  flex: none;
+  margin-left: auto;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
 .contextMenuDanger {
   color: var(--dsw-alias-state-error-primary);
 }
+.contextMenuAccent,
+.contextMenuAccent:hover {
+  color: var(--corum-brand-accent);
+}
 .contextMenuDivider {
+  width: 100%;
   height: 1px;
-  margin: 3px 6px;
+  flex: none;
+  margin: 0;
   background: var(--corum-glass-border);
 }
 

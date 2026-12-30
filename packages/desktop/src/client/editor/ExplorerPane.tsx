@@ -7,7 +7,7 @@
  *     新建文件/文件夹收进「更多」菜单与右键菜单；「收起资源管理器」为头内最后一位 26×26 钮（w3WL0），「更多」菜单项保留。
  *   - 树 `fOOhE`（h24、gap 4、缩进 0/14/28、chev 与图标 11×11、名字 Inter 12 normal、选中 `$glass-3`、
  *     git A/M 徽标 10.5/600、全 r0）。
- *   - 底部 `O1OqBb`（h28、top 1px、Inter 11 `$label-tertiary`：「N 个改动 · M 个新增」与分支名，取 `gitCore`）。
+ *   - 稿面无资源管理器底栏（原 `O1OqBb` 已删）；右键菜单对齐 `cmvPu`（236 宽、`$menu-bg`、文件名头、28 高项）。
  *
  * 数据仍走 host fs RPC（corumFs/list）与 gitCore RPC；expandedPaths 受控、watch 局部刷新、
  * 右键菜单、行内重命名与拖拽移动全部保留。
@@ -21,7 +21,7 @@ import {
   Archive, Atom, Binary, BookOpen, Box, Braces, ChevronDown, ChevronRight, Code, Coffee,
   Component, Container, Database, Ellipsis, Feather, File, FileCode, FileText, Film, Flame,
   Folder, FolderOpen, Gem, GitBranch, Globe, Hash, Hexagon, Image, Images, Key, Layers,
-  List, Lock, Music, Orbit, Package, Palette, PanelRightClose, PenTool, Presentation,
+  List, Lock, MessageSquarePlus, Music, Orbit, Package, Palette, PanelRightClose, PenTool, Presentation,
   RefreshCw, Route, Scroll, Search, Settings, Shapes, SlidersHorizontal, SquareTerminal,
   Table, Terminal, Type, Wrench,
 } from 'lucide-react'
@@ -78,7 +78,9 @@ export interface ExplorerPaneInjected {
   onCompare?: ((original: string, modified: string) => void) | undefined
   /** 把文件加入当前对话上下文（cordis 事件桥；会话插件消费）。 */
   onAddToChat: (path: string) => void
-  /** 工作区绝对路径（gitCore 状态查询用；缺省时状态栏/底栏 git 文案降级省略）。 */
+  /** 「在右侧打开」：把被右键文件放进编辑器 B 组（未传能力时不渲染该项）。 */
+  onOpenInRight?: ((path: string) => void) | undefined
+  /** 工作区绝对路径（gitCore 状态查询用；缺省时树内 git 徽标降级省略）。 */
   workspacePath?: string | undefined
   /** 「源代码管理」入口（EditorColumn 切到对比侧栏视图；未给则回退「更多」菜单）。 */
   onOpenSourceControl?: () => void
@@ -268,8 +270,8 @@ interface RenamingState {
 }
 
 /** The resource manager sub-pane (see module doc). */
-export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleCollapsed, onOpenFile, activeFilePath, expandedPaths, onExpandedChange, selectionPaths, onSelectionChange, refreshGen, onCreateFile, onCreateFolder, onDeletePath, onRenamePath, onMovePath, onCopyPath, getAbsolutePath, revealInFinder, onCompare, onAddToChat, workspacePath, onOpenSourceControl, createRequestSignal }: ExplorerPaneProps) {
-  /** git 状态摘要（真实 `gitCore` RPC；取不到 = null，徽标/底栏计数降级省略）。 */
+export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleCollapsed, onOpenFile, activeFilePath, expandedPaths, onExpandedChange, selectionPaths, onSelectionChange, refreshGen, onCreateFile, onCreateFolder, onDeletePath, onRenamePath, onMovePath, onCopyPath, getAbsolutePath, revealInFinder, onCompare, onAddToChat, onOpenInRight, workspacePath, onOpenSourceControl, createRequestSignal }: ExplorerPaneProps) {
+  /** git 状态摘要（真实 `gitCore` RPC；取不到 = null，树内徽标与头 git 钮圆点降级省略）。 */
   const [gitSummary, setGitSummary] = useState<GitStatusSummary | null>(null)
   /** 「更多」小菜单开关（新建文件 / 新建文件夹 / 折叠全部 / 收起资源管理器）。 */
   const [moreMenuOpen, setMoreMenuOpen] = useState(false)
@@ -983,81 +985,69 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
         )}
         {!noWorkspace && rootEntries?.map(entry => renderNode(joinPath('/', entry.name), entry, 0))}
       </div>
-      {/* O1OqBb 底部栏：h28 · top 1px `$glass-border` · Inter 11 `$label-tertiary`。
-          文案取真实 gitCore 数据；非 git 仓库 / RPC 不可达时省略改动计数，不编数字。 */}
-      <div className={css.explorerFoot}>
-        {gitSummary !== null && (
-          <span>
-            {gitSummary.changeCount} 个改动{gitSummary.addedFileCount > 0 ? ` · ${gitSummary.addedFileCount} 个新增` : ''}
-          </span>
-        )}
-        <div className={css.footSpacer} />
-        {gitSummary?.branch != null && <span>{gitSummary.branch}</span>}
-      </div>
-      {/* 右键菜单（自绘玻璃菜单，fixed 定位，挂在组件根；边缘翻转——
-          靠近右/下边缘时菜单向左/上开，VS Code 语义）。 */}
+      {/* 右键菜单 `cmvPu`（$menu-bg 不透明底，fixed + portal 到 body；边缘翻转）。 */}
       {contextMenu !== null && (
         <ContextMenuView state={contextMenu} onClose={() => setContextMenu(null)}>
           {contextMenu.blank === true ? (
             <>
-              <button type="button" className={css.contextMenuItem} onClick={() => { startCreate('file', '/'); setContextMenu(null) }}>新建文件</button>
-              <button type="button" className={css.contextMenuItem} onClick={() => { startCreate('dir', '/'); setContextMenu(null) }}>新建文件夹</button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { startCreate('file', '/'); setContextMenu(null) }}><span className={css.contextMenuLabel}>新建文件</span></button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { startCreate('dir', '/'); setContextMenu(null) }}><span className={css.contextMenuLabel}>新建文件夹</span></button>
               <div className={css.contextMenuDivider} />
               {clipboard !== null && (
                 <>
-                  <button type="button" className={css.contextMenuItem} onClick={() => { pasteInto('/'); setContextMenu(null) }}>粘贴</button>
+                  <button type="button" className={css.contextMenuItem} onClick={() => { pasteInto('/'); setContextMenu(null) }}><span className={css.contextMenuLabel}>粘贴</span></button>
                   <div className={css.contextMenuDivider} />
                 </>
               )}
-              <button type="button" className={css.contextMenuItem} onClick={() => { loadRoot(); setContextMenu(null) }}>刷新</button>
-              <button type="button" className={css.contextMenuItem} onClick={() => { collapseAll(); setContextMenu(null) }}>折叠全部</button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { loadRoot(); setContextMenu(null) }}><span className={css.contextMenuLabel}>刷新</span></button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { collapseAll(); setContextMenu(null) }}><span className={css.contextMenuLabel}>折叠全部</span></button>
             </>
           ) : contextMenu.isDir ? (
             <>
-              <button type="button" className={css.contextMenuItem} onClick={() => { startCreate('file', contextMenu.path); setContextMenu(null) }}>新建文件</button>
-              <button type="button" className={css.contextMenuItem} onClick={() => { startCreate('dir', contextMenu.path); setContextMenu(null) }}>新建文件夹</button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { startCreate('file', contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>新建文件</span></button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { startCreate('dir', contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>新建文件夹</span></button>
               <div className={css.contextMenuDivider} />
-              <button type="button" className={css.contextMenuItem} onClick={() => { setClipboard({ path: contextMenu.path, cut: false }); setContextMenu(null) }}>复制</button>
-              <button type="button" className={css.contextMenuItem} onClick={() => { setClipboard({ path: contextMenu.path, cut: true }); setContextMenu(null) }}>剪切</button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { setClipboard({ path: contextMenu.path, cut: false }); setContextMenu(null) }}><span className={css.contextMenuLabel}>复制</span></button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { setClipboard({ path: contextMenu.path, cut: true }); setContextMenu(null) }}><span className={css.contextMenuLabel}>剪切</span></button>
               {clipboard !== null && (
-                <button type="button" className={css.contextMenuItem} onClick={() => { pasteInto(contextMenu.path); setContextMenu(null) }}>粘贴</button>
+                <button type="button" className={css.contextMenuItem} onClick={() => { pasteInto(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>粘贴</span></button>
               )}
               <div className={css.contextMenuDivider} />
-              <button type="button" className={css.contextMenuItem} onClick={() => { copyPathText(contextMenu.path, true); setContextMenu(null) }}>复制路径</button>
-              <button type="button" className={css.contextMenuItem} onClick={() => { copyPathText(contextMenu.path, false); setContextMenu(null) }}>复制相对路径</button>
-              <button type="button" className={css.contextMenuItem} onClick={() => { revealInFinder(contextMenu.path); setContextMenu(null) }}>在 Finder 中显示</button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { copyPathText(contextMenu.path, true); setContextMenu(null) }}><span className={css.contextMenuLabel}>复制路径</span></button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { copyPathText(contextMenu.path, false); setContextMenu(null) }}><span className={css.contextMenuLabel}>复制相对路径</span></button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { revealInFinder(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>在文件管理器中显示</span></button>
               <div className={css.contextMenuDivider} />
-              <button type="button" className={css.contextMenuItem} onClick={() => { onAddToChat(contextMenu.path); setContextMenu(null) }}>添加到对话</button>
+              <button type="button" className={`${css.contextMenuItem} ${css.contextMenuAccent}`} onClick={() => { onAddToChat(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}><MessageSquarePlus size={12} width={12} height={12} style={{ flex: 'none' }} />引用到上下文</span></button>
               <div className={css.contextMenuDivider} />
-              <button type="button" className={css.contextMenuItem} onClick={() => { setRenaming({ path: contextMenu.path, draft: contextMenu.path.split('/').pop() ?? '' }); setContextMenu(null) }}>重命名</button>
-              <button type="button" className={css.contextMenuItem} onClick={() => { loadDir(contextMenu.path); setContextMenu(null) }}>刷新</button>
-              <button type="button" className={`${css.contextMenuItem} ${css.contextMenuDanger}`} onClick={() => { onDeletePath(contextMenu.path, true); setContextMenu(null) }}>删除</button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { setRenaming({ path: contextMenu.path, draft: contextMenu.path.split('/').pop() ?? '' }); setContextMenu(null) }}><span className={css.contextMenuLabel}>重命名</span></button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { loadDir(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>刷新</span></button>
+              <button type="button" className={`${css.contextMenuItem} ${css.contextMenuDanger}`} onClick={() => { onDeletePath(contextMenu.path, true); setContextMenu(null) }}><span className={css.contextMenuLabel}>删除</span></button>
             </>
           ) : (
             <>
-              <button type="button" className={css.contextMenuItem} onClick={() => { onOpenFile(contextMenu.path); setContextMenu(null) }}>打开</button>
-              <button type="button" className={css.contextMenuItem} onClick={() => { onOpenFile(contextMenu.path, { preview: false, pin: true }); setContextMenu(null) }}>固定打开</button>
-              <div className={css.contextMenuDivider} />
-              {/* VS Code 语义：文件右键的新建落在文件所在目录 */}
-              <button type="button" className={css.contextMenuItem} onClick={() => { const dir = contextMenu.path.slice(0, contextMenu.path.lastIndexOf('/')) || '/'; startCreate('file', dir); setContextMenu(null) }}>新建文件</button>
-              <button type="button" className={css.contextMenuItem} onClick={() => { const dir = contextMenu.path.slice(0, contextMenu.path.lastIndexOf('/')) || '/'; startCreate('dir', dir); setContextMenu(null) }}>新建文件夹</button>
-              <div className={css.contextMenuDivider} />
-              <button type="button" className={css.contextMenuItem} onClick={() => { setClipboard({ path: contextMenu.path, cut: false }); setContextMenu(null) }}>复制</button>
-              <button type="button" className={css.contextMenuItem} onClick={() => { setClipboard({ path: contextMenu.path, cut: true }); setContextMenu(null) }}>剪切</button>
-              <div className={css.contextMenuDivider} />
-              <button type="button" className={css.contextMenuItem} onClick={() => { copyPathText(contextMenu.path, true); setContextMenu(null) }}>复制路径</button>
-              <button type="button" className={css.contextMenuItem} onClick={() => { copyPathText(contextMenu.path, false); setContextMenu(null) }}>复制相对路径</button>
-              <button type="button" className={css.contextMenuItem} onClick={() => { revealInFinder(contextMenu.path); setContextMenu(null) }}>在 Finder 中显示</button>
-              <div className={css.contextMenuDivider} />
-              {/* VS Code：选择以进行比较 → 与已选项目比较；添加到对话 */}
-              <button type="button" className={css.contextMenuItem} onClick={() => { setCompareSource(contextMenu.path); setContextMenu(null) }}>选择以进行比较</button>
-              {compareSource !== null && compareSource !== contextMenu.path && onCompare !== undefined && (
-                <button type="button" className={css.contextMenuItem} onClick={() => { onCompare(compareSource, contextMenu.path); setCompareSource(null); setContextMenu(null) }}>与已选项目比较</button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { onOpenFile(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>在编辑器中打开</span><span className={css.contextMenuShortcut}>Enter</span></button>
+              {onOpenInRight !== undefined && (
+                <button type="button" className={css.contextMenuItem} onClick={() => { onOpenInRight(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>在右侧打开</span></button>
               )}
-              <button type="button" className={css.contextMenuItem} onClick={() => { onAddToChat(contextMenu.path); setContextMenu(null) }}>添加到对话</button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { onOpenFile(contextMenu.path, { preview: false, pin: true }); setContextMenu(null) }}><span className={css.contextMenuLabel}>固定打开</span></button>
               <div className={css.contextMenuDivider} />
-              <button type="button" className={css.contextMenuItem} onClick={() => { setRenaming({ path: contextMenu.path, draft: contextMenu.path.split('/').pop() ?? '' }); setContextMenu(null) }}>重命名</button>
-              <button type="button" className={`${css.contextMenuItem} ${css.contextMenuDanger}`} onClick={() => { onDeletePath(contextMenu.path, false); setContextMenu(null) }}>删除</button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { copyPathText(contextMenu.path, true); setContextMenu(null) }}><span className={css.contextMenuLabel}>复制路径</span></button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { copyPathText(contextMenu.path, false); setContextMenu(null) }}><span className={css.contextMenuLabel}>复制相对路径</span></button>
+              <button type="button" className={`${css.contextMenuItem} ${css.contextMenuAccent}`} onClick={() => { onAddToChat(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}><MessageSquarePlus size={12} width={12} height={12} style={{ flex: 'none' }} />引用到上下文</span></button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { revealInFinder(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>在文件管理器中显示</span></button>
+              <div className={css.contextMenuDivider} />
+              {/* 超出稿面的既有项按「实现超出稿面不是 bug」保留 */}
+              <button type="button" className={css.contextMenuItem} onClick={() => { const dir = contextMenu.path.slice(0, contextMenu.path.lastIndexOf('/')) || '/'; startCreate('file', dir); setContextMenu(null) }}><span className={css.contextMenuLabel}>新建文件</span></button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { const dir = contextMenu.path.slice(0, contextMenu.path.lastIndexOf('/')) || '/'; startCreate('dir', dir); setContextMenu(null) }}><span className={css.contextMenuLabel}>新建文件夹</span></button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { setClipboard({ path: contextMenu.path, cut: false }); setContextMenu(null) }}><span className={css.contextMenuLabel}>复制</span></button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { setClipboard({ path: contextMenu.path, cut: true }); setContextMenu(null) }}><span className={css.contextMenuLabel}>剪切</span></button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { setCompareSource(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>选择以进行比较</span></button>
+              {compareSource !== null && compareSource !== contextMenu.path && onCompare !== undefined && (
+                <button type="button" className={css.contextMenuItem} onClick={() => { onCompare(compareSource, contextMenu.path); setCompareSource(null); setContextMenu(null) }}><span className={css.contextMenuLabel}>与已选项目比较</span></button>
+              )}
+              <div className={css.contextMenuDivider} />
+              <button type="button" className={css.contextMenuItem} onClick={() => { setRenaming({ path: contextMenu.path, draft: contextMenu.path.split('/').pop() ?? '' }); setContextMenu(null) }}><span className={css.contextMenuLabel}>重命名</span></button>
+              <button type="button" className={`${css.contextMenuItem} ${css.contextMenuDanger}`} onClick={() => { onDeletePath(contextMenu.path, false); setContextMenu(null) }}><span className={css.contextMenuLabel}>删除</span></button>
             </>
           )}
         </ContextMenuView>
@@ -1096,6 +1086,10 @@ function ContextMenuView({ state, onClose, children }: { state: ContextMenuState
       style={pos !== null ? { left: pos.left, top: pos.top } : { left: state.x, top: state.y, visibility: 'hidden' }}
       onMouseDown={(e) => e.stopPropagation()}
     >
+      {/* `RP6iG` 标题头：节点（文件/目录）右键显示其名称；空白区与「更多」菜单不显示 */}
+      {state.blank !== true && (
+        <div className={css.contextMenuHeader} data-explorer-menu-header="">{state.path.split('/').filter(Boolean).pop() ?? state.path}</div>
+      )}
       {children}
     </div>,
     document.body,

@@ -70,7 +70,9 @@ test('CSS 对账：圆角只保留圆点口径（tab dirty 999px + git 徽标圆
   const explorerCss = read('src/client/editor/ExplorerPane.module.css')
   assert.match(explorerCss, /\.explorerTitlebar\s*\{[^}]*height:\s*36px/)
   assert.match(explorerCss, /\.node\s*\{[^}]*height:\s*24px/)
-  assert.match(explorerCss, /\.explorerFoot\s*\{[^}]*height:\s*28px/)
+  // 事实变更：当前 .pen 全部资源管理器画板（含 TD5lZ）均无 `O1OqBb` 底栏，稿面已删除 → DOM 与 CSS 均不得再有 explorerFoot
+  assert.doesNotMatch(explorerCss, /\.explorerFoot\b/)
+  assert.doesNotMatch(read('src/client/editor/ExplorerPane.tsx'), /explorerFoot/)
 
   const columnTsx = read('src/client/editor/EditorColumn.tsx')
   assert.match(columnTsx, /EXPLORER_DEFAULT_WIDTH = 280/)
