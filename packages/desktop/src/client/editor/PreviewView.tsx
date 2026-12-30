@@ -15,21 +15,143 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { MarkdownText, type MarkdownLabels } from '@deepseek-ai/dsh-client-ui-primitives'
+import { MarkdownDelegateProvider, MarkdownText, type MarkdownLabels, type MarkdownPathImages } from '@deepseek-ai/dsh-client-ui-primitives'
 import { FileWarning, FlipHorizontal, Grid2x2, Minus, Plus, RotateCw } from 'lucide-react'
 import css from './EditorColumn.module.css'
+import {
+  corumFsImageUrl,
+  isHttpOrigin,
+  openMarkdownExternalLink,
+  resolveMarkdownExternalAbsolute,
+  resolveMarkdownLocalPath,
+  useMarkdownCodeChrome,
+} from './markdown-preview-runtime.tsx'
 
-/** Markdown chrome 文案（无 locale 服务可用——中文环境硬编码，与 chat 包同形）。 */
+/** Markdown chrome 文案（无 locale 服务可用——中文环境硬编码，与 chat 包同形）。
+ *  code 块 chrome 由本文件自绘（官方 banner 在 CSS 隐藏），这里保留 labels 以满足 `MarkdownLabels` 必填类型。 */
 const MD_LABELS: MarkdownLabels = {
   code: { copyLabel: '复制', copiedLabel: '已复制' },
   footnotes: '脚注',
 }
 
-/** Markdown 预览：官方 MarkdownText 原语（settled 渲染，非 streaming）。 */
-export function MarkdownPreview({ text }: { text: string }): React.ReactElement {
+/** Markdown 预览的打开面（由 EditorColumn 传入分组打开与外部只读预览能力）。 */
+export interface MarkdownPreviewProps {
+  text: string
+  /** 当前 Markdown 文件的编辑器内路径（如 `/docs/README.md`），用于解析相对图片与链接。 */
+  path?: string | undefined
+  /** 工作区根绝对路径（判断绝对路径目标是否在工作区内）。 */
+  workspaceRoot?: string | null | undefined
+  /** 打开工作区内相对路径（以 `/` 开头，走 `openFileInGroup` 固定打开）。 */
+  onOpenFile?: ((relPath: string) => void | Promise<unknown>) | undefined
+  /** 打开工作区外绝对路径（`openExternalPreview` 登记只读预览后打开）。 */
+  onOpenAbsoluteFile?: ((absolutePath: string) => void) | undefined
+  /** 本地链接带 `#L<n>` 行号时，文件打开后的行跳转（由 EditorColumn 注入 monaco-bridge revealLine）。 */
+  onRevealLine?: ((line: number) => void) | undefined
+  /** 读图片二进制（corumFs/readBinary），用于非 http(s) 运行 origin 时的 `data:` URL 兜底。 */
+  readBinary?: ((relPath: string) => Promise<{ ok: boolean; value?: { mime: string; base64: string } }>) | undefined
+  /** 测试注入：覆盖运行期 window.location.protocol（`corumapp:` 触发 data: URL 分支）。 */
+  imageOriginProtocol?: string | undefined
+}
+
+/**
+ * Markdown 预览（S11 `svLC9` / `A6Oau`）：
+ * - 官方 `MarkdownText`（settled 渲染）+ `MarkdownDelegateProvider`（外链、本地链接）+ `pathImages`（本地图片）；
+ * - 本地图片双路径：`window.location.protocol` 为 http(s) 时映射同源 `/corumfs/<相对路径>`（`vocabularyImageUrl` 放行 http/https）；
+ *   自定义 scheme（`corumapp:` 等）下改用 `readBinary` 预热 `data:` URL（`vocabularyImageUrl` 同样放行 data:）；
+ * - 代码块保留官方 `CodeBlock` 的 Shiki `<pre>`（着色完整保留），自绘 header + 11×11 copy 图标钮，官方 banner 由 CSS 隐藏。
+ */
+export function MarkdownPreview({
+  text,
+  path = '',
+  workspaceRoot = null,
+  onOpenFile,
+  onOpenAbsoluteFile,
+  onRevealLine,
+  readBinary,
+  imageOriginProtocol,
+}: MarkdownPreviewProps): React.ReactElement {
+  const [dataUrls, setDataUrls] = useState<Record<string, string>>({})
+  const containerRef = useRef<HTMLDivElement | null>(null)
+
+  // 非 http(s) origin（例如 `corumapp://…`）下 `/corumfs` 与页面不同源，改用 readBinary → data: URL。
+  // `imageOriginProtocol` 仅供测试注入覆盖（默认读运行期 `window.location.protocol`）。
+  const preferDataUrl = !isHttpOrigin(imageOriginProtocol)
+
+  const pathImages = useMemo<MarkdownPathImages>(() => ({
+    resolve(value: string): string | undefined {
+      if (/^https?:\/\//i.test(value)) return value
+      const rel = resolveMarkdownLocalPath(value, path, workspaceRoot)
+      if (rel !== null && !preferDataUrl) {
+        return corumFsImageUrl(rel, window.location.origin)
+      }
+      return dataUrls[rel ?? value] ?? dataUrls[value]
+    },
+  }), [path, workspaceRoot, preferDataUrl, dataUrls])
+
+  // 自定义 scheme 模式下扫描正文的本地图片目标并预热 data: URL（仅图片扩展名，readBinary 服务端也只放行图片）。
+  useEffect(() => {
+    if (!preferDataUrl || readBinary === undefined) return
+    let alive = true
+    const candidates = new Set<string>()
+    const re = /!\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g
+    let m: RegExpExecArray | null
+    while ((m = re.exec(text)) !== null) {
+      const dest = m[1] ?? ''
+      if (/^https?:\/\//i.test(dest)) continue
+      const rel = resolveMarkdownLocalPath(dest, path, workspaceRoot)
+      candidates.add(rel ?? dest)
+    }
+    const pendingList = [...candidates].filter(p => !(p in dataUrls) && /\.(?:png|jpe?g|gif|bmp|webp|ico)$/i.test(p))
+    if (pendingList.length === 0) return
+    void Promise.all(pendingList.map(async (p) => {
+      try {
+        const r = await readBinary(p)
+        return r.ok && r.value !== undefined ? [p, `data:${r.value.mime};base64,${r.value.base64}`] as const : null
+      } catch {
+        return null
+      }
+    })).then((entries) => {
+      if (!alive) return
+      const next: Record<string, string> = {}
+      for (const item of entries) {
+        if (item !== null) next[item[0]] = item[1]
+      }
+      if (Object.keys(next).length > 0) setDataUrls(prev => ({ ...prev, ...next }))
+    })
+    return () => { alive = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [text, path, workspaceRoot, preferDataUrl, readBinary])
+
+  const handleOpenFile = useCallback((target: string, options?: { line?: number }) => {
+    const resolved = resolveMarkdownLocalPath(target, path, workspaceRoot)
+    if (resolved !== null) {
+      if (onOpenFile !== undefined) {
+        const opened = onOpenFile(resolved)
+        const targetLine = options?.line
+        if (targetLine !== undefined) {
+          void Promise.resolve(opened).then(() => { onRevealLine?.(targetLine) })
+        }
+      }
+      return
+    }
+    const abs = resolveMarkdownExternalAbsolute(target, workspaceRoot)
+    if (abs !== null) onOpenAbsoluteFile?.(abs)
+  }, [path, workspaceRoot, onOpenFile, onOpenAbsoluteFile, onRevealLine])
+
+  useMarkdownCodeChrome(containerRef, text, {
+    header: css.mdCodeHeader,
+    lang: css.mdCodeLang,
+    copyBtn: css.mdCodeCopyBtn,
+  })
+
   return (
-    <div className={css.previewMarkdown}>
-      <MarkdownText text={text} labels={MD_LABELS} />
+    <div className={css.previewMarkdown} ref={containerRef}>
+      <MarkdownDelegateProvider
+        openExternalLink={openMarkdownExternalLink}
+        openFile={handleOpenFile}
+      >
+        <MarkdownText text={text} labels={MD_LABELS} pathImages={pathImages} />
+      </MarkdownDelegateProvider>
     </div>
   )
 }

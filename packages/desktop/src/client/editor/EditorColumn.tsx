@@ -86,6 +86,13 @@ function initialViewModeForKind(kind: PreviewKind): 'source' | 'preview' {
   return kind === 'markdown' ? 'source' : 'preview'
 }
 
+/** Markdown 正文行数（空串计 0 行；末尾单个换行符不额外多算一行空行）。 */
+export function countMarkdownLines(content: string): number {
+  if (content === '') return 0
+  const normalized = content.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+  return normalized.endsWith('\n') ? normalized.slice(0, -1).split('\n').length : normalized.split('\n').length
+}
+
 /** tab 条文件图标：diff tab 用 `file-diff` 12×12（S2 `ItHsZ`）；Markdown 用 `book-open` 12×12 `$file-md`（S10 `IwN1h` `XiNYy`）；普通文件 `file-code`、图片 `image`（S1 `jg7WK`，不动）。 */
 function TabFileIcon({ tab }: { tab: EditorTab }): React.ReactElement {
   if (tab.diff !== undefined) return <FileDiff size={12} strokeWidth={1.8} />
@@ -3182,7 +3189,27 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
                   </div>
                 )}
                 {tab.viewMode !== 'source' && (
-                  <div className={css.markdownRendered}><MarkdownPreview key={tab.path} text={tab.content} /></div>
+                  <div className={css.markdownRendered}>
+                    <MarkdownPreview
+                      key={tab.path}
+                      text={tab.content}
+                      path={tab.path}
+                      workspaceRoot={projectRoot}
+                      readBinary={readBinary}
+                      onOpenFile={relPath => openFileInGroup(groupId, relPath, { pin: true })}
+                      onRevealLine={(line) => {
+                        // 等目标 tab 的 Monaco 挂载并注册桥后再跳行（最多重试 15 次，约 1.5s）
+                        let attempts = 0
+                        const tryReveal = (): void => {
+                          const monaco = getCorumMonacoInstance()
+                          if (monaco?.revealLine !== undefined) { monaco.revealLine(line); return }
+                          attempts++
+                          if (attempts < 15) window.setTimeout(tryReveal, 100)
+                        }
+                        window.setTimeout(tryReveal, 80)
+                      }}
+                    />
+                  </div>
                 )}
               </div>
             )
@@ -3525,7 +3552,12 @@ function ProjectEditorColumn({ projectRoot, projectStates, showEditor, editorApi
               })()
             ) : (
               <>
-                <span>Ln {cursorPos.line}, Col {cursorPos.column}</span>
+                {/* S11 `SFT5O`：Markdown 纯预览态显示「N 行」（预览态无光标）；source / split 态保留 Ln, Col（S10 / S23 稿面）。 */}
+                {activeTab?.kind === 'markdown' && activeTab.viewMode === 'preview' ? (
+                  <span>{countMarkdownLines(activeTab.content)} 行</span>
+                ) : (
+                  <span>Ln {cursorPos.line}, Col {cursorPos.column}</span>
+                )}
                 <span>UTF-8</span>
                 <span>{lineEnding}</span>
                 <span>{languageLabel}</span>

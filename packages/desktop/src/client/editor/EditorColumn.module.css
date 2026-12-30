@@ -1181,21 +1181,239 @@ body[data-ds-dark-theme] .mdToolbarBookIcon {
   color: var(--dsw-alias-state-error-primary);
 }
 
-/* ── 文件预览 ── */
+/* ── 文件预览：S11 `A6Oau` Markdown 预览（仅本作用域覆盖，不污染会话区官方 MarkdownText） ── */
 .previewMarkdown {
   height: 100%;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 8px 4px 24px;
-  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  box-sizing: border-box;
+  padding: 18px 28px;
+  background: var(--corum-bg-deep);
+  /* 官方 --dsw-font-markdown-* 局部覆盖（稿面 13px / lineHeight 1.7） */
+  --dsw-font-markdown-base: 13px/1.7 var(--dsw-font-family);
+  --dsw-font-markdown-base-font-size: 13px;
+  --dsw-font-markdown-base-line-height: 1.7;
+  --dsw-font-markdown-base-strong: 600 13px/1.7 var(--dsw-font-family);
+  --dsw-font-markdown-h1: 700 26px/34px var(--dsw-font-family);
+  --dsw-font-markdown-h1-font-size: 26px;
+  --dsw-font-markdown-h1-font-weight: 700;
+  --dsw-font-markdown-h2: 700 18px/26px var(--dsw-font-family);
+  --dsw-font-markdown-h2-font-size: 18px;
+  --dsw-font-markdown-h2-font-weight: 700;
+  --dsw-font-markdown-h3: 700 15px/22px var(--dsw-font-family);
+  --dsw-font-markdown-h3-font-size: 15px;
+  --dsw-font-markdown-h3-font-weight: 700;
+  --dsw-font-markdown-table: 400 12px/32px var(--dsw-font-family);
+  --dsw-font-markdown-table-head: 600 12px/32px var(--dsw-font-family);
+  --dsw-font-markdown-code-block: 12.5px/20px 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  --dsw-radius-sm: 0px;
+  --dsw-radius-lg: 0px;
+  --dsw-alias-markdown-code-block: var(--dsw-alias-bg-base);
+  --dsw-alias-markdown-code-block-banner: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-secondary);
+  font-family: 'Inter', var(--dsw-font-family);
+  font-size: 13px;
   line-height: 1.7;
-  color: var(--dsw-alias-label-primary);
 }
-.previewMarkdown > *:first-child { margin-top: 0; }
+
+/* 块间距统一 12px：用相邻兄弟 margin-top（不碰官方首末 `!important` 清零规则，间距严格 12 无叠加歧义）。 */
+.previewMarkdown.previewMarkdown > div > * { margin-top: 0; margin-bottom: 0; }
+.previewMarkdown.previewMarkdown > div > * + * { margin-top: 12px; }
+
 .previewMarkdown img { max-width: 100%; }
 .previewMarkdown pre,
 .previewMarkdown code {
   font-family: 'JetBrains Mono', 'SFMono-Regular', 'Menlo', monospace;
+}
+.previewMarkdown.previewMarkdown p {
+  margin-top: 0;
+  margin-bottom: 0;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-markdown-base);
+}
+.previewMarkdown.previewMarkdown h1,
+.previewMarkdown.previewMarkdown h2,
+.previewMarkdown.previewMarkdown h3 {
+  margin-top: 0;
+  margin-bottom: 0;
+  color: var(--dsw-alias-label-primary);
+}
+.previewMarkdown.previewMarkdown h1 { font: var(--dsw-font-markdown-h1); }
+.previewMarkdown.previewMarkdown h2 { font: var(--dsw-font-markdown-h2); }
+.previewMarkdown.previewMarkdown h3 { font: var(--dsw-font-markdown-h3); }
+
+/* 引用块：2px $brand-accent 左边框 + $glass-2 底 + padding [8, 12]（稿面 `lSMCt`） */
+.previewMarkdown.previewMarkdown blockquote {
+  border-left: 2px solid var(--corum-brand-accent);
+  background: var(--corum-glass-2);
+  padding: 8px 12px;
+  margin: 0;
+  border-radius: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+.previewMarkdown.previewMarkdown blockquote > p { margin: 0; }
+
+/* 链接：无前置图标 / 字重 600 / 无透明 border / $brand-accent（本地链接官方渲染为 button.fileLink，一并覆盖） */
+.previewMarkdown.previewMarkdown a,
+.previewMarkdown.previewMarkdown button {
+  color: var(--corum-brand-accent);
+  font-weight: 600;
+  border: none;
+  border-radius: 0;
+  margin-left: 0;
+  margin-right: 0;
+  background: transparent;
+}
+.previewMarkdown.previewMarkdown a:hover,
+.previewMarkdown.previewMarkdown a:focus {
+  text-decoration-color: var(--corum-brand-accent);
+}
+.previewMarkdown.previewMarkdown a svg,
+.previewMarkdown.previewMarkdown button svg {
+  display: none;
+}
+
+/* 行内 code：全直角 r0，去掉 0.5px border */
+.previewMarkdown.previewMarkdown :not(pre) > code {
+  border-radius: 0;
+  border: none;
+  background-color: var(--corum-glass-1);
+  padding: 0 4px;
+}
+
+/* 代码块 chrome（用户裁决 2）：官方 CodeBlock 的 Shiki `<pre>` 原样保留着色，官方 banner 隐藏，header 由 `useMarkdownCodeChrome` 自绘 */
+.previewMarkdown.previewMarkdown :global(.md-code-block) {
+  --dsl-code-block-border-radius: 0px;
+  --dsl-code-block-background: var(--dsw-alias-bg-base);
+  border-radius: 0;
+  border: 1px solid var(--corum-glass-border);
+  background: var(--dsw-alias-bg-base);
+  padding: 12px;
+  margin-top: 0;
+  margin-bottom: 0;
+}
+.previewMarkdown.previewMarkdown > div > :global(.md-code-block) + * { margin-top: 12px; }
+.previewMarkdown.previewMarkdown :global(.md-code-block) > :has(> [data-code-block-banner]) {
+  display: none;
+}
+.previewMarkdown.previewMarkdown :global(.md-code-block) :where(pre) {
+  padding: 0;
+  margin: 0 !important;
+  background: var(--dsw-alias-bg-base) !important;
+  border-radius: 0;
+  font: var(--dsw-font-markdown-code-block);
+}
+.mdCodeHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.mdCodeLang {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: 10.5px;
+  line-height: 14px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.mdCodeCopyBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.mdCodeCopyBtn:hover {
+  color: var(--dsw-alias-label-primary);
+}
+.mdCodeCopyBtn svg {
+  width: 11px;
+  height: 11px;
+}
+
+/* 表格：1px 外框 / 表头 $glass-1 底 / padding 0 12px / 行高 32 / 边框 1px / 12px（稿面 `bbj1o`）
+ * 外框画在 tableScroll 容器上（官方 `.tableScroll` 类选择器特异性高于标签选择器，表格自身的 width:100% 不会撑破外框） */
+.previewMarkdown.previewMarkdown :global([class*='tableScroll']) {
+  margin: 0;
+  border: 1px solid var(--corum-glass-border);
+}
+.previewMarkdown.previewMarkdown table {
+  border-collapse: collapse;
+  width: 100%;
+  max-width: 100%;
+  border: none;
+  margin: 0;
+}
+.previewMarkdown.previewMarkdown table thead {
+  background: var(--corum-glass-1);
+}
+.previewMarkdown.previewMarkdown table tr {
+  height: 32px;
+}
+.previewMarkdown.previewMarkdown table th {
+  padding: 0 12px;
+  height: 32px;
+  border: none;
+  border-bottom: 1px solid var(--corum-glass-border);
+  font: var(--dsw-font-markdown-table-head);
+  font-weight: 600;
+  color: var(--dsw-alias-label-secondary);
+  background: var(--corum-glass-1);
+}
+.previewMarkdown.previewMarkdown table td {
+  padding: 0 12px;
+  height: 32px;
+  border: none;
+  border-bottom: 1px solid var(--corum-glass-border);
+  font: var(--dsw-font-markdown-table);
+  font-weight: 400;
+  color: var(--dsw-alias-label-primary);
+}
+.previewMarkdown.previewMarkdown table th:first-child,
+.previewMarkdown.previewMarkdown table td:first-child {
+  padding-left: 12px;
+}
+.previewMarkdown.previewMarkdown table th:last-child,
+.previewMarkdown.previewMarkdown table td:last-child {
+  padding-right: 12px;
+}
+.previewMarkdown.previewMarkdown table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+/* 列表：marker `$brand-accent` 12.5px；有序列表 marker JetBrains Mono；ul 项距 8 / ol 项距 6（稿面 `dMsgE` / `cb3Io`） */
+.previewMarkdown.previewMarkdown ul,
+.previewMarkdown.previewMarkdown ol {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+.previewMarkdown.previewMarkdown ul > li + li { margin-top: 8px; }
+.previewMarkdown.previewMarkdown ol > li + li { margin-top: 6px; }
+.previewMarkdown.previewMarkdown li > p { margin: 0; }
+.previewMarkdown.previewMarkdown li::marker {
+  color: var(--corum-brand-accent);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+.previewMarkdown.previewMarkdown ol > li::marker {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: 12.5px;
+  font-weight: 400;
+}
+
+/* 分隔线：1px $glass-border（稿面 `VH7OW`） */
+.previewMarkdown.previewMarkdown hr {
+  height: 1px;
+  border: none;
+  margin: 0;
+  background: var(--corum-glass-border);
 }
 
 .previewMedia {

@@ -1,0 +1,373 @@
+// @vitest-environment jsdom
+/**
+ * S11「Markdown 预览」（`编辑器.pen` `svLC9` · 预览正文 `A6Oau` / 工具条 `l4YUH` / 状态栏 `SFT5O`）守卫：
+ * 1. delegate：本地相对链接点击按 `dirname(tab.path)` 解析后走 `openFile`（打开对应文件 tab）；
+ *    HTTP(S) 外链点击调 `openMarkdownExternalLink`（壳桥 `openExternal` / 内置浏览器面板请求，不走原生 `_blank`）；
+ *    `pathImages.resolve` 在 http(s) origin 返回 `/corumfs/...` 绝对 URL，非 http(s) origin 预热后返回 `data:` URL。
+ * 2. 排版基线 CSS：`.previewMarkdown` `padding: 18px 28px`、`--dsw-font-markdown-base` 13px/1.7、正文 `$label-secondary`、块间距 12px。
+ * 3. 标题 H1 26px/700、H2 18px/700、H3 15px/700。
+ * 4. 引用块 `2px` `$brand-accent` 左边框 + `$glass-2` 底 + `padding 8px 12px`；行内 code `border-radius: 0`。
+ * 5. 代码块：r0 + `1px $glass-border` 四边 + `$bg-base` 底 + `padding 12`；自绘 header 语言标签 10.5 tertiary +
+ *    11×11 `copy` 图标钮，点击复制 `<pre>` 文本；官方 Shiki `<pre>` DOM 不被改写（着色保留）。
+ * 6. 表格 / 列表 / 分隔线 / 链接细节 CSS（外框 1px、表头 `$glass-1`、padding `0 12px`、行高 32、12px 600 secondary、
+ *    ul marker accent 12.5、ol marker JetBrains Mono 12.5 accent、hr 1px `$glass-border`、`a svg` display none + font-weight 600）。
+ * 7. 状态栏：Markdown 纯预览态显示「N 行」；source / split 态保留 `Ln x, Col y`。
+ * 8. S10 不回归：工具条 `预览` 状态字 / `⌘⇧V` / seg 选中「预览」不变。
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createElement, act, useContext } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+const clipboardMock = vi.hoisted(() => ({
+  writeText: vi.fn(async (_text: string) => {}),
+}))
+
+// 官方包 `lib/index.js` 顶层 import 了 `.module.css`，vitest 在 Node ESM 下直接 import 会抛
+// `Unknown file extension ".css"`（既有测试也全 mock 该包）。这里提供最小但忠实的 delegate/markdown 桩：
+// 真实执行 `MarkdownDelegateProvider` 的 context 传递与 `writeClipboard`，让 `MarkdownPreview` 的
+// delegate 接线、pathImages.resolve 调用与代码块 DOM 接管在真 DOM 上被检验。
+vi.mock('@deepseek-ai/dsh-client-ui-primitives', async () => {
+  const React = await import('react')
+  const Ctx = React.createContext<{ openExternalLink?: (url: string) => void; openFile?: (path: string, opts?: { line?: number }) => void }>({})
+  return {
+    MarkdownDelegateProvider: ({ children, openExternalLink, openFile }: { children: React.ReactNode; openExternalLink?: (url: string) => void; openFile?: (path: string, opts?: { line?: number }) => void }) =>
+      React.createElement(Ctx.Provider, { value: { openExternalLink, openFile } }, children),
+    MarkdownText: ({ text, pathImages }: { text: string; pathImages?: { resolve: (v: string) => string | undefined } }) => {
+      const delegate = useContext(Ctx)
+      const localImg = pathImages?.resolve('./assets/pic.png')
+      const lines = text.split('\n')
+      const codeBlocks: React.ReactElement[] = []
+      const fenceRe = /```([\w-]*)\n([\s\S]*?)```/g
+      let fm: RegExpExecArray | null
+      while ((fm = fenceRe.exec(text)) !== null) {
+        codeBlocks.push(
+          createElement('div', { key: `code-${codeBlocks.length}`, className: 'md-code-block official-code-block' },
+            createElement('div', { className: 'bannerWrap' },
+              createElement('div', { 'data-code-block-banner': true, className: 'banner' },
+                createElement('div', null, fm[1] || ''),
+                createElement('div', null, createElement('button', { type: 'button' }, '复制')),
+              ),
+            ),
+            createElement('div', { 'data-code-block-content': true },
+              createElement('pre', { className: 'shiki' },
+                createElement('code', { className: fm[1] ? `language-${fm[1]}` : undefined },
+                  createElement('span', { className: 'line', style: { color: 'var(--shiki-foreground)' } }, fm[2] ?? ''),
+                ),
+              ),
+            ),
+          ),
+        )
+      }
+      void lines
+      return createElement('div', { className: 'markdown-body', 'data-markdown-text': text },
+        localImg !== undefined ? createElement('img', { src: localImg, alt: 'pic' }) : createElement('span', { 'data-alt-fallback': '' }, 'pic'),
+        createElement('a', {
+          href: 'https://example.com/docs',
+          target: '_blank',
+          onClick: (e: React.MouseEvent) => {
+            e.preventDefault()
+            delegate.openExternalLink?.('https://example.com/docs')
+          },
+        }, '外链'),
+        createElement('button', {
+          type: 'button',
+          onClick: () => delegate.openFile?.('../guide/CONTRIBUTING.md'),
+        }, '本地链接'),
+        ...codeBlocks,
+      )
+    },
+    writeClipboard: async (text: string) => {
+      await clipboardMock.writeText(text)
+      return true
+    },
+  }
+})
+
+vi.mock('../src/client/editor/MonacoEditor.tsx', () => ({
+  languageFromPath: (p: string) => (p.endsWith('.md') ? 'markdown' : 'typescript'),
+  MonacoEditor: (props: { file: { value: string }; onCursorChange?: (p: { line: number; column: number }) => void }) =>
+    createElement('div', { 'data-mock-monaco': '' }),
+}))
+vi.mock('../src/client/editor/DiffViewer.tsx', () => ({ DiffViewer: () => null }))
+vi.mock('../src/client/editor/BrowserPanel.tsx', () => ({ BrowserPanel: () => null }))
+vi.mock('../src/client/editor/ExplorerPane.tsx', () => ({ ExplorerPane: () => null, FileTypeIcon: () => null }))
+
+const { EditorColumn, countMarkdownLines } = await import('../src/client/editor/EditorColumn.tsx')
+const { MarkdownPreview } = await import('../src/client/editor/PreviewView.tsx')
+const { resolveMarkdownLocalPath, openMarkdownExternalLink } = await import('../src/client/editor/markdown-preview-runtime.tsx')
+
+;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+let container: HTMLDivElement
+let root: Root
+
+const MD_SOURCE = [
+  '# Celer',
+  '',
+  '正文一段',
+  '',
+  '```bash',
+  'pnpm install',
+  '```',
+].join('\n')
+
+beforeEach(() => {
+  localStorage.clear()
+  document.body.setAttribute('data-ds-dark-theme', '')
+  clipboardMock.writeText.mockClear()
+  vi.stubGlobal('ResizeObserver', class { observe(): void {} unobserve(): void {} disconnect(): void {} })
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false })))
+  container = document.createElement('div')
+  document.body.appendChild(container)
+  root = createRoot(container)
+})
+
+afterEach(() => {
+  act(() => { root.unmount() })
+  container.remove()
+  delete document.body.dataset.dsDarkTheme
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+function mountMarkdownPreview(extra?: Partial<Parameters<typeof MarkdownPreview>[0]>): void {
+  act(() => {
+    root.render(createElement(MarkdownPreview, {
+      text: MD_SOURCE,
+      path: '/docs/guide/README.md',
+      workspaceRoot: '/proj',
+      ...extra,
+    }))
+  })
+}
+
+describe('S11 delegate 与 pathImages（用户裁决 1）', () => {
+  it('相对路径解析：按 dirname(tab.path) 处理 ../ 与 ./；http/data scheme 不接管', () => {
+    expect(resolveMarkdownLocalPath('./CONTRIBUTING.md', '/docs/guide/README.md', '/proj')).toBe('/docs/guide/CONTRIBUTING.md')
+    expect(resolveMarkdownLocalPath('../guide/CONTRIBUTING.md', '/docs/guide/README.md', '/proj')).toBe('/docs/guide/CONTRIBUTING.md')
+    expect(resolveMarkdownLocalPath('assets/pic.png', '/README.md', '/proj')).toBe('/assets/pic.png')
+    expect(resolveMarkdownLocalPath('/src/a.ts', '/docs/README.md', '/proj')).toBe('/src/a.ts')
+    expect(resolveMarkdownLocalPath('/proj/src/a.ts', '/docs/README.md', '/proj')).toBe('/src/a.ts')
+    expect(resolveMarkdownLocalPath('https://example.com/a', '/README.md', '/proj')).toBeNull()
+    expect(resolveMarkdownLocalPath('data:image/png;base64,AAAA', '/README.md', '/proj')).toBeNull()
+    expect(resolveMarkdownLocalPath('#title', '/README.md', '/proj')).toBeNull()
+  })
+
+  it('MarkdownPreview 传 openFile：点击本地链接回调解析后的工作区路径', () => {
+    const onOpenFile = vi.fn()
+    mountMarkdownPreview({ onOpenFile })
+    const localBtn = Array.from(container.querySelectorAll('button')).find(b => b.textContent === '本地链接')!
+    act(() => { localBtn.click() })
+    expect(onOpenFile).toHaveBeenCalledWith('/docs/guide/CONTRIBUTING.md')
+  })
+
+  it('MarkdownPreview 提供 openExternalLink：点击 HTTP(S) 外链走壳桥 corumDesktop.openExternal（不跳原生锚点）', async () => {
+    const openExternal = vi.fn(async () => ({ ok: true }))
+    vi.stubGlobal('corumDesktop', { openExternal })
+    ;(window as unknown as { corumDesktop?: unknown }).corumDesktop = { openExternal }
+    openMarkdownExternalLink('https://example.com/docs')
+    await act(async () => { await Promise.resolve() })
+    expect(openExternal).toHaveBeenCalledWith('https://example.com/docs')
+
+    // 通过真实组件渲染锚点并点击，验证 MarkdownDelegateProvider 已把 openExternalLink 接给 MarkdownText
+    ;(window as unknown as { corumDesktop?: unknown }).corumDesktop = { openExternal }
+    mountMarkdownPreview()
+    const link = container.querySelector('a')!
+    await act(async () => { link.click(); await Promise.resolve() })
+    expect(openExternal).toHaveBeenCalledWith('https://example.com/docs')
+  })
+
+  it('pathImages.resolve：http(s) origin 返回同源 `/corumfs/<相对路径>` 绝对 URL', () => {
+    // jsdom 默认 origin 是 http://localhost:3000（protocol http:）
+    mountMarkdownPreview()
+    const img = container.querySelector('img')
+    expect(img).not.toBeNull()
+    expect(img!.getAttribute('src')).toBe(`${window.location.origin}/corumfs/docs/guide/assets/pic.png`)
+  })
+
+  it('pathImages 非 http(s) origin 兜底：改用 readBinary 预热 data: URL', async () => {
+    const readBinary = vi.fn(async () => ({ ok: true, value: { mime: 'image/png', base64: 'QUJD' } }))
+    mountMarkdownPreview({
+      readBinary,
+      imageOriginProtocol: 'corumapp:',
+      text: `${MD_SOURCE}\n\n![pic](./assets/pic.png)\n`,
+    })
+    await act(async () => { await new Promise(r => setTimeout(r, 20)) })
+    expect(readBinary).toHaveBeenCalledWith('/docs/guide/assets/pic.png')
+    expect(container.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,QUJD')
+  })
+})
+
+describe('S11 代码块自绘 chrome（用户裁决 2）', () => {
+  it('隐藏官方 banner（CSS），注入自绘 header（语言标签 + 11×11 copy 图标钮），点击复制代码且 Shiki pre 不被改动', async () => {
+    mountMarkdownPreview()
+    const block = container.querySelector('.md-code-block')!
+    expect(block).not.toBeNull()
+    const pre = block.querySelector('pre.shiki')!
+
+    // header 由 MutationObserver/effect 同步注入（已同步执行一次）
+    const header = block.querySelector<HTMLElement>('[data-md-code-chrome]')!
+    expect(header).not.toBeNull()
+    expect(header.querySelector('[data-md-code-lang]')?.textContent).toBe('bash')
+    const copyBtn = header.querySelector<HTMLButtonElement>('[data-md-code-copy]')!
+    expect(copyBtn).not.toBeNull()
+    const svg = copyBtn.querySelector('svg.lucide-copy')!
+    expect(svg).not.toBeNull()
+    expect(svg.getAttribute('width')).toBe('11')
+    expect(svg.getAttribute('height')).toBe('11')
+
+    await act(async () => { copyBtn.click(); await Promise.resolve() })
+    expect(clipboardMock.writeText).toHaveBeenCalledWith('pnpm install\n')
+
+    // Shiki `<pre>` 节点引用未变（只增 header，不接管重画 pre，着色 token span 完整保留）
+    expect(block.querySelector('pre.shiki')).toBe(pre)
+    expect(pre.querySelector('span.line')?.getAttribute('style')).toContain('--shiki-foreground')
+  })
+})
+
+describe('S11 预览排版与状态栏', () => {
+  it('状态栏：Markdown 预览态显示「N 行」；source / split 态保留 Ln x, Col y；工具条 S10 不变', async () => {
+    const workspaceSnapshot = { root: '/proj', rootName: 'proj', status: 'ready' as const }
+    const injected = {
+      workspace: { get: () => workspaceSnapshot, subscribe: () => () => {}, select: () => {}, whenReady: async () => {} },
+      projectStates: new Map(),
+      closeRegion: () => {},
+      editorApi: { openFile: null as null | ((p: string) => Promise<void>) },
+      showEditor: () => {},
+      explorer: {
+        listDir: async () => ({ ok: true, value: { entries: [] } }),
+        generation: { getSnapshot: () => 0, subscribe: () => () => {} },
+        workspaceRoot: { get: () => workspaceSnapshot },
+      },
+      readFile: async () => ({ ok: true, value: { content: MD_SOURCE, language: 'markdown' } }),
+      readBinary: async () => ({ ok: false }),
+      writeFile: async () => ({ ok: true }),
+      mkdirp: async () => ({ ok: true }),
+      deletePath: async () => ({ ok: true }),
+      renamePath: async () => ({ ok: true }),
+      absolutePath: async (p: string) => ({ ok: true, value: { absolutePath: `/proj${p}` } }),
+      revealPath: async () => ({ ok: true }),
+      addToConversation: () => ({ ok: true }),
+      addSelectionToConversation: async () => ({ ok: true }),
+      releaseExternalPreview: async () => {},
+      startWatch: async () => ({ ok: true }),
+      onFileChanged: () => () => {},
+    }
+    await act(async () => {
+      root.render(createElement(EditorColumn as never, injected))
+    })
+    await act(async () => { await injected.editorApi.openFile!('/README.md') })
+
+    const statusRight = container.querySelector('[data-editor-statusbar] [class*="statusRight"]')!
+    // 默认 source（S10）：Ln x, Col y
+    expect(statusRight.textContent).toContain('Ln ')
+    expect(statusRight.textContent).not.toMatch(/\d+ 行/)
+
+    // 切到预览：状态栏首项为「7 行」，工具条状态字「预览」、seg 预览选中、⌘⇧V 保留
+    const previewBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-md-view-seg] button')).find(b => b.textContent === '预览')!
+    act(() => { previewBtn.click() })
+    expect(statusRight.textContent).toContain('7 行')
+    expect(statusRight.textContent).not.toContain('Ln ')
+    expect(statusRight.textContent).toContain('UTF-8')
+    expect(statusRight.textContent).toContain('Markdown')
+    expect(container.querySelector('[data-md-toolbar-status]')?.textContent).toBe('预览')
+    expect(container.querySelector('[data-md-shortcut-hint]')?.textContent).toBe('⌘⇧V')
+
+    // 切到分栏 split：恢复 Ln x, Col y
+    const splitBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent === '分栏')!
+    act(() => { splitBtn.click() })
+    expect(container.querySelector('[data-markdown-mode]')?.getAttribute('data-markdown-mode')).toBe('split')
+    expect(statusRight.textContent).toContain('Ln ')
+    expect(statusRight.textContent).not.toMatch(/\d+ 行/)
+  })
+
+  it('countMarkdownLines：CRLF/LF 与末尾换行精确计数', () => {
+    expect(countMarkdownLines('')).toBe(0)
+    expect(countMarkdownLines('a')).toBe(1)
+    expect(countMarkdownLines('a\n')).toBe(1)
+    expect(countMarkdownLines('a\r\nb\r\n')).toBe(2)
+    expect(countMarkdownLines(MD_SOURCE)).toBe(7)
+  })
+
+  it('CSS 逐项对齐 S11 稿面规格（不污染全局）', () => {
+    const cssText = readFileSync(join(process.cwd(), 'src/client/editor/EditorColumn.module.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    const rulesMatching = (pattern: RegExp): string[] => {
+      const out: string[] = []
+      const re = /([^{}]+)\{([^}]*)\}/g
+      let m: RegExpExecArray | null
+      while ((m = re.exec(cssText)) !== null) {
+        const sel = m[1].trim()
+        if (pattern.test(sel)) out.push(m[2])
+      }
+      return out
+    }
+    const single = (pattern: RegExp): string => {
+      const list = rulesMatching(pattern)
+      expect(list.length, `规则 ${pattern} 未命中`).toBeGreaterThan(0)
+      return list[0]
+    }
+
+    const rootBlock = single(/^\.previewMarkdown\s*$/)
+    expect(rootBlock).toMatch(/padding:\s*18px 28px/)
+    expect(rootBlock).toMatch(/--dsw-font-markdown-base:\s*13px\/1\.7/)
+    expect(rootBlock).toMatch(/--dsw-font-markdown-h1:\s*700 26px/)
+    expect(rootBlock).toMatch(/--dsw-font-markdown-h2:\s*700 18px/)
+    expect(rootBlock).toMatch(/--dsw-font-markdown-h3:\s*700 15px/)
+    expect(rootBlock).toMatch(/color:\s*var\(--dsw-alias-label-secondary\)/)
+
+    // 块间距统一 12
+    expect(single(/\* \+ \*/)).toMatch(/margin-top:\s*12px/)
+    // 引用块
+    const bq = single(/blockquote\s*$/)
+    expect(bq).toMatch(/border-left:\s*2px solid var\(--corum-brand-accent\)/)
+    expect(bq).toMatch(/background:\s*var\(--corum-glass-2\)/)
+    expect(bq).toMatch(/padding:\s*8px 12px/)
+    // 代码块
+    const cb = rulesMatching(/md-code-block/).map(s => s).find(s => s.includes('border: 1px solid'))!
+    expect(cb).toBeDefined()
+    expect(cb).toMatch(/border-radius:\s*0/)
+    expect(cb).toMatch(/border:\s*1px solid var\(--corum-glass-border\)/)
+    expect(cb).toMatch(/background:\s*var\(--dsw-alias-bg-base\)/)
+    expect(cb).toMatch(/padding:\s*12px/)
+    expect(single(/^\.mdCodeLang$/)).toMatch(/font-size:\s*10\.5px/)
+    expect(single(/^\.mdCodeLang$/)).toMatch(/color:\s*var\(--dsw-alias-label-tertiary\)/)
+    // 行内 code
+    const inlineCode = rulesMatching(/:not\(pre\) > code/).find(s => s.includes('border-radius'))!
+    expect(inlineCode).toMatch(/border-radius:\s*0/)
+    expect(inlineCode).toMatch(/border:\s*none/)
+    // 表格
+    const tableWrap = single(/tableScroll/)
+    expect(tableWrap).toMatch(/border:\s*1px solid var\(--corum-glass-border\)/)
+    const th = rulesMatching(/table th/).find(s => s.includes('font:'))!
+    expect(th).toMatch(/padding:\s*0 12px/)
+    expect(th).toMatch(/height:\s*32px/)
+    expect(th).toMatch(/border-bottom:\s*1px solid var\(--corum-glass-border\)/)
+    expect(th).toMatch(/font-weight:\s*600/)
+    expect(th).toMatch(/color:\s*var\(--dsw-alias-label-secondary\)/)
+    expect(rootBlock).toMatch(/--dsw-font-markdown-table:\s*400 12px\/32px/)
+    expect(rootBlock).toMatch(/--dsw-font-markdown-table-head:\s*600 12px\/32px/)
+    const td = rulesMatching(/table td/).find(s => s.includes('font:'))!
+    expect(td).toMatch(/color:\s*var\(--dsw-alias-label-primary\)/)
+    expect(single(/table thead/)).toMatch(/background:\s*var\(--corum-glass-1\)/)
+    // 列表 marker
+    const liMarker = single(/li::marker\s*$/)
+    expect(liMarker).toMatch(/color:\s*var\(--corum-brand-accent\)/)
+    expect(liMarker).toMatch(/font-size:\s*12\.5px/)
+    const olMarker = single(/ol > li::marker/)
+    expect(olMarker).toMatch(/font-family:\s*'JetBrains Mono'/)
+    expect(olMarker).toMatch(/font-size:\s*12\.5px/)
+    expect(single(/ul > li \+ li/)).toMatch(/margin-top:\s*8px/)
+    // hr
+    const hr = single(/hr\s*$/)
+    expect(hr).toMatch(/height:\s*1px/)
+    expect(hr).toMatch(/background:\s*var\(--corum-glass-border\)/)
+    // 链接
+    const link = single(/previewMarkdown\.previewMarkdown a,\s*\.previewMarkdown\.previewMarkdown button/)
+    expect(link).toMatch(/font-weight:\s*600/)
+    expect(link).toMatch(/border:\s*none/)
+    const linkSvg = single(/a svg/)
+    expect(linkSvg).toMatch(/display:\s*none/)
+  })
+})
