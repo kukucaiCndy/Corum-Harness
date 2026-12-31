@@ -71,6 +71,8 @@ export interface SourceControlActions {
   onCommit: (message: string) => void
   /** 放弃指定文件的改动（**已由调用方弹过二次确认**；未跟踪文件不会被传进来）。 */
   onDiscard: (files: string[]) => void
+  /** 进入逐行暂存（S14 `MG9kv`）：点文件行触发（已暂存分区 `staged=true` / 未暂存分区 `false`）。 */
+  onOpenLines: (file: string, staged: boolean) => void
 }
 
 export interface SourceControlViewProps {
@@ -136,7 +138,17 @@ function ScmFileRow({
     ? (headExists ? '取消暂存' : SCM_DISABLED_TITLES.emptyRepoUnstage)
     : '暂存'
   return (
-    <div className={css.scmFileRow} data-scm-row="" data-scm-file={path} title={path}>
+    <div
+      className={css.scmFileRow}
+      data-scm-row=""
+      data-scm-file={path}
+      title={path}
+      onClick={(e) => {
+        // 行内按钮自己处理点击，不触发行级暂存入口（防冒泡误触）。
+        if ((e.target as HTMLElement).closest('button') !== null) return
+        actions.onOpenLines(path, kind === 'staged')
+      }}
+    >
       <FileCode size={12} strokeWidth={1.8} className={css.scmFileIcon} />
       {dir !== '' && <span className={css.scmFileDir}>{dir}</span>}
       <span className={css.scmFileBase}>{name}</span>

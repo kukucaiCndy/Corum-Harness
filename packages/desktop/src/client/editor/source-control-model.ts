@@ -142,3 +142,8 @@ export function splitPathParts(path: string): { dir: string; name: string } {
   if (index === -1) return { dir: '', name: normalized }
   return { dir: normalized.slice(0, index + 1), name: normalized.slice(index + 1) }
 }
+
+/** 逐行暂存的行选区键（与 host `line-stage.ts` 的 `lineKey` 同口径：`add:N` / `del:N`）。 */
+export function lineKeyOf(selection: { kind: 'add' | 'del'; line: number }): string {
+  return `${selection.kind}:${selection.line}`
+}

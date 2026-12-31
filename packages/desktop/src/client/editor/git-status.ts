@@ -218,3 +218,89 @@ export async function commitStagedChanges(projectRoot: string, message: string):
 export async function discardGitChanges(projectRoot: string, files: string[]): Promise<GitWriteResult> {
   return await callGitCoreWrite('discardChanges', { path: projectRoot, files })
 }
+
+// ── 逐行暂存（S14 `MG9kv`）RPC（`gitCore` 的 lineDiff / stageLines / unstageLines）──
+
+/** 逐行暂存的一行（与 host `line-stage.ts` 的 `LineDiffLine` 同形）。 */
+export interface LineDiffLine {
+  type: ' ' | '-' | '+'
+  text: string
+  oldNo: number | null
+  newNo: number | null
+  noNewline: boolean
+  /** 所属改动块 id（同块同行高亮 / 整块勾选用）。 */
+  chunk: number
+  /** 该块必须整块（含「文件末尾无换行」的改行块）。 */
+  chunkAtomic: boolean
+}
+
+/** 一个 hunk（与 host `LineDiffHunk` 同形）。 */
+export interface LineDiffHunk {
+  oldStart: number
+  oldCount: number
+  newStart: number
+  newCount: number
+  suffix: string
+  lines: LineDiffLine[]
+}
+
+/** `gitCore/lineDiff` 的返回（`success:false` 时带 `error`）。 */
+export interface LineDiffResult {
+  success: boolean
+  error?: string
+  hunks: LineDiffHunk[]
+  untracked: boolean
+  added: number
+  deleted: number
+}
+
+/** 逐行暂存/取消暂存的行选区（与 host `LineSelection` 同形）。 */
+export interface LineSelection {
+  kind: 'add' | 'del'
+  line: number
+}
+
+/**
+ * 取单文件 diff 的结构化 hunk 列表（S14 用）。
+ *
+ * 收 `{ success:false, error }` 这一**正常返回**（同写接口）：`callGitCore` 会把
+ * 非 ok 信封/缺 value 降级成 null，拿不到错误文案。
+ * @param projectRoot - 工作区根。
+ * @param file - 仓库内相对路径。
+ * @param staged - `true` = 已暂存侧（HEAD→index）；`false` = 未暂存侧（index→工作区）。
+ */
+export async function fetchLineDiff(projectRoot: string, file: string, staged: boolean): Promise<LineDiffResult> {
+  const empty: LineDiffResult = { success: false, error: '读取 diff 失败', hunks: [], untracked: false, added: 0, deleted: 0 }
+  try {
+    const rpcId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
+    const endpoint = 'gitCore/lineDiff'
+    const res = await fetch(`/api/${endpoint}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'client-request', rpcId, method: endpoint, payload: { args: { path: projectRoot, file, staged } } }),
+    })
+    if (!res.ok) return { ...empty, error: `请求失败（HTTP ${res.status}）` }
+    const body = (await res.json()) as { result?: { ok?: boolean; value?: LineDiffResult; error?: { message?: string } | string } }
+    const result = body.result
+    if (result === undefined) return { ...empty, error: '响应缺少 result' }
+    if (result.ok !== true) {
+      const err = result.error
+      return { ...empty, error: typeof err === 'string' ? err : (err?.message ?? '读取 diff 失败') }
+    }
+    const value = result.value
+    if (value === undefined) return { ...empty, error: '响应缺少 value' }
+    return value
+  } catch (error) {
+    return { ...empty, error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/** 逐行暂存（把选中的行加进 index）。 */
+export async function stageGitLines(projectRoot: string, file: string, selection: LineSelection[]): Promise<GitWriteResult> {
+  return await callGitCoreWrite('stageLines', { path: projectRoot, file, selection })
+}
+
+/** 逐行取消暂存（把选中的行从 index 撤掉）。 */
+export async function unstageGitLines(projectRoot: string, file: string, selection: LineSelection[]): Promise<GitWriteResult> {
+  return await callGitCoreWrite('unstageLines', { path: projectRoot, file, selection })
+}

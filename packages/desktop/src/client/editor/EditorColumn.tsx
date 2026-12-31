@@ -72,9 +72,10 @@ import type { MarkdownSyncSourceEditor } from './markdown-scroll-sync.ts'
 import type { ProjectSearchOptions, ProjectSearchResult } from './corum-fs-client.ts'
 import { clampExplorerPinnedHeight, deriveWordHighlightHudView, pinReferenceBrowser, referenceItemWorkspacePath, sliceContextAroundLine, stepWordHighlightIndex, uriToWorkspacePath, type PinnedReferenceSnapshot, type ReferenceGroupWithPath } from './symbol-surfaces-state.ts'
 import { SPLIT_PANE_MIN_WIDTH, clampSplitRatio, computeOverflowMenuPosition, computeTabOverflow, estimateTabWidth, formatOverflowTabLabel, mergeTabGroups, shouldAutoCollapseExplorerForSplit, type EditorGroupId, type TabOverflowResult } from './editor-tab-groups.ts'
-import { fetchGitStatusSummary, fetchSourceControlData, stageGitFiles, unstageGitFiles, commitStagedChanges, discardGitChanges, type GitStatusSummary, type SourceControlData } from './git-status.ts'
+import { fetchGitStatusSummary, fetchSourceControlData, stageGitFiles, unstageGitFiles, commitStagedChanges, discardGitChanges, fetchLineDiff, stageGitLines, unstageGitLines, type GitStatusSummary, type SourceControlData, type LineDiffResult, type LineSelection } from './git-status.ts'
 import { partitionChanges } from './source-control-model.ts'
 import { SourceControlView } from './SourceControlView.tsx'
+import { LineStageView } from './LineStageView.tsx'
 import { TerminalPanel, TERMINAL_DEFAULT_HEIGHT, clampTerminalHeight } from './TerminalPanel.tsx'
 import type { TerminalCapability } from './corum-terminal-client.ts'
 
@@ -1144,6 +1145,13 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
   const [scmCommitMessage, setScmCommitMessage] = useState('')
   /** S8 写操作进行中（防重复点；写操作完成后 bump treeRefreshGen 重拉数据）。 */
   const [scmBusy, setScmBusy] = useState(false)
+  /**
+   * S14「行级暂存」打开状态（`{ file, staged }`；`null` = 未打开，显示 S8）。
+   * 从 S8 文件行进入（点行），返回时回到 S8。
+   */
+  const [lineStage, setLineStage] = useState<{ file: string; staged: boolean } | null>(null)
+  /** S14 的 diff 数据（`gitCore/lineDiff`；`null` = 尚未拉到）。 */
+  const [lineStageDiff, setLineStageDiff] = useState<LineDiffResult | null>(null)
   /** 资源管理器外部触发根目录新建输入行的信号（tab 条 `+` 已改为新建未命名内存 tab，不再触发它，保留给 ExplorerPane 兼容 prop）。 */
   const [createRequestSignal] = useState(0)
   /** Models of closed tabs to dispose (consumed once by MonacoEditor). */
@@ -1719,6 +1727,15 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     void fetchSourceControlData(projectRoot).then((data) => { if (!disposed) setScmData(data) })
     return () => { disposed = true }
   }, [scmOpen, projectRoot, treeRefreshGen])
+  // S14 行级暂存：打开时按「文件 + 侧别」拉 diff（`gitCore/lineDiff`）；写操作后
+  // bump `treeRefreshGen` 会重拉（行级暂存 / 取消暂存都走这一条刷新链）。
+  useEffect(() => {
+    if (lineStage === null) { setLineStageDiff(null); return }
+    if (projectRoot === null) { setLineStageDiff(null); return }
+    let disposed = false
+    void fetchLineDiff(projectRoot, lineStage.file, lineStage.staged).then((diff) => { if (!disposed) setLineStageDiff(diff) })
+    return () => { disposed = true }
+  }, [lineStage, projectRoot, treeRefreshGen])
 
   /**
    * S8 写操作的统一收口：发 RPC → 失败弹 info 告知 → 成功 bump treeRefreshGen 重拉。
@@ -1787,7 +1804,23 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     onUnstage: scmUnstage,
     onCommit: scmCommit,
     onDiscard: scmRequestDiscard,
+    onOpenLines: (file: string, staged: boolean): void => { setLineStage({ file, staged }) },
   }), [scmStage, scmUnstage, scmCommit, scmRequestDiscard])
+  /** 逐行暂存指定行（S14）。 */
+  const lineStageStage = useCallback((file: string, selection: LineSelection[]): void => {
+    if (projectRoot === null) return
+    void runScmWrite(() => stageGitLines(projectRoot, file, selection))
+  }, [projectRoot, runScmWrite])
+  /** 逐行取消暂存指定行（S14）。 */
+  const lineStageUnstage = useCallback((file: string, selection: LineSelection[]): void => {
+    if (projectRoot === null) return
+    void runScmWrite(() => unstageGitLines(projectRoot, file, selection))
+  }, [projectRoot, runScmWrite])
+  /** S14 视图的写操作回调集合（供 `LineStageView` 注入）。 */
+  const lineStageActions = useMemo(() => ({
+    onStageLines: lineStageStage,
+    onUnstageLines: lineStageUnstage,
+  }), [lineStageStage, lineStageUnstage])
 
   const languageLabel = (() => {
     switch (activeTab?.language) {
@@ -4270,11 +4303,25 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
       {browserOpen && <BrowserPanel onClose={onBrowserClose} {...(browserUrl === null ? {} : { initialUrl: browserUrl })} />}
       {!browserOpen && (
       <div className={scmOpen ? `${css.mainRow} ${css.mainRowScmOpen}` : css.mainRow}>
+      {/* S14 行级暂存（`MG9kv` / `YFGmV`）：与 S8 同一套 826 全宽独占覆盖层（`.lineStageView`
+          绝对定位盖住 `.mainRow` 整行）。从 S8 文件行进入；返回时回到 S8。
+          关闭 S14（`onBack`）⇒ 回 S8；两者都没开时回到原编辑器现场。 */}
+      {scmOpen && lineStage !== null && (
+        <LineStageView
+          file={lineStage.file}
+          staged={lineStage.staged}
+          diff={lineStageDiff}
+          actions={lineStageActions}
+          busy={scmBusy}
+          onBack={() => { setLineStage(null) }}
+        />
+      )}
       {/* S8 源代码管理（`w61It` / `F4y62W`）：826 全宽独占视图（`.scmView` 绝对定位盖住 `.mainRow` 整行 =
           编辑器列 + 资源管理器列）⇒ 激活时 545 编辑器列与 280 资源管理器一并被盖住，「已打开的对比」
           （`comparisonSidebar`）自然让位隐藏（它在右侧 explorerPane 内、被本层遮住，且本层优先于它）。
-          关掉（`onBack`）后回到原编辑器现场。状态栏（`HcE1P`）是 `.mainRow` 的兄弟节点、仍在底部。 */}
-      {scmOpen && (
+          关掉（`onBack`）后回到原编辑器现场。状态栏（`HcE1P`）是 `.mainRow` 的兄弟节点、仍在底部。
+          S14 打开时本组件不渲染（`lineStage !== null` 时由 `LineStageView` 独占这一层）。 */}
+      {scmOpen && lineStage === null && (
         <SourceControlView
           projectRoot={projectRoot}
           isRepo={scmData?.isRepo ?? null}
@@ -4290,7 +4337,7 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
           onCommitMessageChange={setScmCommitMessage}
           actions={scmActions}
           busy={scmBusy}
-          onBack={() => { setScmOpen(false) }}
+          onBack={() => { setScmOpen(false); setLineStage(null) }}
         />
       )}
       <div className={css.editorMain} ref={editorMainRef} data-editor-main="" data-split-editor={splitEditor || undefined}>
@@ -4580,8 +4627,14 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
             )}
             {/* 稿面 `B8Ilk` 状态栏无冲突文字：`externalChanged` 改由 `a57If` 横幅（及收起后的面包屑 `eWP61` 段）呈现，不在状态栏重复显示。 */}
           </div>
-          <div className={css.statusRight} data-preview-status={isAssetPreviewTab ? '' : undefined} data-status-right-empty={activeTab === null ? 'true' : undefined}>
-            {activeTab === null ? (
+          <div className={css.statusRight} data-preview-status={isAssetPreviewTab ? '' : undefined} data-status-right-empty={activeTab === null && lineStage === null ? 'true' : undefined}>
+            {lineStage !== null ? (
+              /* S14 `MG9kv` 状态栏右段：`行级暂存 · <file>` + `+N −M`（读 lineDiff 真值）。 */
+              <>
+                <span data-status-line-stage-file="">行级暂存 · {lineStage.file.split('/').pop() ?? lineStage.file}</span>
+                <span data-status-line-stage-stat="">+{lineStageDiff?.added ?? 0} −{lineStageDiff?.deleted ?? 0}</span>
+              </>
+            ) : activeTab === null ? (
               /* 空态按稿面 `AB3n4`/`GFtjN` `right.enabled=false` 隐藏 Ln / UTF-8 / LF / 语言 4 项假读数。 */
               null
             ) : isAssetPreviewTab ? (

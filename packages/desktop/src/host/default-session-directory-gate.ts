@@ -61,11 +61,13 @@ export class DefaultSessionDirectoryGate extends Service {
       // 写方法全部纳入写门禁（迁移默认会话目录期间拒绝）。`commitFiles` / `switchBranch`
       // 是 2026-11-26 既有写接口，此前**不在**表内，本次一并补入；`stageFiles` /
       // `unstageFiles` / `commitStaged` / `discardChanges` 是 2026-12-31 新增的
-      // 源代码管理文件级写接口。`init` 与 `ensureRepoRemote` 最终都走 `init`（实例属性
-      // 被 guard 包装 ⇒ 内部 this.init 同样受门禁）。只读 RPC（panelStatus / listChanges
-      // / recentLog / listBranches / status / getPendingGitOperations）与内存记账
+      // 源代码管理文件级写接口；`stageLines` / `unstageLines` 是 2026-12-31 第三阶段
+      // 新增的逐行暂存写接口（`git apply --cached`，改 index）。`init` 与
+      // `ensureRepoRemote` 最终都走 `init`（实例属性被 guard 包装 ⇒ 内部 this.init
+      // 同样受门禁）。只读 RPC（panelStatus / listChanges / lineDiff / recentLog /
+      // listBranches / status / getPendingGitOperations）与内存记账
       // （recordGitOperation）不需要门禁。
-      gitCore: ['init', 'commitFiles', 'switchBranch', 'stageFiles', 'unstageFiles', 'commitStaged', 'discardChanges'],
+      gitCore: ['init', 'commitFiles', 'switchBranch', 'stageFiles', 'unstageFiles', 'commitStaged', 'discardChanges', 'stageLines', 'unstageLines'],
       corumReview: ['rollback', 'restoreRollback', 'recordReject', 'undoReject', 'setRetention', 'snapshot', 'ensureRepo', 'settleRound', 'enqueue', 'persistCapture', 'persistFrozen', 'appendJournal', 'compactJournal', 'compactFrozen', 'pruneRepo', 'applyWorktreeChanges'],
       corumSessionArchive: ['importZip', 'deleteSession'],
     }

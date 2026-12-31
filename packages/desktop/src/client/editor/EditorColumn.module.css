@@ -3363,3 +3363,304 @@ body[data-ds-dark-theme] .qpOverlay {
 .mainRowScmOpen > :not(.scmView) {
   visibility: hidden;
 }
+/* S14 行级暂存同属「Git 全家族 826 全宽独占」⇒ 它在 `.mainRow` 里也必须是可见的
+   （上面那条规则把除 `.scmView` 外的子项一律 hidden；本规则用同权重后置覆盖回来）。
+   注意：S14 打开时 S8 不在 DOM 里（EditorColumn 用 `lineStage === null` 择一渲染）。 */
+.mainRowScmOpen > .lineStageView {
+  visibility: visible;
+}
+
+/* ── S14「行级暂存」视图（`MG9kv` / `YFGmV`）──────────────────────────────────
+   826 全宽独占：与 `.scmView` 同一套绝对定位覆盖层口径。头/目录前缀/chevron 复用
+   `.scm*` 的通用样式（`.scmHead` / `.scmHeadBtn` / `.scmHeadTitle` / `.scmFileDir` /
+   `.scmChevron`），其余按稿面 `MG9kv` 逐值对齐。全部 r0（visual-tokens 守门只允许
+   全文件 2 处 999px，已用在别处）。 */
+.lineStageView {
+  position: absolute;
+  inset: 0;
+  z-index: 21;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--corum-bg-deep);
+  font-family: var(--corum-ui-font-family, 'Inter', system-ui, sans-serif);
+}
+/* 头内文件 chip `XPr04`：h22 · 1px `$glass-border` · `$glass-2` · gap 5 · pad[0,8]。 */
+.lineStageFileChip {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  white-space: nowrap;
+}
+.lineStageFileChip svg { width: 11px; height: 11px; flex: none; }
+.lineStageChipText {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+/* file-bar `OzmA5`：h44 · bottom 1px `$glass-border` · `$glass-1` · gap 8 · pad[0,12]。 */
+.lineStageFileBar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 44px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+  background: var(--corum-glass-1);
+}
+.lineStageFileBar svg { width: 14px; height: 14px; flex: none; }
+.lineStageFileName {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lineStageStatAdd,
+.lineStageStatDel {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+}
+.lineStageStatAdd { color: var(--dsw-alias-state-success-primary); }
+.lineStageStatDel { color: var(--dsw-alias-state-error-primary); }
+/* 按钮 `Bvkcp`（全部暂存）：h26 · 1px `$brand-border-30` · `$accent-tint` · pad[0,9] ·
+   Inter 11 / 600 `$brand-accent`。 */
+.lineStagePrimaryBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 4px;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 9px;
+  border: 1px solid var(--corum-brand-border-30);
+  border-radius: 0;
+  background: var(--corum-accent-tint);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--corum-brand-accent);
+  cursor: pointer;
+}
+/* 按钮 `i3NaY3`（全部放弃）：h26 · 1px `$glass-border` · `$glass-1` · pad[0,9] ·
+   Inter 11 · `$label-secondary`。 */
+.lineStageGhostBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 4px;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 9px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-1);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+.lineStagePrimaryBtn:disabled,
+.lineStageGhostBtn:disabled { opacity: 0.4; cursor: default; }
+.lineStageBtnLabel { font-weight: inherit; color: inherit; }
+/* stage-body `h94s2Z`：pad 10px 0 · gap 12。 */
+.lineStageBody {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 10px 0;
+}
+/* hunk `ePZyD`：1px `$glass-border` · vertical。 */
+.lineStageHunk {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+}
+/* hunk-head `z1iF6h`：h32 · bottom 1px `$glass-border` · `$glass-2` · gap 8 · pad[0,12]。 */
+.lineStageHunkHead {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 32px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+  background: var(--corum-glass-2);
+}
+.lineStageHunkTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* hunk 内按钮 `aXpbY`（暂存此块 / 暂存其余 N 行）：h22 · 1px `$brand-border-30` ·
+   `$accent-tint` · gap 4 · pad[0,8] · Inter 11 / 600 `$brand-accent`。 */
+.lineStageHunkBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 4px;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-brand-border-30);
+  border-radius: 0;
+  background: var(--corum-accent-tint);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--corum-brand-accent);
+  cursor: pointer;
+}
+/* 「放弃此块」`wknlK`：h22 · gap 4 · pad[0,8] · Inter 11 · `$state-error`（无底无描边）。 */
+.lineStageDiscardHunkBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 4px;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-state-error-primary);
+  cursor: pointer;
+}
+.lineStageHunkBtn:disabled,
+.lineStageDiscardHunkBtn:disabled { opacity: 0.4; cursor: default; }
+/* diff 行（`j8LAJ` / `y07PV` / `s6zFi` …）：h26 · gap 8 · pad[0,12]。 */
+.lineStageLine {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  background: transparent;
+}
+/* 增行底：已选 `#5FD3A624` / 未选 `#5FD3A60F`；删行底 `#FF7B6E14` / `#FF7B6E0F`。 */
+.lineStageLineAdd { background: #5FD3A60F; }
+.lineStageLineAddSelected { background: #5FD3A624; }
+.lineStageLineDel { background: #FF7B6E0F; }
+.lineStageLineDelSelected { background: #FF7B6E14; }
+/* 行首方框：占位 12×12 / 可勾选 12×12（1px `$label-dimmed`）/ 已选实心 `$brand-accent`。 */
+.lineStageCheckboxSlot {
+  flex: none;
+  width: 12px;
+  height: 12px;
+}
+.lineStageCheckbox {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 12px;
+  height: 12px;
+  box-sizing: border-box;
+  padding: 0;
+  border: 1px solid var(--dsw-alias-label-dimmed);
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.lineStageCheckboxChecked {
+  border: 1px solid var(--corum-brand-accent);
+  background: var(--corum-brand-accent);
+  color: var(--corum-label-on-brand);
+}
+.lineStageCheckbox svg { width: 9px; height: 9px; flex: none; }
+/* 行号：宽 22 · 右对齐 JetBrains Mono 10.5 `$label-dimmed`。 */
+.lineStageLn {
+  flex: none;
+  width: 22px;
+  text-align: right;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-dimmed);
+}
+/* 标记列：宽 10 · JetBrains Mono 11（`+` `$state-success` / `−` `$state-error` / 空格 `$label-tertiary`）。 */
+.lineStageSign {
+  flex: none;
+  width: 10px;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.lineStageSignAdd { color: var(--dsw-alias-state-success-primary); }
+.lineStageSignDel { color: var(--dsw-alias-state-error-primary); }
+/* 代码正文：JetBrains Mono 11.5 `$label-primary`。 */
+.lineStageCode {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* stage-hint `c2oGx`：h30 · pad[0,12] · Inter 11 `$label-tertiary`。 */
+.lineStageHint {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-height: 30px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.lineStageError {
+  display: flex;
+  align-items: center;
+  flex: none;
+  padding: 0 12px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-state-error-primary);
+}

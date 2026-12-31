@@ -47,6 +47,14 @@ import {
   initRepo,
   isGitRepo,
 } from './git-primitives.ts'
+import {
+  buildLinePatch,
+  flipSelection,
+  parseDiff,
+  toLineDiffHunks,
+  type LineDiffHunk,
+  type LineSelection,
+} from './line-stage.ts'
 import { isSafeBranchName, parsePorcelainZText } from './porcelain.ts'
 import { injectMessageSpec, shouldInject } from './pre-step.ts'
 
@@ -496,6 +504,242 @@ export class GitCoreService extends TypertRemoteService {
     if (!result.ok) return { success: false, error: result.stderr }
     return { success: true }
   }
+
+  // ── 源代码管理逐行暂存（S14 `MG9kv`；2026-12-31 第三阶段新增）───────────
+
+  /**
+   * 取单个文件的 diff（S14 行级暂存界面用）→ 结构化 hunk 列表。
+   *
+   * `staged = false`：`git diff`（index → 工作区，即「未暂存」侧的改动；未跟踪文件用
+   * `git diff --no-index -- /dev/null <file>` 得到新文件 diff）。
+   * `staged = true`：`git diff --cached`（HEAD → index，即「已暂存」侧的改动）。
+   *
+   * 二进制文件返 `success:false`（逐行暂存对二进制没有语义）；失败统一带 `error`。
+   * @param path - 工作区目录。
+   * @param file - 仓库内相对路径。
+   * @param staged - `true` = 已暂存侧（HEAD→index）；`false` = 未暂存侧（index→工作区）。
+   */
+  @Remote('lineDiff')
+  async lineDiff(path: string, file: string, staged: boolean): Promise<{
+    success: boolean
+    error?: string
+    hunks: LineDiffHunk[]
+    /** 未跟踪（`??`）文件：只能先暂存（没有「取消暂存」）。 */
+    untracked: boolean
+    /** 新增行数（diff 里 `+` 行的数量）。 */
+    added: number
+    /** 删除行数（diff 里 `-` 行的数量）。 */
+    deleted: number
+  }> {
+    let normalized: string[]
+    try {
+      normalized = normalizeGitPaths([file])
+    } catch (error) {
+      return { success: false, error: String(error instanceof Error ? error.message : error), hunks: [], untracked: false, added: 0, deleted: 0 }
+    }
+    const target = normalized[0]!
+    const untracked = await this.isUntrackedFile(path, target)
+    // 展示用**正向** cached diff（HEAD → index：`+` 行号 = index 行号），与 `lineDiff`
+    // 返回给前端的行号一致；写入用反向 diff 在 `unstageLines` 里自己取。
+    const diff = await this.diffForFile(path, target, staged ? 'staged-forward' : 'unstaged', untracked)
+    if (!diff.ok) {
+      return { success: false, error: diff.error, hunks: [], untracked, added: 0, deleted: 0 }
+    }
+    if (diff.binary) {
+      return { success: false, error: '二进制文件不支持逐行暂存', hunks: [], untracked, added: 0, deleted: 0 }
+    }
+    if (diff.text === '') {
+      return { success: true, hunks: [], untracked, added: 0, deleted: 0 }
+    }
+    const parsed = parseDiff(diff.text)
+    let added = 0
+    let deleted = 0
+    for (const hunk of parsed.hunks) {
+      for (const line of hunk.lines) {
+        if (line.type === '+') added += 1
+        else if (line.type === '-') deleted += 1
+      }
+    }
+    return { success: true, hunks: toLineDiffHunks(parsed), untracked, added, deleted }
+  }
+
+  /**
+   * 逐行暂存：把 `selection` 选中的行加进 index（`git add -p` 的非交互等价）。
+   *
+   * 流程：`git diff`（index → 工作区）→ {@link parseDiff} → {@link buildLinePatch}
+   * 剪出只含选中行的小 patch → `git apply --cached`（只写 index，**不动工作树**）。
+   * 未跟踪文件走 `git diff --no-index -- /dev/null <file>` 得到新文件 diff
+   * （`git apply --cached` 对 index 里不存在的路径能新建条目），不预先 `git add -N`。
+   *
+   * 选区按 `add:N`（new 侧行号）/ `del:N`（old 侧行号）给出，与 `lineDiff` 返回的
+   * `oldNo` / `newNo` 一致；多块时 {@link buildLinePatch} 连算 `@@` 头偏移。
+   * @param path - 工作区目录。
+   * @param file - 仓库内相对路径。
+   * @param selection - 选中的行（`{ kind, line }`）。
+   */
+  @Remote('stageLines')
+  async stageLines(path: string, file: string, selection: LineSelection[]): Promise<{ success: boolean; error?: string }> {
+    let normalized: string[]
+    try {
+      normalized = normalizeGitPaths([file])
+    } catch (error) {
+      return { success: false, error: String(error instanceof Error ? error.message : error) }
+    }
+    const target = normalized[0]!
+    const selectionError = validateLineSelection(selection)
+    if (selectionError !== null) return { success: false, error: selectionError }
+    if (!this.workspaceIdle(path)) return { success: false, error: 'Agent 正在该工作区工作，暂不可暂存' }
+    const untracked = await this.isUntrackedFile(path, target)
+    const diff = await this.diffForFile(path, target, 'unstaged', untracked)
+    if (!diff.ok) return { success: false, error: diff.error }
+    if (diff.binary) return { success: false, error: '二进制文件不支持逐行暂存' }
+    if (diff.text === '') return { success: false, error: '该文件没有未暂存的改动' }
+    const parsed = parseDiff(diff.text)
+    const patch = buildLinePatch(parsed, selection, target)
+    if (patch === null) return { success: false, error: '没有选中任何改动行' }
+    const applied = await runGitApplyCached(path, patch)
+    if (!applied.ok) return { success: false, error: applied.error }
+    return { success: true }
+  }
+
+  /**
+   * 逐行取消暂存：把 `selection` 选中的行从 index 撤掉（只改 index，**不动工作树**）。
+   *
+   * 用 `git diff --cached -R`（**index → HEAD**）作源：old 侧恒为 index，与
+   * `git apply --cached` 的「old 侧 = index」约定一致；前端给的选区（按
+   * `git diff --cached` 的行号）经 {@link flipSelection} 换向后套同一套剪法。
+   * 空仓库（HEAD 未诞生）也能用（`git diff --cached` 对空树比较，输出新文件 diff）。
+   * @param path - 工作区目录。
+   * @param file - 仓库内相对路径。
+   * @param selection - 选中的行（按 `git diff --cached` 的行号）。
+   */
+  @Remote('unstageLines')
+  async unstageLines(path: string, file: string, selection: LineSelection[]): Promise<{ success: boolean; error?: string }> {
+    let normalized: string[]
+    try {
+      normalized = normalizeGitPaths([file])
+    } catch (error) {
+      return { success: false, error: String(error instanceof Error ? error.message : error) }
+    }
+    const target = normalized[0]!
+    const selectionError = validateLineSelection(selection)
+    if (selectionError !== null) return { success: false, error: selectionError }
+    if (!this.workspaceIdle(path)) return { success: false, error: 'Agent 正在该工作区工作，暂不可取消暂存' }
+    const diff = await this.diffForFile(path, target, 'staged', false)
+    if (!diff.ok) return { success: false, error: diff.error }
+    if (diff.binary) return { success: false, error: '二进制文件不支持逐行暂存' }
+    if (diff.text === '') return { success: false, error: '该文件没有已暂存的改动' }
+    const parsed = parseDiff(diff.text)
+    const patch = buildLinePatch(parsed, flipSelection(selection), target)
+    if (patch === null) return { success: false, error: '没有选中任何改动行' }
+    const applied = await runGitApplyCached(path, patch)
+    if (!applied.ok) return { success: false, error: applied.error }
+    return { success: true }
+  }
+
+  /**
+   * 该文件是否未跟踪（`??`）。
+   * @param path - 工作区目录。
+   * @param file - 仓库内相对路径。
+   */
+  private async isUntrackedFile(path: string, file: string): Promise<boolean> {
+    const porcelain = await runGitTextRaw(path, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', file])
+    if (!porcelain.ok) return false
+    for (const entry of parsePorcelainZText(porcelain.raw)) {
+      if (entry.path === file && entry.status === '??') return true
+    }
+    return false
+  }
+
+  /**
+   * 取单文件 diff 文本（S14 用）。
+   *
+   * - `staged` ⇒ `git diff --cached -R`（**index → HEAD**，供 `unstageLines` 反向应用）；
+   * - `staged-forward` ⇒ `git diff --cached`（**HEAD → index**，供 `lineDiff(staged=true)` 展示）；
+   * - `unstaged` 且未跟踪 ⇒ `git diff --no-index -- /dev/null <file>`（新文件 diff）；
+   * - `unstaged` 且已跟踪 ⇒ `git diff`（**index → 工作区**）。
+   *
+   * 一律 `--no-color --no-ext-diff --no-renames -U3`：颜色码与外部 diff 工具会破坏
+   * patch 解析；`--no-renames` 保证 hunk 只描述内容（重命名的路径切换由文件级写接口管）。
+   * ⚠️ `git diff --no-index` 在「有差异」时 exit 1 ⇒ 不能按 `ok` 判失败，按 stdout 是否非空。
+   * @param path - 工作区目录。
+   * @param file - 仓库内相对路径。
+   * @param mode - `'staged'`（index→HEAD）/ `'staged-forward'`（HEAD→index）/ `'unstaged'`。
+   * @param untracked - 该文件是否未跟踪（仅 `unstaged` 模式有意义）。
+   */
+  private async diffForFile(
+    path: string,
+    file: string,
+    mode: 'staged' | 'staged-forward' | 'unstaged',
+    untracked: boolean,
+  ): Promise<{ ok: boolean; error: string; text: string; binary: boolean }> {
+    const common = ['--no-color', '--no-ext-diff', '--no-renames', '-U3']
+    if (mode === 'staged') {
+      const raw = await runGitTextRaw(path, ['diff', '--cached', '-R', ...common, '--', file])
+      if (!raw.ok) return { ok: false, error: raw.stderr || '读取已暂存改动失败', text: '', binary: false }
+      return { ok: true, error: '', text: raw.raw, binary: raw.raw.includes('Binary files ') || raw.raw.includes('GIT binary patch') }
+    }
+    if (mode === 'staged-forward') {
+      const raw = await runGitTextRaw(path, ['diff', '--cached', ...common, '--', file])
+      if (!raw.ok) return { ok: false, error: raw.stderr || '读取已暂存改动失败', text: '', binary: false }
+      return { ok: true, error: '', text: raw.raw, binary: raw.raw.includes('Binary files ') || raw.raw.includes('GIT binary patch') }
+    }
+    if (untracked) {
+      const raw = await runGitTextRaw(path, ['diff', '--no-index', '--no-color', '--no-ext-diff', '--', '/dev/null', file])
+      // `--no-index` 有差异即 exit 1；空输出 = 空文件（没有可暂存的行）。
+      if (!raw.ok && raw.stderr !== '' && raw.raw === '') return { ok: false, error: raw.stderr, text: '', binary: false }
+      return { ok: true, error: '', text: raw.raw, binary: raw.raw.includes('Binary files ') || raw.raw.includes('GIT binary patch') }
+    }
+    const raw = await runGitTextRaw(path, ['diff', ...common, '--', file])
+    if (!raw.ok) return { ok: false, error: raw.stderr || '读取未暂存改动失败', text: '', binary: false }
+    return { ok: true, error: '', text: raw.raw, binary: raw.raw.includes('Binary files ') || raw.raw.includes('GIT binary patch') }
+  }
+}
+
+/**
+ * 校验逐行暂存的行选区。
+ *
+ * 只接受 `{ kind: 'add' | 'del', line: 正整数 }`；其他形状（空列表 / 非数组 /
+ * 行号 0 或负数 / 非数值）一律返回错误文案（不静默当空选区）。
+ * @param selection - 调用方传入的选区。
+ * @returns `null` = 合法；否则为错误文案。
+ */
+export function validateLineSelection(selection: readonly LineSelection[]): string | null {
+  if (!Array.isArray(selection) || selection.length === 0) return '没有选择任何行'
+  for (const item of selection) {
+    if (typeof item !== 'object' || item === null) return '选区格式不合法'
+    if (item.kind !== 'add' && item.kind !== 'del') return `选区格式不合法：${String(item.kind)}`
+    if (!Number.isInteger(item.line) || item.line < 1) return `行号不合法：${String(item.line)}`
+  }
+  return null
+}
+
+/**
+ * 把 patch 写进 index：`git apply --cached --whitespace=nowarn`（stdin 喂 patch）。
+ *
+ * 必须走 stdin 而不是临时文件：① 不落盘、无遗留；② patch 正文可能含任意字节
+ * （含 NUL 的风险很小但存在），走管道最稳。`--whitespace=nowarn` 避免 patch 里
+ * 尾部空白触发警告被当成失败。**只写 index，绝不动工作树**。
+ * @param path - 工作区目录。
+ * @param patch - unified diff 文本。
+ */
+function runGitApplyCached(path: string, patch: string): Promise<{ ok: boolean; error: string }> {
+  return new Promise(resolvePromise => {
+    const child = spawn('git', [...gitSafeDirectoryArgs(path), 'apply', '--cached', '--whitespace=nowarn'], {
+      cwd: path,
+      stdio: ['pipe', 'ignore', 'pipe'],
+      shell: false,
+    })
+    let stderr = ''
+    child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString() })
+    child.on('error', () => resolvePromise({ ok: false, error: 'spawn failed' }))
+    child.on('exit', code => {
+      if (code === 0) { resolvePromise({ ok: true, error: '' }); return }
+      resolvePromise({ ok: false, error: stderr.trim() || `git apply 失败（exit ${String(code)}）` })
+    })
+    child.stdin.on('error', () => { /* 子进程提前退出时忽略 EPIPE；exit 回调给错误文案 */ })
+    child.stdin.end(patch)
+  })
 }
 
 /**
