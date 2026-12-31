@@ -42,17 +42,19 @@ import { badgeForCode, splitPathParts, type ScmBadgeTone, type ScmCommitEntry, t
 
 /** 写操作按钮的能力说明（`title` 文案 · 与需求单 12 项缺口一致）。 */
 export const SCM_DISABLED_TITLES = {
-  commit: '提交能力尚未接入（缺 commitStaged 接口）',
-  commitAndPush: '提交并推送能力尚未接入（缺 commitStaged / push 接口）',
+  commit: '提交已暂存内容',
+  commitAndPush: '提交并推送（先提交已暂存内容，再推送）',
   stageAll: '暂存能力尚未接入（缺 stage 接口）',
   unstageAll: '取消暂存能力尚未接入（缺 unstage 接口）',
   stageFile: '暂存能力尚未接入（缺 stage 接口）',
   discardFile: '放弃改动能力尚未接入（缺 discard 接口）',
   openDiff: 'Git diff 读取能力尚未接入（缺 git blob / diff 接口）',
-  refresh: '刷新能力尚未接入（缺 refresh 联动）',
+  refresh: '刷新（抓取远程引用 + 重新读取状态）',
   more: '更多操作尚未接入（缺 stage / push / stash / blame / 冲突解决接口）',
   history: '变更图谱尚未接入（缺 log 拓扑接口）',
   branch: '分支管理尚未接入（缺 listBranches 接线）',
+  /** 分支 chip 上的「同步」（↑N ↓M）按钮：先拉后推。 */
+  sync: '同步（先拉取再推送，不静默 rebase）',
   /** 保守默认 ①：未跟踪文件不提供「放弃改动」（不做 `git clean`，避免删掉未提交过的文件）。 */
   discardUntracked: '未跟踪文件不支持放弃改动（不做 git clean，避免删除未提交过的文件）',
   /** 保守默认 ②：空仓库（HEAD 未诞生）时取消暂存会失败。 */
@@ -69,6 +71,12 @@ export interface SourceControlActions {
   onUnstage: (files: string[]) => void
   /** 提交已暂存内容（提交信息由 `EditorColumn` 的输入框持有，此处传 message）。 */
   onCommit: (message: string) => void
+  /** 提交已暂存内容并推送（先 `commitStaged` 再 `push`；只提交已暂存内容）。 */
+  onCommitAndPush: (message: string) => void
+  /** 同步（分支 chip 的 ↑N ↓M 按钮）：先拉后推（`pull --no-rebase` → `push`）。 */
+  onSync: () => void
+  /** 刷新：`fetch` + 重新读取状态。 */
+  onRefresh: () => void
   /** 放弃指定文件的改动（**已由调用方弹过二次确认**；未跟踪文件不会被传进来）。 */
   onDiscard: (files: string[]) => void
   /** 进入逐行暂存（S14 `MG9kv`）：点文件行触发（已暂存分区 `staged=true` / 未暂存分区 `false`）。 */
@@ -93,7 +101,7 @@ export interface SourceControlViewProps {
   commitMessage: string
   /** 提交信息变化回调。 */
   onCommitMessageChange: (message: string) => void
-  /** 写操作回调（暂存 / 取消暂存 / 提交 / 放弃改动）。 */
+  /** 写操作回调（暂存 / 取消暂存 / 提交 / 提交并推送 / 同步 / 刷新 / 放弃改动）。 */
   actions: SourceControlActions
   /** 写操作进行中（防重复点；可选）。 */
   busy?: boolean
@@ -309,11 +317,19 @@ export function SourceControlView({
   const repoMissing = projectRoot === null || isRepo === false
   const repoPending = !repoMissing && isRepo === null
   const commitDisabled = busy || commitMessage.trim() === ''
-  const commitTitle = commitMessage.trim() === ''
+  const emptyMessage = commitMessage.trim() === ''
+  const commitTitle = emptyMessage
     ? '请输入提交信息'
     : stagedCount === 0
       ? '暂存区为空（点提交会失败并提示）'
       : '提交已暂存内容'
+  const commitPushTitle = emptyMessage
+    ? '请输入提交信息'
+    : stagedCount === 0
+      ? '暂存区为空（点提交会失败并提示）'
+      : SCM_DISABLED_TITLES.commitAndPush
+  // 同步钮（分支 chip 的 ↑N ↓M）：无 HEAD（空仓库）或非仓库时无意义 ⇒ 禁用。
+  const syncDisabled = busy || isRepo !== true || !headExists
   return (
     <div className={css.scmView} data-source-control-view="" data-scm-repo={isRepo === null ? 'pending' : isRepo ? 'yes' : 'no'}>
       {/* 头 `v5Qrk4`：h36 · bottom 1px `$glass-border` · pad[0,12] · gap 8。
@@ -330,15 +346,24 @@ export function SourceControlView({
           <ArrowLeft size={14} strokeWidth={1.8} />
         </button>
         <span className={css.scmHeadTitle}>源代码管理</span>
-        {/* 分支 chip `MRtpr`（h22 · 1px 描边 · `$glass-2` · r999 圆点口径）：本阶段不接行级/分支屏，chip 只展示 */}
+        {/* 分支 chip `MRtpr`（h22 · 1px 描边 · `$glass-2` · r999 圆点口径）：分支名 + ↑N ↓M；
+            点 chip 上的同步钮走「先拉后推」（`pull --no-rebase` → `push`），与需求单 `zAIgV` 一致。 */}
         <span className={css.scmBranchChip} data-scm-branch-chip="" title={SCM_DISABLED_TITLES.branch}>
           <GitBranch size={11} strokeWidth={1.8} className={css.scmChipIcon} />
           <span className={css.scmChipName}>{branch ?? '未打开仓库'}</span>
           {branch !== null && (
-            <>
-              <span className={css.scmChipArrow}><span aria-hidden>↑</span><span className={css.scmChipNum}>{ahead}</span></span>
-              <span className={css.scmChipArrow}><span aria-hidden>↓</span><span className={css.scmChipNum}>{behind}</span></span>
-            </>
+            <button
+              type="button"
+              className={css.scmChipSync}
+              disabled={syncDisabled}
+              title={SCM_DISABLED_TITLES.sync}
+              aria-label="同步（先拉取再推送）"
+              data-scm-action="sync"
+              onClick={() => { if (!syncDisabled) actions.onSync() }}
+            >
+              <span className={css.scmChipArrow}><span aria-hidden>↑</span><span className={css.scmChipNum} data-scm-ahead="">{ahead}</span></span>
+              <span className={css.scmChipArrow}><span aria-hidden>↓</span><span className={css.scmChipNum} data-scm-behind="">{behind}</span></span>
+            </button>
           )}
         </span>
         <div className={css.spacer} />
@@ -347,8 +372,16 @@ export function SourceControlView({
           <GitBranch size={12} strokeWidth={1.8} className={css.scmGraphIcon} />
           <span>变更图谱</span>
         </button>
-        {/* 刷新 `NMd8P` / 更多 `w66wGx`：本阶段无后端与菜单态 ⇒ disabled + title */}
-        <button type="button" className={css.scmHeadBtn} disabled title={SCM_DISABLED_TITLES.refresh} aria-label="刷新" data-scm-action="refresh">
+        {/* 刷新 `NMd8P`：`fetch` + 重新读状态（fetch 只拉引用不动工作树）；更多 `w66wGx` 仍 disabled */}
+        <button
+          type="button"
+          className={css.scmHeadBtn}
+          disabled={busy || isRepo !== true}
+          title={SCM_DISABLED_TITLES.refresh}
+          aria-label="刷新"
+          data-scm-action="refresh"
+          onClick={() => { if (!busy && isRepo === true) actions.onRefresh() }}
+        >
           <RefreshCw size={14} strokeWidth={1.8} />
         </button>
         <button type="button" className={css.scmHeadBtn} disabled title={SCM_DISABLED_TITLES.more} aria-label="更多操作" data-scm-action="more">
@@ -365,7 +398,7 @@ export function SourceControlView({
       ) : (
         <div className={css.scmBody} data-scm-body="">
           {/* 提交区 `NjFVd`：提交信息输入框 + 两个按钮 + 计数。提交 = `commitStaged`（只提交已暂存内容）；
-              提交并推送仍 disabled（缺 push 接口）。 */}
+              提交并推送 = `commitStaged` + `push`（同样只提交已暂存内容）。 */}
           <div className={css.scmCommitBox} data-scm-commit="">
             <div className={css.scmCommitMsg}>
               <input
@@ -390,7 +423,14 @@ export function SourceControlView({
               >
                 <span className={css.scmCommitBtnLabel}>提交</span>
               </button>
-              <button type="button" className={css.scmCommitPushBtn} disabled title={SCM_DISABLED_TITLES.commitAndPush} data-scm-action="commit-push">
+              <button
+                type="button"
+                className={css.scmCommitPushBtn}
+                disabled={commitDisabled}
+                title={commitPushTitle}
+                data-scm-action="commit-push"
+                onClick={() => { if (!commitDisabled) actions.onCommitAndPush(commitMessage) }}
+              >
                 <span className={css.scmCommitBtnLabel}>提交并推送</span>
               </button>
               <div className={css.spacer} />

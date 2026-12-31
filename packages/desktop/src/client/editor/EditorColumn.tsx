@@ -72,7 +72,7 @@ import type { MarkdownSyncSourceEditor } from './markdown-scroll-sync.ts'
 import type { ProjectSearchOptions, ProjectSearchResult } from './corum-fs-client.ts'
 import { clampExplorerPinnedHeight, deriveWordHighlightHudView, pinReferenceBrowser, referenceItemWorkspacePath, sliceContextAroundLine, stepWordHighlightIndex, uriToWorkspacePath, type PinnedReferenceSnapshot, type ReferenceGroupWithPath } from './symbol-surfaces-state.ts'
 import { SPLIT_PANE_MIN_WIDTH, clampSplitRatio, computeOverflowMenuPosition, computeTabOverflow, estimateTabWidth, formatOverflowTabLabel, mergeTabGroups, shouldAutoCollapseExplorerForSplit, type EditorGroupId, type TabOverflowResult } from './editor-tab-groups.ts'
-import { fetchGitStatusSummary, fetchSourceControlData, stageGitFiles, unstageGitFiles, commitStagedChanges, discardGitChanges, fetchLineDiff, stageGitLines, unstageGitLines, type GitStatusSummary, type SourceControlData, type LineDiffResult, type LineSelection } from './git-status.ts'
+import { fetchGitStatusSummary, fetchSourceControlData, stageGitFiles, unstageGitFiles, commitStagedChanges, discardGitChanges, fetchLineDiff, stageGitLines, unstageGitLines, fetchGitRemote, pullGitRemote, pushGitRemote, fetchAheadBehind, type GitStatusSummary, type SourceControlData, type LineDiffResult, type LineSelection } from './git-status.ts'
 import { partitionChanges } from './source-control-model.ts'
 import { SourceControlView } from './SourceControlView.tsx'
 import { LineStageView } from './LineStageView.tsx'
@@ -1145,6 +1145,8 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
   const [scmCommitMessage, setScmCommitMessage] = useState('')
   /** S8 写操作进行中（防重复点；写操作完成后 bump treeRefreshGen 重拉数据）。 */
   const [scmBusy, setScmBusy] = useState(false)
+  /** 分支 chip 的 `↑N ↓M`（`gitCore/aheadBehind`；面板打开/写操作后重读）。 */
+  const [scmAheadBehind, setScmAheadBehind] = useState<{ ahead: number; behind: number; upstream: string | null; hasRemote: boolean } | null>(null)
   /**
    * S14「行级暂存」打开状态（`{ file, staged }`；`null` = 未打开，显示 S8）。
    * 从 S8 文件行进入（点行），返回时回到 S8。
@@ -1727,6 +1729,18 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     void fetchSourceControlData(projectRoot).then((data) => { if (!disposed) setScmData(data) })
     return () => { disposed = true }
   }, [scmOpen, projectRoot, treeRefreshGen])
+  // 分支 chip 的 `↑N ↓M`（`gitCore/aheadBehind` 只读）；与 S8 数据同一条刷新链
+  // （面板打开 / 写操作后 bump treeRefreshGen 都重读）。关掉面板时清空，不保留旧读数。
+  useEffect(() => {
+    if (!scmOpen) { setScmAheadBehind(null); return }
+    if (projectRoot === null) { setScmAheadBehind(null); return }
+    let disposed = false
+    void fetchAheadBehind(projectRoot).then((data) => {
+      if (disposed) return
+      setScmAheadBehind({ ahead: data.ahead, behind: data.behind, upstream: data.upstream, hasRemote: data.hasRemote })
+    })
+    return () => { disposed = true }
+  }, [scmOpen, projectRoot, treeRefreshGen])
   // S14 行级暂存：打开时按「文件 + 侧别」拉 diff（`gitCore/lineDiff`）；写操作后
   // bump `treeRefreshGen` 会重拉（行级暂存 / 取消暂存都走这一条刷新链）。
   useEffect(() => {
@@ -1779,6 +1793,59 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     void runScmWrite(() => commitStagedChanges(projectRoot, message), () => { setScmCommitMessage('') })
   }, [projectRoot, runScmWrite])
   /**
+   * 提交并推送：**先 `commitStaged`（只提交已暂存内容）再 `push`**。
+   *
+   * 两步任一失败都停下并给出明确错误（commit 失败不再去 push；push 失败提示「已提交，
+   * 但推送失败」—— 提交留在本地，用户可稍后点同步重试）。绝不强推（host 侧 push
+   * 固定无 `--force`）。
+   * @param message - 提交信息（透传 `commitStaged`）。
+   */
+  const scmCommitAndPush = useCallback((message: string): void => {
+    if (projectRoot === null) return
+    void runScmWrite(async () => {
+      const commit = await commitStagedChanges(projectRoot, message)
+      if (!commit.success) return commit
+      const pushed = await pushGitRemote(projectRoot)
+      if (!pushed.success) {
+        return { success: false, error: `已提交${commit.commitHash !== undefined ? ` ${commit.commitHash}` : ''}，但推送失败：${pushed.error ?? '未知原因'}` }
+      }
+      return { success: true }
+    }, () => { setScmCommitMessage('') })
+  }, [projectRoot, runScmWrite])
+  /**
+   * 同步（分支 chip 的 ↑N ↓M）：**先拉后推**（需求单 `zAIgV`）。
+   *
+   * `pull`（host 侧显式 `--no-rebase`，冲突自动中止并报错）失败 ⇒ 直接停下（不推）；
+   * 成功后再 `push`。任一步失败都会把明确文案弹给用户。
+   */
+  const scmSync = useCallback((): void => {
+    if (projectRoot === null) return
+    void runScmWrite(async () => {
+      const pulled = await pullGitRemote(projectRoot)
+      if (!pulled.success) return { success: false, error: pulled.error ?? '拉取失败' }
+      const pushed = await pushGitRemote(projectRoot)
+      if (!pushed.success) return { success: false, error: `已拉取，但推送失败：${pushed.error ?? '未知原因'}` }
+      return { success: true }
+    })
+  }, [projectRoot, runScmWrite])
+  /**
+   * 刷新：`fetch`（只拉远程引用，不动工作树）+ 重新读取状态。
+   *
+   * fetch 失败（无远程 / 不可达 / 无凭据）**不阻断刷新**：先弹错误说明抓取失败，再
+   * bump `treeRefreshGen` 重新读本地状态（本地状态本身总是可读的）。
+   */
+  const scmRefresh = useCallback((): void => {
+    if (projectRoot === null) return
+    void runScmWrite(async () => {
+      const fetched = await fetchGitRemote(projectRoot)
+      if (!fetched.success) {
+        setTreeRefreshGen(g => g + 1)
+        return { success: false, error: fetched.error ?? '抓取失败' }
+      }
+      return { success: true }
+    })
+  }, [projectRoot, runScmWrite])
+  /**
    * 放弃改动（**二次确认**）：先把文件列表存进弹窗回调，用户点确认才调
    * `discardChanges`；取消不写盘（`onCancel` 不注册任何副作用）。
    * @param files - 要放弃改动的文件（已过滤未跟踪文件；空列表直接被 host 拒绝）。
@@ -1803,9 +1870,12 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     onStage: scmStage,
     onUnstage: scmUnstage,
     onCommit: scmCommit,
+    onCommitAndPush: scmCommitAndPush,
+    onSync: scmSync,
+    onRefresh: scmRefresh,
     onDiscard: scmRequestDiscard,
     onOpenLines: (file: string, staged: boolean): void => { setLineStage({ file, staged }) },
-  }), [scmStage, scmUnstage, scmCommit, scmRequestDiscard])
+  }), [scmStage, scmUnstage, scmCommit, scmCommitAndPush, scmSync, scmRefresh, scmRequestDiscard])
   /** 逐行暂存指定行（S14）。 */
   const lineStageStage = useCallback((file: string, selection: LineSelection[]): void => {
     if (projectRoot === null) return
@@ -4327,8 +4397,8 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
           isRepo={scmData?.isRepo ?? null}
           headExists={scmData?.headExists ?? true}
           branch={scmData?.branch ?? null}
-          ahead={scmData?.ahead ?? 0}
-          behind={scmData?.behind ?? 0}
+          ahead={scmAheadBehind?.ahead ?? scmData?.ahead ?? 0}
+          behind={scmAheadBehind?.behind ?? scmData?.behind ?? 0}
           stagedCount={scmData?.stagedCount ?? 0}
           unstagedCount={scmData?.unstagedCount ?? 0}
           changes={partitionChanges(scmData?.files ?? [])}

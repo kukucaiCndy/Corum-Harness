@@ -637,6 +637,208 @@ export class GitCoreService extends TypertRemoteService {
     return { success: true }
   }
 
+  // ── 源代码管理第四阶段：推送 / 拉取 / 抓取（2026-12-31 新增）─────────────
+
+  /**
+   * 算当前分支相对上游的 `↑N ↓M`（分支 chip 显示用；**只读**，无副作用）。
+   *
+   * 与 `panelStatus` 里的 `ahead` / `behind` 同源（`git rev-list --left-right --count
+   * HEAD...@{upstream}`），但单独成接口：分支 chip 的同步按钮只需这三项，不必重读
+   * 整个状态。无上游 / 空仓库时 ahead/behind 恒 0、`upstream` 为 null。
+   * @param path - 工作区目录。
+   */
+  @Remote('aheadBehind')
+  async aheadBehind(path: string): Promise<{
+    isRepo: boolean
+    branch: string
+    ahead: number
+    behind: number
+    upstream: string | null
+    headExists: boolean
+    /** 是否配置了至少一个远程仓库（`git remote` 非空）。 */
+    hasRemote: boolean
+  }> {
+    if (!await isGitRepo(path)) {
+      return { isRepo: false, branch: '', ahead: 0, behind: 0, upstream: null, headExists: false, hasRemote: false }
+    }
+    const head = await runGitText(path, ['rev-parse', '--verify', '--quiet', 'HEAD'])
+    const headExists = head.ok
+    const branchResult = await runGitText(path, ['rev-parse', '--abbrev-ref', 'HEAD'])
+    const branch = branchResult.ok ? branchResult.text : ''
+    const upstreamRaw = await runGitText(path, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'])
+    const upstream: string | null = upstreamRaw.ok && upstreamRaw.text !== '' ? upstreamRaw.text : null
+    let ahead = 0
+    let behind = 0
+    if (upstream !== null) {
+      const ab = await runGitText(path, ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}'])
+      if (ab.ok) {
+        const parts = ab.text.split('\t')
+        ahead = Number(parts[0] ?? '0') || 0
+        behind = Number(parts[1] ?? '0') || 0
+      }
+    }
+    const remotes = await runGitText(path, ['remote'])
+    const hasRemote = remotes.ok && remotes.text !== ''
+    return { isRepo: true, branch, ahead, behind, upstream, headExists, hasRemote }
+  }
+
+  /**
+   * `git fetch` —— 只拉远程引用（更新 `refs/remotes/*`），**不动工作树与本地分支**。
+   *
+   * 无远程仓库 ⇒ 明确失败（`未配置远程仓库`）。不检查 `workspaceIdle`：fetch 不写
+   * 工作树，agent 正在该工作区跑也可以安全执行（「刷新」按钮会顺带调它）。
+   * 远程不可达 / 无凭据 ⇒ 按 stderr 归类成中文错误（不静默重试）。
+   * @param path - 工作区目录。
+   */
+  @Remote('fetch')
+  async fetch(path: string): Promise<{
+    success: boolean
+    error?: string
+    /** 失败原因分类（`no-remote` / `auth` / `unreachable` / `other`）。 */
+    reason?: string
+    /** 是否配置了远程仓库。 */
+    hasRemote: boolean
+    /** `git fetch` 的引用更新摘要（无更新时为空串）。 */
+    summary: string
+  }> {
+    if (!await isGitRepo(path)) return { success: false, error: '当前工作区不是 git 仓库', reason: 'not-repo', hasRemote: false, summary: '' }
+    const hasRemote = (await gitRemoteNames(path)).length > 0
+    if (!hasRemote) return { success: false, error: '未配置远程仓库，无法抓取', reason: 'no-remote', hasRemote: false, summary: '' }
+    const result = await runGitRemote(path, ['fetch'])
+    if (!result.ok) {
+      const { reason, error } = classifyRemoteFailure(result.stderr, 'fetch')
+      return { success: false, error, reason, hasRemote, summary: '' }
+    }
+    return { success: true, hasRemote, summary: result.stderr !== '' ? result.stderr : result.stdout }
+  }
+
+  /**
+   * `git pull --no-rebase` —— **先拉后推**的拉取动作；**显式 `--no-rebase`**。
+   *
+   * 不静默 rebase（需求单 `zAIgV`）：`git pull` 的默认行为取决于用户 git 配置的
+   * `pull.rebase`，所以**必须显式传 `--no-rebase`**，不能依赖默认值。
+   *
+   * 冲突处理（2026-12-31 本阶段裁决，合并冲突屏尚未实现）：pull 发生合并冲突 ⇒
+   * **立即 `git merge --abort`** 把仓库恢复到操作前状态（清理 `MERGE_HEAD`、还原被合并
+   * 改动的文件），并返回明确错误「远程有冲突改动，需要手动处理」。中止后**验证**工作树
+   * 确实回到操作前（porcelain 快照一致 + 无 `MERGE_HEAD` + HEAD 未动），不一致时如实说明。
+   *
+   * 若仓库在拉取前**已经**处于未结清的合并/变基/拣选态 ⇒ 直接拒绝（不去中止用户原本的
+   * 操作现场）。
+   * @param path - 工作区目录。
+   */
+  @Remote('pull')
+  async pull(path: string): Promise<{
+    success: boolean
+    error?: string
+    /** 失败原因分类（`no-remote` / `conflict` / `auth` / `unreachable` / `other`）。 */
+    reason?: string
+    /** 是否因合并冲突失败。 */
+    conflict: boolean
+    /** 冲突后是否已成功中止合并（仓库回到拉取前状态）。 */
+    aborted: boolean
+    /** 拉取前的 HEAD（空仓库为空串）。 */
+    previousHead: string
+    /** 拉取后（或中止后）的 HEAD。 */
+    head: string
+  }> {
+    const empty = { conflict: false, aborted: false, previousHead: '', head: '' }
+    if (!await isGitRepo(path)) return { success: false, error: '当前工作区不是 git 仓库', reason: 'not-repo', ...empty }
+    const hasRemote = (await gitRemoteNames(path)).length > 0
+    if (!hasRemote) return { success: false, error: '未配置远程仓库，无法拉取', reason: 'no-remote', ...empty }
+    if (!this.workspaceIdle(path)) return { success: false, error: 'Agent 正在该工作区工作，暂不可拉取', reason: 'busy', ...empty }
+    const pending = await operationInProgress(path)
+    if (pending !== null) {
+      return { success: false, error: `仓库正处于未结清的${pending}中，请先处理后再拉取`, reason: 'in-progress', ...empty }
+    }
+    const headBefore = await runGitText(path, ['rev-parse', 'HEAD'])
+    const previousHead = headBefore.ok ? headBefore.text : ''
+    const statusBefore = await runGitTextRaw(path, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])
+    const beforeSnapshot = statusBefore.ok ? statusBefore.raw : ''
+    // ⚠️ **必须显式 `--no-rebase`**（不静默 rebase）；`--no-edit` 避免合并提交弹编辑器。
+    const result = await runGitRemote(path, ['pull', '--no-rebase', '--no-edit'])
+    if (result.ok) {
+      const headAfter = await runGitText(path, ['rev-parse', 'HEAD'])
+      return { success: true, conflict: false, aborted: false, previousHead, head: headAfter.ok ? headAfter.text : previousHead }
+    }
+    // 失败：先判是否进入「合并中」（MERGE_HEAD）或工作树出现 unmerged 条目 —— 这才是冲突；
+    // 本地改动会被覆盖 / 无上游 / 远程不可达等都不会起合并，直接归类报错、不动仓库。
+    const mergeHead = await runGitText(path, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'])
+    const unmerged = await listUnmergedFiles(path)
+    const conflicted = mergeHead.ok || unmerged.length > 0
+    if (!conflicted) {
+      const { reason, error } = classifyRemoteFailure(result.stderr, 'pull')
+      return { success: false, error, reason, conflict: false, aborted: false, previousHead, head: previousHead }
+    }
+    // 冲突 ⇒ 立即中止合并，绝不留冲突态给用户（合并冲突屏尚未实现）。
+    const abort = await runGitText(path, ['merge', '--abort'])
+    if (!abort.ok) {
+      return {
+        success: false,
+        reason: 'conflict',
+        conflict: true,
+        aborted: false,
+        previousHead,
+        head: previousHead,
+        error: `远程有冲突改动，需要手动处理；自动中止合并失败（${abort.stderr || '未知原因'}），仓库可能仍处于合并中，请手动执行 git merge --abort`,
+      }
+    }
+    // 中止后验证工作树确实回到操作前：无 MERGE_HEAD + porcelain 快照一致 + HEAD 未动。
+    const mergeHeadAfter = await runGitText(path, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'])
+    const statusAfter = await runGitTextRaw(path, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])
+    const afterSnapshot = statusAfter.ok ? statusAfter.raw : ''
+    const headAfter = await runGitText(path, ['rev-parse', 'HEAD'])
+    const head = headAfter.ok ? headAfter.text : previousHead
+    const restored = !mergeHeadAfter.ok && afterSnapshot === beforeSnapshot && (previousHead === '' || head === previousHead)
+    if (!restored) {
+      return {
+        success: false,
+        reason: 'conflict',
+        conflict: true,
+        aborted: true,
+        previousHead,
+        head,
+        error: '远程有冲突改动，需要手动处理；已执行中止合并，但工作区未能完全恢复到拉取前状态，请用 git status 检查',
+      }
+    }
+    return {
+      success: false,
+      reason: 'conflict',
+      conflict: true,
+      aborted: true,
+      previousHead,
+      head,
+      error: '远程有冲突改动，需要手动处理（已自动中止合并，工作区已恢复到拉取前状态）',
+    }
+  }
+
+  /**
+   * `git push` —— 推送当前分支到上游。
+   *
+   * **一律禁用强制推送**：命令固定为 `git push`，不接 `--force` / `-f` / `--force-with-lease`
+   * 任何形态（需求单硬约束：绝不强推）。非快进 ⇒ 失败并说明「远程有本地没有的提交，
+   * 请先拉取后再推送」；无远程 / 无上游 / 无凭据 ⇒ 分别给出明确中文错误，不静默重试。
+   * @param path - 工作区目录。
+   */
+  @Remote('push')
+  async push(path: string): Promise<{
+    success: boolean
+    error?: string
+    /** 失败原因分类（`no-remote` / `no-upstream` / `non-fast-forward` / `auth` / `unreachable` / `other`）。 */
+    reason?: string
+    /** 是否真的把提交推到了远程。 */
+    pushed: boolean
+  }> {
+    if (!await isGitRepo(path)) return { success: false, error: '当前工作区不是 git 仓库', reason: 'not-repo', pushed: false }
+    const hasRemote = (await gitRemoteNames(path)).length > 0
+    if (!hasRemote) return { success: false, error: '未配置远程仓库，无法推送', reason: 'no-remote', pushed: false }
+    if (!this.workspaceIdle(path)) return { success: false, error: 'Agent 正在该工作区工作，暂不可推送', reason: 'busy', pushed: false }
+    const result = await runGitRemote(path, ['push'])
+    if (result.ok) return { success: true, pushed: true }
+    const { reason, error } = classifyRemoteFailure(result.stderr, 'push')
+    return { success: false, error, reason, pushed: false }
+  }
+
   /**
    * 该文件是否未跟踪（`??`）。
    * @param path - 工作区目录。
@@ -790,6 +992,123 @@ export function isSameWorkspace(a: string, b: string): boolean {
  * @see GitCoreService.workspaceIdle
  */
 const runningWorkspaces = new Map<string, string>()
+
+// ── 远程操作（fetch / pull / push）辅助（2026-12-31 第四阶段）─────────────
+
+/**
+ * 远程操作的 git 执行包装：`GIT_TERMINAL_PROMPT=0` 禁掉终端凭据提示。
+ *
+ * 不加它的话无凭据时 git 会卡在交互提示上（host 是后台进程，永远等不到输入），
+ * RPC 就一直挂起。显式关掉提示后 git 立刻以「could not read Username」失败，
+ * 归类成「无凭据 / 鉴权失败」的中文错误返回，不静默重试。
+ * 其它环境变量（PATH / 用户配置 / 凭据 helper）原样继承。
+ */
+function runGitRemote(cwd: string, args: string[]): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+  return new Promise(resolvePromise => {
+    const child = spawn('git', [...gitSafeDirectoryArgs(cwd), ...args], {
+      cwd,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      shell: false,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString() })
+    child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString() })
+    child.on('error', () => resolvePromise({ ok: false, stdout: '', stderr: 'spawn failed' }))
+    child.on('exit', code => resolvePromise({ ok: code === 0, stdout: stdout.trim(), stderr: stderr.trim() }))
+  })
+}
+
+/**
+ * 仓库配置的远程名列表（`git remote`）。非仓库 / git 缺失 → 空数组。
+ * @param cwd - 仓库目录。
+ */
+async function gitRemoteNames(cwd: string): Promise<string[]> {
+  const result = await runGitText(cwd, ['remote'])
+  if (!result.ok || result.text === '') return []
+  return result.text.split('\n').map(line => line.trim()).filter(Boolean)
+}
+
+/**
+ * 仓库是否处于**未结清的**合并 / 变基 / 拣选 / 回滚中。
+ *
+ * 返回中文操作名（`合并` / `变基` / `拣选` / `回滚`），或在无进行中操作时返回 `null`。
+ * 判据只读 git 自己的状态文件（`rev-parse --verify` 查 `MERGE_HEAD` / `REBASE_HEAD` /
+ * `CHERRY_PICK_HEAD` / `REVERT_HEAD`），不猜、不看输出文案。
+ *
+ * 用途：`pull` 之前先判——若用户已经手里有一个未结清的操作，不去中止它（那是用户
+ * 原本的现场），直接拒绝并提示先处理。
+ * @param cwd - 仓库目录。
+ */
+async function operationInProgress(cwd: string): Promise<string | null> {
+  const checks: [string, string][] = [
+    ['MERGE_HEAD', '合并'],
+    ['REBASE_HEAD', '变基'],
+    ['CHERRY_PICK_HEAD', '拣选'],
+    ['REVERT_HEAD', '回滚'],
+  ]
+  for (const [ref, label] of checks) {
+    const result = await runGitText(cwd, ['rev-parse', '--verify', '--quiet', ref])
+    if (result.ok) return label
+  }
+  return null
+}
+
+/**
+ * 当前 index 里的 unmerged（冲突）文件路径列表（`git ls-files --unmerged -z`）。
+ *
+ * `--unmerged` 每条记录以 stage 号区分（1 base / 2 ours / 3 theirs），同一路径最多三条；
+ * 这里只去重取路径。输出以 NUL 分隔（`-z`），故不做 trim。
+ * @param cwd - 仓库目录。
+ */
+async function listUnmergedFiles(cwd: string): Promise<string[]> {
+  const raw = await runGitTextRaw(cwd, ['ls-files', '--unmerged', '-z'])
+  if (!raw.ok || raw.raw === '') return []
+  const paths = new Set<string>()
+  for (const record of raw.raw.split('\0')) {
+    if (record === '') continue
+    // 格式：`<mode> <object> <stage>\t<path>`
+    const tab = record.indexOf('\t')
+    if (tab === -1) continue
+    paths.add(record.slice(tab + 1))
+  }
+  return [...paths]
+}
+
+/**
+ * 把远程操作（fetch / pull / push）的 git stderr 归类成明确的中文错误。
+ *
+ * 验证环境常无远程 / 无凭据 / 远程不可达；**不静默重试、不掩盖失败**，把 git 原文保留
+ * 在错误里便于排查，前面给出用户能看懂的中文结论。归类顺序按「最能说明问题」的优先：
+ *   · 推送被拒且非快进 ⇒ `non-fast-forward`（提示先拉取）
+ *   · 无上游 ⇒ `no-upstream`
+ *   · 鉴权 / 凭据 ⇒ `auth`
+ *   · 远程不存在 / 不可达 ⇒ `unreachable`
+ *   · 其余 ⇒ `other`（仍给出中文结论 + 原文）
+ * @param stderr - git 的 stderr（已 trim）。
+ * @param action - 动作名（`fetch` / `pull` / `push`，仅用于错误文案）。
+ */
+function classifyRemoteFailure(stderr: string, action: 'fetch' | 'pull' | 'push'): { reason: string; error: string } {
+  const text = stderr
+  const detail = text === '' ? '' : `（git：${text.split('\n')[0]}）`
+  if (/non-fast-forward|fetch first|\[rejected\]|rejected.*non-fast-forward/i.test(text) || (action === 'push' && /\(non-fast-forward\)/.test(text))) {
+    return { reason: 'non-fast-forward', error: `远程有本地没有的提交，推送被拒（非快进）。请先拉取后再推送${detail}` }
+  }
+  if (/no upstream branch|has no upstream|There is no tracking information/i.test(text)) {
+    return { reason: 'no-upstream', error: `当前分支没有配置上游分支，无法${action === 'pull' ? '拉取' : action === 'push' ? '推送' : '抓取'}${detail}` }
+  }
+  if (/Authentication failed|could not read Username|terminal prompts disabled|Permission denied|access denied|invalid username or password|401|403/i.test(text)) {
+    return { reason: 'auth', error: `远程鉴权失败（无凭据或无权限），请检查远程仓库的访问凭据${detail}` }
+  }
+  if (/does not appear to be a git repository|Could not read from remote repository|repository not found|No such file or directory|Could not resolve host|unable to access|Network is unreachable|Connection refused/i.test(text)) {
+    return { reason: 'unreachable', error: `远程仓库不可达${detail}` }
+  }
+  if (/No configured push destination|No remote repository specified|does not have any commits yet/i.test(text)) {
+    return { reason: 'no-remote', error: `未配置远程仓库，无法${action === 'pull' ? '拉取' : action === 'push' ? '推送' : '抓取'}${detail}` }
+  }
+  return { reason: 'other', error: `${action === 'pull' ? '拉取' : action === 'push' ? '推送' : '抓取'}失败${detail === '' ? '' : detail}` }
+}
 
 // ── 待注入的 git 操作（内存存储，sessionId → operations[]）──────────────
 

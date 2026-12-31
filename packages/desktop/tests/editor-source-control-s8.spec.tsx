@@ -114,6 +114,17 @@ function makeFetch(options: { failWrites?: Record<string, string> } = {}) {
     if (u.includes('/api/gitCore/recentLog')) {
       return { ok: true, json: async () => ({ result: { ok: true, value: { commits: gitFixtures.commits } } }) }
     }
+    if (u.includes('/api/gitCore/aheadBehind')) {
+      return { ok: true, json: async () => ({ result: { ok: true, value: {
+        isRepo: gitFixtures.isRepo,
+        branch: gitFixtures.branch,
+        ahead: gitFixtures.ahead,
+        behind: gitFixtures.behind,
+        upstream: 'origin/main',
+        headExists: gitFixtures.headExists,
+        hasRemote: true,
+      } } }) }
+    }
     // 写接口：失败文案可配置；否则成功。
     const failMessage = options.failWrites?.[method]
     if (failMessage !== undefined) {
@@ -387,12 +398,12 @@ describe('3 · 写操作按钮：本阶段接上的 4 个能力可点，其余�
     expect(view.querySelector<HTMLButtonElement>('[data-scm-action="stage-all"]')!.disabled).toBe(false)
   })
 
-  it('提交 / 提交并推送 / 行内查看变更 / 头部变更图谱·刷新·更多 / 最近提交 history：**仍 disabled** 且 title 说明缺什么能力', async () => {
+  it('提交并推送 / 行内查看变更 / 头部变更图谱·刷新·更多 / 最近提交 history：**仍 disabled** 且 title 说明缺什么能力', async () => {
     await mount()
     await openSourceControl()
     const view = container.querySelector<HTMLElement>('[data-source-control-view]')!
-    // 仍 disabled 的那批（本阶段不做它们的接口）
-    const stillDisabled = ['commit-push', 'graph', 'refresh', 'more', 'history']
+    // 仍 disabled 的那批（本阶段不做它们的接口；提交并推送与刷新第四阶段已接上）
+    const stillDisabled = ['graph', 'more', 'history']
     for (const action of stillDisabled) {
       const btn = view.querySelector<HTMLButtonElement>(`[data-scm-action="${action}"]`)!
       expect(btn.disabled, `${action} 必须仍 disabled`).toBe(true)
@@ -405,13 +416,41 @@ describe('3 · 写操作按钮：本阶段接上的 4 个能力可点，其余�
     const openDiff = view.querySelector<HTMLButtonElement>('[data-scm-action="open-diff"]')!
     expect(openDiff.disabled).toBe(true)
     expect(openDiff.getAttribute('title')).toBe(SCM_DISABLED_TITLES.openDiff)
-    // 关键写操作按钮的 title 文案（「缺 xx 接口」）
-    expect(view.querySelector('[data-scm-action="commit-push"]')!.getAttribute('title')).toBe(SCM_DISABLED_TITLES.commitAndPush)
+    // 关键写操作按钮的 title 文案（「缺 xx 接口」）：仍 disabled 的「更多」保持原说明
+    expect(view.querySelector('[data-scm-action="more"]')!.getAttribute('title')).toBe(SCM_DISABLED_TITLES.more)
     // 全部 `[data-scm-action]` 里仍 disabled 的都带 title
     for (const btn of Array.from(view.querySelectorAll<HTMLButtonElement>('[data-scm-action]'))) {
       if (!btn.disabled) continue
       expect(btn.getAttribute('title'), `${btn.getAttribute('data-scm-action')} 必须 disabled 时带 title`).toBeTruthy()
     }
+  })
+
+  it('★ 第四阶段接上的 3 个能力：提交并推送 / 分支 chip 同步（↑N ↓M）/ 刷新 —— 不再 disabled（但提交信息为空时提交并推送仍 disabled）', async () => {
+    await mount()
+    await openSourceControl()
+    const view = container.querySelector<HTMLElement>('[data-source-control-view]')!
+    // 刷新：不再 disabled（点击走 `fetch` + 重读状态）
+    expect(view.querySelector<HTMLButtonElement>('[data-scm-action="refresh"]')!.disabled).toBe(false)
+    // 同步钮：在分支 chip 内，可点、无 disabled
+    const sync = view.querySelector<HTMLButtonElement>('[data-scm-action="sync"]')!
+    expect(sync).not.toBeNull()
+    expect(sync.disabled).toBe(false)
+    expect(sync.getAttribute('title')).toBe(SCM_DISABLED_TITLES.sync)
+    // 分支 chip 的 ↑N ↓M 读数来自 aheadBehind（夹具 ahead=1 behind=0）
+    expect(view.querySelector('[data-scm-ahead]')!.textContent).toBe('1')
+    expect(view.querySelector('[data-scm-behind]')!.textContent).toBe('0')
+    // 提交并推送：提交信息为空时 disabled；填了信息就可点（与「提交」同一条判据）
+    const commitPush = view.querySelector<HTMLButtonElement>('[data-scm-action="commit-push"]')!
+    expect(commitPush.disabled).toBe(true)
+    const input = view.querySelector<HTMLInputElement>('[data-scm-commit-input]')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(input, 'feat: 提交并推送')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      await new Promise(r => setTimeout(r, 20))
+    })
+    expect(view.querySelector<HTMLButtonElement>('[data-scm-action="commit-push"]')!.disabled).toBe(false)
+    expect(view.querySelector<HTMLButtonElement>('[data-scm-action="commit-push"]')!.getAttribute('title')).toBe(SCM_DISABLED_TITLES.commitAndPush)
   })
 
   it('★ 写操作接入：点「暂存全部」发 `gitCore/stageFiles`（传未暂存文件列表）；点已暂存行内 toggle 发 `gitCore/unstageFiles`', async () => {
@@ -640,5 +679,136 @@ describe('7 · 非仓库 / 无根降级（不画假分支假计数）', () => {
     expect(container.querySelector('[data-scm-empty="no-repo"]')?.textContent).toBe('当前工作区不是 git 仓库')
     // 不画假分支
     expect(container.querySelector('[data-scm-branch-chip]')?.textContent).not.toContain('main')
+  })
+})
+
+describe('8 · 第四阶段：提交并推送 / 同步（先拉后推）/ 刷新（fetch + 重读）', () => {
+  /** 在 S8 提交信息框里填一条消息。 */
+  async function typeCommitMessage(message: string): Promise<void> {
+    const input = container.querySelector<HTMLInputElement>('[data-scm-commit-input]')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(input, message)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      await new Promise(r => setTimeout(r, 20))
+    })
+  }
+
+  it('★ 「提交并推送」= 先 `gitCore/commitStaged`（只提交已暂存）再 `gitCore/push`，顺序正确；成功后清空提交信息', async () => {
+    chrome.calls.length = 0
+    await mount()
+    await openSourceControl()
+    await typeCommitMessage('feat: 提交并推送')
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-scm-action="commit-push"]')!.click()
+      await new Promise(r => setTimeout(r, 60))
+    })
+    const commitIndex = chrome.calls.findIndex(c => c.method === 'gitCore/commitStaged')
+    const pushIndex = chrome.calls.findIndex(c => c.method === 'gitCore/push')
+    expect(commitIndex).toBeGreaterThanOrEqual(0)
+    expect(pushIndex).toBeGreaterThan(commitIndex)
+    expect(chrome.calls[commitIndex]!.args).toEqual({ path: '/proj', message: 'feat: 提交并推送' })
+    expect(chrome.calls[pushIndex]!.args).toEqual({ path: '/proj' })
+    // 成功后输入框清空
+    expect(container.querySelector<HTMLInputElement>('[data-scm-commit-input]')!.value).toBe('')
+  })
+
+  it('★ 「提交并推送」中 commitStaged 失败 ⇒ 不再推（不发 `gitCore/push`），并弹错误告知', async () => {
+    vi.stubGlobal('fetch', makeFetch({ failWrites: { 'gitCore/commitStaged': '暂存区为空，没有可提交的内容' } }))
+    chrome.calls.length = 0
+    await mount()
+    await openSourceControl()
+    await typeCommitMessage('feat: 有空提交')
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-scm-action="commit-push"]')!.click()
+      await new Promise(r => setTimeout(r, 60))
+    })
+    expect(chrome.calls.some(c => c.method === 'gitCore/commitStaged')).toBe(true)
+    expect(chrome.calls.some(c => c.method === 'gitCore/push')).toBe(false)
+    expect(container.querySelector('[data-confirm-message]')?.textContent ?? '').toContain('暂存区为空')
+  })
+
+  it('★ 同步（分支 chip ↑N ↓M 按钮）= **先拉后推**：先 `gitCore/pull` 再 `gitCore/push`（顺序钉死）', async () => {
+    chrome.calls.length = 0
+    await mount()
+    await openSourceControl()
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-scm-action="sync"]')!.click()
+      await new Promise(r => setTimeout(r, 60))
+    })
+    const pullIndex = chrome.calls.findIndex(c => c.method === 'gitCore/pull')
+    const pushIndex = chrome.calls.findIndex(c => c.method === 'gitCore/push')
+    expect(pullIndex).toBeGreaterThanOrEqual(0)
+    expect(pushIndex).toBeGreaterThan(pullIndex)
+    expect(chrome.calls[pullIndex]!.args).toEqual({ path: '/proj' })
+    expect(chrome.calls[pushIndex]!.args).toEqual({ path: '/proj' })
+  })
+
+  it('★ 同步：`gitCore/pull` 因冲突失败（host 已中止合并）⇒ **不再推**，并弹「远程有冲突改动，需要手动处理」', async () => {
+    vi.stubGlobal('fetch', makeFetch({ failWrites: { 'gitCore/pull': '远程有冲突改动，需要手动处理（已自动中止合并，工作区已恢复到拉取前状态）' } }))
+    chrome.calls.length = 0
+    await mount()
+    await openSourceControl()
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-scm-action="sync"]')!.click()
+      await new Promise(r => setTimeout(r, 60))
+    })
+    expect(chrome.calls.some(c => c.method === 'gitCore/pull')).toBe(true)
+    expect(chrome.calls.some(c => c.method === 'gitCore/push')).toBe(false)
+    expect(container.querySelector('[data-confirm-message]')?.textContent ?? '').toContain('远程有冲突改动')
+  })
+
+  it('★ 无远程时点同步 ⇒ 明确错误（不静默重试）；点刷新 ⇒ `gitCore/fetch` 失败也要把错误说清且仍重读状态', async () => {
+    vi.stubGlobal('fetch', makeFetch({ failWrites: { 'gitCore/pull': '未配置远程仓库，无法拉取' } }))
+    chrome.calls.length = 0
+    await mount()
+    await openSourceControl()
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-scm-action="sync"]')!.click()
+      await new Promise(r => setTimeout(r, 60))
+    })
+    expect(container.querySelector('[data-confirm-message]')?.textContent ?? '').toContain('未配置远程仓库')
+    // 不发 push（pull 已失败，不硬推）
+    expect(chrome.calls.some(c => c.method === 'gitCore/push')).toBe(false)
+
+    // 刷新：调 `gitCore/fetch`（fetch 只拉引用不动工作树）；失败弹文案，并仍重新读状态
+    vi.stubGlobal('fetch', makeFetch({ failWrites: { 'gitCore/fetch': '未配置远程仓库，无法抓取' } }))
+    chrome.calls.length = 0
+    await mount()
+    await openSourceControl()
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-scm-action="refresh"]')!.click()
+      await new Promise(r => setTimeout(r, 80))
+    })
+    expect(chrome.calls.some(c => c.method === 'gitCore/fetch')).toBe(true)
+    expect(container.querySelector('[data-confirm-message]')?.textContent ?? '').toContain('未配置远程仓库')
+    // 失败后仍重新读了状态（panelStatus 被再次调用）
+    const statusCalls = chrome.calls.filter(c => c.method === 'gitCore/panelStatus').length
+    expect(statusCalls).toBeGreaterThanOrEqual(2)
+  })
+
+  it('★ 刷新成功：调 `gitCore/fetch` 并重读 `panelStatus` / `aheadBehind`（分支 chip 读数刷新）', async () => {
+    chrome.calls.length = 0
+    await mount()
+    await openSourceControl()
+    const before = chrome.calls.filter(c => c.method === 'gitCore/panelStatus').length
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-scm-action="refresh"]')!.click()
+      await new Promise(r => setTimeout(r, 80))
+    })
+    expect(chrome.calls.some(c => c.method === 'gitCore/fetch')).toBe(true)
+    // findIndex 之后不再追加旧调用 → 用长度对比
+    const after = chrome.calls.filter(c => c.method === 'gitCore/panelStatus').length
+    expect(after).toBeGreaterThan(before)
+    expect(chrome.calls.filter(c => c.method === 'gitCore/aheadBehind').length).toBeGreaterThanOrEqual(2)
+    // 成功后无错误弹窗
+    expect(container.querySelector('[data-confirm-message]')).toBeNull()
+  })
+
+  it('写门禁相关：`gitCore` 的 fetch/pull/push 均为写接口（只读的 aheadBehind 不入表）—— 源码守卫', () => {
+    const gateFile = readFileSync(join(process.cwd(), 'src/host/default-session-directory-gate.ts'), 'utf8')
+    const line = gateFile.match(/gitCore:\s*\[([^\]]*)\]/)?.[1] ?? ''
+    for (const name of ['fetch', 'pull', 'push']) expect(line).toContain(`'${name}'`)
+    expect(line).not.toContain("'aheadBehind'")
   })
 })

@@ -3054,6 +3054,21 @@ body[data-ds-dark-theme] .qpOverlay {
   color: var(--dsw-alias-label-secondary);
 }
 .scmChipArrow { display: inline-flex; align-items: center; gap: 2px; color: var(--dsw-alias-label-tertiary); font-size: calc(10px * var(--corum-ui-font-scale, 1)); }
+/* 分支 chip 上的同步钮（↑N ↓M）：先拉后推。透明无边框、继承 chip 口径，r0（visual-tokens 守门只允许 2 处 999px）。 */
+.scmChipSync {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  height: 18px;
+  padding: 0 2px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.scmChipSync:hover:not(:disabled) { background: var(--corum-glass-3); }
+.scmChipSync:disabled { opacity: 0.4; cursor: default; }
 .scmChipNum {
   font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
   font-size: calc(10.5px * var(--corum-ui-font-scale, 1));

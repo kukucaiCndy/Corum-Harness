@@ -171,10 +171,23 @@ export interface GitWriteResult {
  * 注意：callGitCore 把「非 ok 信封」「value undefined」都降级成 null，会把
  * `{ success:false, error }` 这一**正常返回的结果**吃掉 —— 写接口必须能拿到它，
  * 故单独走这条带错误直读的通道。
+ *
+ * 第四阶段（fetch / pull / push）的返回形状多了 `conflict` / `pushed` 等字段：
+ * 那条通道共用本函数，传 `empty` 作传输层失败时的兜底形状、`errorFallback` 作
+ * host 给不出错误文案时的兜底文案（不传则保持原 `{ success:false, error }` 行为）。
  * @param method - gitCore 方法名。
  * @param args - 方法参数。
+ * @param empty - 传输层失败 / 响应缺字段时的返回值（含 `success:false`）；缺省仅 `{ success:false }`。
+ * @param errorFallback - host 给不出错误文案时的兜底；缺省 `'操作失败'`。
  */
-async function callGitCoreWrite(method: string, args: Record<string, unknown>): Promise<GitWriteResult> {
+async function callGitCoreWrite<T extends { success: boolean; error?: string } = GitWriteResult>(
+  method: string,
+  args: Record<string, unknown>,
+  empty?: T,
+  errorFallback = '操作失败',
+): Promise<T | GitWriteResult> {
+  const failed = (error: string): T | GitWriteResult =>
+    empty !== undefined ? { ...empty, success: false, error } : { success: false, error }
   try {
     const rpcId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
     const endpoint = `gitCore/${method}`
@@ -183,19 +196,19 @@ async function callGitCoreWrite(method: string, args: Record<string, unknown>): 
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ type: 'client-request', rpcId, method: endpoint, payload: { args } }),
     })
-    if (!res.ok) return { success: false, error: `请求失败（HTTP ${res.status}）` }
-    const body = (await res.json()) as { result?: { ok?: boolean; value?: GitWriteResult; error?: { message?: string } | string } }
+    if (!res.ok) return failed(`请求失败（HTTP ${res.status}）`)
+    const body = (await res.json()) as { result?: { ok?: boolean; value?: T; error?: { message?: string } | string } }
     const result = body.result
-    if (result === undefined) return { success: false, error: '响应缺少 result' }
+    if (result === undefined) return failed('响应缺少 result')
     if (result.ok !== true) {
       const err = result.error
-      return { success: false, error: typeof err === 'string' ? err : (err?.message ?? '操作失败') }
+      return failed(typeof err === 'string' ? err : (err?.message ?? errorFallback))
     }
     const value = result.value
-    if (value === undefined) return { success: false, error: '响应缺少 value' }
+    if (value === undefined) return failed('响应缺少 value')
     return value
   } catch (error) {
-    return { success: false, error: error instanceof Error ? error.message : String(error) }
+    return failed(error instanceof Error ? error.message : String(error))
   }
 }
 
@@ -304,3 +317,110 @@ export async function stageGitLines(projectRoot: string, file: string, selection
 export async function unstageGitLines(projectRoot: string, file: string, selection: LineSelection[]): Promise<GitWriteResult> {
   return await callGitCoreWrite('unstageLines', { path: projectRoot, file, selection })
 }
+
+// ── 推送 / 拉取 / 抓取（第四阶段）RPC（`gitCore` 的 fetch / pull / push / aheadBehind）──
+
+/** `gitCore/aheadBehind` 的返回（分支 chip 的 `↑N ↓M` 与是否有远程）。 */
+export interface AheadBehindResult {
+  isRepo: boolean
+  branch: string
+  ahead: number
+  behind: number
+  upstream: string | null
+  headExists: boolean
+  hasRemote: boolean
+}
+
+/** `gitCore/fetch` 的返回。 */
+export interface FetchResult {
+  success: boolean
+  error?: string
+  reason?: string
+  hasRemote: boolean
+  summary: string
+}
+
+/** `gitCore/pull` 的返回（冲突时 `conflict:true` 且已 `git merge --abort`）。 */
+export interface PullResult {
+  success: boolean
+  error?: string
+  reason?: string
+  conflict: boolean
+  aborted: boolean
+  previousHead: string
+  head: string
+}
+
+/** `gitCore/push` 的返回（永不强推；非快进 / 无上游 / 无凭据都给明确错误）。 */
+export interface PushResult {
+  success: boolean
+  error?: string
+  reason?: string
+  pushed: boolean
+}
+
+/**
+ * 读当前分支相对上游的 `↑N ↓M`（分支 chip 显示用；只读，无副作用）。
+ * @param projectRoot - 工作区根。
+ */
+export async function fetchAheadBehind(projectRoot: string): Promise<AheadBehindResult> {
+  const empty: AheadBehindResult = { isRepo: false, branch: '', ahead: 0, behind: 0, upstream: null, headExists: false, hasRemote: false }
+  try {
+    const rpcId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
+    const endpoint = 'gitCore/aheadBehind'
+    const res = await fetch(`/api/${endpoint}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'client-request', rpcId, method: endpoint, payload: { args: { path: projectRoot } } }),
+    })
+    if (!res.ok) return empty
+    const body = (await res.json()) as { result?: { ok?: boolean; value?: AheadBehindResult } }
+    const result = body.result
+    if (result === undefined || result.ok !== true || result.value === undefined) return empty
+    const value = result.value
+    // 旧宿主 / 桩若没有 isRepo 字段（形状不对）⇒ 按空值降级，不产出 NaN/undefined 读数。
+    if (typeof value.isRepo !== 'boolean') return empty
+    return {
+      isRepo: value.isRepo,
+      branch: typeof value.branch === 'string' ? value.branch : '',
+      ahead: typeof value.ahead === 'number' && Number.isFinite(value.ahead) ? value.ahead : 0,
+      behind: typeof value.behind === 'number' && Number.isFinite(value.behind) ? value.behind : 0,
+      upstream: typeof value.upstream === 'string' && value.upstream !== '' ? value.upstream : null,
+      headExists: value.headExists === true,
+      hasRemote: value.hasRemote === true,
+    }
+  } catch {
+    return empty
+  }
+}
+
+/** `git fetch`（只拉远程引用，不动工作树）。 */
+export async function fetchGitRemote(projectRoot: string): Promise<FetchResult> {
+  return await callGitCoreWrite<FetchResult>(
+    'fetch',
+    { path: projectRoot },
+    { success: false, hasRemote: false, summary: '' },
+    '抓取失败',
+  ) as FetchResult
+}
+
+/** `git pull --no-rebase`（冲突时 host 侧已自动 `git merge --abort` 并返回错误）。 */
+export async function pullGitRemote(projectRoot: string): Promise<PullResult> {
+  return await callGitCoreWrite<PullResult>(
+    'pull',
+    { path: projectRoot },
+    { success: false, conflict: false, aborted: false, previousHead: '', head: '' },
+    '拉取失败',
+  ) as PullResult
+}
+
+/** `git push`（永不强推）。 */
+export async function pushGitRemote(projectRoot: string): Promise<PushResult> {
+  return await callGitCoreWrite<PushResult>(
+    'push',
+    { path: projectRoot },
+    { success: false, pushed: false },
+    '推送失败',
+  ) as PushResult
+}
+
