@@ -52,7 +52,7 @@ export const SCM_DISABLED_TITLES = {
   refresh: '刷新（抓取远程引用 + 重新读取状态）',
   more: '更多操作尚未接入（缺 stage / push / stash / blame / 冲突解决接口）',
   history: '变更图谱尚未接入（缺 log 拓扑接口）',
-  branch: '分支管理尚未接入（缺 listBranches 接线）',
+  branch: '分支管理',
   /** 分支 chip 上的「同步」（↑N ↓M）按钮：先拉后推。 */
   sync: '同步（先拉取再推送，不静默 rebase）',
   /** 保守默认 ①：未跟踪文件不提供「放弃改动」（不做 `git clean`，避免删掉未提交过的文件）。 */
@@ -81,6 +81,8 @@ export interface SourceControlActions {
   onDiscard: (files: string[]) => void
   /** 进入逐行暂存（S14 `MG9kv`）：点文件行触发（已暂存分区 `staged=true` / 未暂存分区 `false`）。 */
   onOpenLines: (file: string, staged: boolean) => void
+  /** 进入分支管理（S13 `mVjgJ`）：点头部分支 chip 触发。 */
+  onOpenBranches: () => void
 }
 
 export interface SourceControlViewProps {
@@ -347,10 +349,21 @@ export function SourceControlView({
         </button>
         <span className={css.scmHeadTitle}>源代码管理</span>
         {/* 分支 chip `MRtpr`（h22 · 1px 描边 · `$glass-2` · r999 圆点口径）：分支名 + ↑N ↓M；
-            点 chip 上的同步钮走「先拉后推」（`pull --no-rebase` → `push`），与需求单 `zAIgV` 一致。 */}
+            分支名区是**进入 S13 分支管理**的入口（`MRtpr` = chip · 分支管理，需求单矛盾 #5），
+            ↑N ↓M 是独立的同步按钮（先拉后推，`zAIgV`）—— 两个按钮并列不嵌套（避免嵌套点击歧义）。 */}
         <span className={css.scmBranchChip} data-scm-branch-chip="" title={SCM_DISABLED_TITLES.branch}>
-          <GitBranch size={11} strokeWidth={1.8} className={css.scmChipIcon} />
-          <span className={css.scmChipName}>{branch ?? '未打开仓库'}</span>
+          <button
+            type="button"
+            className={css.scmChipBranchBtn}
+            disabled={branch === null || busy}
+            title={branch === null ? '当前工作区不是 git 仓库' : '分支管理'}
+            aria-label="分支管理"
+            data-scm-action="branches"
+            onClick={() => { if (branch !== null && !busy) actions.onOpenBranches() }}
+          >
+            <GitBranch size={11} strokeWidth={1.8} className={css.scmChipIcon} />
+            <span className={css.scmChipName}>{branch ?? '未打开仓库'}</span>
+          </button>
           {branch !== null && (
             <button
               type="button"

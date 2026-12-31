@@ -250,6 +250,207 @@ export class GitCoreService extends TypertRemoteService {
     return { commits }
   }
 
+  // ── 分支管理（S13 `mVjgJ`；2026-12-31 第五阶段新增）─────────────────────
+  //
+  // `listBranches`（只读，含当前标记 + 最后提交相对时间）与 `switchBranch`
+  // （写，带 idle 门禁 + 分支名护栏）是第一轮既有接口，**保持不动**（旧
+  // `corum-ui-commit-card` 的 `GitPanelDock` 仍在用）。S13 分支屏新增以下三项：
+  //   · `branchOverview`（只读）：一次给出当前分支 / 上游 / ↑↓ / 本地分支（含上游与
+  //     增减）/ 远程分支 —— 远程分支标记与每个分支的 `↑N ↓M` 只有它给得出；
+  //   · `switchBranchSafe`（写）：切换前的**未提交改动保护**（暂存区/工作区有内容一律
+  //     拒绝，不自动 stash、不自动丢弃、绝不加 `-f`/`--force`）；成功后 `switchBranch`
+  //     同样拒绝这些情况（见其实现）；
+  //   · 远程分支「检出」经 `switchBranchSafe(branch, remote: true)` 走 `git switch --track`。
+
+  /**
+   * 分支总览（S13 分支屏只读数据面）。
+   *
+   * 与 `listBranches` 的分工：后者只有本地分支名 + 相对时间（旧 `GitPanelDock` 的
+   * 形状，不动它）；本接口补 S13 屏幕要的全部读数：
+   *   · `current` / `headExists` / `upstream` / `ahead` / `behind`（当前分支与上游）；
+   *   · `local[]`：本地分支（`name` / `current` / `shortHash` / `lastCommitRelative` /
+   *     `upstream` / `ahead` / `behind`，后两项来自 `%(upstream:track,nobracket)`，
+   *     无上游为 `null`）；
+   *   · `remote[]`：远程跟踪分支（`name` 如 `origin/main` / `shortHash` /
+   *     `lastCommitRelative`）。
+   * 全用 `for-each-ref` + `rev-list --left-right --count`：空仓库（HEAD 未诞生）时
+   * `for-each-ref` 仍正常退出且列表为空，不会把 `fatal: ambiguous 'HEAD'` 带出来。
+   * 非仓库 / git 不可用 ⇒ `isRepo:false` 空形状（不画假分支）。
+   * @param path - 工作区目录。
+   */
+  @Remote('branchOverview')
+  async branchOverview(path: string): Promise<{
+    isRepo: boolean
+    headExists: boolean
+    current: string
+    upstream: string | null
+    ahead: number
+    behind: number
+    local: {
+      name: string
+      current: boolean
+      shortHash: string
+      lastCommitRelative: string
+      upstream: string | null
+      ahead: number
+      behind: number
+    }[]
+    remote: {
+      name: string
+      shortHash: string
+      lastCommitRelative: string
+    }[]
+  }> {
+    const empty = { isRepo: false, headExists: false, current: '', upstream: null, ahead: 0, behind: 0, local: [], remote: [] }
+    if (!await isGitRepo(path)) return empty
+    const head = await runGitText(path, ['rev-parse', '--verify', '--quiet', 'HEAD'])
+    const headExists = head.ok
+    // `--abbrev-ref HEAD` 在空仓库里会 exit 128（`ambiguous 'HEAD'`）⇒ 用 `symbolic-ref --short`
+    // 兜底：它不看对象是否存在，只读 HEAD 指向哪个 ref（空仓库也能给出 `refs/heads/main`）。
+    const branchResult = await runGitText(path, ['symbolic-ref', '--short', 'HEAD'])
+    const current = branchResult.ok ? branchResult.text : ''
+    // 当前分支的上游与 ↑↓（与 `aheadBehind` 同源）。
+    const upstreamRaw = await runGitText(path, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'])
+    const upstream: string | null = upstreamRaw.ok && upstreamRaw.text !== '' ? upstreamRaw.text : null
+    let ahead = 0
+    let behind = 0
+    if (upstream !== null) {
+      const ab = await runGitText(path, ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}'])
+      if (ab.ok) {
+        const parts = ab.text.split('\t')
+        ahead = Number(parts[0] ?? '0') || 0
+        behind = Number(parts[1] ?? '0') || 0
+      }
+    }
+    // 本地分支：`%(upstream:track,nobracket)` 形如 `ahead 1, behind 2`（空格分隔逗号 + 空格）；
+    // 无上游时该字段为空串。**不带 `:nobracket`** 时是 `[ahead 1]`，解析前要剥方括号。
+    const localRaw = await runGitText(path, [
+      'for-each-ref',
+      '--format=%(refname:short)\t%(objectname:short)\t%(committerdate:relative)\t%(upstream:short)\t%(upstream:track,nobracket)',
+      'refs/heads/',
+    ])
+    const local: {
+      name: string
+      current: boolean
+      shortHash: string
+      lastCommitRelative: string
+      upstream: string | null
+      ahead: number
+      behind: number
+    }[] = []
+    if (localRaw.ok) {
+      for (const line of localRaw.text.split('\n')) {
+        if (line === '') continue
+        const [name, shortHash, lastCommitRelative, upstreamShort, track] = line.split('\t')
+        const parsed = parseUpstreamTrack(track ?? '')
+        const upstreamName = (upstreamShort ?? '') !== '' ? (upstreamShort as string) : null
+        local.push({
+          name: name ?? '',
+          current: (name ?? '') === current,
+          shortHash: shortHash ?? '',
+          lastCommitRelative: lastCommitRelative ?? '',
+          upstream: upstreamName,
+          ahead: parsed.ahead,
+          behind: parsed.behind,
+        })
+      }
+    }
+    // 远程跟踪分支：`%(refname:short)` 形如 `origin/main`（remote 前缀已在短名里）。
+    // 符号引用（`origin/HEAD`）排除掉 —— 它不是分支，画出来会多一个点不动的行。
+    const remoteRaw = await runGitText(path, [
+      'for-each-ref',
+      '--format=%(refname:short)\t%(objectname:short)\t%(committerdate:relative)\t%(symref)',
+      'refs/remotes/',
+    ])
+    const remote: { name: string; shortHash: string; lastCommitRelative: string }[] = []
+    if (remoteRaw.ok) {
+      for (const line of remoteRaw.text.split('\n')) {
+        if (line === '') continue
+        const [name, shortHash, lastCommitRelative, symref] = line.split('\t')
+        if ((symref ?? '') !== '') continue
+        if ((name ?? '') === '') continue
+        remote.push({ name: name!, shortHash: shortHash ?? '', lastCommitRelative: lastCommitRelative ?? '' })
+      }
+    }
+    return { isRepo: true, headExists, current, upstream, ahead, behind, local, remote }
+  }
+
+  /**
+   * 带**未提交改动保护**的分支切换（S13 分支屏的写入口）。
+   *
+   * 用户 2026-12-31 硬约束（第五阶段）：有未提交改动时**默认拒绝切换 + 明确提示**；
+   * **不自动 stash、不自动丢弃、不强制切换**（`-f` / `--force` 一律禁用）。故本方法
+   * 在切之前逐条判：
+   *   ① 分支名护栏（`isSafeBranchName`，拒 `-` 开头 ⇒ 挡 `-f` / `--orphan` 参数注入）；
+   *   ② Agent idle 门禁（`workspaceIdle`，同一棵工作树的任何会话在跑都拒）；
+   *   ③ **未提交改动保护**：暂存区有内容 / 工作区有改动 / 两者都有 ⇒ 拒绝并列出改了什么
+   *      （不自动处理，让用户先自己提交或暂存）；
+   *   ④ 未结清的合并/变基/拣选/回滚中 ⇒ 拒绝（先让用户处理完）。
+   * 远程分支「检出」：`remote=true` ⇒ `git switch --track <remote/branch>`（本地没有同名
+   * 分支时才成功；已存在时 git 自己报 `already exists`，原样返回 —— 不去猜用户想切哪个）。
+   * @param path - 工作区目录。
+   * @param branch - 目标分支名（本地名；`remote=true` 时为 `origin/main` 形状的远程短名）。
+   * @param remote - 是否把 `branch` 当远程跟踪分支检出（默认 `false` = 本地分支）。
+   */
+  @Remote('switchBranchSafe')
+  async switchBranchSafe(path: string, branch: string, remote: boolean): Promise<{
+    success: boolean
+    error?: string
+    /** 失败原因分类（`invalid-name` / `busy` / `dirty` / `in-progress` / `not-found` / `other`）。 */
+    reason?: string
+    /** `dirty` 时如实列出未提交改动（暂存区 / 工作区两侧）。 */
+    dirty?: { staged: string[]; unstaged: string[] }
+    /** 是否真的切到了目标分支。 */
+    switched: boolean
+  }> {
+    if (!isSafeBranchName(branch)) return { success: false, error: `分支名不合法：${branch}`, reason: 'invalid-name', switched: false }
+    if (!this.workspaceIdle(path)) return { success: false, error: 'Agent 正在该工作区工作，暂不可切换分支', reason: 'busy', switched: false }
+    const pending = await operationInProgress(path)
+    if (pending !== null) {
+      return { success: false, error: `仓库正处于未结清的${pending}中，请先处理后再切换分支`, reason: 'in-progress', switched: false }
+    }
+    // ③ 未提交改动保护：porcelain 的 `-z` 记录拆出 staged / unstaged 两列，
+    // 只要任一侧非空就拒绝（**不做自动 stash / 自动丢弃**）。
+    const porcelain = await runGitTextRaw(path, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])
+    if (!porcelain.ok) return { success: false, error: porcelain.stderr || '读取 git 状态失败', reason: 'other', switched: false }
+    const staged: string[] = []
+    const unstaged: string[] = []
+    for (const entry of parsePorcelainZText(porcelain.raw)) {
+      if (entry.staged !== '') staged.push(entry.path)
+      if (entry.unstaged !== '') unstaged.push(entry.path)
+    }
+    if (staged.length > 0 || unstaged.length > 0) {
+      return {
+        success: false,
+        reason: 'dirty',
+        switched: false,
+        dirty: { staged, unstaged },
+        error: describeDirtyRefusal(staged, unstaged),
+      }
+    }
+    // 目标是否存在：报错信息要比 git 的 `invalid reference` 更直白。
+    if (remote) {
+      const ref = await runGitText(path, ['show-ref', '--verify', '--quiet', `refs/remotes/${branch}`])
+      if (!ref.ok) return { success: false, error: `远程分支不存在：${branch}`, reason: 'not-found', switched: false }
+    } else {
+      const ref = await runGitText(path, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`])
+      if (!ref.ok) return { success: false, error: `分支不存在：${branch}`, reason: 'not-found', switched: false }
+    }
+    // ④ 用 `git switch`（git ≥2.23）而不是 `checkout`（`checkout -- <name>` 是恢复文件语义）。
+    // `remote=true` ⇒ `--track` 建本地分支并切过去（git 自己在同名分支已存在时拒绝）。
+    // **任何情况下都不加 `-f` / `--force` / `--discard-changes`**。
+    const args = remote ? ['switch', '--track', branch] : ['switch', branch]
+    const result = await runGitText(path, args)
+    if (!result.ok) return { success: false, error: result.stderr || '切换分支失败', reason: 'other', switched: false }
+    // 切完再校验 HEAD 确实指向目标（失败不静默：如实报错让人看 git status）。
+    const after = await runGitText(path, ['symbolic-ref', '--short', 'HEAD'])
+    const afterBranch = after.ok ? after.text : ''
+    if (afterBranch === '' || (remote ? afterBranch === branch : afterBranch !== branch)) {
+      return { success: false, error: `切换后 HEAD 未指向目标分支（当前：${afterBranch || '未知'}）`, reason: 'other', switched: false }
+    }
+    return { success: true, switched: true }
+  }
+
   /**
    * 切换分支。
    *
@@ -258,6 +459,9 @@ export class GitCoreService extends TypertRemoteService {
    * ② 分支名严格校验（防 `-f` / `--orphan` 一类**参数注入**：`git checkout <branch>`
    * 会把以 `-` 开头的 token 当选项）；③ 用 `git switch` 而非 `git checkout`——
    * `checkout -- <name>` 是「恢复文件」语义，名字撞同名文件时会歧义。
+   *
+   * ⑤（第五阶段补）**未提交改动保护**：暂存区有内容 / 工作区有改动 ⇒ 默认拒绝并说明
+   * 有什么改动（**不自动 stash、不丢弃**）。
    * @param path - 工作区目录。
    * @param branch - 目标分支名（本地或远程跟踪分支短名）。
    */
@@ -265,6 +469,9 @@ export class GitCoreService extends TypertRemoteService {
   async switchBranch(path: string, branch: string): Promise<{ success: boolean; error?: string }> {
     if (!isSafeBranchName(branch)) return { success: false, error: `分支名不合法：${branch}` }
     if (!this.workspaceIdle(path)) return { success: false, error: 'Agent 正在该工作区工作，暂不可切换分支' }
+    // ⑤ 未提交改动保护：与 `switchBranchSafe` 同一条判据（任何写入口都不许在脏工作树上切分支）。
+    const dirtyGuard = await describeDirtyWorktree(path)
+    if (dirtyGuard !== null) return { success: false, error: dirtyGuard }
     // 用 `switch`（git ≥2.23）而不是 `checkout`：`checkout -- <name>` 是**恢复文件**语义，
     // 名字与工作树里任一文件同名时会歧义甚至误删改动；`switch` 只接受分支，无此歧义。
     const result = await runGitText(path, ['switch', branch])
@@ -1074,6 +1281,62 @@ async function listUnmergedFiles(cwd: string): Promise<string[]> {
     paths.add(record.slice(tab + 1))
   }
   return [...paths]
+}
+
+/**
+ * 解析 `git for-each-ref --format='%(upstream:track,nobracket)'` 的读数。
+ *
+ * 格式（git 2.30+）：`ahead 2, behind 1` / `ahead 2` / `behind 1` / 空串（已同步或无上游）。
+ * 不做任何猜测：只认 `ahead N` 与 `behind N` 两个词，其余当 0。
+ * @param track - `%(upstream:track,nobracket)` 的原始值。
+ */
+export function parseUpstreamTrack(track: string): { ahead: number; behind: number } {
+  const aheadMatch = track.match(/ahead (\d+)/)
+  const behindMatch = track.match(/behind (\d+)/)
+  return {
+    ahead: aheadMatch === null ? 0 : Number(aheadMatch[1]) || 0,
+    behind: behindMatch === null ? 0 : Number(behindMatch[1]) || 0,
+  }
+}
+
+/**
+ * 未提交改动拒绝切换时的用户可读文案（列出**差了什么**）。
+ *
+ * 三种情况分开说：只暂存区有内容 / 只工作区有改动 / 两者都有。列出前几个文件路径
+ * （多了用「等 N 个」收尾），明确告诉用户「先提交或暂存，不会自动 stash / 丢弃」。
+ * @param staged - 暂存区（index 相对 HEAD）有改动的路径。
+ * @param unstaged - 工作区（工作树相对 index）有改动的路径（含未跟踪）。
+ */
+export function describeDirtyRefusal(staged: readonly string[], unstaged: readonly string[]): string {
+  const list = (files: readonly string[]): string => {
+    const shown = files.slice(0, 5).join('、')
+    return files.length > 5 ? `${shown} 等 ${files.length} 个` : shown
+  }
+  const parts: string[] = []
+  if (staged.length > 0) parts.push(`暂存区有 ${staged.length} 个改动（${list(staged)}）`)
+  if (unstaged.length > 0) parts.push(`工作区有 ${unstaged.length} 个改动（${list(unstaged)}）`)
+  return `有未提交改动，不能切换分支：${parts.join('；')}。请先提交或自行暂存 / 处理后重试（不会自动 stash、不会丢弃改动）`
+}
+
+/**
+ * 读工作树的未提交改动并生成拒绝文案（`switchBranch` 的改动保护用）。
+ *
+ * 用**未 trim** 的 `status --porcelain=v1 -z`（`XY` 两列拆开，见 `parsePorcelainZText`），
+ * 返回 `null` = 工作树干净（可以切）；非空字符串 = 拒绝切换的原因文案。
+ * 非仓库 / git 不可用 ⇒ 也返回字符串（拒绝并说明读不到状态，不冒险切）。
+ * @param cwd - 工作区目录。
+ */
+async function describeDirtyWorktree(cwd: string): Promise<string | null> {
+  const porcelain = await runGitTextRaw(cwd, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])
+  if (!porcelain.ok) return porcelain.stderr || '读取 git 状态失败，暂不可切换分支'
+  const staged: string[] = []
+  const unstaged: string[] = []
+  for (const entry of parsePorcelainZText(porcelain.raw)) {
+    if (entry.staged !== '') staged.push(entry.path)
+    if (entry.unstaged !== '') unstaged.push(entry.path)
+  }
+  if (staged.length === 0 && unstaged.length === 0) return null
+  return describeDirtyRefusal(staged, unstaged)
 }
 
 /**

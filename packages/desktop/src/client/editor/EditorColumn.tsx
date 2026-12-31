@@ -72,10 +72,11 @@ import type { MarkdownSyncSourceEditor } from './markdown-scroll-sync.ts'
 import type { ProjectSearchOptions, ProjectSearchResult } from './corum-fs-client.ts'
 import { clampExplorerPinnedHeight, deriveWordHighlightHudView, pinReferenceBrowser, referenceItemWorkspacePath, sliceContextAroundLine, stepWordHighlightIndex, uriToWorkspacePath, type PinnedReferenceSnapshot, type ReferenceGroupWithPath } from './symbol-surfaces-state.ts'
 import { SPLIT_PANE_MIN_WIDTH, clampSplitRatio, computeOverflowMenuPosition, computeTabOverflow, estimateTabWidth, formatOverflowTabLabel, mergeTabGroups, shouldAutoCollapseExplorerForSplit, type EditorGroupId, type TabOverflowResult } from './editor-tab-groups.ts'
-import { fetchGitStatusSummary, fetchSourceControlData, stageGitFiles, unstageGitFiles, commitStagedChanges, discardGitChanges, fetchLineDiff, stageGitLines, unstageGitLines, fetchGitRemote, pullGitRemote, pushGitRemote, fetchAheadBehind, type GitStatusSummary, type SourceControlData, type LineDiffResult, type LineSelection } from './git-status.ts'
+import { fetchGitStatusSummary, fetchSourceControlData, stageGitFiles, unstageGitFiles, commitStagedChanges, discardGitChanges, fetchLineDiff, stageGitLines, unstageGitLines, fetchGitRemote, pullGitRemote, pushGitRemote, fetchAheadBehind, fetchBranchOverview, switchGitBranch, type GitStatusSummary, type SourceControlData, type LineDiffResult, type LineSelection, type BranchOverview } from './git-status.ts'
 import { partitionChanges } from './source-control-model.ts'
 import { SourceControlView } from './SourceControlView.tsx'
 import { LineStageView } from './LineStageView.tsx'
+import { BranchView } from './BranchView.tsx'
 import { TerminalPanel, TERMINAL_DEFAULT_HEIGHT, clampTerminalHeight } from './TerminalPanel.tsx'
 import type { TerminalCapability } from './corum-terminal-client.ts'
 
@@ -1154,6 +1155,17 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
   const [lineStage, setLineStage] = useState<{ file: string; staged: boolean } | null>(null)
   /** S14 的 diff 数据（`gitCore/lineDiff`；`null` = 尚未拉到）。 */
   const [lineStageDiff, setLineStageDiff] = useState<LineDiffResult | null>(null)
+  /**
+   * S13「分支管理」826 全宽独占视图开关（`mVjgJ`；`false` = 未打开，显示 S8）。
+   * 从 S8 头部分支 chip 进入，返回时回到 S8。
+   */
+  const [branchOpen, setBranchOpen] = useState(false)
+  /** S13 分支总览（`gitCore/branchOverview`；`null` = 尚未拉到）。 */
+  const [branchOverview, setBranchOverview] = useState<BranchOverview | null>(null)
+  /** S13 切换失败的明确错误文案（`null` = 无错误）；成功切换后清空。 */
+  const [branchSwitchError, setBranchSwitchError] = useState<string | null>(null)
+  /** S13 正在切换的分支名（行内按钮禁用/文案；`null` = 无进行中的切换）。 */
+  const [branchSwitching, setBranchSwitching] = useState<string | null>(null)
   /** 资源管理器外部触发根目录新建输入行的信号（tab 条 `+` 已改为新建未命名内存 tab，不再触发它，保留给 ExplorerPane 兼容 prop）。 */
   const [createRequestSignal] = useState(0)
   /** Models of closed tabs to dispose (consumed once by MonacoEditor). */
@@ -1750,6 +1762,15 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     void fetchLineDiff(projectRoot, lineStage.file, lineStage.staged).then((diff) => { if (!disposed) setLineStageDiff(diff) })
     return () => { disposed = true }
   }, [lineStage, projectRoot, treeRefreshGen])
+  // S13 分支管理：打开时拉分支总览（`gitCore/branchOverview`）；写操作 / 切换成功后
+  // bump `treeRefreshGen` 也会重拉（与 S8 同一条刷新链）。
+  useEffect(() => {
+    if (!branchOpen) return
+    if (projectRoot === null) { setBranchOverview(null); return }
+    let disposed = false
+    void fetchBranchOverview(projectRoot).then((data) => { if (!disposed) setBranchOverview(data) })
+    return () => { disposed = true }
+  }, [branchOpen, projectRoot, treeRefreshGen])
 
   /**
    * S8 写操作的统一收口：发 RPC → 失败弹 info 告知 → 成功 bump treeRefreshGen 重拉。
@@ -1846,6 +1867,26 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     })
   }, [projectRoot, runScmWrite])
   /**
+   * S13 分支屏的「获取 / 拉取 / 推送」单独入口（复用第四阶段已验穿的三个接口）。
+   *
+   * 与 S8 的「同步 = 先拉后推」不同：分支屏三钮各自独立（稿面 `x1Rjp` / `jSrH7` /
+   * `xAv3P`）。任一步失败都弹明确错误（不静默）；成功后 bump `treeRefreshGen` 重读。
+   */
+  const scmFetchOnly = useCallback((): void => {
+    if (projectRoot === null) return
+    void runScmWrite(() => fetchGitRemote(projectRoot))
+  }, [projectRoot, runScmWrite])
+  /** 分支屏「拉取」（`pull --no-rebase`；冲突由 host 自动中止并报错）。 */
+  const scmPullOnly = useCallback((): void => {
+    if (projectRoot === null) return
+    void runScmWrite(() => pullGitRemote(projectRoot))
+  }, [projectRoot, runScmWrite])
+  /** 分支屏「推送」（固定 `git push`，不强推）。 */
+  const scmPushOnly = useCallback((): void => {
+    if (projectRoot === null) return
+    void runScmWrite(() => pushGitRemote(projectRoot))
+  }, [projectRoot, runScmWrite])
+  /**
    * 放弃改动（**二次确认**）：先把文件列表存进弹窗回调，用户点确认才调
    * `discardChanges`；取消不写盘（`onCancel` 不注册任何副作用）。
    * @param files - 要放弃改动的文件（已过滤未跟踪文件；空列表直接被 host 拒绝）。
@@ -1875,7 +1916,67 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     onRefresh: scmRefresh,
     onDiscard: scmRequestDiscard,
     onOpenLines: (file: string, staged: boolean): void => { setLineStage({ file, staged }) },
+    onOpenBranches: (): void => { setBranchSwitchError(null); setBranchOpen(true) },
   }), [scmStage, scmUnstage, scmCommit, scmCommitAndPush, scmSync, scmRefresh, scmRequestDiscard])
+
+  /**
+   * S13 分支切换成功后的**主动刷新**（三处都要，不等文件监听 —— 有未保存修改的
+   * 标签页不会自动重载）：
+   *   ① 源代码管理视图（S8）+ 分支列表（S13）：`bump treeRefreshGen` ⇒
+   *      `fetchSourceControlData` / `fetchAheadBehind` / `fetchBranchOverview` 的
+   *      effect 全部重跑（`scmData` / `scmAheadBehind` / `branchOverview` 换新）；
+   *   ② 资源管理器树：`refreshGen` prop 挂在 ExplorerPane 上，bump 后根 + 所有已展开
+   *      目录重载（同一条生成号）；
+   *   ③ 已打开的编辑器 tab：对**全部文本 tab** 逐个 `readFile` 重载（未 dirty 的换新
+   *      内容，dirty 的标 `externalChanged` 并弹冲突横幅 —— 与文件监听同一套语义，
+   *      但这里不等 watch 推送）。
+   * 另外把切换分支也记进「状态栏读数」（`gitSummary` 的 `treeRefreshGen` effect 重跑）。
+   */
+  const refreshAfterBranchSwitch = useCallback((): void => {
+    setTreeRefreshGen(g => g + 1)
+    // ③ 全部已打开文本 tab 主动重读（图片/视频无文本内容跳过；合成路径不是磁盘文件跳过）。
+    const paths = tabsRef.current
+      .filter(t => t.kind !== 'image' && t.kind !== 'video' && !isNonTreeEditorPath(t.path))
+      .map(t => t.path)
+    if (paths.length > 0) reloadPathsIntoGroups(paths)
+  }, [reloadPathsIntoGroups])
+  /**
+   * S13 切换分支（本地「切换」/ 远程「检出」）：调 host `switchBranchSafe`
+   * （带**未提交改动保护** + idle 门禁 + 分支名护栏；不自动 stash / 不丢弃 / 不强切）。
+   *
+   * 失败 ⇒ 明确文案留在分支屏（`data-branch-switch-error`），失败时**不刷新**（工作树
+   * 没变，刷新会掩盖错误现场）；成功 ⇒ 清空错误 + `refreshAfterBranchSwitch()` 主动
+   * 刷新三处（源代码管理 / 资源管理器 / 编辑器 tab）。
+   * @param branch - 目标分支名。
+   * @param remote - `true` = 远程跟踪分支检出（`git switch --track`）。
+   */
+  const branchSwitch = useCallback((branch: string, remote: boolean): void => {
+    if (projectRoot === null) return
+    if (branchSwitching !== null) return
+    setBranchSwitchError(null)
+    setBranchSwitching(branch)
+    void (async (): Promise<void> => {
+      try {
+        const result = await switchGitBranch(projectRoot, branch, remote)
+        if (!result.success) {
+          setBranchSwitchError(result.error ?? '切换分支失败')
+          return
+        }
+        setBranchSwitchError(null)
+        refreshAfterBranchSwitch()
+      } finally {
+        setBranchSwitching(null)
+      }
+    })()
+  }, [projectRoot, branchSwitching, refreshAfterBranchSwitch])
+  /** S13 视图的写操作回调集合（供 `BranchView` 注入）：切换 + 复用 S8 的 get/pull/push/refresh。 */
+  const branchActions = useMemo(() => ({
+    onSwitch: branchSwitch,
+    onFetch: scmFetchOnly,
+    onPull: scmPullOnly,
+    onPush: scmPushOnly,
+    onRefresh: scmRefresh,
+  }), [branchSwitch, scmFetchOnly, scmPullOnly, scmPushOnly, scmRefresh])
   /** 逐行暂存指定行（S14）。 */
   const lineStageStage = useCallback((file: string, selection: LineSelection[]): void => {
     if (projectRoot === null) return
@@ -4372,7 +4473,7 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     >
       {browserOpen && <BrowserPanel onClose={onBrowserClose} {...(browserUrl === null ? {} : { initialUrl: browserUrl })} />}
       {!browserOpen && (
-      <div className={scmOpen ? `${css.mainRow} ${css.mainRowScmOpen}` : css.mainRow}>
+      <div className={scmOpen ? (branchOpen ? `${css.mainRow} ${css.mainRowScmOpen} ${css.mainRowBranchOpen}` : `${css.mainRow} ${css.mainRowScmOpen}`) : css.mainRow}>
       {/* S14 行级暂存（`MG9kv` / `YFGmV`）：与 S8 同一套 826 全宽独占覆盖层（`.lineStageView`
           绝对定位盖住 `.mainRow` 整行）。从 S8 文件行进入；返回时回到 S8。
           关闭 S14（`onBack`）⇒ 回 S8；两者都没开时回到原编辑器现场。 */}
@@ -4390,7 +4491,7 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
           编辑器列 + 资源管理器列）⇒ 激活时 545 编辑器列与 280 资源管理器一并被盖住，「已打开的对比」
           （`comparisonSidebar`）自然让位隐藏（它在右侧 explorerPane 内、被本层遮住，且本层优先于它）。
           关掉（`onBack`）后回到原编辑器现场。状态栏（`HcE1P`）是 `.mainRow` 的兄弟节点、仍在底部。
-          S14 打开时本组件不渲染（`lineStage !== null` 时由 `LineStageView` 独占这一层）。 */}
+          S14 / S13 打开时本组件不渲染（各自独占这一层）。 */}
       {scmOpen && lineStage === null && (
         <SourceControlView
           projectRoot={projectRoot}
@@ -4407,7 +4508,24 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
           onCommitMessageChange={setScmCommitMessage}
           actions={scmActions}
           busy={scmBusy}
-          onBack={() => { setScmOpen(false); setLineStage(null) }}
+          onBack={() => { setScmOpen(false); setLineStage(null); setBranchOpen(false) }}
+        />
+      )}
+      {/* S13 分支管理（`mVjgJ` / `AeuVr`）：与 S8/S14 同一套 826 全宽独占覆盖层（`.branchView`
+          绝对定位盖住 `.mainRow` 整行）。从 S8 头部分支 chip 进入；返回时回到 S8。
+          **必须与 S8 同时在场**（S8 的渲染条件是 `scmOpen && lineStage === null`，不按 branchOpen
+          改条件 ⇒ 既有 S14 回归守卫的源码断言不被破坏）：S13 覆盖层 z-index 22 在 `.scmView`
+          （z-index 20）之上，S13 打开时 `.mainRow` 额外挂 `.mainRowBranchOpen` ⇒ CSS
+          `.mainRowBranchOpen > .scmView { display: none }` 把 S8 藏掉，S8 的 DOM 状态保留、返回时立刻回来。 */}
+      {scmOpen && lineStage === null && branchOpen && (
+        <BranchView
+          projectRoot={projectRoot}
+          overview={branchOverview}
+          busy={scmBusy}
+          switchError={branchSwitchError}
+          switching={branchSwitching}
+          actions={branchActions}
+          onBack={() => { setBranchOpen(false); setBranchSwitchError(null) }}
         />
       )}
       <div className={css.editorMain} ref={editorMainRef} data-editor-main="" data-split-editor={splitEditor || undefined}>

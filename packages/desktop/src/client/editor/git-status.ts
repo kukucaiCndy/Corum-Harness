@@ -424,3 +424,135 @@ export async function pushGitRemote(projectRoot: string): Promise<PushResult> {
   ) as PushResult
 }
 
+// ── 分支管理（第五阶段）RPC（`gitCore` 的 branchOverview / switchBranchSafe）──
+
+/** `gitCore/branchOverview` 的本地分支条目。 */
+export interface BranchOverviewLocal {
+  name: string
+  current: boolean
+  shortHash: string
+  lastCommitRelative: string
+  upstream: string | null
+  ahead: number
+  behind: number
+}
+
+/** `gitCore/branchOverview` 的远程分支条目（`name` 形如 `origin/main`）。 */
+export interface BranchOverviewRemote {
+  name: string
+  shortHash: string
+  lastCommitRelative: string
+}
+
+/** `gitCore/branchOverview` 的返回（S13 分支屏只读数据面）。 */
+export interface BranchOverview {
+  isRepo: boolean
+  headExists: boolean
+  current: string
+  upstream: string | null
+  ahead: number
+  behind: number
+  local: BranchOverviewLocal[]
+  remote: BranchOverviewRemote[]
+}
+
+/** `gitCore/switchBranchSafe` 的返回（`switched` 表示真的切过去了）。 */
+export interface SwitchBranchResult {
+  success: boolean
+  error?: string
+  reason?: string
+  dirty?: { staged: string[]; unstaged: string[] }
+  switched: boolean
+}
+
+/** 空的总览（非仓库 / 读失败时的降级形状，不画假分支）。 */
+const EMPTY_BRANCH_OVERVIEW: BranchOverview = {
+  isRepo: false,
+  headExists: false,
+  current: '',
+  upstream: null,
+  ahead: 0,
+  behind: 0,
+  local: [],
+  remote: [],
+}
+
+/**
+ * 拉分支总览（S13 分支屏）：当前分支 / 上游 / ↑↓ / 本地分支（含上游与增减）/ 远程分支。
+ *
+ * 只读、无副作用；非仓库或读不到 ⇒ 空形状（`isRepo:false`，不画假分支）。
+ * @param projectRoot - 工作区根。
+ */
+export async function fetchBranchOverview(projectRoot: string): Promise<BranchOverview> {
+  try {
+    const rpcId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
+    const endpoint = 'gitCore/branchOverview'
+    const res = await fetch(`/api/${endpoint}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'client-request', rpcId, method: endpoint, payload: { args: { path: projectRoot } } }),
+    })
+    if (!res.ok) return EMPTY_BRANCH_OVERVIEW
+    const body = (await res.json()) as { result?: { ok?: boolean; value?: BranchOverview } }
+    const result = body.result
+    if (result === undefined || result.ok !== true || result.value === undefined) return EMPTY_BRANCH_OVERVIEW
+    const value = result.value
+    if (typeof value.isRepo !== 'boolean') return EMPTY_BRANCH_OVERVIEW
+    const num = (n: unknown): number => (typeof n === 'number' && Number.isFinite(n) ? n : 0)
+    return {
+      isRepo: value.isRepo,
+      headExists: value.headExists === true,
+      current: typeof value.current === 'string' ? value.current : '',
+      upstream: typeof value.upstream === 'string' && value.upstream !== '' ? value.upstream : null,
+      ahead: num(value.ahead),
+      behind: num(value.behind),
+      local: Array.isArray(value.local)
+        ? value.local.map(b => ({
+          name: typeof b?.name === 'string' ? b.name : '',
+          current: b?.current === true,
+          shortHash: typeof b?.shortHash === 'string' ? b.shortHash : '',
+          lastCommitRelative: typeof b?.lastCommitRelative === 'string' ? b.lastCommitRelative : '',
+          upstream: typeof b?.upstream === 'string' && b.upstream !== '' ? b.upstream : null,
+          ahead: num(b?.ahead),
+          behind: num(b?.behind),
+        })).filter(b => b.name !== '')
+        : [],
+      remote: Array.isArray(value.remote)
+        ? value.remote.map(b => ({
+          name: typeof b?.name === 'string' ? b.name : '',
+          shortHash: typeof b?.shortHash === 'string' ? b.shortHash : '',
+          lastCommitRelative: typeof b?.lastCommitRelative === 'string' ? b.lastCommitRelative : '',
+        })).filter(b => b.name !== '')
+        : [],
+    }
+  } catch {
+    return EMPTY_BRANCH_OVERVIEW
+  }
+}
+
+/**
+ * 切换分支（S13 分支屏）：走 host 的 `switchBranchSafe`（带**未提交改动保护** +
+ * idle 门禁 + 分支名护栏；不自动 stash / 不丢弃 / 不强切）。
+ *
+ * 传输层失败也统一成 `{ success:false, switched:false, error }`（不静默）。
+ * @param projectRoot - 工作区根。
+ * @param branch - 目标分支名（远程分支为 `origin/main` 形状的短名）。
+ * @param remote - `true` = 按远程跟踪分支检出（host 走 `git switch --track`）。
+ */
+export async function switchGitBranch(projectRoot: string, branch: string, remote: boolean): Promise<SwitchBranchResult> {
+  const failed: SwitchBranchResult = { success: false, switched: false }
+  const result = await callGitCoreWrite<SwitchBranchResult>(
+    'switchBranchSafe',
+    { path: projectRoot, branch, remote },
+    failed,
+    '切换分支失败',
+  ) as SwitchBranchResult
+  return {
+    success: result.success === true,
+    switched: result.switched === true,
+    ...(result.error === undefined ? {} : { error: result.error }),
+    ...(result.reason === undefined ? {} : { reason: result.reason }),
+    ...(result.dirty === undefined ? {} : { dirty: result.dirty }),
+  }
+}
+

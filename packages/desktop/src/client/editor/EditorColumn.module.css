@@ -3679,3 +3679,341 @@ body[data-ds-dark-theme] .qpOverlay {
   font-weight: normal;
   color: var(--dsw-alias-state-error-primary);
 }
+
+/* ── S13「分支管理」视图（`mVjgJ` / `AeuVr`）─────────────────────────────────
+   826 全宽独占：与 `.scmView` / `.lineStageView` 同一套绝对定位覆盖层口径。
+   头 / 按钮 / 标题复用 `.scm*` 的通用样式，其余按稿面 `mVjgJ` 逐值对齐。
+   全部 r0（visual-tokens 守门只允许全文件 2 处 999px。 */
+.branchView {
+  position: absolute;
+  inset: 0;
+  z-index: 22;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--corum-glass-1);
+  font-family: var(--corum-ui-font-family, 'Inter', system-ui, sans-serif);
+}
+/* 分支统计 chip `ZU3Dh`：h22 · 1px `$glass-border` · `$glass-2` · gap 5 · pad[0,8]。 */
+.branchStatChip {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  white-space: nowrap;
+}
+.branchStatText {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+.branchStatChip svg { width: 11px; height: 11px; flex: none; color: var(--corum-file-img, #15803D); }
+/* toolbar `nnixR`：h46 · gap 8 · pad[8,12]。 */
+.branchToolbar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 46px;
+  box-sizing: border-box;
+  padding: 8px 12px;
+}
+/* search `SsLHi`：h28 · 1px `$glass-border` · `$bg-deep` · gap 6 · pad[0,8]。 */
+.branchSearch {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 6px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-bg-deep);
+}
+.branchSearchIcon { flex: none; width: 12px; height: 12px; color: var(--dsw-alias-label-tertiary); }
+.branchSearchInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  padding: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+}
+.branchSearchInput::placeholder { color: var(--dsw-alias-label-tertiary); }
+/* 新建分支 `Xywkl`：h28 · `$brand-primary` · gap 5 · pad[0,9] · Inter 11/600 `$label-on-brand`。 */
+.branchNewBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 5px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 9px;
+  border: none;
+  border-radius: 0;
+  background: var(--corum-brand-primary, var(--dsw-alias-brand-primary));
+  color: var(--dsw-alias-label-on-brand, #fff);
+  cursor: pointer;
+}
+.branchNewBtn svg { width: 12px; height: 12px; flex: none; }
+.branchNewBtn:disabled { opacity: 0.4; cursor: default; }
+.branchBtnLabel {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: inherit;
+}
+/* body `a0MMc`：pad 12 · gap 18。 */
+.branchBody {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 12px;
+}
+/* 切换失败提示条（`data-branch-switch-error`）：1px error 边 · `$glass-2` 底 · 明确文案。 */
+.branchError {
+  display: flex;
+  align-items: flex-start;
+  flex: none;
+  gap: 8px;
+  box-sizing: border-box;
+  padding: 8px 12px;
+  border: 1px solid var(--dsw-alias-state-error-primary);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+}
+.branchErrorIcon { flex: none; width: 12px; height: 12px; margin-top: 1px; color: var(--dsw-alias-state-error-primary); }
+.branchErrorText {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  line-height: 1.5;
+  color: var(--dsw-alias-state-error-primary);
+  word-break: break-word;
+}
+.branchGroup {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 6px;
+}
+/* section 标题 `F5qcc` / `wtU2z` / `R59M1`：Inter 11/600 `$label-tertiary`。 */
+.branchSectionTitle {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-tertiary);
+}
+/* 当前分支卡片 `iJEZ5`：1px `$glass-border` · `$glass-2` · gap 10 · pad 12。 */
+.branchCurrentCard {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 10px;
+  box-sizing: border-box;
+  padding: 12px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+}
+.branchEmptyCard {
+  display: flex;
+  align-items: center;
+  flex: none;
+  padding: 12px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.branchCol {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+.branchLine { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.branchIconImg { flex: none; width: 16px; height: 16px; color: var(--corum-file-img, #15803D); }
+.branchIconViolet { flex: none; width: 13px; height: 13px; color: var(--corum-file-violet, #6D28D9); }
+.branchIconTertiary { flex: none; width: 13px; height: 13px; color: var(--dsw-alias-label-tertiary); }
+.branchNameStrong {
+  min-width: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-weight: 700;
+  color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 分支名（列表行）：JetBrains Mono 11.5/600 `$label-primary`。 */
+.branchNameMono {
+  min-width: 0;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.branchMeta {
+  min-width: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 「当前」徽标 `zEJ4t`（h18 · pad[0,6]）/ `DaOmG`（h20 · pad[0,7]）统一 h20：`$accent-tint` +
+   Inter 10.5/600 `$brand-accent`。 */
+.branchNowBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 20px;
+  box-sizing: border-box;
+  padding: 0 7px;
+  border-radius: 0;
+  background: var(--corum-accent-tint);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--corum-brand-accent);
+  white-space: nowrap;
+}
+/* 列表容器 `KIdsd` / `Gg73x`：1px `$glass-border` · `$glass-1`。 */
+.branchList {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-1);
+}
+/* 分支行：h48 · bottom 1px `$glass-border` · gap 10 · pad[0,12]。 */
+.branchRow {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 10px;
+  height: 48px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+}
+.branchRow:last-child { border-bottom: none; }
+.branchRow:hover { background: var(--corum-glass-2); }
+.branchListEmpty {
+  display: flex;
+  align-items: center;
+  flex: none;
+  padding: 10px 12px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+/* 行内 / 卡片内 ghost 按钮（切换 / 检出 / 获取 / 拉取 / 推送）：h28 · 1px `$glass-border` ·
+   `$glass-1` · gap 5 · pad[0,9] · Inter 11 `$label-secondary`。 */
+.branchGhostBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 5px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 9px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-1);
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+.branchGhostBtn svg { width: 12px; height: 12px; flex: none; }
+.branchGhostBtn:disabled { opacity: 0.4; cursor: default; }
+/* 推送（有 ahead 时，稿面 `xAv3P`）：1px `$brand-border-30` · `$accent-tint` · 600 `$brand-accent`。 */
+.branchPushBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 5px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 9px;
+  border: 1px solid var(--corum-brand-border-30);
+  border-radius: 0;
+  background: var(--corum-accent-tint);
+  color: var(--corum-brand-accent);
+  cursor: pointer;
+}
+.branchPushBtn .branchBtnLabel { font-weight: 600; color: var(--corum-brand-accent); }
+.branchPushBtn:disabled { opacity: 0.4; cursor: default; }
+/* 底部提示 `BINl6`：h30 · pad[0,12] · Inter 11 `$label-tertiary`。 */
+.branchHint {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-height: 30px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+/* 分支 chip 里的「分支管理」入口按钮（`MRtpr` 的主体，与 `scmChipSync` 并列不嵌套）。 */
+.scmChipBranchBtn {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.scmChipBranchBtn:hover:not(:disabled) { color: var(--dsw-alias-label-primary); }
+.scmChipBranchBtn:disabled { opacity: 0.4; cursor: default; }
+/* S13 打开时同属「Git 全家族 826 全宽独占」⇒ 在 `.mainRow` 里也要可见
+   （`.mainRowScmOpen > :not(.scmView)` 会把其它子项一律 hidden）。 */
+.mainRowScmOpen > .branchView {
+  visibility: visible;
+}
+/* S13 打开时把 S8（`.scmView`，z-index 20）藏掉：S13 是 z-index 22 的覆盖层，
+   但 S8 仍在 DOM 里（保留其状态 ⇒ 返回瞬间恢复）。用 `display:none` 而不是只靠
+   z-index，避免底层 S8 的输入框/可点区被无障碍/键盘访问到。 */
+.mainRowBranchOpen > .scmView {
+  display: none;
+}

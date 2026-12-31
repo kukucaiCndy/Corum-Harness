@@ -64,12 +64,13 @@ export class DefaultSessionDirectoryGate extends Service {
       // 源代码管理文件级写接口；`stageLines` / `unstageLines` 是 2026-12-31 第三阶段
       // 新增的逐行暂存写接口（`git apply --cached`，改 index）；`fetch` / `pull` / `push`
       // 是 2026-12-31 第四阶段新增的远程写接口（fetch 改 refs/remotes，pull 合并进工作树，
-      // push 写远程）。`init` 与
+      // push 写远程）；`switchBranchSafe` 是 2026-12-31 第五阶段新增的分支切换写接口
+      // （带未提交改动保护，走 `git switch` / `--track`）。`init` 与
       // `ensureRepoRemote` 最终都走 `init`（实例属性被 guard 包装 ⇒ 内部 this.init
       // 同样受门禁）。只读 RPC（panelStatus / listChanges / lineDiff / recentLog /
-      // listBranches / status / getPendingGitOperations / aheadBehind）与内存记账
-      // （recordGitOperation）不需要门禁。
-      gitCore: ['init', 'commitFiles', 'switchBranch', 'stageFiles', 'unstageFiles', 'commitStaged', 'discardChanges', 'stageLines', 'unstageLines', 'fetch', 'pull', 'push'],
+      // listBranches / branchOverview / status / getPendingGitOperations / aheadBehind）
+      // 与内存记账（recordGitOperation）不需要门禁。
+      gitCore: ['init', 'commitFiles', 'switchBranch', 'switchBranchSafe', 'stageFiles', 'unstageFiles', 'commitStaged', 'discardChanges', 'stageLines', 'unstageLines', 'fetch', 'pull', 'push'],
       corumReview: ['rollback', 'restoreRollback', 'recordReject', 'undoReject', 'setRetention', 'snapshot', 'ensureRepo', 'settleRound', 'enqueue', 'persistCapture', 'persistFrozen', 'appendJournal', 'compactJournal', 'compactFrozen', 'pruneRepo', 'applyWorktreeChanges'],
       corumSessionArchive: ['importZip', 'deleteSession'],
     }
