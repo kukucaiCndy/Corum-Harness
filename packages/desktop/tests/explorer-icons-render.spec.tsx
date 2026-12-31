@@ -81,7 +81,10 @@ describe('A7/B3 FileTypeIcon 按 soe23 后缀映射图标与颜色 token', () =>
 })
 
 describe('B4 树行按层级缩进与目录图标着色', () => {
-  it('0/1/2 级树行 paddingLeft 为 6 / 20 / 34px（indent 0/14/28 + pad-left 6），目录图标用 folder-icon token', async () => {
+  // 缩进基准从 6 改成 10（缺陷 4）：稿面树行 `padding: [0, 8, 0, 6]` 之后第一个子节点是占位
+  // `indent` 空框，图标与它之间还要再吃一个 `gap: 4` ⇒ 基准 6 + 4 = 10。既有断言按**正确的设计值**
+  // 更新（不是放宽）：6/20/34 → 10/24/38，并补上「名字起点 x」的坐标断言（40/54/53 与稿面一致）。
+  it('0/1/2 级树行 paddingLeft 为 10 / 24 / 38px（indent 0/14/28 + 基准 10），目录图标用 folder-icon token', async () => {
     const entriesByPath: Record<string, Array<{ name: string; type: 'dir' | 'file' }>> = {
       '/': [
         { name: 'src', type: 'dir' },
@@ -122,10 +125,23 @@ describe('B4 树行按层级缩进与目录图标着色', () => {
     expect(row0).not.toBeNull()
     expect(row1).not.toBeNull()
     expect(row2).not.toBeNull()
-    expect(row0.style.paddingLeft).toBe('6px')
-    expect(rowRootFile.style.paddingLeft).toBe('6px')
-    expect(row1.style.paddingLeft).toBe('20px')
-    expect(row2.style.paddingLeft).toBe('34px')
+    expect(row0.style.paddingLeft).toBe('10px')
+    expect(rowRootFile.style.paddingLeft).toBe('10px')
+    expect(row1.style.paddingLeft).toBe('24px')
+    expect(row2.style.paddingLeft).toBe('38px')
+
+    // 缺陷 4 的坐标算式：目录行 paddingLeft + chevron 11 + gap 4 + 目录图标 11 + gap 4 = 名字起点
+    // （depth0 → 40 / depth1 → 54）；文件行 paddingLeft + 文件图标 11 + gap 4 = 名字起点
+    // （depth0 → 25 / depth2 → 53）。全部等于稿面坐标表。
+    const nameX = (row: HTMLElement) => {
+      const pad = parseFloat(row.style.paddingLeft)
+      const isDir = row.querySelector('svg.lucide-folder-open, svg.lucide-folder') !== null
+      return isDir ? pad + 11 + 4 + 11 + 4 : pad + 11 + 4
+    }
+    expect(nameX(row0)).toBe(40)
+    expect(nameX(row1)).toBe(54)
+    expect(nameX(rowRootFile)).toBe(25)
+    expect(nameX(row2)).toBe(53)
 
     // 目录图标 $folder-icon + 展开/收起轮廓 + 11×11
     const dirIcon = row0.querySelector('svg.lucide-folder-open') as SVGElement

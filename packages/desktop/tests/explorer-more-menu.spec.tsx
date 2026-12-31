@@ -158,7 +158,8 @@ describe('qNfz7 头部「更多」菜单（L9fi5X）', () => {
     expect(cssBlock('.dirIcon')).toMatch(/width:\s*11px/)
     expect(explorerCss).toMatch(/\.node\s*\{[^}]*font-size:\s*calc\(12px \* var\(--corum-ui-font-scale, 1\)\)/)
     const expTsx = readFileSync(join(process.cwd(), 'src/client/editor/ExplorerPane.tsx'), 'utf8')
-    expect(expTsx).toContain('style={{ paddingLeft: 6 + depth * 14 }}')
+    // 缩进基准 6 → 10（缺陷 4：稿面 indent 占位框后还要吃一个 gap 4），按设计值收紧
+    expect(expTsx).toContain('style={{ paddingLeft: 10 + depth * 14 }}')
   })
 
   it('内容、顺序、分隔线数量与位置、快捷键文案与无快捷键项、首项无默认高亮类', async () => {

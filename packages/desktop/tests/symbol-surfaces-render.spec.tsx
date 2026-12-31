@@ -105,16 +105,21 @@ describe('S9 参考引用手风琴展开态 ReferenceBrowser（`WmQHA` 20:20 版
     const groups = rootEl.querySelectorAll('[data-ref-file]')
     expect(groups.length).toBe(4)
     expect(groups[0].getAttribute('data-ref-file')).toBe('/src/services/service.ts')
-    // file-head：chevron-down 10 + Folder 11 + dir `src/services/` + fileName `service.ts` 11.5/500 + 右侧计数 1。
+    // file-head：chevron-down 10 + dir `src/services/` + fileName `service.ts` 11.5/500 + 右侧计数 1。
+    // 缺陷 6：稿面 `Y01ee` 只有 5 个子节点，**没有 Folder 图标**（多了会把目录名右推 15px）；
+    // 故 svg 从 2 个收成 1 个（只剩 10×10 chevron）—— 按设计值收紧，不是放宽。
     const fileHead = groups[0].querySelector<HTMLElement>('button[class*="refFile"]')!
     expect(fileHead).not.toBeNull()
     expect(fileHead.className).toContain('refFile')
     const icons = fileHead.querySelectorAll('svg')
-    expect(icons.length).toBe(2)
+    expect(icons.length).toBe(1)
     expect(icons[0].getAttribute('width')).toBe('10')
     expect(icons[0].getAttribute('height')).toBe('10')
-    expect(icons[1].getAttribute('width')).toBe('11')
-    expect(icons[1].getAttribute('height')).toBe('11')
+    expect(fileHead.querySelector('[class*="refFileFolder"]')).toBeNull()
+    for (const g of groups) {
+      expect(g.querySelector('button[class*="refFile"] svg.lucide-folder')?.textContent ?? null).toBeNull()
+      expect(g.querySelectorAll('button[class*="refFile"] svg').length).toBe(1)
+    }
     expect(groups[0].querySelector('[class*="refDir"]')?.textContent).toBe('src/services/')
     expect(groups[0].querySelector('[class*="refFileName"]')?.textContent).toBe('service.ts')
     expect(groups[0].querySelector('[data-ref-file-count]')?.textContent).toBe('1')
@@ -415,5 +420,119 @@ describe('资源管理器头内收起按钮（既有断言原样保留）', () =
     expect(collapseBtn.className).toContain('tb')
     act(() => { collapseBtn.click() })
     expect(calls).toEqual(['collapse'])
+  })
+})
+
+describe('S9 file-head / 选中行代码色 / emUDg 头钮禁用态（源码守卫）', () => {
+  const src = (rel: string): string => readFileSync(join(process.cwd(), rel), 'utf8')
+
+  it('缺陷 6：file-head 渲染里不含 refFileFolder / Folder 图标；CSS 里 .refFileFolder 已删净', () => {
+    const tsx = src('src/client/editor/SymbolSurfaces.tsx')
+    const css = src('src/client/editor/SymbolSurfaces.module.css')
+    expect(tsx).not.toMatch(/refFileFolder/)
+    expect(css).not.toMatch(/refFileFolder/)
+    // 文件分组头部那段渲染里不得出现 `<Folder`（`FileCode`/`Code` 等其它图标不在稿面 file-head 内）
+    const headStart = tsx.indexOf('className={css.refFile}')
+    expect(headStart).toBeGreaterThan(0)
+    const headSrc = tsx.slice(headStart, tsx.indexOf('</button>', headStart))
+    expect(headSrc).not.toMatch(/<Folder\b/)
+    expect(headSrc).not.toMatch(/<FileCode\b/)
+    // import 里 `Folder` 已随之摘掉（否则 lint 报未使用）
+    const importLine = tsx.split('\n').find(l => l.includes("from 'lucide-react'"))!
+    expect(importLine).not.toMatch(/\bFolder\b/)
+  })
+
+  it('缺陷 7：`.refLocSelected .refSnippet` 规则存在且为 `$label-primary`（未选中仍 secondary）', () => {
+    const css = src('src/client/editor/SymbolSurfaces.module.css')
+    const m = css.match(/\.refLocSelected\s+\.refSnippet\s*\{([^}]*)\}/)
+    expect(m, '缺 `.refLocSelected .refSnippet` 规则').not.toBeNull()
+    expect(m![1]).toMatch(/color:\s*var\(--dsw-alias-label-primary\)/)
+    // 未选中行的基线仍是 `$label-secondary`（不得被顺手改掉）
+    const base = css.match(/\.refSnippet\s*\{([^}]*)\}/)
+    expect(base).not.toBeNull()
+    expect(base![1]).toMatch(/color:\s*var\(--dsw-alias-label-secondary\)/)
+    // 选中态背景仍是 `$glass-3`（缺陷 7 的现场证据里背景已切对，不得回退）
+    const selBg = css.match(/\.refLocSelected,\s*\.refLocSelected:hover\s*\{([^}]*)\}/)
+    expect(selBg).not.toBeNull()
+    expect(selBg![1]).toMatch(/background:\s*var\(--corum-glass-3\)/)
+  })
+
+  it('缺陷 8：emUDg 刷新 / 搜索两钮不再用 `disabled={noWorkspace}`，改 `aria-disabled` + onClick no-op', () => {
+    const tsx = src('src/client/editor/ExplorerPane.tsx')
+    // 负向断言：不得再有裸 `disabled={noWorkspace}`（`aria-disabled={…}` 里含同名片段，需排除）
+    expect(tsx).not.toMatch(/(?<!aria-)disabled=\{noWorkspace\}/)
+    const refresh = tsx.slice(tsx.indexOf('aria-label="刷新资源管理器"'), tsx.indexOf('aria-label="搜索文件"'))
+    expect(refresh).toMatch(/aria-disabled=\{noWorkspace\}/)
+    expect(refresh).toMatch(/if \(noWorkspace\) return; loadRoot\(\); loadGitSummary\(\)/)
+    const search = tsx.slice(tsx.indexOf('aria-label="搜索文件"'), tsx.indexOf('aria-label="更多操作"'))
+    expect(search).toMatch(/aria-disabled=\{noWorkspace\}/)
+    expect(search).toMatch(/if \(noWorkspace\) return; setShowFilter/)
+    // `.tb:disabled` 的置灰样式仍在（其它态仍可用），但已不会被这两个钮命中
+    const css = src('src/client/editor/ExplorerPane.module.css')
+    expect(css).toMatch(/\.tb:disabled\s*\{[^}]*opacity:\s*0\.35/)
+  })
+
+  it('缺陷 4：树缩进两处 paddingLeft 都是 `10 + depth * 14`（行渲染 + 行内重命名输入行）', () => {
+    const tsx = src('src/client/editor/ExplorerPane.tsx')
+    // 两处：`:949` 附近是行内「重命名」输入行的 paddingLeft prop，`:960` 附近是树行按钮的 inline style
+    const hits = [...tsx.matchAll(/paddingLeft:\s*(\d+)\s*\+\s*depth\s*\*\s*(\d+)/g)]
+    expect(hits.length, '缩进表达式必须恰好两处').toBe(2)
+    for (const h of hits) {
+      expect(h[1], `缩进基准必须是 10（稿面 gap 4 计入），实为 ${h[1]}`).toBe('10')
+      expect(h[2], '每级 indent 必须是 14').toBe('14')
+    }
+    expect(tsx).not.toMatch(/paddingLeft:\s*6\s*\+\s*depth/)
+    // 行内输入行那处确实在 renderInlineInputRow 调用里（不是漏改了另一处）
+    const renameCall = tsx.slice(tsx.indexOf("kind: 'rename'"), tsx.indexOf('onCommit: commitRename'))
+    expect(renameCall).toMatch(/paddingLeft:\s*10\s*\+\s*depth\s*\*\s*14/)
+    const rowStart = tsx.indexOf('style={{ paddingLeft:')
+    expect(rowStart, '树行 inline style 未找到').toBeGreaterThan(0)
+    const rowStyle = tsx.slice(rowStart, tsx.indexOf('data-tree-path={path}', rowStart))
+    expect(rowStyle).toMatch(/paddingLeft:\s*10\s*\+\s*depth\s*\*\s*14/)
+  })
+
+  it('缺陷 5：cmvPu 文件分支源码顺序 = 稿面 9 项 → SEP → 稿面外新增项（两条分支各自成立）', () => {
+    const tsx = src('src/client/editor/ExplorerPane.tsx')
+    // 用两条分支的注释作锚点切片（分支体本身以 `在编辑器中打开` 开头，切在那里会丢掉首个 label 的前缀）
+    const dirAnchor = tsx.indexOf('目录右键：稿面')
+    const fileAnchor = tsx.indexOf('文件右键 = 稿面')
+    expect(dirAnchor, '目录分支注释锚点丢失').toBeGreaterThan(0)
+    expect(fileAnchor, '文件分支注释锚点丢失').toBeGreaterThan(fileAnchor === -1 ? 0 : dirAnchor)
+    const dirBranch = tsx.slice(dirAnchor, fileAnchor)
+    const fileBranch = tsx.slice(fileAnchor, tsx.indexOf('function ContextMenuView'))
+    const labelsOf = (s: string): string[] => {
+      const out: string[] = []
+      // JSX 里是 `className={css.contextMenuLabel}>文案</span>`（无引号）；
+      // 「引用到上下文」的 label 内还嵌了一个 `<MessageSquarePlus … />`，剥掉标签再取文案。
+      const re = /contextMenuLabel\}?>([\s\S]*?)<\/span>/g
+      let m: RegExpExecArray | null
+      while ((m = re.exec(s)) !== null) out.push(m[1].replace(/<[^>]*>/g, '').trim())
+      return out.filter(l => l !== '')
+    }
+    // 文件分支：稿面 9 项按原序在前，新增项在后
+    const fileLabels = labelsOf(fileBranch)
+    const design = ['在编辑器中打开', '复制路径', '复制相对路径', '引用到上下文', '在文件管理器中显示', '重命名', '删除']
+    let cursor = -1
+    for (const label of design) {
+      const idx = fileLabels.indexOf(label, cursor + 1)
+      expect(idx, `文件菜单缺「${label}」或顺序错`).toBeGreaterThan(cursor)
+      cursor = idx
+    }
+    expect(fileLabels.indexOf('在右侧打开')).toBeLessThan(fileLabels.indexOf('复制路径'))
+    expect(fileLabels.indexOf('固定打开')).toBeGreaterThan(fileLabels.indexOf('删除'))
+    // 源码切片里稿面外新增项按固定顺序收尾（`与已选项目比较` 是条件项，源码里恒在、运行时按
+    // `compareSource` 显隐；它的**运行时缺席**由 explorer-context-menu 的 DOM 断言覆盖）
+    expect(fileLabels.slice(-7)).toEqual([
+      '固定打开', '新建文件', '新建文件夹', '复制', '剪切', '选择以进行比较', '与已选项目比较',
+    ])
+    // 目录分支：共有子序列同样对齐（复制路径/相对 → 引用 → 显示 → 重命名 → 删除），刷新挪到最后
+    const dirLabels = labelsOf(dirBranch)
+    let dcursor = -1
+    for (const label of ['复制路径', '复制相对路径', '引用到上下文', '在文件管理器中显示', '重命名', '删除']) {
+      const idx = dirLabels.indexOf(label, dcursor + 1)
+      expect(idx, `目录菜单缺「${label}」或顺序错`).toBeGreaterThan(dcursor)
+      dcursor = idx
+    }
+    expect(dirLabels[dirLabels.length - 1]).toBe('刷新')
   })
 })

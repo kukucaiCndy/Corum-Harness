@@ -432,4 +432,164 @@ describe('S11 预览排版与状态栏', () => {
     expect(bodyP!).toMatch(/font:\s*var\(--dsw-font-markdown-base\)/)
     expect(bodyP!).toMatch(/color:\s*var\(--dsw-alias-label-secondary\)/)
   })
+
+  // ── 缺陷 1（块间距 12px 被冲掉）与缺陷 2（font-family 被 `font:` shorthand 冲掉）守卫 ──
+  // 这两条都是「声明存在但被冲掉」的形态：字面值断言（上面那批 `toMatch`）抓不到，
+  // 必须走**级联计算**（getComputedStyle 真算一遍）或**源码位置/特异性推理**。
+
+  /** 取出 EditorColumn.module.css 里与 Markdown 块相关的规则（去注释、`:global(X)` → `X`）。
+   *  只留 jsdom 能可靠求值的纯选择器规则：`:has()` / `::marker` / `:where()` / 属性-数据选择器
+   *  在 jsdom 的选择器引擎里不可用，留进去会污染整表的匹配结果。 */
+  function markdownBlockRules(): Array<{ sel: string; body: string }> {
+    const raw = readFileSync(join(process.cwd(), 'src/client/editor/EditorColumn.module.css'), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+    const out: Array<{ sel: string; body: string }> = []
+    const re = /([^{}]+)\{([^}]*)\}/g
+    let m: RegExpExecArray | null
+    while ((m = re.exec(raw)) !== null) {
+      const sel = m[1].trim().replace(/:global\(([^()]*)\)/g, '$1')
+      if (!/previewMarkdown/.test(sel)) continue
+      if (!/margin/.test(m[2])) continue
+      if (/[^\\]:has\(|::|:where\(|\[data-|@/.test(sel)) continue
+      out.push({ sel, body: m[2] })
+    }
+    return out
+  }
+
+  it('缺陷 1 级联计算：注入真实 CSS 后 9 类块的相邻块 marginTop 全为 12px（首块 0）', () => {
+    const rules = markdownBlockRules()
+    // 守卫本身：被冲掉的那批规则必须在样表里（否则这条断言会「因为规则不存在而通过」）
+    for (const need of [/^\.previewMarkdown\.previewMarkdown p$/, /blockquote$/, /md-code-block/, /tableScroll/, /\bul,/, /\bhr$/, /\* \+ \*$/]) {
+      expect(rules.some(r => need.test(r.sel)), `缺规则 ${need}`).toBe(true)
+    }
+
+    const style = document.createElement('style')
+    style.textContent = rules.map(r => `${r.sel} { ${r.body} }`).join('\n')
+    document.head.appendChild(style)
+    const wrap = document.createElement('div')
+    wrap.className = 'previewMarkdown'
+    try {
+      const md = document.createElement('div')
+      md.className = 'markdown'
+      const make = (tag: string, cls?: string): HTMLElement => {
+        const el = document.createElement(tag)
+        if (cls) el.className = cls
+        md.appendChild(el)
+        return el
+      }
+      const blocks: HTMLElement[] = [
+        make('h1'),
+        make('p'),
+        make('blockquote'),
+        make('h2'),
+        make('div', 'md-code-block'),
+        make('ul'),
+        (() => { const d = make('div', 'tableScroll'); d.appendChild(document.createElement('table')); return d })(),
+        make('ol'),
+        make('hr'),
+      ]
+      wrap.appendChild(md)
+      document.body.appendChild(wrap)
+
+      // 首块无上间距（12px 是**块之间**的间距，不是每块都加）
+      expect(getComputedStyle(blocks[0]!).marginTop).toBe('0px')
+      // 其余 8 块**全部** 12px —— 逐块给名字，失败时直接指出是哪一类块被冲掉了
+      const names = ['p', 'blockquote', 'h2', '.md-code-block', 'ul', '.tableScroll', 'ol', 'hr']
+      blocks.slice(1).forEach((el, i) => {
+        expect(getComputedStyle(el).marginTop, `块 ${names[i]} 的 margin-top 不是 12px`).toBe('12px')
+      })
+    } finally {
+      style.remove()
+      wrap.remove()
+    }
+  })
+
+  it('缺陷 1 源码位置守卫：12px 间距规则出现在所有块的 margin 清零声明之后，且对 (0,3,0) 块另有更高特异性规则', () => {
+    const raw = readFileSync(join(process.cwd(), 'src/client/editor/EditorColumn.module.css'), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+    // 清零规则的源码位置（`:1243` 那条 `> div > *`）
+    const resetIdx = raw.indexOf('.previewMarkdown.previewMarkdown > div > * {')
+    expect(resetIdx).toBeGreaterThan(0)
+    // 每个「把块 margin 打回 0」的规则都必须在间距规则**之前**
+    const gapIdx = raw.indexOf('.previewMarkdown.previewMarkdown > div > * + * { margin-top: 12px; }')
+    expect(gapIdx, 'S11 块间距 12px 规则不在样表里').toBeGreaterThan(resetIdx)
+    for (const pat of [
+      '.previewMarkdown.previewMarkdown p {',
+      '.previewMarkdown.previewMarkdown h1,',
+      '.previewMarkdown.previewMarkdown blockquote {',
+      '.previewMarkdown.previewMarkdown :global(.md-code-block) {',
+      ".previewMarkdown.previewMarkdown :global([class*='tableScroll']) {",
+      '.previewMarkdown.previewMarkdown ul,',
+      '.previewMarkdown.previewMarkdown hr {',
+    ]) {
+      const idx = raw.indexOf(pat)
+      expect(idx, `块规则 ${pat} 未找到`).toBeGreaterThan(0)
+      expect(idx, `块规则 ${pat} 必须在 12px 间距规则之前（否则它会冲掉间距）`).toBeLessThan(gapIdx)
+    }
+    // `.md-code-block` / `[class*='tableScroll']` 自身规则是 (0,3,0) > 间距规则的 (0,2,1)：
+    // 源码顺序救不了特异性，必须存在一条 (0,3,1) 的同结构规则
+    expect(raw).toMatch(/\.previewMarkdown\.previewMarkdown > div > \* \+ :global\(\.md-code-block\)/)
+    expect(raw).toMatch(/\.previewMarkdown\.previewMarkdown > div > \* \+ :global\(\[class\*='tableScroll'\]\)/)
+  })
+
+  it('缺陷 2：每条 `font: var(--dsw-font-markdown-*)` 都重申 Inter 字族（代码块 Mono 例外）', () => {
+    const raw = readFileSync(join(process.cwd(), 'src/client/editor/EditorColumn.module.css'), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+    const blocks: Array<{ sel: string; body: string }> = []
+    const re = /([^{}]+)\{([^}]*)\}/g
+    let m: RegExpExecArray | null
+    while ((m = re.exec(raw)) !== null) blocks.push({ sel: m[1].trim(), body: m[2] })
+    const withShorthand = blocks.filter(b => /font:\s*var\(--dsw-font-markdown-/.test(b.body))
+    // 取样面守卫：7 条正文/表格 shorthand + 1 条代码块 shorthand，漏一条就说明取样失效
+    expect(withShorthand.length).toBe(8)
+    for (const b of withShorthand) {
+      const isCode = /--dsw-font-markdown-code-block/.test(b.body)
+      if (isCode) {
+        // 代码块**必须**保持 Mono，不得被 Inter 覆盖
+        expect(b.body).not.toMatch(/font-family:\s*'Inter'/)
+        continue
+      }
+      expect(b.body, `规则 ${b.sel} 的 font: shorthand 会冲掉 Inter`).toMatch(/font-family:\s*'Inter',\s*var\(--dsw-font-family\)/)
+    }
+    // 逐条点名（shorthand 变量 → 规则选择器），任何一条丢失都直接报出名字
+    const named: Array<[string, string]> = [
+      ['--dsw-font-markdown-base', '.previewMarkdown.previewMarkdown p'],
+      ['--dsw-font-markdown-h1', '.previewMarkdown.previewMarkdown h1'],
+      ['--dsw-font-markdown-h2', '.previewMarkdown.previewMarkdown h2'],
+      ['--dsw-font-markdown-h3', '.previewMarkdown.previewMarkdown h3'],
+      ['--dsw-font-markdown-table-head', '.previewMarkdown.previewMarkdown table th'],
+      ['--dsw-font-markdown-table', '.previewMarkdown.previewMarkdown table td'],
+    ]
+    for (const [token, sel] of named) {
+      const hit = blocks.find(b => b.sel === sel)
+      expect(hit, `缺规则 ${sel}`).toBeDefined()
+      expect(hit!.body).toMatch(new RegExp(`font:\\s*var\\(${token}\\)`))
+      expect(hit!.body, `${sel} 未重申 Inter`).toMatch(/font-family:\s*'Inter'/)
+    }
+    // split 态那条同样要重申（它的 shorthand 也是 `--dsw-font-markdown-base`）
+    const splitP = blocks.find(b => b.sel === ".markdownLayout[data-markdown-mode='split'] .previewMarkdown.previewMarkdown p")
+    expect(splitP).toBeDefined()
+    expect(splitP!.body).toMatch(/font-family:\s*'Inter'/)
+    // 代码块那条仍在且仍是 Mono shorthand
+    const codeBlock = blocks.find(b => /font:\s*var\(--dsw-font-markdown-code-block\)/.test(b.body))
+    expect(codeBlock).toBeDefined()
+    expect(codeBlock!.sel).toContain(':where(pre)')
+  })
+
+  // 缺陷 2 的**真正源头**：官方 `.markdown` 容器自己带 `font:` shorthand，把字族打回
+  // `-apple-system`，于是 `blockquote` / `li` 这类「只靠继承」的块拿不到 Inter。
+  // 逐块补 font-family 治不了它们 ⇒ 必须在容器上重申。
+  it('缺陷 2 补充：`.previewMarkdown > div` 容器重申 Inter（治 blockquote / li 等靠继承的块）', () => {
+    const raw = readFileSync(join(process.cwd(), 'src/client/editor/EditorColumn.module.css'), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+    const container = raw.match(/\.previewMarkdown\.previewMarkdown > div\s*\{([^}]*)\}/)
+    expect(container, '缺 `.previewMarkdown.previewMarkdown > div` 容器字族规则').not.toBeNull()
+    expect(container![1]).toMatch(/font-family:\s*'Inter',\s*var\(--dsw-font-family\)/)
+    // 官方容器的 shorthand 是本规则要压制的对象（它是 .markdown (0,1,0) < 我们的 (0,2,1)）
+    const official = readFileSync(
+      join(process.cwd(), 'node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/markdown/MarkdownText.module.css'),
+      'utf8',
+    )
+    expect(official).toMatch(/\.markdown\s*\{[^}]*font:\s*var\(--dsw-font-markdown-base\)/)
+  })
 })

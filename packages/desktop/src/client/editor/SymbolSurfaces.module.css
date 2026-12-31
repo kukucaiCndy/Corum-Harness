@@ -213,10 +213,6 @@
   flex: none;
   color: var(--dsw-alias-label-tertiary);
 }
-.refFileFolder {
-  flex: none;
-  color: var(--dsw-alias-label-tertiary);
-}
 .refDir {
   flex: 0 1 auto;
   min-width: 0;
@@ -312,6 +308,11 @@ body[data-ds-dark-theme] .refTagCall {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* 稿面选中行 `v71T2R` 内的代码文字 `r3pvV` = `$label-primary`（未选中行 `E2n54` 内 `Ovj6c` =
+   `$label-secondary`）。背景已由 `.refLocSelected` 切到 `$glass-3`，代码文字色必须跟着切。 */
+.refLocSelected .refSnippet {
+  color: var(--dsw-alias-label-primary);
 }
 .refLine {
   flex: none;

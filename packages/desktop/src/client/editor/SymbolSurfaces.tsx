@@ -11,7 +11,7 @@
  *   语法色用 Monaco `editor.tokenize` 真 token 分类映射到 corum 三色 token，词高亮 `#F0B25C40` 与 F8 联动。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronDown, ChevronsDownUp, ChevronRight, Code, Folder, MessageSquarePlus, Pin, SlidersHorizontal, X } from 'lucide-react'
+import { ChevronDown, ChevronsDownUp, ChevronRight, Code, MessageSquarePlus, Pin, SlidersHorizontal, X } from 'lucide-react'
 import css from './SymbolSurfaces.module.css'
 import type { ReferenceKind } from './cross-file-references.ts'
 import {
@@ -181,7 +181,8 @@ export function ReferenceBrowser({ activePath, symbolName, groups, pinned, onTog
                 {collapsed
                   ? <ChevronRight size={10} strokeWidth={1.8} className={css.refFileChevron} />
                   : <ChevronDown size={10} strokeWidth={1.8} className={css.refFileChevron} />}
-                <Folder size={11} strokeWidth={1.8} className={css.refFileFolder} />
+                {/* 稿面 `Y01ee`（4 个 file-head 全部）只有 5 个子节点：chevron → 目录名 → 文件名 →
+                    spacer → 计数，**没有 Folder 图标**（多渲染会把目录名右推 15px）。 */}
                 {dir !== '' && <span className={css.refDir}>{dir}</span>}
                 <span className={css.refFileName}>{fileName}</span>
                 <span className={css.refFileSpacer} />

@@ -181,15 +181,17 @@ describe('cmvPu 右键菜单与无底栏', () => {
 
     const labels = Array.from(menu.querySelectorAll<HTMLButtonElement>('button'))
       .map(b => b.querySelector('[class*="contextMenuLabel"]')?.textContent)
-    expect(labels.slice(0, 7)).toEqual([
-      '在编辑器中打开', '在右侧打开', '固定打开', '复制路径', '复制相对路径', '引用到上下文', '在文件管理器中显示',
+    // 缺陷 5：稿面 `cmvPu` 原序 9 项在前（「固定打开」是稿面外新增项，不再插在第 3 位、
+    // 其后的 SEP 也不再压在「复制路径」前）；重命名/删除 紧跟稿面 SEP，稿面外新增项排最后。
+    expect(labels.slice(0, 9)).toEqual([
+      '在编辑器中打开', '在右侧打开', '复制路径', '复制相对路径', '引用到上下文', '在文件管理器中显示',
+      '重命名', '删除', '固定打开',
     ])
+    expect(labels.slice(9)).toEqual(['新建文件', '新建文件夹', '复制', '剪切', '选择以进行比较'])
     expect(labels.indexOf('重命名')).toBeGreaterThan(labels.indexOf('在文件管理器中显示'))
     expect(labels.indexOf('重命名')).toBeLessThan(labels.indexOf('删除'))
     expect(labels).not.toContain('在 Finder 中显示')
     expect(labels).not.toContain('添加到对话')
-    // 删除也在末尾
-    expect(labels[labels.length - 1]).toBe('删除')
 
     // 项 1 快捷键 Enter 右对齐；其它项不编快捷键
     const openItem = itemByLabel(menu, '在编辑器中打开')!

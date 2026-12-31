@@ -471,13 +471,13 @@ body[data-ds-dark-theme] .explorerOpenTooltip {
   outline-offset: -1px;
 }
 
-/* btn-add（`QLOSG` 24×24 + 13×13 `plus`）。 */
+/* btn-add（`QLOSG` 28×36 + 13×13 `plus`；稿面全库 23 处 `btn-add` 一律 28×36）。 */
 .btnAdd {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 36px;
   flex: none;
   padding: 0;
   border: none;
@@ -1239,9 +1239,10 @@ body[data-ds-dark-theme] .mdToolbarBookIcon {
   line-height: 1.7;
 }
 
-/* 块间距统一 12px：用相邻兄弟 margin-top（不碰官方首末 `!important` 清零规则，间距严格 12 无叠加歧义）。 */
+/* 块间距清零：用相邻兄弟 margin-top 统一给 12px（不碰官方首末 `!important` 清零规则，间距严格 12 无叠加歧义）。
+   ⚠️ 那条 `* + *` 规则**已移到文件末尾**（S11 块间距）—— 放在这里会被后面的 p / h1-h3 / blockquote /
+   .md-code-block / tableScroll / ul / ol / hr 的 `margin-top: 0` / `margin: 0` 冲掉。 */
 .previewMarkdown.previewMarkdown > div > * { margin-top: 0; margin-bottom: 0; }
-.previewMarkdown.previewMarkdown > div > * + * { margin-top: 12px; }
 
 .previewMarkdown img { max-width: 100%; }
 .previewMarkdown pre,
@@ -1253,6 +1254,9 @@ body[data-ds-dark-theme] .mdToolbarBookIcon {
   margin-bottom: 0;
   color: var(--dsw-alias-label-secondary);
   font: var(--dsw-font-markdown-base);
+  /* `font:` shorthand 会把 font-family 解析成 `--dsw-font-family`（-apple-system…），冲掉根节点继承的
+     Inter —— 稿面这些块都是 Inter，故必须在 shorthand 之后重申字族。 */
+  font-family: 'Inter', var(--dsw-font-family);
 }
 .previewMarkdown.previewMarkdown h1,
 .previewMarkdown.previewMarkdown h2,
@@ -1261,9 +1265,19 @@ body[data-ds-dark-theme] .mdToolbarBookIcon {
   margin-bottom: 0;
   color: var(--dsw-alias-label-primary);
 }
-.previewMarkdown.previewMarkdown h1 { font: var(--dsw-font-markdown-h1); }
-.previewMarkdown.previewMarkdown h2 { font: var(--dsw-font-markdown-h2); }
-.previewMarkdown.previewMarkdown h3 { font: var(--dsw-font-markdown-h3); }
+/* 同上：`font:` shorthand 会重置 font-family，故逐条重申 Inter。 */
+.previewMarkdown.previewMarkdown h1 {
+  font: var(--dsw-font-markdown-h1);
+  font-family: 'Inter', var(--dsw-font-family);
+}
+.previewMarkdown.previewMarkdown h2 {
+  font: var(--dsw-font-markdown-h2);
+  font-family: 'Inter', var(--dsw-font-family);
+}
+.previewMarkdown.previewMarkdown h3 {
+  font: var(--dsw-font-markdown-h3);
+  font-family: 'Inter', var(--dsw-font-family);
+}
 
 /* 引用块：2px $brand-accent 左边框 + $glass-2 底 + padding [8, 12]（稿面 `lSMCt`） */
 .previewMarkdown.previewMarkdown blockquote {
@@ -1394,6 +1408,7 @@ body[data-ds-dark-theme] .mdToolbarBookIcon {
   border: none;
   border-bottom: 1px solid var(--corum-glass-border);
   font: var(--dsw-font-markdown-table-head);
+  font-family: 'Inter', var(--dsw-font-family);
   font-weight: 600;
   color: var(--dsw-alias-label-secondary);
   background: var(--corum-glass-1);
@@ -1404,6 +1419,7 @@ body[data-ds-dark-theme] .mdToolbarBookIcon {
   border: none;
   border-bottom: 1px solid var(--corum-glass-border);
   font: var(--dsw-font-markdown-table);
+  font-family: 'Inter', var(--dsw-font-family);
   font-weight: 400;
   color: var(--dsw-alias-label-primary);
 }
@@ -1467,6 +1483,7 @@ body[data-ds-dark-theme] .mdToolbarBookIcon {
 /* 段落 lineHeight 1.6、H1 22/700、H2 16/600（h3 稿面未画，沿用 `--dsw-font-markdown-h3` 15/700）。 */
 .markdownLayout[data-markdown-mode='split'] .previewMarkdown.previewMarkdown p {
   font: var(--dsw-font-markdown-base);
+  font-family: 'Inter', var(--dsw-font-family);
   line-height: 1.6;
 }
 .markdownLayout[data-markdown-mode='split'] .previewMarkdown.previewMarkdown h1 {
@@ -2494,3 +2511,23 @@ body[data-ds-dark-theme] .diffView :global(.monaco-editor .inline-deleted-margin
   min-width: 0;
   background: transparent;
 }
+
+/* ── S11 `s248tP` gap 12：Markdown 块间距统一 12px ──
+   ⚠️ **必须位于所有块规则之后**（上方 S11/S23 那一大段 p / h1-h3 / blockquote /
+   `.md-code-block` / `[class*='tableScroll']` / ul / ol / hr 都声明了 `margin-top: 0` 或
+   shorthand `margin: 0`）：同特异性时源码靠后者赢，特异性更高者无条件赢。放在原位（清零规则旁）
+   时实机 13 处相邻块 gap 全为 0px。 */
+.previewMarkdown.previewMarkdown > div > * + * { margin-top: 12px; }
+/* `.md-code-block` / `[class*='tableScroll']` 自身那两条是 (0,3,0)，**高于**上面 `* + *` 的 (0,2,1)
+   —— 源码顺序救不了特异性，必须再给一条同结构、特异性 (0,3,1) 的规则。 */
+.previewMarkdown.previewMarkdown > div > * + :global(.md-code-block),
+.previewMarkdown.previewMarkdown > div > * + :global([class*='tableScroll']) { margin-top: 12px; }
+
+/* 缺陷 2 的真正源头：官方 `MarkdownText.module.css` 的 `.markdown` **容器**自己就写了
+   `font: var(--dsw-font-markdown-base)` shorthand ⇒ 它把字族重置成 `--dsw-font-family`
+   （-apple-system…）。于是**没有自己 font 声明**的块（`blockquote` / `li` / 以及将来任何新块）
+   继承到的是 -apple-system，而不是根节点 `.previewMarkdown` 的 Inter —— 逐块补 `font-family`
+   治不了这类「靠继承」的块，必须在容器上重申一次让整棵子树继承 Inter。
+   实机验穿：加这条后 blockquote / li / p / th / td 的 computed fontFamily 全部以 Inter 开头，
+   而行内 `code` 与代码块 `pre` 仍是 Mono（它们各有直接声明，继承竞争不过）。 */
+.previewMarkdown.previewMarkdown > div { font-family: 'Inter', var(--dsw-font-family); }

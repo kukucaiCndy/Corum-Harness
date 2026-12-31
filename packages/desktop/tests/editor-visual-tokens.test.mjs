@@ -66,6 +66,14 @@ test('CSS 对账：圆角只保留圆点口径（tab dirty 999px + git 徽标圆
   assert.match(editorCss, /\.tabActive\s*\{[^}]*background:\s*var\(--corum-bg-deep\)/)
   assert.match(editorCss, /\.code\s*\{[^}]*background:\s*var\(--corum-bg-deep\)/)
   assert.doesNotMatch(editorCss, /--corum-code-surface/)
+  // 缺陷 3：tab 条「+」钮稿面 `QLOSG` 全库 23 处 `btn-add` 一律 28×36（不是 24×24）。
+  const btnAddBlock = editorCss.match(/\.btnAdd\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(btnAddBlock, /width:\s*28px/, '.btnAdd 宽必须是 28px')
+  assert.match(btnAddBlock, /height:\s*36px/, '.btnAdd 高必须是 36px')
+  assert.doesNotMatch(editorCss, /btn-add（`QLOSG` 24×24/, '.btnAdd 注释不得再写 24×24')
+  assert.match(editorCss, /btn-add（`QLOSG` 28×36/)
+  // 图标仍是 13×13（已一致，不得顺手改）
+  assert.match(editorCss, /\.btnAdd svg\s*\{[^}]*width:\s*13px[^}]*height:\s*13px/)
 
   const explorerCss = read('src/client/editor/ExplorerPane.module.css')
   assert.match(explorerCss, /\.explorerTitlebar\s*\{[^}]*height:\s*36px/)
@@ -890,10 +898,15 @@ test('A7/B3 文件图标 token CSS 守卫：soe23 核心 6 档 token 的 light/d
   assert.match(expTsx, /data-icon=\{entry\.icon\}/)
 })
 
-test('B4 树行层级缩进源码守卫：depth 每级 14px（0/14/28 缩进框 + pad-left 6），文件行与稿面一致不留 caret 空位', () => {
+// 缩进基准 6 → 10（缺陷 4）：稿面树行 `padding: [0, 8, 0, 6]` 之后第一个子节点是占位 `indent`
+// 空框，图标与它之间还要再吃一个 `gap: 4` ⇒ 6 + 4 = 10。按正确设计值收紧，非放宽。
+test('B4 树行层级缩进源码守卫：depth 每级 14px（0/14/28 缩进框 + 基准 10），两处 paddingLeft 一致', () => {
   const expTsx = read('src/client/editor/ExplorerPane.tsx')
   assert.match(expTsx, /const renderNode = \(path: string, entry: FsEntry, depth: number\)/)
-  assert.match(expTsx, /style=\{\{ paddingLeft: 6 \+ depth \* 14 \}\}/)
+  assert.match(expTsx, /style=\{\{ paddingLeft: 10 \+ depth \* 14 \}\}/)
+  // 行内重命名输入行那处同基准（否则重命名态文字与常态错位 4px）
+  assert.equal([...expTsx.matchAll(/paddingLeft: (\d+) \+ depth \* 14/g)].length, 2)
+  assert.doesNotMatch(expTsx, /paddingLeft: 6 \+ depth/)
   assert.match(expTsx, /renderNode\(joinPath\(path, child\.name\), child, depth \+ 1\)/)
   assert.match(expTsx, /rootEntries\?\.map\(entry => renderNode\(joinPath\('\/', entry\.name\), entry, 0\)\)/)
 })

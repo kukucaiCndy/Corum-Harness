@@ -946,7 +946,11 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, projectRoot, 
             iconName: renaming.draft.trim(),
             draft: renaming.draft,
             placeholder: '新名称',
-            paddingLeft: 6 + depth * 14,
+            // 树行缩进基准 10（不是 6）：稿面行 `padding: [0, 8, 0, 6]` 之后第一个子节点是
+            // 占位 `indent` 空框，图标与它之间还要再吃一个 `gap: 4` ⇒ 基准 6 + 4 = 10。
+            // 算式：depth0 目录名 10+11+4+11+4 = 40 / depth1 54 / depth0 文件 10+11+4 = 25 /
+            // depth1 39 / depth2 10+28+11+4 = 53（全部与稿面坐标表一致）。
+            paddingLeft: 10 + depth * 14,
             error: renaming.error,
             inputRef: renameInputRef,
             onChange: (draft) => setRenaming(prev => prev === null ? null : { ...prev, draft, error: null }),
@@ -957,7 +961,7 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, projectRoot, 
           <button
             type="button"
             className={`${css.node}${isSelected ? ` ${css.nodeSelected}` : ''}${isDropTarget ? ` ${css.nodeDropTarget}` : ''}`}
-            style={{ paddingLeft: 6 + depth * 14 }}
+            style={{ paddingLeft: 10 + depth * 14 }}
             data-tree-path={path}
             draggable
             onDragStart={(e) => {
@@ -1061,8 +1065,11 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, projectRoot, 
             className={css.tb}
             title="刷新"
             aria-label="刷新资源管理器"
-            disabled={noWorkspace}
-            onClick={() => { loadRoot(); loadGitSummary() }}
+            /* 稿面 `oNhQ0` 五个头钮**都没有 opacity / disabled 视觉态**：无根态下功能仍不可用，
+               但用 `aria-disabled` + onClick no-op 代替 `disabled` 属性 —— 否则 `.tb:disabled`
+               的 `opacity: 0.35` 会把钮置灰，稿面没有这个态。 */
+            aria-disabled={noWorkspace}
+            onClick={() => { if (noWorkspace) return; loadRoot(); loadGitSummary() }}
           >
             <RefreshCw size={14} strokeWidth={1.8} className={css.tbIcon} />
           </button>
@@ -1071,8 +1078,8 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, projectRoot, 
             className={`${css.tb}${showFilter ? ` ${css.tbActive}` : ''}`}
             title="搜索文件"
             aria-label="搜索文件"
-            disabled={noWorkspace}
-            onClick={() => { setShowFilter(v => !v); if (showFilter) setFilterText('') }}
+            aria-disabled={noWorkspace}
+            onClick={() => { if (noWorkspace) return; setShowFilter(v => !v); if (showFilter) setFilterText('') }}
           >
             <Search size={14} strokeWidth={1.8} className={css.tbIcon} />
           </button>
@@ -1235,6 +1242,10 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, projectRoot, 
               <button type="button" className={css.contextMenuItem} onClick={() => { collapseAll(); setContextMenu(null) }}><span className={css.contextMenuLabel}>折叠全部</span></button>
             </>
           ) : contextMenu.isDir ? (
+            /* 目录右键：稿面 `cmvPu` 画的是**文件**菜单，目录菜单没有稿面帧；这里只把与稿面
+               共有的那段子序列对齐（复制路径/相对路径 → 引用到上下文 → 在文件管理器中显示 →
+               SEP → 重命名 → 删除 紧邻），稿面外的新增项（新建/复制/剪切/粘贴/刷新）保持成组、
+               排在稿面序列之后。 */
             <>
               <button type="button" className={css.contextMenuItem} onClick={() => { startCreate('file', contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>新建文件</span></button>
               <button type="button" className={css.contextMenuItem} onClick={() => { startCreate('dir', contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>新建文件夹</span></button>
@@ -1247,28 +1258,37 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, projectRoot, 
               <div className={css.contextMenuDivider} />
               <button type="button" className={css.contextMenuItem} onClick={() => { copyPathText(contextMenu.path, true); setContextMenu(null) }}><span className={css.contextMenuLabel}>复制路径</span></button>
               <button type="button" className={css.contextMenuItem} onClick={() => { copyPathText(contextMenu.path, false); setContextMenu(null) }}><span className={css.contextMenuLabel}>复制相对路径</span></button>
+              <button type="button" className={`${css.contextMenuItem} ${css.contextMenuAccent}`} onClick={() => { onAddToChat(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}><MessageSquarePlus size={12} width={12} height={12} style={{ flex: 'none' }} />引用到上下文</span></button>
               <button type="button" className={css.contextMenuItem} onClick={() => { revealInFinder(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>在文件管理器中显示</span></button>
               <div className={css.contextMenuDivider} />
-              <button type="button" className={`${css.contextMenuItem} ${css.contextMenuAccent}`} onClick={() => { onAddToChat(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}><MessageSquarePlus size={12} width={12} height={12} style={{ flex: 'none' }} />引用到上下文</span></button>
-              <div className={css.contextMenuDivider} />
               <button type="button" className={css.contextMenuItem} onClick={() => { startRename(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>重命名</span></button>
-              <button type="button" className={css.contextMenuItem} onClick={() => { loadDir(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>刷新</span></button>
               <button type="button" className={`${css.contextMenuItem} ${css.contextMenuDanger}`} onClick={() => { onDeletePath(contextMenu.path, true); setContextMenu(null) }}><span className={css.contextMenuLabel}>删除</span></button>
+              <div className={css.contextMenuDivider} />
+              {/* 超出稿面的既有项（按纪律保留）挪到稿面序列之后 */}
+              <button type="button" className={css.contextMenuItem} onClick={() => { loadDir(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>刷新</span></button>
             </>
           ) : (
+            /* 文件右键 = 稿面 `cmvPu` 原序 9 项：
+               头 → 在编辑器中打开 → 在右侧打开 → 复制路径 → 复制相对路径 → 引用到上下文 →
+               在文件管理器中显示 → SEP → 重命名 → 删除。
+               超出稿面的既有项（固定打开 / 新建文件 / 新建文件夹 / 复制 / 剪切 / 选择以进行比较）
+               按「实现超出稿面不是 bug」保留，但挪到稿面序列**之后**，不再插在中间或把
+               重命名/删除 推走。 */
             <>
               <button type="button" className={css.contextMenuItem} onClick={() => { onOpenFile(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>在编辑器中打开</span><span className={css.contextMenuShortcut}>Enter</span></button>
               {onOpenInRight !== undefined && (
                 <button type="button" className={css.contextMenuItem} onClick={() => { onOpenInRight(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>在右侧打开</span></button>
               )}
-              <button type="button" className={css.contextMenuItem} onClick={() => { onOpenFile(contextMenu.path, { preview: false, pin: true }); setContextMenu(null) }}><span className={css.contextMenuLabel}>固定打开</span></button>
-              <div className={css.contextMenuDivider} />
               <button type="button" className={css.contextMenuItem} onClick={() => { copyPathText(contextMenu.path, true); setContextMenu(null) }}><span className={css.contextMenuLabel}>复制路径</span></button>
               <button type="button" className={css.contextMenuItem} onClick={() => { copyPathText(contextMenu.path, false); setContextMenu(null) }}><span className={css.contextMenuLabel}>复制相对路径</span></button>
               <button type="button" className={`${css.contextMenuItem} ${css.contextMenuAccent}`} onClick={() => { onAddToChat(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}><MessageSquarePlus size={12} width={12} height={12} style={{ flex: 'none' }} />引用到上下文</span></button>
               <button type="button" className={css.contextMenuItem} onClick={() => { revealInFinder(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>在文件管理器中显示</span></button>
               <div className={css.contextMenuDivider} />
-              {/* 超出稿面的既有项按「实现超出稿面不是 bug」保留 */}
+              <button type="button" className={css.contextMenuItem} onClick={() => { startRename(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>重命名</span></button>
+              <button type="button" className={`${css.contextMenuItem} ${css.contextMenuDanger}`} onClick={() => { onDeletePath(contextMenu.path, false); setContextMenu(null) }}><span className={css.contextMenuLabel}>删除</span></button>
+              <div className={css.contextMenuDivider} />
+              {/* 超出稿面的既有项按「实现超出稿面不是 bug」保留，排在稿面 9 项之后 */}
+              <button type="button" className={css.contextMenuItem} onClick={() => { onOpenFile(contextMenu.path, { preview: false, pin: true }); setContextMenu(null) }}><span className={css.contextMenuLabel}>固定打开</span></button>
               <button type="button" className={css.contextMenuItem} onClick={() => { const dir = contextMenu.path.slice(0, contextMenu.path.lastIndexOf('/')) || '/'; startCreate('file', dir); setContextMenu(null) }}><span className={css.contextMenuLabel}>新建文件</span></button>
               <button type="button" className={css.contextMenuItem} onClick={() => { const dir = contextMenu.path.slice(0, contextMenu.path.lastIndexOf('/')) || '/'; startCreate('dir', dir); setContextMenu(null) }}><span className={css.contextMenuLabel}>新建文件夹</span></button>
               <button type="button" className={css.contextMenuItem} onClick={() => { setClipboard({ path: contextMenu.path, cut: false }); setContextMenu(null) }}><span className={css.contextMenuLabel}>复制</span></button>
@@ -1277,9 +1297,6 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, projectRoot, 
               {compareSource !== null && compareSource !== contextMenu.path && onCompare !== undefined && (
                 <button type="button" className={css.contextMenuItem} onClick={() => { onCompare(compareSource, contextMenu.path); setCompareSource(null); setContextMenu(null) }}><span className={css.contextMenuLabel}>与已选项目比较</span></button>
               )}
-              <div className={css.contextMenuDivider} />
-              <button type="button" className={css.contextMenuItem} onClick={() => { startRename(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>重命名</span></button>
-              <button type="button" className={`${css.contextMenuItem} ${css.contextMenuDanger}`} onClick={() => { onDeletePath(contextMenu.path, false); setContextMenu(null) }}><span className={css.contextMenuLabel}>删除</span></button>
             </>
           )}
         </ContextMenuView>
