@@ -36,7 +36,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { ArrowDown, ArrowUp, BookOpen, ChevronRight, CircleAlert, Code, Columns2, CornerDownRight, Eye, FileCode, FileDiff, FolderTree, GitBranch, Globe, Highlighter, Image as ImageIcon, Lock, PanelBottom, PanelRightOpen, Plus, TriangleAlert, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, BookOpen, ChevronRight, CircleAlert, Code, Columns2, CornerDownRight, Eye, FileCode, FileDiff, FolderTree, GitBranch, Globe, Highlighter, Image as ImageIcon, Lock, PanelBottom, PanelRightOpen, Plus, Sparkles, TriangleAlert, X } from 'lucide-react'
 import type {} from '@corum/corum-ide-ui/client'
 import { ConfirmDialog } from '@corum/corum-ui-base/client'
 import { MonacoEditor, languageFromPath, type EditorSelection } from './MonacoEditor.tsx'
@@ -61,6 +61,7 @@ import { pushNavHistory, stepNavHistory, type NavHistoryState, type WordOccurren
 import { EditorBreadcrumb } from './Breadcrumb.tsx'
 import { EditorInlineBanner } from './EditorInlineBanner.tsx'
 import { READONLY_LARGE_FILE_DESCRIPTION, isFileTooLargeError, readonlyBreadcrumbLabel, readonlyLargeFileBannerTitle } from './readonly-large-file.ts'
+import { applyRejectHunks, computeReviewHunks, formatReviewBannerCount, formatReviewHunkTitle, pendingReviewHunks, pickActiveReviewHunk, summarizeReviewHunks, type ReviewHunk } from './review-inline-diff.ts'
 import { ContextWindow, ReferenceBrowser, type ReferenceTargetLocation } from './SymbolSurfaces.tsx'
 import type { CrossFileReferencesResult } from './cross-file-references.ts'
 import { ProjectSearchPanel } from './ProjectSearchPanel.tsx'
@@ -293,6 +294,20 @@ export interface EditorColumnInjected {
   onBuiltinBrowserPanelRequest?: (handler: (request: { url?: string }) => void) => () => void
   /** S7 底部终端（host corumTerminal RPC + corum/terminal/output·exit 推送；缺省时入口如实禁用）。 */
   terminal?: TerminalCapability
+  /**
+   * S22 AI 修改审查：取某文件「Agent 本轮改动前」的 pre-image（host `corumReview/fileBefore` RPC）。
+   * 返回 null = 拿不到（无当前会话 / RPC 失败 / status 非 content/absent）⇒ 调用方**隐藏**审查横幅。
+   * 缺省（未注入）时同样按「拿不到」处理（测试夹具可最小注入面）。
+   */
+  fetchReviewFileBefore?: ((path: string) => Promise<ReviewFileBeforeResult | null>) | undefined
+}
+
+/** S22 审查 pre-image 取数结果（host `corumReview/fileBefore` 投影；仅 `content`/`absent` 可用）。 */
+export interface ReviewFileBeforeResult {
+  readonly exists: boolean
+  readonly content: string
+  readonly created: boolean
+  readonly status: 'content' | 'absent' | 'unavailable' | 'missing'
 }
 
 /** 终端面板高度持久化键（仅用户拖好的高度；显隐每次会话默认收起）。 */
@@ -799,7 +814,7 @@ function EditorTabStrip({
   )
 }
 
-function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspaceSource, onBrowserOpenRequest, projectStates, showEditor, editorApi, explorer, readFile, searchProject, readBinary, writeFile, saveFileDialog, mkdirp, deletePath, renamePath, absolutePath, revealPath, addToConversation, addSelectionToConversation, releaseExternalPreview, startWatch, onFileChanged, terminal, browserOpen, browserUrl, onBrowserOpen, onBrowserClose }: EditorColumnProps & BrowserModeProps & { projectRoot: string | null; workspaceStatus: string; workspaceError?: string | undefined; onBrowserOpenRequest: () => void }): React.ReactElement {
+function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspaceSource, onBrowserOpenRequest, projectStates, showEditor, editorApi, explorer, readFile, searchProject, readBinary, writeFile, saveFileDialog, mkdirp, deletePath, renamePath, absolutePath, revealPath, addToConversation, addSelectionToConversation, releaseExternalPreview, startWatch, onFileChanged, terminal, fetchReviewFileBefore, browserOpen, browserUrl, onBrowserOpen, onBrowserClose }: EditorColumnProps & BrowserModeProps & { projectRoot: string | null; workspaceStatus: string; workspaceError?: string | undefined; onBrowserOpenRequest: () => void }): React.ReactElement {
   const dark = useDarkTheme()
   const hasRoot = projectRoot !== null
   const rootKey = projectKey(projectRoot ?? '')
@@ -897,6 +912,92 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     occurrences: WordOccurrenceItem[]
     word: string | null
   } | null>(null)
+
+  // ── S22 AI 修改审查（Agent Inline Diff）状态 ────────────────────────────────
+  // 状态按文件记录（`path` → 审查基线 pre-image + 已接受块）；纯内存、不落盘、不持久化。
+  // `baseline` = `corumReview/fileBefore` 的 pre-image；拿不到（null）时整个审查态不成立（横幅隐藏）。
+  // 接受 = 只在本表记 acceptedIds（不写盘）；拒绝 = 按 pre-image 反向应用选中的块 → 写盘 → 强制刷新全部打开该文件的模型。
+  const [reviewStates, setReviewStates] = useState<Record<string, {
+    readonly baseline: string
+    readonly created: boolean
+    readonly acceptedIds: readonly string[]
+  }>>({})
+  /** 最近一次审查 pre-image 查询的完成版本（切文件/切会话后丢弃过期响应）。 */
+  const reviewSeqRef = useRef(0)
+  const [reviewBannerVisible, setReviewBannerVisible] = useState(false)
+  /** 当前聚焦文件（普通文件 tab；diff / 外部只读预览 / 未命名 / 图片视频 / Markdown 预览态不参与审查）。 */
+  const reviewTargetTab = activeTab !== null
+    && activeTab.diff === undefined
+    && activeTab.preview !== true
+    && activeTab.kind !== 'image'
+    && activeTab.kind !== 'video'
+    && activeTab.kind !== 'markdown'
+    && !isNonTreeEditorPath(activeTab.path)
+    && !isUntitledPath(activeTab.path)
+    ? activeTab
+    : null
+  const reviewState = reviewTargetTab !== null ? reviewStates[reviewTargetTab.path] : undefined
+  const reviewAllHunks = useMemo<ReviewHunk[]>(() => {
+    if (reviewTargetTab === null || reviewState === undefined) return []
+    return computeReviewHunks(reviewState.baseline, reviewTargetTab.content)
+  }, [reviewTargetTab, reviewState])
+  const reviewPendingHunks = useMemo(
+    () => pendingReviewHunks(reviewAllHunks, reviewState?.acceptedIds ?? []),
+    [reviewAllHunks, reviewState],
+  )
+  const reviewSummary = useMemo(() => summarizeReviewHunks(reviewPendingHunks), [reviewPendingHunks])
+  /** 逐块内嵌视图的块数据（稳定引用：块列表变化才重算，避免 MonacoEditor 每次渲染都重挂 view-zone）。 */
+  const reviewZoneHunks = useMemo(() => reviewPendingHunks.map((hunk, index) => ({
+    id: hunk.id,
+    afterStart: hunk.afterStart,
+    afterEnd: hunk.afterEnd,
+    title: formatReviewHunkTitle(index + 1, reviewPendingHunks.length, hunk.added, hunk.removed),
+    lines: hunk.lines,
+  })), [reviewPendingHunks])
+  /**
+   * 查询当前文件的 Agent 改前 pre-image 并建立审查态（**拿不到就隐藏横幅** —— 不降级成禁用钮/只读提示）。
+   * 仅在「普通文件 tab 处于前台、有注入面、当前文件还是磁盘态（未 dirty）、且这个磁盘版本还没探测过」时查询；
+   * 探测键 = `path\0savedContent`（fs watch 重新载入 / 切换文件 / 保存后才变，打字不触发 RPC）。
+   */
+  const reviewProbeRef = useRef<string | null>(null)
+  useEffect(() => {
+    const tab = reviewTargetTab
+    if (tab === null || fetchReviewFileBefore === undefined) {
+      setReviewBannerVisible(false)
+      return
+    }
+    if (reviewStates[tab.path] !== undefined) {
+      setReviewBannerVisible(true)
+      return
+    }
+    setReviewBannerVisible(false)
+    const probeKey = `${tab.path}\0${tab.savedContent}`
+    if (reviewProbeRef.current === probeKey) return
+    reviewProbeRef.current = probeKey
+    const seq = ++reviewSeqRef.current
+    let cancelled = false
+    void fetchReviewFileBefore(tab.path)
+      .then(result => {
+        if (cancelled || seq !== reviewSeqRef.current) return
+        if (result === null || !result.exists || (result.status !== 'content' && result.status !== 'absent')) {
+          // 拿不到 pre-image：不建立审查态，横幅保持隐藏（稿面 `nKnfn`）。
+          setReviewBannerVisible(false)
+          return
+        }
+        setReviewStates(prev => prev[tab.path] !== undefined ? prev : {
+          ...prev,
+          [tab.path]: { baseline: result.content, created: result.status === 'absent', acceptedIds: [] },
+        })
+        setReviewBannerVisible(true)
+      })
+      .catch(() => {
+        if (cancelled || seq !== reviewSeqRef.current) return
+        // RPC 失败：不判定为审查态（下次重新探测）。
+        reviewProbeRef.current = null
+        setReviewBannerVisible(false)
+      })
+    return () => { cancelled = true }
+  }, [reviewTargetTab, fetchReviewFileBefore, reviewStates])
   /** TS worker 跨文件引用（按文件分组 + definition/import/call/unknown；不可用时回落单文件 `occurrences`）。 */
   const [crossRefs, setCrossRefs] = useState<{ activePath: string; word: string | null; result: CrossFileReferencesResult } | null>(null)
   /**
@@ -1951,6 +2052,143 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
       flashSaveFeedback({ kind: 'failed', message: String(err) })
     }
   }, [activeTab, projectRoot, writeFile, flashSaveFeedback, showError])
+
+  // ── S22 逐块接受 / 拒绝 与「拒绝全部 / 接受全部」 ─────────────────────────────
+  // 接受：只在本地表记 acceptedIds（**不写盘**；退出审查态/切换文件即定稿，符合用户裁决 4）。
+  const acceptReviewHunk = useCallback((id: string) => {
+    const tab = reviewTargetTab
+    if (tab === null) return
+    setReviewStates(prev => {
+      const state = prev[tab.path]
+      if (state === undefined || state.acceptedIds.includes(id)) return prev
+      return { ...prev, [tab.path]: { ...state, acceptedIds: [...state.acceptedIds, id] } }
+    })
+  }, [reviewTargetTab])
+
+  /**
+   * 拒绝「选中的块」：按内容反向应用（只把选中的块改回 pre-image 对应行，同文件其它块原样保留）→
+   * 写盘 → **主动刷新所有打开该 path 的 tab / Monaco 模型**（不依赖 fs watch，dirty 也能立即更新）。
+   * 前置：二次确认弹窗（用户裁决 3 —— 拒绝不可撤销，本阶段以二次确认作安全网）；
+   * 若用户已手改过缓冲/磁盘（内容 ≠ 审查开始时的 after），确认文案额外提示「将被覆盖」。
+   */
+  const performRejectReview = useCallback(async (tab: EditorTab, state: { baseline: string }, hunkIds: readonly string[]) => {
+    // 「选中的块」= hunkIds；只把这些块按内容改回 pre-image 对应行，同文件其它块保持不动。
+    const currentContent = tab.content
+    const nextContent = applyRejectHunks(currentContent, state.baseline, hunkIds)
+    if (nextContent === currentContent) return
+    try {
+      const result = await writeFile(tab.path, nextContent)
+      if (!result.ok) {
+        showError(`拒绝失败：${result.error?.message ?? '未知错误'}`)
+        return
+      }
+      // 主动刷新：所有组里同 path 的 tab 同步更新 content/savedContent（同时触发 MonacoEditor 的
+      // 外值同步 effect → pushEditOperations 立即刷新模型；不等 fs watch）。
+      // 被拒绝的块在重新计算 diff 后自然从待审列表消失；已接受标记保留（其内容仍未被拒绝，仅内存态）。
+      const applyRejected = (prev: EditorGroupState): EditorGroupState => ({
+        ...prev,
+        tabs: prev.tabs.map(t => t.path === tab.path
+          ? { ...t, content: nextContent, savedContent: nextContent, externalChanged: false, externalBannerDismissed: false }
+          : t),
+      })
+      setGroupA(applyRejected)
+      setGroupB(applyRejected)
+      flashSaveFeedback({ kind: 'saved' }, 1600)
+    } catch (err) {
+      console.error('[editor] 拒绝失败', tab.path, err)
+      showError(`拒绝失败：${String(err)}`)
+    }
+  }, [writeFile, showError, flashSaveFeedback])
+
+  /** 拒绝确认弹窗（二次确认；提示块数与被覆盖风险）。 */
+  const requestRejectReview = useCallback((tab: EditorTab, hunkIds: readonly string[], what: 'hunk' | 'all') => {
+    const state = reviewStates[tab.path]
+    if (state === undefined) return
+    const count = hunkIds.length
+    const label = what === 'all' ? '拒绝全部' : '拒绝这块改动'
+    const dirtyNote = tab.content !== tab.savedContent
+      ? '（当前编辑器里还有未保存的修改，拒绝只改这一处/这些处，其余保持不变）'
+      : ''
+    setDialog({
+      kind: 'confirm',
+      title: `${label}？`,
+      message: what === 'all'
+        ? `将按 Agent 改前内容（pre-image）反向应用这 ${count} 处改动，只撤销这些行，文件里的其它改动保持不动。${dirtyNote}`
+        : `将把这一处改动按 Agent 改前内容（pre-image）反向应用，只撤销这几行，同文件其它改动保持不动。${dirtyNote}`,
+      warning: '拒绝不可撤销（本阶段无恢复机制），请确认。',
+      confirmLabel: label,
+      danger: true,
+      onConfirm: () => { void performRejectReview(tab, state, hunkIds) },
+    })
+  }, [reviewStates, performRejectReview])
+
+  /** 「接受全部」：全部块记入内存 acceptedIds（不写盘；无快捷键 —— 用户裁决 2）。 */
+  const acceptAllReview = useCallback(() => {
+    const tab = reviewTargetTab
+    if (tab === null) return
+    const ids = reviewPendingHunks.map(h => h.id)
+    if (ids.length === 0) return
+    setReviewStates(prev => {
+      const state = prev[tab.path]
+      if (state === undefined) return prev
+      return { ...prev, [tab.path]: { ...state, acceptedIds: [...state.acceptedIds, ...ids.filter(id => !state.acceptedIds.includes(id))] } }
+    })
+  }, [reviewTargetTab, reviewPendingHunks])
+
+  /** 「拒绝全部」：确认后一次反向应用所有待审块。 */
+  const rejectAllReview = useCallback(() => {
+    const tab = reviewTargetTab
+    if (tab === null) return
+    const ids = reviewPendingHunks.map(h => h.id)
+    if (ids.length === 0) return
+    requestRejectReview(tab, ids, 'all')
+  }, [reviewTargetTab, reviewPendingHunks, requestRejectReview])
+
+  /** 逐块「拒绝」按钮：只拒绝该块（二次确认后反向应用）。 */
+  const rejectSingleReview = useCallback((id: string) => {
+    const tab = reviewTargetTab
+    if (tab === null) return
+    requestRejectReview(tab, [id], 'hunk')
+  }, [reviewTargetTab, requestRejectReview])
+
+  // 逐 hunk 快捷键：接受 ⌥Y / Alt+Y、拒绝 ⌥N / Alt+N（**只在编辑器列聚焦且有待审块时**生效；
+  // 避开 Monaco / 系统键位占用，需求 4 / 6 已核实无冲突）。
+  // 注意：**不接受全部 ⇧⌘↵ 注册任何键盘监听**（用户裁决 2：「接受全部」只点鼠标）——
+  // 该键位同时撞 Monaco `InsertLineBefore`，故本组件不监听它。
+  /** 外部冲突横幅是否在场（在场时禁用一键拒绝 / 逐块拒绝，稿面 `nKnfn`）。 */
+  const reviewConflictBannerActive = activeTab !== null
+    && activeTab.diff === undefined
+    && activeTab.preview !== true
+    && !isExternalPreviewPath(activeTab.path)
+    && activeTab.externalChanged
+    && activeTab.content !== activeTab.savedContent
+    && activeTab.externalBannerDismissed !== true
+  useEffect(() => {
+    if (reviewPendingHunks.length === 0) return
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.repeat || !e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return
+      if (!isEditorShortcutInScope(e.target, editorMainRef.current)) return
+      // macOS 上 Option+Y 的 `event.key` 是 `¥`（Option+N 是死键 `˜`）⇒ 必须用物理 `code` 判断。
+      const code = e.code
+      const key = e.key.toLowerCase()
+      const isAccept = code === 'KeyY' || (code === '' && key === 'y')
+      const isReject = code === 'KeyN' || (code === '' && key === 'n')
+      if (!isAccept && !isReject) return
+      // 焦点在输入框（搜索框等）时不抢键。
+      const el = e.target as HTMLElement | null
+      if (el !== null && typeof el.closest === 'function' && el.closest('[data-monaco-editor]') === null && el.closest('input, textarea, [contenteditable="true"]') !== null) return
+      const activeHunk = pickActiveReviewHunk(reviewPendingHunks, cursorPos.line)
+      if (activeHunk === null) return
+      // ⌥N 在外部冲突横幅并存时禁用（同「拒绝全部」按钮禁用规则）。
+      if (isReject && reviewConflictBannerActive) return
+      e.preventDefault()
+      e.stopPropagation()
+      if (isAccept) acceptReviewHunk(activeHunk.id)
+      else rejectSingleReview(activeHunk.id)
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [reviewPendingHunks, cursorPos.line, acceptReviewHunk, rejectSingleReview, reviewConflictBannerActive])
 
   // ⌘S keyboard shortcut for save. Monaco 编辑器内由 Monaco keybinding service
   // 处理（MonacoEditor 注册 addCommand）；编辑器外（文件树聚焦等）由本 window
@@ -3192,6 +3430,18 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
       && isFileTooLargeError(tab.error)
       && externalConflictTab === null
     const readonlyLabel = isReadonlyLargeFile ? readonlyBreadcrumbLabel() : null
+    // S22 AI 修改审查：仅当前聚焦的文件 tab（即 `reviewTargetTab`）且该文件有审查态 + 有可渲染块时展示。
+    const groupReviewZoneHunks = isFocused && reviewTargetTab !== null && tab !== null && tab.path === reviewTargetTab.path
+      ? reviewZoneHunks
+      : []
+    const showReviewBanner = isFocused
+      && reviewBannerVisible
+      && reviewTargetTab !== null
+      && tab !== null
+      && tab.path === reviewTargetTab.path
+      && reviewPendingHunks.length > 0
+    // 双横幅并存：外部冲突横幅置顶 + 禁用一键拒绝（含逐块拒绝）；S22 横幅排在其下方。
+    const reviewRejectDisabled = reviewConflictBannerActive
     return (
       <>
         {tab !== null && (
@@ -3229,6 +3479,36 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
             onClose={() => dismissExternalBanner(groupId, externalConflictTab.path)}
             closeAriaLabel="关闭外部改动提示"
           />
+        )}
+        {/* S22 `iU2qU`「banner · Agent 修改审查」：文档流内嵌（冲突横幅置顶，本横幅在它下方）；
+            规格 h40 · `$accent-tint` · bottom 1px `$brand-border-30` · pad[0,12] · gap 8。 */}
+        {showReviewBanner && (
+          <div className={css.reviewBanner} role="region" aria-label="Agent 修改审查" data-review-banner="">
+            <Sparkles size={13} strokeWidth={1.8} className={css.reviewBannerIcon} data-review-banner-icon="" />
+            <span className={css.reviewBannerTitle} data-review-banner-title="">Agent 已修改 {tab?.title ?? ''}</span>
+            <span className={css.reviewBannerCount} data-review-banner-count="">
+              {formatReviewBannerCount(reviewSummary.pending, reviewSummary.added, reviewSummary.removed)}
+            </span>
+            <span className={css.reviewBannerSpacer} />
+            <button
+              type="button"
+              className={css.reviewBannerReject}
+              data-review-banner-reject=""
+              disabled={reviewRejectDisabled}
+              title={reviewRejectDisabled ? '外部改动冲突未解决，暂不能一键拒绝' : undefined}
+              onClick={rejectAllReview}
+            >
+              拒绝全部
+            </button>
+            <button
+              type="button"
+              className={css.reviewBannerAccept}
+              data-review-banner-accept=""
+              onClick={acceptAllReview}
+            >
+              接受全部
+            </button>
+          </div>
         )}
         {/* `MYnDM` 只读大文件横幅：同位置复用 `EditorInlineBanner`，icon lock + iconTone accent；「在系统中打开」接既有 `revealInFinder`（corumFs/reveal）。 */}
         {isReadonlyLargeFile && tab !== null && tab.readonlyBannerDismissed !== true && (
@@ -3452,6 +3732,12 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
                 onFindSessionChange={session => handleFindSessionChange(groupId, session)}
                 disposePaths={disposePaths}
                 registerBridge={isFocused}
+                {...(groupReviewZoneHunks.length > 0 ? {
+                  reviewHunks: groupReviewZoneHunks,
+                  onReviewAccept: acceptReviewHunk,
+                  onReviewReject: rejectSingleReview,
+                  reviewRejectDisabled,
+                } : {})}
               />
             )
             : (

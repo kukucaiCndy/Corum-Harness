@@ -81,6 +81,7 @@ import { DEFAULT_DISPLAY_PREFS, displayOptions, getDisplayPrefsInstance } from '
 import { EditorContextMenu, type EditorContextMenuState } from './editor-context-menu.tsx'
 import { WORD_HIGHLIGHT_CLASS_NAME, WordHighlightController } from './word-highlight.ts'
 import { FindSession, installFindBannerOverrides } from './find-session.ts'
+import { applyReviewZones, clearReviewZones, createReviewZoneState, type ReviewZoneHunk } from './review-inline-zone.ts'
 
 /** One code file shown in the editor. */
 export interface MonacoFileModel {
@@ -125,6 +126,18 @@ export interface MonacoEditorProps {
   onFindSessionChange?: ((session: FindSession | null) => void) | undefined
   /** 可选：编辑器实例创建完成后回调（传实例本身，供 S23 双栏同步滚动读取/写入滚动位置；dispose 时回调 null）。不传不影响既有调用方。 */
   onEditorInstance?: ((instance: MonacoEditorApi.IStandaloneCodeEditor | null) => void) | undefined
+  /**
+   * S22 `编辑器.pen` 态 · AI 修改审查：待审块（**Monaco view-zone，文档流内嵌**，不绝对定位盖代码）。
+   * 每块渲染为一行 hunk 头（h26 `$glass-2`，标题「改动 i / n · +a −r」+ 纯文本「拒绝 ⌥N」/「接受 ⌥Y」）
+   * 加若干行 dline（h22）。渲染与隐藏区逻辑在 `./review-inline-zone.ts`。
+   */
+  reviewHunks?: readonly ReviewZoneHunk[] | undefined
+  /** 逐块「接受」回调（内存状态，不落盘）。 */
+  onReviewAccept?: ((id: string) => void) | undefined
+  /** 逐块「拒绝」回调（调用方负责二次确认 → 反向应用 → 写盘 → 刷编辑器）。 */
+  onReviewReject?: ((id: string) => void) | undefined
+  /** 外部冲突横幅并存时禁用逐块拒绝（规则同横幅「拒绝全部」）。 */
+  reviewRejectDisabled?: boolean | undefined
 }
 
 export interface EditorSelection {
@@ -270,7 +283,7 @@ function disposeModels(paths: readonly string[]): void {
  * @param props - see {@link MonacoEditorProps}.
  * @returns the host div Monaco mounts into.
  */
-export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = true, className, editable = false, onContentChange, onCursorChange, onLineEndingChange, onSymbolInfo, onWordHighlightEnabledChange, onWordHighlightStep, onDiagnosticsCount, disposePaths, registerBridge = true, onFindSessionChange, onEditorInstance }: MonacoEditorProps): React.ReactElement {
+export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = true, className, editable = false, onContentChange, onCursorChange, onLineEndingChange, onSymbolInfo, onWordHighlightEnabledChange, onWordHighlightStep, onDiagnosticsCount, disposePaths, registerBridge = true, onFindSessionChange, onEditorInstance, reviewHunks, onReviewAccept, onReviewReject, reviewRejectDisabled }: MonacoEditorProps): React.ReactElement {
   const modelPath = `${modelScope}\0${file.path}`
   const boundPath = useRef<string | null>(null)
   const onAddSelectionRef = useRef(onAddSelection)
@@ -316,6 +329,13 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
   onFindSessionChangeRef.current = onFindSessionChange
   const onEditorInstanceRef = useRef(onEditorInstance)
   onEditorInstanceRef.current = onEditorInstance
+  /** S22 逐块内嵌审查（view-zone）：回调与块数据的稳定 ref（避免 effect 依赖抖动重建 zone）。 */
+  const onReviewAcceptRef = useRef(onReviewAccept)
+  onReviewAcceptRef.current = onReviewAccept
+  const onReviewRejectRef = useRef(onReviewReject)
+  onReviewRejectRef.current = onReviewReject
+  /** 逐块审查的 zone 记账（zoneIds + hidden-areas source，见 `./review-inline-zone.ts`）。 */
+  const reviewZoneStateRef = useRef(createReviewZoneState())
 
   // One-time: install the worker environment before the first editor exists.
   useEffect(() => {
@@ -783,6 +803,28 @@ export function MonacoEditor({ file, modelScope = '', onAddSelection, dark = tru
     // file.value 或 lastExternalValueRef.current.value === file.value 的同步
     // 投影）→ 不回写，模型已是正确内容。
   }, [modelPath, modelScope, file.path, file.value, file.language])
+
+  // S22 逐块内嵌审查：Monaco view-zone（文档流内嵌块，把下方代码下推——**绝不**用绝对定位
+  // 盖在代码上），并把改后侧被改的代码行以 `setHiddenAreas` 折叠（稿面里只以块内 -/+ 呈现）。
+  // zone 的 DOM 构建与隐藏区逻辑都在 `./review-inline-zone.ts`（可独立测试）。
+  useEffect(() => {
+    const instance = editorRef.current
+    if (instance === null) return
+    applyReviewZones(
+      instance,
+      reviewHunks ?? [],
+      {
+        onAccept: (id) => onReviewAcceptRef.current?.(id),
+        onReject: (id) => onReviewRejectRef.current?.(id),
+        rejectDisabled: reviewRejectDisabled === true,
+      },
+      reviewZoneStateRef.current,
+    )
+  }, [reviewHunks, reviewRejectDisabled])
+  // 卸载时摘掉所有审查 zone 与隐藏区（避免离开文件后残留）。
+  useEffect(() => () => {
+    clearReviewZones(editorRef.current, reviewZoneStateRef.current)
+  }, [])
 
   // Dispose models of closed tabs.
   useEffect(() => {

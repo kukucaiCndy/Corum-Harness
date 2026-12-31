@@ -356,6 +356,33 @@ export function apply(ctx: Context): void {
           // 视平面资源卫生：外部只读预览的 tab 关掉后撤销 host 侧登记。
           releaseExternalPreview: async (path) => await corumFs.releaseExternalPreview(path),
           writeFile: async (path, content) => await corumFs.write(path, content),
+          // S22 AI 修改审查：取当前会话文件的 Agent 改前 pre-image（host `corumReview/fileBefore`）。
+          // 无当前会话 / RPC 失败 / status 非 content|absent 一律返回 null ⇒ 编辑器侧隐藏审查横幅。
+          fetchReviewFileBefore: async (path) => {
+            const sessionId = mainSelection?.getSnapshot().sessionId
+            if (sessionId === undefined || sessionId === '') return null
+            // 编辑器侧路径带前导 `/`（workspaceRelativePath 产物）；host 的 touched 键是裸 git 相对路径 ⇒ 去掉前导 `/`。
+            const gitPath = path.replace(/^\/+/, '')
+            try {
+              const response = await connection.rpc.call('/api', 'corumReview/fileBefore', {
+                args: { sessionId, path: gitPath },
+              }) as { ok: boolean; value?: { exists: boolean; content: string; created: boolean; status?: 'content' | 'absent' | 'unavailable' | 'missing' }; error?: { message?: string } }
+              if (!response.ok || response.value === undefined) {
+                console.warn('[corum-desktop] corumReview/fileBefore failed:', response.error?.message)
+                return null
+              }
+              const value = response.value
+              return {
+                exists: value.exists,
+                content: value.content,
+                created: value.created,
+                status: value.status ?? (value.exists ? 'content' : 'missing'),
+              }
+            } catch (error) {
+              console.warn('[corum-desktop] corumReview/fileBefore threw:', error)
+              return null
+            }
+          },
           // 原生保存对话框走 window.corumDesktop 桥（红线 1 合法只读挂载；宿主未重启升级前该面缺席 ⇒ 返回明确 error）。
           saveFileDialog: async (options) => {
             const bridge = (window as unknown as { corumDesktop?: { saveFileDialog?: (opts?: { title?: string; defaultPath?: string; filters?: Array<{ name: string; extensions: string[] }> }) => Promise<{ path: string | null; cancelled?: boolean; error?: string }> } }).corumDesktop
