@@ -22,7 +22,7 @@
  * - 浮层打开时输入框自动聚焦（焦点归还编辑器由外层 `onClose` 负责）。
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { MessageSquarePlus, Search, Terminal } from 'lucide-react'
+import { GitBranch, MessageSquarePlus, Search, Terminal } from 'lucide-react'
 import css from './EditorColumn.module.css'
 import { FileTypeIcon } from './ExplorerPane.tsx'
 import {
@@ -232,7 +232,9 @@ export function QuickPickOverlay({
           <span className={css.qpItemIcon}>
             {command.icon === 'terminal'
               ? <Terminal size={13} strokeWidth={1.8} />
-              : <MessageSquarePlus size={13} strokeWidth={1.8} />}
+              : command.icon === 'git-branch'
+                ? <GitBranch size={13} strokeWidth={1.8} />
+                : <MessageSquarePlus size={13} strokeWidth={1.8} />}
           </span>
           <span className={css.qpItemLabel}>{command.label}</span>
           <span className={css.qpItemPath}>{command.group}</span>

@@ -11,6 +11,8 @@
  *     强制前置；失败（目录不可写/git 缺失）**抛错阻断创建**（fail-loud，不静默降级）。
  *   - `panelStatus(path)` / `listBranches(path)` / `listChanges(path)` /
  *     `recentLog(path)` —— Git 面板只读 RPC（2026-11-26 新增）。
+ *   - `commitGraph(path)` / `commitDetail(path, hash)` —— 变更图谱（S12）只读 RPC：
+ *     提交拓扑（完整 parents）+ 引用标记（分支 / 远程 / 标签 / HEAD）+ 单提交详情。
  *   - `switchBranch(path, branch)` / `commitFiles(path, files, message)` ——
  *     Git 面板写操作 RPC（2026-11-26 新增）。
  *   - `stageFiles(path, files)` / `unstageFiles(path, files)` / `commitStaged(path, message)` /
@@ -248,6 +250,187 @@ export class GitCoreService extends TypertRemoteService {
         })
       : []
     return { commits }
+  }
+
+  // ── 变更图谱（S12 `Frmwy`；只读拓扑接口）────────────────────────────────
+  //
+  // 既有 `recentLog` 只给 `{hash, subject, author, relativeDate}`，**没有 parents、
+  // 没有引用标记**，画不出泳道与合并曲线。本组只新增只读接口（不改 `recentLog`，
+  // 旧 `GitPanelDock` 仍在用）：
+  //   · `commitGraph`：`git log --all` 的提交 + **完整 parents** + 引用标记（分支 /
+  //     远程分支 / 标签 / 当前 HEAD）；
+  //   · `commitDetail`：单条提交的元信息 + 文件列表（S12 底部 detail 面板用；完整
+  //     提交 Diff 屏是后续阶段，不在此做）。
+  // 两条都是只读 ⇒ **不入写门禁表**（`default-session-directory-gate.ts`）。
+
+  /**
+   * 变更图谱只读数据面（S12 `Frmwy`）：全部提交的拓扑（parents 完整 hash）+ 引用标记。
+   *
+   * 取数（不解析 `git log --graph` 文本 —— 脆弱）：
+   *   - 提交 + parents：`git log --all --date-order --format=<%H>…<%P>`（`%P` 给完整
+   *     父提交 hash；合并提交有 2 个及以上）；`--date-order` 保证**子提交一定排在父
+   *     提交之前**（泳道算法依赖这个顺序）；最多取 1000 条防超大仓库拖垮 UI。
+   *   - 引用：`git for-each-ref --format=<object> <%refname> <symref> <peeled>`：
+   *     · 符号引用（`%(symref)` 非空，如 `origin/HEAD`）一律跳过；
+   *     · 附注标签的 `%(objectname)` 是 tag 对象 hash，不是 commit ⇒ 用 `%(*objectname)`
+   *       解引用后的对象（轻量标签该字段为空，回落到 `%(objectname)`）；
+   *     · 本接口返回的是 `for-each-ref` 的字母序分组，未排序 —— 由前端 `sortCurrentFirst` 处理。
+   *   - 空仓库：`rev-parse --verify --quiet HEAD` 失败 ⇒ `headExists:false`、`commits:[]`
+   *     （不跑 `git log`，也不会把 `fatal: ambiguous 'HEAD'` 带出来）；
+   *     当前分支名不需要在这里读（`symbolic-ref --short HEAD` 由 `branchOverview` 给）。
+   * 非仓库 / git 不可用 ⇒ `{ isRepo:false, headExists:false, commits:[] }`（不画假图）。
+   * @param path - 工作区目录。
+   */
+  @Remote('commitGraph')
+  async commitGraph(path: string): Promise<{
+    isRepo: boolean
+    headExists: boolean
+    commits: {
+      hash: string
+      shortHash: string
+      parents: string[]
+      subject: string
+      author: string
+      relativeDate: string
+      refs: { branches: string[]; remoteBranches: string[]; tags: string[]; isHead: boolean }
+    }[]
+  }> {
+    if (!await isGitRepo(path)) return { isRepo: false, headExists: false, commits: [] }
+    const headResult = await runGitText(path, ['rev-parse', '--verify', '--quiet', 'HEAD'])
+    const headExists = headResult.ok
+    const headHash = headExists ? headResult.text : ''
+    // 引用 → 提交映射（branches / remoteBranches / tags 分桶；同一提交可带多类引用）。
+    const refsByCommit = new Map<string, { branches: string[]; remoteBranches: string[]; tags: string[] }>()
+    if (headExists) {
+      const refsRaw = await runGitText(path, ['for-each-ref', '--format=%(objectname)\t%(refname)\t%(symref)\t%(*objectname)'])
+      if (refsRaw.ok) {
+        for (const line of refsRaw.text.split('\n')) {
+          if (line === '') continue
+          const [objectname, refname, symref, peeled] = line.split('\t')
+          if ((refname ?? '') === '') continue
+          // 符号引用（`refs/remotes/origin/HEAD` 等）不是分支，跳过。
+          if ((symref ?? '') !== '') continue
+          const target = (peeled ?? '') !== '' ? peeled! : (objectname ?? '')
+          if (target === '') continue
+          let bucket: { branches: string[]; remoteBranches: string[]; tags: string[] } | undefined
+          if (refname!.startsWith('refs/heads/')) {
+            bucket = refsByCommit.get(target) ?? { branches: [], remoteBranches: [], tags: [] }
+            bucket.branches.push(refname!.slice('refs/heads/'.length))
+            refsByCommit.set(target, bucket)
+          } else if (refname!.startsWith('refs/remotes/')) {
+            bucket = refsByCommit.get(target) ?? { branches: [], remoteBranches: [], tags: [] }
+            bucket.remoteBranches.push(refname!.slice('refs/remotes/'.length))
+            refsByCommit.set(target, bucket)
+          } else if (refname!.startsWith('refs/tags/')) {
+            bucket = refsByCommit.get(target) ?? { branches: [], remoteBranches: [], tags: [] }
+            bucket.tags.push(refname!.slice('refs/tags/'.length))
+            refsByCommit.set(target, bucket)
+          }
+        }
+      }
+    }
+    const commits: {
+      hash: string
+      shortHash: string
+      parents: string[]
+      subject: string
+      author: string
+      relativeDate: string
+      refs: { branches: string[]; remoteBranches: string[]; tags: string[]; isHead: boolean }
+    }[] = []
+    if (headExists) {
+      // 字段分隔用 `\x1f`（提交说明里出现 tab/空格都不会拆错），记录分隔用 `\x1e`。
+      const logRaw = await runGitText(path, [
+        'log', '--all', '--date-order', '--max-count=1000',
+        '--format=%H%x1f%h%x1f%P%x1f%s%x1f%an%x1f%cr%x1e',
+      ])
+      if (logRaw.ok) {
+        for (const record of logRaw.text.split('\x1e')) {
+          const line = record.replace(/^\n+/, '')
+          if (line.trim() === '') continue
+          const [hash, shortHash, parentsRaw, subject, author, relativeDate] = line.split('\x1f')
+          if ((hash ?? '') === '') continue
+          const bare = refsByCommit.get(hash!) ?? { branches: [], remoteBranches: [], tags: [] }
+          commits.push({
+            hash: hash!,
+            shortHash: shortHash ?? '',
+            parents: (parentsRaw ?? '').split(' ').filter(p => p !== ''),
+            subject: subject ?? '',
+            author: author ?? '',
+            relativeDate: relativeDate ?? '',
+            refs: {
+              branches: [...bare.branches],
+              remoteBranches: [...bare.remoteBranches],
+              tags: [...bare.tags],
+              // 与 `rev-parse HEAD` 比对：分离 HEAD 也能标对（不依赖分支名）。
+              isHead: headExists && hash! === headHash,
+            },
+          })
+        }
+      }
+    }
+    return { isRepo: true, headExists, commits }
+  }
+
+  /**
+   * 单条提交详情（S12 底部 detail 面板）：元信息 + 文件列表。
+   *
+   * `git show` 的合并提交默认是 combined diff（干净合并会空）⇒ 文件列表统一取
+   * **相对第一个父提交**的差异（`git diff --name-status <p1> <hash>`）；根提交没有
+   * 父 ⇒ `git diff-tree --no-commit-id --name-status -r --root <hash>`。
+   * `hash` 先过护栏：只接受 4–64 位十六进制（拒绝 `-` 开头的参数注入形态）。
+   * 只读（不改工作树/index/refs），不入写门禁表。
+   * @param path - 工作区目录。
+   * @param hash - 提交 hash（完整或前缀）。
+   */
+  @Remote('commitDetail')
+  async commitDetail(path: string, hash: string): Promise<{
+    success: boolean
+    error?: string
+    hash: string
+    shortHash: string
+    parents: string[]
+    author: string
+    date: string
+    subject: string
+    files: { status: string; path: string }[]
+  }> {
+    const empty = { hash: '', shortHash: '', parents: [] as string[], author: '', date: '', subject: '', files: [] as { status: string; path: string }[] }
+    if (!await isGitRepo(path)) return { success: false, error: '当前工作区不是 git 仓库', ...empty }
+    if (!/^[0-9a-fA-F]{4,64}$/.test(hash)) return { success: false, error: '提交 hash 非法', ...empty }
+    const meta = await runGitText(path, ['show', '-s', '--format=%H%x1f%h%x1f%P%x1f%an%x1f%ci%x1f%s', hash])
+    if (!meta.ok) return { success: false, error: meta.stderr || '读取提交失败', ...empty }
+    const [full, short, parentsRaw, author, date, subject] = meta.text.split('\x1f')
+    const parents = (parentsRaw ?? '').split(' ').filter(p => p !== '')
+    const filesRaw = parents.length > 0
+      ? await runGitText(path, ['diff', '--name-status', parents[0]!, full ?? hash])
+      : await runGitText(path, ['diff-tree', '--no-commit-id', '--name-status', '-r', '--root', full ?? hash])
+    const files: { status: string; path: string }[] = []
+    if (filesRaw.ok) {
+      for (const line of filesRaw.text.split('\n')) {
+        if (line === '') continue
+        const parts = line.split('\t')
+        if (parts.length < 2) continue
+        const status = (parts[0] ?? '').trim()
+        // 重命名 / 复制是 `R100\told\tnew` / `C100\told\tnew` ⇒ 取最后一段作路径。
+        const filePath = parts[parts.length - 1] ?? ''
+        if (status === '' || filePath === '') continue
+        files.push({ status, path: filePath })
+        if (files.length >= 500) break
+      }
+    }
+    // `%ci` 形如 `2026-09-27 02:42:00 +0800` ⇒ 截到分钟（稿面 detail 时间口径）。
+    const isoMinute = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(date ?? '') ? date!.slice(0, 16) : (date ?? '')
+    return {
+      success: true,
+      hash: full ?? hash,
+      shortHash: short ?? '',
+      parents,
+      author: author ?? '',
+      date: isoMinute,
+      subject: subject ?? '',
+      files,
+    }
   }
 
   // ── 分支管理（S13 `mVjgJ`；2026-12-31 第五阶段新增）─────────────────────

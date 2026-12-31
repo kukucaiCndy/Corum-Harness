@@ -72,11 +72,13 @@ import type { MarkdownSyncSourceEditor } from './markdown-scroll-sync.ts'
 import type { ProjectSearchOptions, ProjectSearchResult } from './corum-fs-client.ts'
 import { clampExplorerPinnedHeight, deriveWordHighlightHudView, pinReferenceBrowser, referenceItemWorkspacePath, sliceContextAroundLine, stepWordHighlightIndex, uriToWorkspacePath, type PinnedReferenceSnapshot, type ReferenceGroupWithPath } from './symbol-surfaces-state.ts'
 import { SPLIT_PANE_MIN_WIDTH, clampSplitRatio, computeOverflowMenuPosition, computeTabOverflow, estimateTabWidth, formatOverflowTabLabel, mergeTabGroups, shouldAutoCollapseExplorerForSplit, type EditorGroupId, type TabOverflowResult } from './editor-tab-groups.ts'
-import { fetchGitStatusSummary, fetchSourceControlData, stageGitFiles, unstageGitFiles, commitStagedChanges, discardGitChanges, fetchLineDiff, stageGitLines, unstageGitLines, fetchGitRemote, pullGitRemote, pushGitRemote, fetchAheadBehind, fetchBranchOverview, switchGitBranch, type GitStatusSummary, type SourceControlData, type LineDiffResult, type LineSelection, type BranchOverview } from './git-status.ts'
+import { fetchGitStatusSummary, fetchSourceControlData, stageGitFiles, unstageGitFiles, commitStagedChanges, discardGitChanges, fetchLineDiff, stageGitLines, unstageGitLines, fetchGitRemote, pullGitRemote, pushGitRemote, fetchAheadBehind, fetchBranchOverview, switchGitBranch, fetchCommitGraph, fetchCommitDetail, type GitStatusSummary, type SourceControlData, type LineDiffResult, type LineSelection, type BranchOverview } from './git-status.ts'
 import { partitionChanges } from './source-control-model.ts'
 import { SourceControlView } from './SourceControlView.tsx'
 import { LineStageView } from './LineStageView.tsx'
 import { BranchView } from './BranchView.tsx'
+import { GraphView } from './GraphView.tsx'
+import type { CommitDetail, CommitGraphData } from './commit-graph.ts'
 import { TerminalPanel, TERMINAL_DEFAULT_HEIGHT, clampTerminalHeight } from './TerminalPanel.tsx'
 import type { TerminalCapability } from './corum-terminal-client.ts'
 
@@ -1166,6 +1168,21 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
   const [branchSwitchError, setBranchSwitchError] = useState<string | null>(null)
   /** S13 正在切换的分支名（行内按钮禁用/文案；`null` = 无进行中的切换）。 */
   const [branchSwitching, setBranchSwitching] = useState<string | null>(null)
+  /**
+   * S12「变更图谱」826 全宽独占视图开关（`Frmwy`；`false` = 未打开，显示 S8）。
+   * 从 S8 头部「变更图谱」钮 / 快速打开命令 `Git：打开变更图谱` 进入，返回时回到 S8。
+   */
+  const [graphOpen, setGraphOpen] = useState(false)
+  /** S12 图谱数据（`gitCore/commitGraph`；`null` = 尚未拉到）。 */
+  const [graphData, setGraphData] = useState<CommitGraphData | null>(null)
+  /** S12 当前选中的提交 hash（`null` = 还没选中；数据到了默认选 HEAD / 第一条）。 */
+  const [graphSelectedHash, setGraphSelectedHash] = useState<string | null>(null)
+  /** S12 选中提交详情（`gitCore/commitDetail`；`null` = 尚未拉到）。 */
+  const [graphDetail, setGraphDetail] = useState<CommitDetail | null>(null)
+  /** S12 详情加载中（detail 面板显示「正在读取文件列表…」）。 */
+  const [graphDetailLoading, setGraphDetailLoading] = useState(false)
+  /** S12 只读刷新计数（刷新钮 bump；不触发任何写操作）。 */
+  const [graphRefreshGen, setGraphRefreshGen] = useState(0)
   /** 资源管理器外部触发根目录新建输入行的信号（tab 条 `+` 已改为新建未命名内存 tab，不再触发它，保留给 ExplorerPane 兼容 prop）。 */
   const [createRequestSignal] = useState(0)
   /** Models of closed tabs to dispose (consumed once by MonacoEditor). */
@@ -1771,6 +1788,40 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     void fetchBranchOverview(projectRoot).then((data) => { if (!disposed) setBranchOverview(data) })
     return () => { disposed = true }
   }, [branchOpen, projectRoot, treeRefreshGen])
+  // S12 变更图谱：打开时拉拓扑（`gitCore/commitGraph`，只读）；`treeRefreshGen` / 本地刷新
+  // 钮 bump 都会重拉。数据到了默认选中 HEAD（分离 HEAD 时选第一条），已有选中且仍在列表里则保留。
+  useEffect(() => {
+    if (!graphOpen) return
+    if (projectRoot === null) { setGraphData(null); setGraphSelectedHash(null); setGraphDetail(null); return }
+    let disposed = false
+    void fetchCommitGraph(projectRoot).then((data) => {
+      if (disposed) return
+      setGraphData(data)
+      setGraphSelectedHash((prev) => {
+        if (prev !== null && data.commits.some(c => c.hash === prev)) return prev
+        const head = data.commits.find(c => c.refs.isHead) ?? data.commits[0]
+        return head?.hash ?? null
+      })
+    })
+    return () => { disposed = true }
+  }, [graphOpen, projectRoot, treeRefreshGen, graphRefreshGen])
+  // S12 选中提交的详情（`gitCore/commitDetail`：元信息 + 文件列表）；选中切换 / 刷新都重拉。
+  useEffect(() => {
+    if (!graphOpen || projectRoot === null || graphSelectedHash === null) {
+      setGraphDetail(null)
+      setGraphDetailLoading(false)
+      return
+    }
+    let disposed = false
+    setGraphDetail(null)
+    setGraphDetailLoading(true)
+    void fetchCommitDetail(projectRoot, graphSelectedHash).then((detail) => {
+      if (disposed) return
+      setGraphDetail(detail)
+      setGraphDetailLoading(false)
+    })
+    return () => { disposed = true }
+  }, [graphOpen, projectRoot, graphSelectedHash, treeRefreshGen, graphRefreshGen])
 
   /**
    * S8 写操作的统一收口：发 RPC → 失败弹 info 告知 → 成功 bump treeRefreshGen 重拉。
@@ -1906,6 +1957,25 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
       onConfirm: () => { void runScmWrite(() => discardGitChanges(projectRoot, files)) },
     })
   }, [projectRoot, runScmWrite])
+  /**
+   * 打开变更图谱（S12 `Frmwy`）：826 全宽独占视图，返回时回到源代码管理。
+   * 从 S8 头部「变更图谱」钮 / 最近提交区 history 钮 / 快速打开命令进入；
+   * 打开前把 S13/S14 关掉并把 S8 撑起来（S12 盖在 S8 上、返回瞬间恢复现场）。
+   */
+  const openGraph = useCallback((): void => {
+    if (projectRoot === null) return
+    setBranchOpen(false)
+    setBranchSwitchError(null)
+    setLineStage(null)
+    setScmOpen(true)
+    setGraphOpen(true)
+  }, [projectRoot])
+  /** 关闭变更图谱（头部 `arrow-left` 返回源代码管理）。 */
+  const closeGraph = useCallback((): void => { setGraphOpen(false) }, [])
+  /** S12 视图的刷新回调（只读重拉；bump 本地刷新计数即可让 effect 重跑）。 */
+  const graphActions = useMemo(() => ({
+    onRefresh: (): void => { setGraphRefreshGen(g => g + 1) },
+  }), [])
   /** S8 视图的写操作回调集合（供 `SourceControlView` 注入）。 */
   const scmActions = useMemo(() => ({
     onStage: scmStage,
@@ -1917,7 +1987,8 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     onDiscard: scmRequestDiscard,
     onOpenLines: (file: string, staged: boolean): void => { setLineStage({ file, staged }) },
     onOpenBranches: (): void => { setBranchSwitchError(null); setBranchOpen(true) },
-  }), [scmStage, scmUnstage, scmCommit, scmCommitAndPush, scmSync, scmRefresh, scmRequestDiscard])
+    onOpenGraph: openGraph,
+  }), [scmStage, scmUnstage, scmCommit, scmCommitAndPush, scmSync, scmRefresh, scmRequestDiscard, openGraph])
 
   /**
    * S13 分支切换成功后的**主动刷新**（三处都要，不等文件监听 —— 有未保存修改的
@@ -3497,9 +3568,10 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
   const quickPickRunCommand = useCallback((id: QuickPickCommand['id']) => {
     closeQuickPick({ restoreFocus: false })
     if (id === 'editor.toggle-split') toggleSplitEditor()
+    else if (id === 'git.open-graph') { openGraph(); return }
     else quickPickCiteCurrentFile()
     restoreEditorFocus()
-  }, [closeQuickPick, toggleSplitEditor, quickPickCiteCurrentFile, restoreEditorFocus])
+  }, [closeQuickPick, toggleSplitEditor, openGraph, quickPickCiteCurrentFile, restoreEditorFocus])
 
   const quickPickJumpLine = useCallback((line: number) => {
     closeQuickPick({ restoreFocus: false })
@@ -3543,6 +3615,23 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [quickPickCiteCurrentFile, activePath])
+
+  // `⇧⌘G` 打开变更图谱（命令面板 `Git：打开变更图谱` 的快捷键标签；作用域与 `⌘P` / `⇧⌘L` 一致）。
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.repeat) return
+      if (e.code !== 'KeyG') return
+      const cmd = (e.metaKey && !e.ctrlKey) || (e.ctrlKey && !e.metaKey)
+      if (!cmd || !e.shiftKey || e.altKey) return
+      if (!isEditorShortcutInScope(e.target, editorMainRef.current)) return
+      if (projectRoot === null) return
+      e.preventDefault()
+      e.stopPropagation()
+      openGraph()
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [openGraph, projectRoot])
 
   /** 写系统剪贴板（navigator.clipboard → execCommand 兜底），用于 tab 右键「复制路径」。 */
   const copyTabPathToClipboard = useCallback((path: string) => {
@@ -4473,7 +4562,9 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     >
       {browserOpen && <BrowserPanel onClose={onBrowserClose} {...(browserUrl === null ? {} : { initialUrl: browserUrl })} />}
       {!browserOpen && (
-      <div className={scmOpen ? (branchOpen ? `${css.mainRow} ${css.mainRowScmOpen} ${css.mainRowBranchOpen}` : `${css.mainRow} ${css.mainRowScmOpen}`) : css.mainRow}>
+      <div className={scmOpen
+        ? `${css.mainRow} ${css.mainRowScmOpen}${branchOpen ? ` ${css.mainRowBranchOpen}` : ''}${graphOpen ? ` ${css.mainRowGraphOpen}` : ''}`
+        : css.mainRow}>
       {/* S14 行级暂存（`MG9kv` / `YFGmV`）：与 S8 同一套 826 全宽独占覆盖层（`.lineStageView`
           绝对定位盖住 `.mainRow` 整行）。从 S8 文件行进入；返回时回到 S8。
           关闭 S14（`onBack`）⇒ 回 S8；两者都没开时回到原编辑器现场。 */}
@@ -4508,7 +4599,7 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
           onCommitMessageChange={setScmCommitMessage}
           actions={scmActions}
           busy={scmBusy}
-          onBack={() => { setScmOpen(false); setLineStage(null); setBranchOpen(false) }}
+          onBack={() => { setScmOpen(false); setLineStage(null); setBranchOpen(false); setGraphOpen(false) }}
         />
       )}
       {/* S13 分支管理（`mVjgJ` / `AeuVr`）：与 S8/S14 同一套 826 全宽独占覆盖层（`.branchView`
@@ -4526,6 +4617,27 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
           switching={branchSwitching}
           actions={branchActions}
           onBack={() => { setBranchOpen(false); setBranchSwitchError(null) }}
+        />
+      )}
+      {/* S12 变更图谱（`Wxgy4` / `Frmwy`）：与 S8/S13/S14 同一套 826 全宽独占覆盖层（`.graphView`
+          绝对定位盖住 `.mainRow` 整行）。从 S8 头部「变更图谱」钮 / 最近提交 history 钮 / 快速打开
+          命令进入；返回时回到 S8。
+          渲染条件保持与 S8 同源（`scmOpen && lineStage === null && graphOpen`，不按 graphOpen 改
+          S8 的渲染条件 ⇒ 既有 S14 回归守卫的源码断言不被破坏）；打开时 `.mainRow` 额外挂
+          `.mainRowGraphOpen` ⇒ CSS `.mainRowGraphOpen > .scmView { display:none }` 把 S8 藏掉，
+          S8 的 DOM 状态保留、返回时立刻回来。 */}
+      {scmOpen && lineStage === null && graphOpen && (
+        <GraphView
+          projectRoot={projectRoot}
+          graph={graphData}
+          branch={scmData?.branch ?? branchOverview?.current ?? null}
+          selectedHash={graphSelectedHash}
+          onSelect={setGraphSelectedHash}
+          detail={graphDetail}
+          detailLoading={graphDetailLoading}
+          busy={scmBusy}
+          actions={graphActions}
+          onBack={closeGraph}
         />
       )}
       <div className={css.editorMain} ref={editorMainRef} data-editor-main="" data-split-editor={splitEditor || undefined}>

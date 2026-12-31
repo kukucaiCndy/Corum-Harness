@@ -4017,3 +4017,449 @@ body[data-ds-dark-theme] .qpOverlay {
 .mainRowBranchOpen > .scmView {
   display: none;
 }
+
+/* ── S12「变更图谱」视图（`Wxgy4` / `Frmwy`）──────────────────────────────────
+   826 全宽独占：与 `.scmView` / `.lineStageView` / `.branchView` 同一套绝对定位覆盖层口径。
+   头 / 返回钮 / 标题复用 `.scmHead` / `.scmHeadBtn` / `.scmHeadTitle`，其余按稿面 `Frmwy`
+   逐值对齐。全部 r0（visual-tokens 守门只允许全文件 2 处 999px，已用在别处；稿面
+   chip `wT2OW` 的 r999 圆角口径按指挥要求一律 r0）。 */
+.graphView {
+  position: absolute;
+  inset: 0;
+  z-index: 23;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--corum-glass-1);
+  font-family: var(--corum-ui-font-family, 'Inter', system-ui, sans-serif);
+}
+/* S12 同属「Git 全家族 826 全宽独占」⇒ 在 `.mainRow` 里也要可见
+   （`.mainRowScmOpen > :not(.scmView)` 会把其它子项一律 hidden）。 */
+.mainRowScmOpen > .graphView {
+  visibility: visible;
+}
+/* S12 打开时把 S8（`.scmView`，z-index 20）与 S13（`.branchView`，z-index 22）藏掉：
+   S12 是 z-index 23 的覆盖层，但底层仍在 DOM 里（保留状态 ⇒ 返回瞬间恢复）。
+   用 `display:none` 而不是只靠 z-index，避免底层输入框/可点区被无障碍/键盘访问到。 */
+.mainRowGraphOpen > .scmView {
+  display: none;
+}
+.mainRowGraphOpen > .branchView {
+  display: none;
+}
+/* 头 chip `wT2OW`：h24 · 1px `$glass-border` · `$glass-2` · gap 5 · pad[0,8]。 */
+.graphHeadChip {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  white-space: nowrap;
+}
+.graphHeadChipIcon { flex: none; width: 11px; height: 11px; color: var(--dsw-alias-label-tertiary); }
+.graphHeadChipText {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+/* filter-bar `C1KX9Z`：h32 · bottom 1px `$glass-border` · gap 8 · pad[0,12]。 */
+.graphFilterBar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 32px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+}
+/* 搜索框 `I4QUL`：fill · h24 · 1px `$glass-border` · `$bg-deep` · gap 6 · pad[0,8]。 */
+.graphSearch {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 6px;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-bg-deep);
+}
+.graphSearchIcon { flex: none; width: 11px; height: 11px; color: var(--dsw-alias-label-tertiary); }
+.graphSearchInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+}
+.graphSearchInput::placeholder { color: var(--dsw-alias-label-tertiary); }
+/* 筛选 chip（全部 / 当前分支 / 含标签）：h24 · pad[0,8] · Inter 10.5。 */
+.graphFilterChip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+.graphFilterChipActive {
+  border: none;
+  background: var(--corum-accent-tint);
+  font-weight: 600;
+  color: var(--corum-brand-accent);
+}
+.graphCount {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+/* table-head `KJk9r`：h36 · bottom 1px · `$glass-2` 底 · gap 8 · pad[0,12]。 */
+.graphTableHead {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+  background: var(--corum-glass-2);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+.graphColGraph { flex: none; width: 54px; }
+.graphColSubject { flex: 1 1 auto; min-width: 0; }
+.graphColTime { flex: none; width: 78px; }
+.graphColAuthor { flex: none; width: 78px; }
+.graphColHash { flex: none; width: 54px; }
+.graphColAct { flex: none; width: 22px; }
+/* graph-body：竖向滚动；每行 h40 · gap 8 · pad[0,12] · center（选中行 `$glass-3`）。 */
+.graphBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+.graphBodyEmpty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+.graphRow {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 40px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  cursor: pointer;
+}
+.graphRow:hover { background: var(--corum-glass-3); }
+.graphRowSelected { background: var(--corum-glass-3); }
+/* 图谱列 54px（不是自由画布，是表格第一列）：SVG 54×40 节点 y=20。 */
+.graphGraphCell {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  width: 54px;
+  height: 40px;
+}
+.graphCanvas { display: block; flex: none; width: 54px; height: 40px; overflow: hidden; }
+/* 泳道色：稿面 `$file-img` / `$file-jsx` / `$file-violet`（+ teal / pink 补到 5 档）；
+   全局未定义 `--corum-file-*` 变量 ⇒ light fallback + body[data-ds-dark-theme] 覆盖 dark 值。 */
+.graphLane0 { color: var(--corum-file-img, #15803D); }
+.graphLane1 { color: var(--corum-file-jsx, #B84A12); }
+.graphLane2 { color: var(--corum-file-violet, #6D28D9); }
+.graphLane3 { color: var(--corum-file-teal, #0F766E); }
+.graphLane4 { color: var(--corum-file-pink, #BE185D); }
+.graphLaneHead { color: var(--corum-brand-accent); }
+body[data-ds-dark-theme] .graphLane0 { color: var(--corum-file-img, #5FD3A6); }
+body[data-ds-dark-theme] .graphLane1 { color: var(--corum-file-jsx, #FF9C7E); }
+body[data-ds-dark-theme] .graphLane2 { color: var(--corum-file-violet, #B79CFF); }
+body[data-ds-dark-theme] .graphLane3 { color: var(--corum-file-teal, #5EEAD4); }
+body[data-ds-dark-theme] .graphLane4 { color: var(--corum-file-pink, #FF9BC8); }
+/* msg-cell：chev-slot 12 + 引用 chip + 提交说明（Inter 11.5 `$label-primary`）。 */
+.graphMsgCell {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 6px;
+}
+.graphChevSlot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 12px;
+  height: 12px;
+}
+.graphChev { width: 11px; height: 11px; color: var(--dsw-alias-label-tertiary); }
+.graphMsg {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 引用 chip：h20 · pad[0,6] · JetBrains Mono 10。 */
+.graphRefs { display: inline-flex; align-items: center; flex: none; gap: 4px; }
+.graphRefChip {
+  display: inline-block;
+  box-sizing: border-box;
+  height: 20px;
+  line-height: 20px;
+  padding: 0 6px;
+  border-radius: 0;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+}
+.graphRefTag { background: var(--corum-glass-3); color: var(--dsw-alias-label-tertiary); }
+.graphRefBranch { background: var(--corum-glass-2); color: var(--dsw-alias-label-secondary); }
+.graphRefBranchCurrent { background: var(--corum-accent-tint); color: var(--corum-brand-accent); font-weight: 600; }
+.graphRefRemote { background: var(--corum-glass-3); color: var(--dsw-alias-label-secondary); }
+.graphRefHead { background: var(--corum-accent-tint); color: var(--corum-brand-accent); font-weight: 600; }
+/* 时间 / 作者 / 提交列（宽 78 / 78 / 54）。 */
+.graphTime,
+.graphAuthor {
+  flex: none;
+  width: 78px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.graphHash {
+  flex: none;
+  width: 54px;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.graphAct {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+}
+.graphActBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+}
+.graphActBtn:disabled { opacity: 1; cursor: default; }
+/* detail `OGvwz`：h160 · top 1px `$glass-border` · `$glass-2` 底 · gap 10 · pad 12。 */
+.graphDetail {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  gap: 10px;
+  height: 160px;
+  box-sizing: border-box;
+  padding: 12px;
+  border-top: 1px solid var(--corum-glass-border);
+  background: var(--corum-glass-2);
+  overflow-y: auto;
+}
+.graphDetailEmpty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+.graphDetailHead { display: flex; align-items: center; flex: none; gap: 12px; }
+.graphDetailTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 引用到上下文（`w5XIGb`）：h28 · 1px `$brand-border-30` · `$accent-tint` · gap 6 · pad[0,10]。 */
+.graphQuoteBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 6px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: 1px solid var(--corum-brand-border-30);
+  border-radius: 0;
+  background: var(--corum-accent-tint);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+.graphQuoteBtn svg { width: 13px; height: 13px; flex: none; color: var(--corum-brand-accent); }
+.graphQuoteBtn:disabled { opacity: 0.6; cursor: default; }
+.graphDetailMeta { display: flex; flex: none; gap: 28px; }
+.graphDetailMetaCol { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; gap: 8px; }
+.graphDetailMetaRow { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.graphDetailKey {
+  flex: none;
+  width: 44px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.graphDetailValue {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.graphDetailValueSecondary { color: var(--dsw-alias-label-secondary); }
+.graphDetailValueMono { font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace; font-size: calc(11px * var(--corum-ui-font-scale, 1)); }
+.graphCopyBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.graphCopyBtn svg { width: 12px; height: 12px; }
+/* 文件列表（只读；detail 高度 160 内可滚动）。 */
+.graphDetailFiles {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 20px;
+  overflow-y: auto;
+  gap: 2px;
+}
+.graphDetailFile { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
+.graphDetailFileStatus {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.graphDetailFilePath {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+.graphDetailFileEmpty {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+.graphDetailActions { display: flex; align-items: center; flex: none; gap: 10px; }
+/* 动作钮（`hnX2W` / `CooL0` / `XQt91`）：h24 · 1px `$glass-border` · `$glass-1` · gap 5 · pad[0,8]。 */
+.graphDetailBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 5px;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-1);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+.graphDetailBtn svg { width: 12px; height: 12px; flex: none; }
+.graphDetailBtn:disabled { opacity: 0.6; cursor: default; }
+.graphDetailHint {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}

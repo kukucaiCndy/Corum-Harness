@@ -398,12 +398,12 @@ describe('3 · 写操作按钮：本阶段接上的 4 个能力可点，其余�
     expect(view.querySelector<HTMLButtonElement>('[data-scm-action="stage-all"]')!.disabled).toBe(false)
   })
 
-  it('提交并推送 / 行内查看变更 / 头部变更图谱·刷新·更多 / 最近提交 history：**仍 disabled** 且 title 说明缺什么能力', async () => {
+  it('提交并推送 / 行内查看变更 / 头部更多：**仍 disabled** 且 title 说明缺什么能力；变更图谱与 history 已放出（S12 第六阶段）', async () => {
     await mount()
     await openSourceControl()
     const view = container.querySelector<HTMLElement>('[data-source-control-view]')!
-    // 仍 disabled 的那批（本阶段不做它们的接口；提交并推送与刷新第四阶段已接上）
-    const stillDisabled = ['graph', 'more', 'history']
+    // 仍 disabled 的那批（本阶段不做它们的接口；提交并推送与刷新第四阶段已接上；变更图谱第六阶段已接上）
+    const stillDisabled = ['more']
     for (const action of stillDisabled) {
       const btn = view.querySelector<HTMLButtonElement>(`[data-scm-action="${action}"]`)!
       expect(btn.disabled, `${action} 必须仍 disabled`).toBe(true)
@@ -412,6 +412,13 @@ describe('3 · 写操作按钮：本阶段接上的 4 个能力可点，其余�
       expect(title).toMatch(/尚未接入/)
       expect(title).toMatch(/缺 /)
     }
+    // 变更图谱入口（头部 graph 钮 + 最近提交区 history 钮）：S12 接入后已可用，title 改为可用态文案
+    for (const action of ['graph', 'history']) {
+      const btn = view.querySelector<HTMLButtonElement>(`[data-scm-action="${action}"]`)!
+      expect(btn.disabled, `${action} 已可用`).toBe(false)
+      expect(btn.getAttribute('title')).toBe(SCM_DISABLED_TITLES.history)
+    }
+    expect(SCM_DISABLED_TITLES.history).toBe('打开变更图谱')
     // 行内「查看变更」（缺 diff 接口）仍 disabled
     const openDiff = view.querySelector<HTMLButtonElement>('[data-scm-action="open-diff"]')!
     expect(openDiff.disabled).toBe(true)

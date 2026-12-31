@@ -5,7 +5,8 @@
  * - **一个浮层**：`⌘P` 打开时输入框为空，`⇧⌘P` 打开时输入框预置 `>`（可自行删/加前缀）；
  * - **按前缀切模式（不混排）**：无前缀 → 只列文件；`>` → 只列命令；`:` → 跳到指定行；
  * - 命令项清单：`编辑器：切换左右分栏`（⌘\，复用既有 `toggleSplitEditor`）+
- *   `AI：将当前文件引用到上下文`（⇧⌘L）；「Git：打开变更图谱」在 S12 落地前**隐藏**；
+ *   `Git：打开变更图谱`（S12 落地后放出，点击进入变更图谱视图）+
+ *   `AI：将当前文件引用到上下文`（⇧⌘L）；
  * - 浮层定位：相对 826 工作区居中（x = (826 − 520) / 2 = 153）、y = 52、宽 520、r0、
  *   `$menu-bg` 底（light #FFFFFF / dark #1B1B27）、1px `$glass-border-active`、
  *   阴影 `0 12px 32px #00000080`。
@@ -215,20 +216,20 @@ export function recentQuickPickFiles(
   return out
 }
 
-/** 命令面板命令项（稿面 `fZL2D` / `KQgf2`；`rBqqq`「Git：打开变更图谱」按用户裁决先隐藏）。 */
+/** 命令面板命令项（稿面 `fZL2D` / `rBqqq` / `KQgf2`；「Git：打开变更图谱」S12 落地后已放出）。 */
 export interface QuickPickCommand {
-  id: 'editor.toggle-split' | 'ai.cite-to-context'
+  id: 'editor.toggle-split' | 'git.open-graph' | 'ai.cite-to-context'
   /** 命令文案（不含稿面列表里的 `> ` 前缀，前缀由渲染层加）。 */
   label: string
-  /** 副标题（稿面 `p` 文本：`命令 · 布局` / `命令 · Celer 上下文`）。 */
+  /** 副标题（稿面 `p` 文本：`命令 · 布局` / `命令 · 源代码管理` / `命令 · Celer 上下文`）。 */
   group: string
   /** 右侧快捷键标签（JetBrains Mono 11 `$label-dimmed`）。 */
   shortcut: string
-  icon: 'terminal' | 'message-square-plus'
+  icon: 'terminal' | 'git-branch' | 'message-square-plus'
   keywords: readonly string[]
 }
 
-/** 已裁决的命令项清单（顺序与稿面一致：布局 → Celer 上下文）。 */
+/** 已裁决的命令项清单（顺序与稿面一致：布局 → 源代码管理 → Celer 上下文）。 */
 export const QUICK_PICK_COMMANDS: readonly QuickPickCommand[] = [
   {
     id: 'editor.toggle-split',
@@ -237,6 +238,14 @@ export const QUICK_PICK_COMMANDS: readonly QuickPickCommand[] = [
     shortcut: '⌘\\',
     icon: 'terminal',
     keywords: ['toggle', 'split', 'editor', '分栏', '拆分', '左右'],
+  },
+  {
+    id: 'git.open-graph',
+    label: 'Git：打开变更图谱',
+    group: '命令 · 源代码管理',
+    shortcut: '⇧⌘G',
+    icon: 'git-branch',
+    keywords: ['git', 'graph', 'log', 'commit', '变更图谱', '图谱', '提交', '拓扑'],
   },
   {
     id: 'ai.cite-to-context',

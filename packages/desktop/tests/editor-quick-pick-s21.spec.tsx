@@ -4,7 +4,7 @@
  * 1. 快捷键作用域：`⌘P` / `⇧⌘P` 在会话输入框聚焦时**不**触发（`isEditorShortcutInScope`，与 `⌘O`/`⌘N` 同款）；
  * 2. 前缀路由：无前缀只列文件 / `>` 只列命令 / `:` 跳行（不混排）；
  * 3. `⇧⌘L` 全局拦截生效（window capture + preventDefault + stopPropagation，Monaco 收不到）；
- * 4. Git 命令项（「Git：打开变更图谱」）**不出现**在命令列表里；
+ * 4. Git 命令项（「Git：打开变更图谱」）在 S12 落地后已放出（`git.open-graph`）；
  * 5. 拆分命令文案是「编辑器：切换左右分栏」；
  * 6. 浮层几何：w520 / x=153（相对 826 工作区）/ y=52 / r0 / 阴影 `0 12px 32px #00000080`；
  * 7. 文件列表排除规则生效（node_modules / dist / build / lib / 点开头）+ 上限保护（20000 文件 / 15s）；
@@ -242,13 +242,13 @@ describe('S21 前缀路由与命令清单', () => {
     expect(container.querySelectorAll('[data-qp-kind="file"]').length).toBeGreaterThan(0)
     expect(container.querySelectorAll('[data-qp-kind="command"]').length).toBe(0)
 
-    // `>` 命令模式：只出现命令项、没有文件项；且无 Git 变更图谱项
+    // `>` 命令模式：只出现命令项、没有文件项；S12 落地后 Git 变更图谱项已放出
     typeInto(input, '>')
-    expect(container.querySelectorAll('[data-qp-kind="command"]').length).toBe(2)
+    expect(container.querySelectorAll('[data-qp-kind="command"]').length).toBe(3)
     expect(container.querySelectorAll('[data-qp-kind="file"]').length).toBe(0)
     const commandTexts = Array.from(container.querySelectorAll('[data-qp-kind="command"]')).map(el => el.textContent ?? '')
     expect(commandTexts.some(t => t.includes('切换左右分栏'))).toBe(true)
-    expect(commandTexts.some(t => t.includes('Git：打开变更图谱'))).toBe(false)
+    expect(commandTexts.some(t => t.includes('Git：打开变更图谱'))).toBe(true)
     expect(commandTexts.some(t => t.includes('将当前文件引用到上下文'))).toBe(true)
 
     // `:` 行号模式：输入 `:3` → 一行「跳转到第 3 行」
@@ -258,11 +258,15 @@ describe('S21 前缀路由与命令清单', () => {
     expect(container.querySelectorAll('[data-qp-kind="command"]').length).toBe(0)
   })
 
-  it('命令清单常量：拆分命令文案是「编辑器：切换左右分栏」；无 Git 命令', () => {
+  it('命令清单常量：拆分命令文案是「编辑器：切换左右分栏」；Git 变更图谱项已放出（⇧⌘G / 命令 · 源代码管理）', () => {
     const commands = quickPick.QUICK_PICK_COMMANDS
     expect(commands.some(c => c.label === '编辑器：切换左右分栏')).toBe(true)
     expect(commands.some(c => c.label === '编辑器：向右拆分编辑器')).toBe(false)
-    expect(commands.some(c => c.label.includes('Git'))).toBe(false)
+    const git = commands.find(c => c.id === 'git.open-graph')!
+    expect(git.label).toBe('Git：打开变更图谱')
+    expect(git.group).toBe('命令 · 源代码管理')
+    expect(git.shortcut).toBe('⇧⌘G')
+    expect(git.icon).toBe('git-branch')
     expect(commands.find(c => c.id === 'editor.toggle-split')!.shortcut).toBe('⌘\\')
     expect(commands.find(c => c.id === 'ai.cite-to-context')!.shortcut).toBe('⇧⌘L')
   })

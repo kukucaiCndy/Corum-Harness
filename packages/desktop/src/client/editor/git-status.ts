@@ -11,6 +11,8 @@
  * 由各消费组件自己的 effect 拉取（红线 1）。
  */
 
+import type { CommitGraphData, CommitDetail, GraphCommit } from './commit-graph.ts'
+
 export interface GitStatusSummary {
   branch: string | null
   /** 全部未提交变更文件数（含未跟踪）。 */
@@ -553,6 +555,117 @@ export async function switchGitBranch(projectRoot: string, branch: string, remot
     ...(result.error === undefined ? {} : { error: result.error }),
     ...(result.reason === undefined ? {} : { reason: result.reason }),
     ...(result.dirty === undefined ? {} : { dirty: result.dirty }),
+  }
+}
+
+// ── 变更图谱（S12 `Frmwy`）RPC（`gitCore` 的 commitGraph / commitDetail，只读）──
+
+/** 空图谱（非仓库 / 读失败时的降级形状，不画假图）。 */
+const EMPTY_COMMIT_GRAPH: CommitGraphData = { isRepo: false, headExists: false, commits: [] }
+
+/**
+ * 拉变更图谱（S12）：全部提交拓扑（完整 parents）+ 引用标记。
+ *
+ * 只读、无副作用；非仓库或读不到 ⇒ 空形状（`isRepo:false`，不画假图）。
+ * 返回前对字段逐项归一（缺字段的旧宿主 / 桩不会产出 undefined / NaN）。
+ * @param projectRoot - 工作区根。
+ */
+export async function fetchCommitGraph(projectRoot: string): Promise<CommitGraphData> {
+  try {
+    const rpcId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
+    const endpoint = 'gitCore/commitGraph'
+    const res = await fetch(`/api/${endpoint}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'client-request', rpcId, method: endpoint, payload: { args: { path: projectRoot } } }),
+    })
+    if (!res.ok) return EMPTY_COMMIT_GRAPH
+    const body = (await res.json()) as { result?: { ok?: boolean; value?: CommitGraphData } }
+    const result = body.result
+    if (result === undefined || result.ok !== true || result.value === undefined) return EMPTY_COMMIT_GRAPH
+    const value = result.value
+    if (typeof value.isRepo !== 'boolean') return EMPTY_COMMIT_GRAPH
+    const strList = (v: unknown): string[] =>
+      Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x !== '') : []
+    const commits: GraphCommit[] = Array.isArray(value.commits)
+      ? value.commits
+        .filter((c): c is GraphCommit => c !== null && typeof c === 'object' && typeof c.hash === 'string' && c.hash !== '')
+        .map(c => ({
+          hash: c.hash,
+          shortHash: typeof c.shortHash === 'string' ? c.shortHash : '',
+          parents: strList(c.parents),
+          subject: typeof c.subject === 'string' ? c.subject : '',
+          author: typeof c.author === 'string' ? c.author : '',
+          relativeDate: typeof c.relativeDate === 'string' ? c.relativeDate : '',
+          refs: {
+            branches: strList(c.refs?.branches),
+            remoteBranches: strList(c.refs?.remoteBranches),
+            tags: strList(c.refs?.tags),
+            isHead: c.refs?.isHead === true,
+          },
+        }))
+      : []
+    return { isRepo: value.isRepo, headExists: value.headExists === true, commits }
+  } catch {
+    return EMPTY_COMMIT_GRAPH
+  }
+}
+
+/** 空提交详情（读失败 / 非法 hash 时的降级形状）。 */
+const EMPTY_COMMIT_DETAIL: CommitDetail = {
+  success: false,
+  hash: '',
+  shortHash: '',
+  parents: [],
+  author: '',
+  date: '',
+  subject: '',
+  files: [],
+}
+
+/**
+ * 拉单条提交详情（S12 底部 detail 面板）：元信息 + 文件列表。
+ *
+ * 收 `{ success:false, error }` 这一正常返回（同写接口通道），失败带明确错误文案。
+ * @param projectRoot - 工作区根。
+ * @param hash - 提交 hash（完整或前缀）。
+ */
+export async function fetchCommitDetail(projectRoot: string, hash: string): Promise<CommitDetail> {
+  try {
+    const rpcId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
+    const endpoint = 'gitCore/commitDetail'
+    const res = await fetch(`/api/${endpoint}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'client-request', rpcId, method: endpoint, payload: { args: { path: projectRoot, hash } } }),
+    })
+    if (!res.ok) return { ...EMPTY_COMMIT_DETAIL, error: `请求失败（HTTP ${res.status}）` }
+    const body = (await res.json()) as { result?: { ok?: boolean; value?: CommitDetail; error?: { message?: string } | string } }
+    const result = body.result
+    if (result === undefined) return { ...EMPTY_COMMIT_DETAIL, error: '响应缺少 result' }
+    if (result.ok !== true) {
+      const err = result.error
+      return { ...EMPTY_COMMIT_DETAIL, error: typeof err === 'string' ? err : (err?.message ?? '读取提交详情失败') }
+    }
+    const value = result.value
+    if (value === undefined) return { ...EMPTY_COMMIT_DETAIL, error: '响应缺少 value' }
+    return {
+      success: value.success === true,
+      ...(value.error === undefined ? {} : { error: value.error }),
+      hash: typeof value.hash === 'string' ? value.hash : '',
+      shortHash: typeof value.shortHash === 'string' ? value.shortHash : '',
+      parents: Array.isArray(value.parents) ? value.parents.filter((p): p is string => typeof p === 'string' && p !== '') : [],
+      author: typeof value.author === 'string' ? value.author : '',
+      date: typeof value.date === 'string' ? value.date : '',
+      subject: typeof value.subject === 'string' ? value.subject : '',
+      files: Array.isArray(value.files)
+        ? value.files
+          .filter((f): f is { status: string; path: string } => f !== null && typeof f === 'object' && typeof f.path === 'string' && f.path !== '')
+          .map(f => ({ status: typeof f.status === 'string' ? f.status : '', path: f.path }))
+        : [],
+    }
+  } catch (error) {
+    return { ...EMPTY_COMMIT_DETAIL, error: error instanceof Error ? error.message : String(error) }
   }
 }
 

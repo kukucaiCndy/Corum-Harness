@@ -9,8 +9,9 @@
  *   - 取消暂存全部 / 行内取消暂存 → `gitCore/unstageFiles`
  *   - 提交 → `gitCore/commitStaged`（**只提交已暂存内容**，标准 git 语义）
  *   - 放弃改动（**仅已跟踪文件**）→ `gitCore/discardChanges`（二次确认后才写盘）
- * 其余写按钮（提交并推送 / 变更图谱 / 刷新 / 更多 / 行内查看变更）**仍保持
- * `disabled` + `title` 说明缺什么能力** —— 它们的接口本阶段不做。
+ * 其余写按钮（提交并推送 / 刷新）已接入；变更图谱入口（头部「变更图谱」钮与最近提交区
+ * history 钮，S12 第六阶段）已放出；「更多」/ 行内查看变更仍保持 `disabled` + `title`
+ * 说明缺什么能力 —— 它们的接口本阶段不做。
  *
  * ## 两个保守默认（需求单待裁决，本阶段按此做）
  *
@@ -51,7 +52,7 @@ export const SCM_DISABLED_TITLES = {
   openDiff: 'Git diff 读取能力尚未接入（缺 git blob / diff 接口）',
   refresh: '刷新（抓取远程引用 + 重新读取状态）',
   more: '更多操作尚未接入（缺 stage / push / stash / blame / 冲突解决接口）',
-  history: '变更图谱尚未接入（缺 log 拓扑接口）',
+  history: '打开变更图谱',
   branch: '分支管理',
   /** 分支 chip 上的「同步」（↑N ↓M）按钮：先拉后推。 */
   sync: '同步（先拉取再推送，不静默 rebase）',
@@ -83,6 +84,8 @@ export interface SourceControlActions {
   onOpenLines: (file: string, staged: boolean) => void
   /** 进入分支管理（S13 `mVjgJ`）：点头部分支 chip 触发。 */
   onOpenBranches: () => void
+  /** 进入变更图谱（S12 `Frmwy`）：点头部「变更图谱」钮 / 最近提交区的 history 钮触发。 */
+  onOpenGraph: () => void
 }
 
 export interface SourceControlViewProps {
@@ -380,8 +383,14 @@ export function SourceControlView({
           )}
         </span>
         <div className={css.spacer} />
-        {/* 变更图谱 `m1tn8`（S12 屏 · 本阶段不做）→ disabled + title 说明缺口 */}
-        <button type="button" className={css.scmGraphBtn} disabled title={SCM_DISABLED_TITLES.history} data-scm-action="graph">
+        {/* 变更图谱 `m1tn8`（S12 屏，2026-12-31 第六阶段接入）：可点，进入 826 全宽变更图谱视图 */}
+        <button
+          type="button"
+          className={css.scmGraphBtn}
+          title={SCM_DISABLED_TITLES.history}
+          data-scm-action="graph"
+          onClick={actions.onOpenGraph}
+        >
           <GitBranch size={12} strokeWidth={1.8} className={css.scmGraphIcon} />
           <span>变更图谱</span>
         </button>
@@ -508,7 +517,14 @@ export function SourceControlView({
               <span className={css.scmSectionTitle}>最近提交</span>
               <span className={css.scmSectionCount}>{commits.length}</span>
               <div className={css.spacer} />
-              <button type="button" className={css.scmSectionAction} disabled title={SCM_DISABLED_TITLES.history} aria-label="变更图谱" data-scm-action="history">
+              <button
+                type="button"
+                className={css.scmSectionAction}
+                title={SCM_DISABLED_TITLES.history}
+                aria-label="变更图谱"
+                data-scm-action="history"
+                onClick={actions.onOpenGraph}
+              >
                 <History size={12} strokeWidth={1.8} />
               </button>
             </div>
