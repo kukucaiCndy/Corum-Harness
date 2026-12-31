@@ -71,7 +71,7 @@ import type { MarkdownSyncSourceEditor } from './markdown-scroll-sync.ts'
 import type { ProjectSearchOptions, ProjectSearchResult } from './corum-fs-client.ts'
 import { clampExplorerPinnedHeight, deriveWordHighlightHudView, pinReferenceBrowser, referenceItemWorkspacePath, sliceContextAroundLine, stepWordHighlightIndex, uriToWorkspacePath, type PinnedReferenceSnapshot, type ReferenceGroupWithPath } from './symbol-surfaces-state.ts'
 import { SPLIT_PANE_MIN_WIDTH, clampSplitRatio, computeOverflowMenuPosition, computeTabOverflow, estimateTabWidth, formatOverflowTabLabel, mergeTabGroups, shouldAutoCollapseExplorerForSplit, type EditorGroupId, type TabOverflowResult } from './editor-tab-groups.ts'
-import { fetchGitStatusSummary, fetchSourceControlData, type GitStatusSummary, type SourceControlData } from './git-status.ts'
+import { fetchGitStatusSummary, fetchSourceControlData, stageGitFiles, unstageGitFiles, commitStagedChanges, discardGitChanges, type GitStatusSummary, type SourceControlData } from './git-status.ts'
 import { partitionChanges } from './source-control-model.ts'
 import { SourceControlView } from './SourceControlView.tsx'
 import { TerminalPanel, TERMINAL_DEFAULT_HEIGHT, clampTerminalHeight } from './TerminalPanel.tsx'
@@ -1082,6 +1082,10 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
   const [scmOpen, setScmOpen] = useState(false)
   /** S8 屏只读数据（`gitCore` panelStatus + listChanges + recentLog；null = 尚未拉到）。 */
   const [scmData, setScmData] = useState<SourceControlData | null>(null)
+  /** S8 提交信息输入框值（`commitStaged` 的 message）。 */
+  const [scmCommitMessage, setScmCommitMessage] = useState('')
+  /** S8 写操作进行中（防重复点；写操作完成后 bump treeRefreshGen 重拉数据）。 */
+  const [scmBusy, setScmBusy] = useState(false)
   /** 资源管理器外部触发根目录新建输入行的信号（tab 条 `+` 已改为新建未命名内存 tab，不再触发它，保留给 ExplorerPane 兼容 prop）。 */
   const [createRequestSignal] = useState(0)
   /** Models of closed tabs to dispose (consumed once by MonacoEditor). */
@@ -1657,6 +1661,75 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     void fetchSourceControlData(projectRoot).then((data) => { if (!disposed) setScmData(data) })
     return () => { disposed = true }
   }, [scmOpen, projectRoot, treeRefreshGen])
+
+  /**
+   * S8 写操作的统一收口：发 RPC → 失败弹 info 告知 → 成功 bump treeRefreshGen 重拉。
+   *
+   * 不直接 await 在点击回调里：与既有 `showError` / `setDialog` 同一形态（状态驱动的
+   * 弹窗是「先弹、用户点确认再执行」），写操作在确认回调里发起。
+   * @param run - 实际写调用（返回 `{ success, error? }`）。
+   * @param onOk - 成功后的动作（如清空提交信息）。
+   */
+  const runScmWrite = useCallback(async (
+    run: () => Promise<{ success: boolean; error?: string }>,
+    onOk?: () => void,
+  ): Promise<void> => {
+    if (scmBusy) return
+    setScmBusy(true)
+    try {
+      const result = await run()
+      if (!result.success) {
+        showError(result.error ?? '操作失败')
+        return
+      }
+      onOk?.()
+      setTreeRefreshGen(g => g + 1)
+    } finally {
+      setScmBusy(false)
+    }
+  }, [scmBusy, showError])
+  /** 暂存指定文件。 */
+  const scmStage = useCallback((files: string[]): void => {
+    if (projectRoot === null) return
+    void runScmWrite(() => stageGitFiles(projectRoot, files))
+  }, [projectRoot, runScmWrite])
+  /** 取消暂存指定文件。 */
+  const scmUnstage = useCallback((files: string[]): void => {
+    if (projectRoot === null) return
+    void runScmWrite(() => unstageGitFiles(projectRoot, files))
+  }, [projectRoot, runScmWrite])
+  /** 提交已暂存内容（成功后清空输入框）。 */
+  const scmCommit = useCallback((message: string): void => {
+    if (projectRoot === null) return
+    void runScmWrite(() => commitStagedChanges(projectRoot, message), () => { setScmCommitMessage('') })
+  }, [projectRoot, runScmWrite])
+  /**
+   * 放弃改动（**二次确认**）：先把文件列表存进弹窗回调，用户点确认才调
+   * `discardChanges`；取消不写盘（`onCancel` 不注册任何副作用）。
+   * @param files - 要放弃改动的文件（已过滤未跟踪文件；空列表直接被 host 拒绝）。
+   */
+  const scmRequestDiscard = useCallback((files: string[]): void => {
+    if (projectRoot === null || files.length === 0) return
+    const label = files.length === 1 ? files[0]! : `${files.length} 个文件`
+    setDialog({
+      kind: 'confirm',
+      title: `放弃对 ${label} 的改动？`,
+      message: files.length === 1
+        ? `回滚到 HEAD 的版本；工作区未提交的修改会丢失，且无法撤销。`
+        : `将放弃这 ${files.length} 个已跟踪文件的工作区改动（回滚到 HEAD 的版本）；未提交的修改会丢失，且无法撤销。`,
+      warning: '此操作不可撤销。',
+      confirmLabel: '放弃改动',
+      danger: true,
+      onConfirm: () => { void runScmWrite(() => discardGitChanges(projectRoot, files)) },
+    })
+  }, [projectRoot, runScmWrite])
+  /** S8 视图的写操作回调集合（供 `SourceControlView` 注入）。 */
+  const scmActions = useMemo(() => ({
+    onStage: scmStage,
+    onUnstage: scmUnstage,
+    onCommit: scmCommit,
+    onDiscard: scmRequestDiscard,
+  }), [scmStage, scmUnstage, scmCommit, scmRequestDiscard])
 
   const languageLabel = (() => {
     switch (activeTab?.language) {
@@ -3948,6 +4021,7 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
         <SourceControlView
           projectRoot={projectRoot}
           isRepo={scmData?.isRepo ?? null}
+          headExists={scmData?.headExists ?? true}
           branch={scmData?.branch ?? null}
           ahead={scmData?.ahead ?? 0}
           behind={scmData?.behind ?? 0}
@@ -3955,6 +4029,10 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
           unstagedCount={scmData?.unstagedCount ?? 0}
           changes={partitionChanges(scmData?.files ?? [])}
           commits={scmData?.commits ?? []}
+          commitMessage={scmCommitMessage}
+          onCommitMessageChange={setScmCommitMessage}
+          actions={scmActions}
+          busy={scmBusy}
           onBack={() => { setScmOpen(false) }}
         />
       )}

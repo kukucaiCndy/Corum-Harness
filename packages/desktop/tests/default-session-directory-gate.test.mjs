@@ -108,3 +108,33 @@ test('同步 Shell.start 保留原 handle，并等待后台 done 后才允许迁
   await gate.prepare()
   assert.throws(() => shell.start(), /迁移/)
 })
+
+test('写门禁表含 git-core 的 4 个新写方法（+ commitFiles/switchBranch 一并补入）：prepare 后全部拒绝，release 后恢复', async () => {
+  const ctx = new Context()
+  const gate = new module.DefaultSessionDirectoryGate(ctx)
+  // 模拟 gitCore 服务面：把写方法挂成 async（gate 通过 ctx.inject('gitCore') 自动 guard）。
+  const calls = []
+  const gitCore = {
+    init: async () => { calls.push('init'); return { initialized: false } },
+    commitFiles: async () => { calls.push('commitFiles'); return { success: true } },
+    switchBranch: async () => { calls.push('switchBranch'); return { success: true } },
+    stageFiles: async () => { calls.push('stageFiles'); return { success: true } },
+    unstageFiles: async () => { calls.push('unstageFiles'); return { success: true } },
+    commitStaged: async () => { calls.push('commitStaged'); return { success: true } },
+    discardChanges: async () => { calls.push('discardChanges'); return { success: true } },
+    panelStatus: async () => { calls.push('panelStatus'); return { isRepo: true } },
+  }
+  ctx.provide('gitCore', gitCore)
+  await new Promise(done => setImmediate(done))
+  await gate.prepare()
+  // 门禁包装器在调原方法**之前**同步 throw（迁移期间直接拒绝，不等原方法跑起来）。
+  for (const name of ['init', 'commitFiles', 'switchBranch', 'stageFiles', 'unstageFiles', 'commitStaged', 'discardChanges']) {
+    assert.throws(() => gitCore[name](), /迁移/, name)
+  }
+  // 只读 RPC 不在表内 ⇒ 迁移期间照常可调（不被误禁）
+  assert.deepEqual(await gitCore.panelStatus(), { isRepo: true })
+  assert.deepEqual(calls, ['panelStatus'])
+  gate.release()
+  assert.deepEqual(await gitCore.stageFiles(), { success: true })
+  assert.deepEqual(calls, ['panelStatus', 'stageFiles'])
+})

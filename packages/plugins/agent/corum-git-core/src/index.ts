@@ -13,6 +13,9 @@
  *     `recentLog(path)` —— Git 面板只读 RPC（2026-11-26 新增）。
  *   - `switchBranch(path, branch)` / `commitFiles(path, files, message)` ——
  *     Git 面板写操作 RPC（2026-11-26 新增）。
+ *   - `stageFiles(path, files)` / `unstageFiles(path, files)` / `commitStaged(path, message)` /
+ *     `discardChanges(path, files)` —— 源代码管理（S8）文件级写接口（2026-12-31 新增；
+ *     `commitStaged` 只提交已暂存内容，`commitFiles` 保留兼容）。
  *
  * ## turn-stopping 催提交机制已删除（2026-11-26）
  *
@@ -123,9 +126,13 @@ export class GitCoreService extends TypertRemoteService {
     isRepo: boolean
     stagedCount: number
     unstagedCount: number
+    /** HEAD 是否已诞生（空仓库 = false；`unstageFiles` / `discardChanges` 在该态会失败）。 */
+    headExists: boolean
   }> {
     const { isRepo } = await this.status(path)
-    if (!isRepo) return { branch: '', ahead: 0, behind: 0, upstream: null, isRepo: false, stagedCount: 0, unstagedCount: 0 }
+    if (!isRepo) return { branch: '', ahead: 0, behind: 0, upstream: null, isRepo: false, stagedCount: 0, unstagedCount: 0, headExists: false }
+    const head = await runGitText(path, ['rev-parse', '--verify', '--quiet', 'HEAD'])
+    const headExists = head.ok
     const branchResult = await runGitText(path, ['rev-parse', '--abbrev-ref', 'HEAD'])
     const branch = branchResult.text
     const upstreamRaw = await runGitText(path, ['rev-parse', '--abbrev-ref', '@{upstream}'])
@@ -147,7 +154,7 @@ export class GitCoreService extends TypertRemoteService {
         if (entry.unstaged !== '') unstagedCount += 1
       }
     }
-    return { branch, ahead, behind, upstream, isRepo: true, stagedCount, unstagedCount }
+    return { branch, ahead, behind, upstream, isRepo: true, stagedCount, unstagedCount, headExists }
   }
 
   /**
@@ -359,6 +366,158 @@ export class GitCoreService extends TypertRemoteService {
   async getPendingGitOperations(sessionId: string): Promise<{ operations: string[] }> {
     return { operations: pendingGitOperations.get(sessionId) ?? [] }
   }
+
+  // ── 源代码管理写接口（2026-12-31 新增；文件级，语义遵循用户裁决）────────
+
+  /**
+   * 文件级暂存：`git add -- <paths>`。
+   *
+   * 未跟踪文件（`??`）也能暂存（`git add` 会把新文件写进 index 成 `A`）。
+   * 与 `commitFiles` 不同：本方法**只写 index**，不提交、不碰工作树。
+   * 路径先过 {@link normalizeGitPaths}（拒 `-` 开头、绝对路径、`..`）。
+   * @param path - 工作区目录。
+   * @param files - 要暂存的文件路径列表（仓库内相对路径）。
+   */
+  @Remote('stageFiles')
+  async stageFiles(path: string, files: string[]): Promise<{ success: boolean; error?: string }> {
+    let normalized: string[]
+    try {
+      normalized = normalizeGitPaths(files)
+    } catch (error) {
+      return { success: false, error: String(error instanceof Error ? error.message : error) }
+    }
+    if (normalized.length === 0) return { success: false, error: '没有选择文件' }
+    if (!this.workspaceIdle(path)) return { success: false, error: 'Agent 正在该工作区工作，暂不可暂存' }
+    const result = await runGitText(path, ['add', '--', ...normalized])
+    if (!result.ok) return { success: false, error: result.stderr }
+    return { success: true }
+  }
+
+  /**
+   * 文件级取消暂存。
+   *
+   * 有 HEAD（普通情况）用 `git restore --staged -- <paths>`（只改 index，不动工作树）。
+   * **空仓库（HEAD 未诞生）时 `git restore --staged` 会 `fatal: could not resolve 'HEAD'`
+   * （exit 128）** ⇒ 改用 `git rm --cached -r -- <paths>`（把 index 里的条目摘掉，
+   * 工作树文件原样保留；`-r` 兼容目录路径）。
+   *
+   * ⚠️ `rm --cached` 对「已暂存新内容且工作区又改过」（`AM`）会拒并提示
+   * `use -f to force removal` —— 故加 `-f` 才让这类文件也能取消暂存。
+   * @param path - 工作区目录。
+   * @param files - 要取消暂存的文件路径列表。
+   */
+  @Remote('unstageFiles')
+  async unstageFiles(path: string, files: string[]): Promise<{ success: boolean; error?: string }> {
+    let normalized: string[]
+    try {
+      normalized = normalizeGitPaths(files)
+    } catch (error) {
+      return { success: false, error: String(error instanceof Error ? error.message : error) }
+    }
+    if (normalized.length === 0) return { success: false, error: '没有选择文件' }
+    if (!this.workspaceIdle(path)) return { success: false, error: 'Agent 正在该工作区工作，暂不可取消暂存' }
+    const head = await runGitText(path, ['rev-parse', '--verify', '--quiet', 'HEAD'])
+    const result = head.ok
+      ? await runGitText(path, ['restore', '--staged', '--', ...normalized])
+      : await runGitText(path, ['rm', '--cached', '-r', '-f', '--', ...normalized])
+    if (!result.ok) return { success: false, error: result.stderr }
+    return { success: true }
+  }
+
+  /**
+   * 提交**已暂存**的内容：`git commit --no-verify -m <message>`。
+   *
+   * 标准 git 语义（用户 2026-12-31 裁决）：**不带 `--only`、不自动 `add`** ⇒
+   * 工作区里未暂存的改动**不会**进这次提交，index 里的已暂存内容全部进提交。
+   * 与 `commitFiles`（勾选文件直接提交）刻意分开，后者保留不动。
+   *
+   * 暂存区为空 ⇒ 必须失败（不产生空提交）：先 `git diff --cached --quiet` 探测。
+   * ⚠️ 该命令在「空仓库」里**即使暂存区为空也返回 exit 1**（未诞生 HEAD ⇒ 索引
+   * 与「空树」比较，`diff --cached --quiet` 语义不能区分）——实测 git 2.54 如此。
+   * 故空仓库下改用 `git ls-files --cached` 判「index 里有没有东西」。
+   * @param path - 工作区目录。
+   * @param message - 提交信息（非空）。
+   */
+  @Remote('commitStaged')
+  async commitStaged(path: string, message: string): Promise<{
+    success: boolean
+    commitHash?: string
+    error?: string
+  }> {
+    if (message.trim() === '') return { success: false, error: '提交信息不能为空' }
+    if (!this.workspaceIdle(path)) return { success: false, error: 'Agent 正在该工作区工作，暂不可提交' }
+    const head = await runGitText(path, ['rev-parse', '--verify', '--quiet', 'HEAD'])
+    const staged = head.ok
+      ? await runGitText(path, ['diff', '--cached', '--quiet'])
+      : await runGitText(path, ['ls-files', '--cached'])
+    const hasStaged = head.ok ? !staged.ok : (staged.ok && staged.text !== '')
+    if (!hasStaged) return { success: false, error: '暂存区为空，没有可提交的内容' }
+    const commitResult = await runGitText(path, ['commit', '--no-verify', '-m', message])
+    if (!commitResult.ok) return { success: false, error: commitResult.stderr }
+    const hashResult = await runGitText(path, ['rev-parse', '--short', 'HEAD'])
+    const commitHash: string | undefined = hashResult.ok && hashResult.text !== '' ? hashResult.text : undefined
+    return { success: true, ...(commitHash === undefined ? {} : { commitHash }) }
+  }
+
+  /**
+   * 放弃工作区改动：`git restore -- <paths>`（只对**已跟踪**文件生效）。
+   *
+   * **未跟踪文件（`??`）一律拒绝**（用户 2026-12-31 保守默认 ①）：`git clean`
+   * 会删掉用户从未提交过的文件，风险太大 ⇒ 这里不接 `clean`，直接返回错误。
+   * 判断方式：先 `git status --porcelain -z` 看每条记录的 `XY` —— `??` 就是未跟踪。
+   *
+   * **空仓库（HEAD 未诞生）也拒绝**（保守默认 ②）：`git restore` / `git checkout`
+   * 在未诞生 HEAD 时 `pathspec did not match any file(s) known to git`（exit 1）——
+   * 不做「清空文件内容」兜底（避免误删）。让前端在同样条件下禁用按钮。
+   * @param path - 工作区目录。
+   * @param files - 要放弃改动的文件路径列表（必须是已跟踪文件）。
+   */
+  @Remote('discardChanges')
+  async discardChanges(path: string, files: string[]): Promise<{ success: boolean; error?: string }> {
+    let normalized: string[]
+    try {
+      normalized = normalizeGitPaths(files)
+    } catch (error) {
+      return { success: false, error: String(error instanceof Error ? error.message : error) }
+    }
+    if (normalized.length === 0) return { success: false, error: '没有选择文件' }
+    if (!this.workspaceIdle(path)) return { success: false, error: 'Agent 正在该工作区工作，暂不可放弃改动' }
+    const head = await runGitText(path, ['rev-parse', '--verify', '--quiet', 'HEAD'])
+    if (!head.ok) return { success: false, error: '空仓库（尚无提交）暂不支持放弃改动' }
+    const porcelain = await runGitTextRaw(path, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])
+    if (!porcelain.ok) return { success: false, error: porcelain.stderr }
+    const untracked = new Set<string>()
+    for (const entry of parsePorcelainZText(porcelain.raw)) {
+      if (entry.status === '??') untracked.add(entry.path)
+    }
+    const blocked = normalized.filter(file => untracked.has(file))
+    if (blocked.length > 0) return { success: false, error: `未跟踪文件不支持放弃改动（不做 git clean）：${blocked.join(', ')}` }
+    const result = await runGitText(path, ['restore', '--', ...normalized])
+    if (!result.ok) return { success: false, error: result.stderr }
+    return { success: true }
+  }
+}
+
+/**
+ * 规范化用户传入的路径集合。
+ *
+ * 拒绝空路径、**以 `-` 开头**的路径（会被 git 当选项——`-f` / `--cached` 之流；
+ * `git add -- -foo` 虽可挡，但 `rm --cached -- -f` 仍可能被解析成选项语义，干脆
+ * 在入口一律拒掉）、绝对路径与含 `..` 的路径（限定在工作区内，防越界）。
+ * @param paths - 调用方给的文件路径列表。
+ * @returns 去重后的路径列表。
+ */
+export function normalizeGitPaths(paths: readonly string[]): string[] {
+  const out: string[] = []
+  for (const raw of paths) {
+    const path = raw.trim()
+    if (path === '') throw new Error('文件路径不能为空')
+    if (path.startsWith('-')) throw new Error(`文件路径不合法：${path}`)
+    if (path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path)) throw new Error(`文件路径必须是仓库内相对路径：${path}`)
+    if (path.split(/[\\/]/).includes('..')) throw new Error(`文件路径不合法：${path}`)
+    if (!out.includes(raw)) out.push(raw)
+  }
+  return out
 }
 
 /**

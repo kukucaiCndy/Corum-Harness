@@ -57,6 +57,15 @@ export class DefaultSessionDirectoryGate extends Service {
       terminals: ['spawn', 'startSend'],
       shell: ['run', 'start'],
       corumGit: ['init', 'ensureRepo'],
+      // git-core（`@corum/corum-git-core` cordis 服务 `gitCore`，host 侧 RPC 面）：
+      // 写方法全部纳入写门禁（迁移默认会话目录期间拒绝）。`commitFiles` / `switchBranch`
+      // 是 2026-11-26 既有写接口，此前**不在**表内，本次一并补入；`stageFiles` /
+      // `unstageFiles` / `commitStaged` / `discardChanges` 是 2026-12-31 新增的
+      // 源代码管理文件级写接口。`init` 与 `ensureRepoRemote` 最终都走 `init`（实例属性
+      // 被 guard 包装 ⇒ 内部 this.init 同样受门禁）。只读 RPC（panelStatus / listChanges
+      // / recentLog / listBranches / status / getPendingGitOperations）与内存记账
+      // （recordGitOperation）不需要门禁。
+      gitCore: ['init', 'commitFiles', 'switchBranch', 'stageFiles', 'unstageFiles', 'commitStaged', 'discardChanges'],
       corumReview: ['rollback', 'restoreRollback', 'setRetention', 'snapshot', 'ensureRepo', 'settleRound', 'enqueue', 'persistCapture', 'persistFrozen', 'appendJournal', 'compactJournal', 'compactFrozen', 'pruneRepo', 'applyWorktreeChanges'],
       corumSessionArchive: ['importZip', 'deleteSession'],
     }

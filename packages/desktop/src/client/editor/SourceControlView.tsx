@@ -1,22 +1,37 @@
 /**
- * S8「源代码管理」只读骨架（`编辑器.pen` `w61It` / `F4y62W`，2026-12-31 稿面）。
+ * S8「源代码管理」视图（`编辑器.pen` `w61It` / `F4y62W`，2026-12-31 稿面）。
  *
  * ## 本阶段能做什么 / 不能做什么
  *
- * 用户 2026-12-31 裁决：Git 线**组合分期** —— 先修「已暂存 / 未暂存」区分 + 做只读骨架，
- * 写能力（stage / unstage / commit / push / pull / fetch / stash / blame / 冲突解决 …
- * 共 12 项后端缺口）随后再补。故本组件：
- * - **只读**：头部（含 `arrow-left` 返回钮）、提交区、已暂存 / 未暂存两分区、最近提交列表；
- * - 所有写操作按钮**永久 `disabled` + `title` 说明缺什么能力**（与 `DiffViewer.tsx`
- *   的「暂存变更」同一套模式），绝不渲染成可点的假按钮；
- * - 826 全宽独占视图（盖住编辑器列），由 `EditorColumn` 在 `scmOpen` 时替换整个工作区行渲染。
+ * 用户 2026-12-31 裁决：Git 线**组合分期** —— ① 修「已暂存 / 未暂存」区分 + 只读骨架
+ * （上一阶段 `ddb48b14` 已落地）；② 本阶段把**文件级写接口**接上：
+ *   - 暂存全部 / 行内暂存 → `gitCore/stageFiles`
+ *   - 取消暂存全部 / 行内取消暂存 → `gitCore/unstageFiles`
+ *   - 提交 → `gitCore/commitStaged`（**只提交已暂存内容**，标准 git 语义）
+ *   - 放弃改动（**仅已跟踪文件**）→ `gitCore/discardChanges`（二次确认后才写盘）
+ * 其余写按钮（提交并推送 / 变更图谱 / 刷新 / 更多 / 行内查看变更）**仍保持
+ * `disabled` + `title` 说明缺什么能力** —— 它们的接口本阶段不做。
  *
- * 数据来自既有 `gitCore` 只读 RPC：`panelStatus` / `listChanges` / `recentLog`
- * （见 `git-status.ts` 的 `fetchSourceControlData`）。
+ * ## 两个保守默认（需求单待裁决，本阶段按此做）
+ *
+ * 1. **未跟踪文件（`??`）的「放弃改动」不包含** —— `git clean` 会删掉用户从未提交过的
+ *    文件，风险太大 ⇒ 该行「放弃改动」**禁用** + `title` 说明（`SCM_DISABLED_TITLES.discardUntracked`）。
+ * 2. **空仓库（HEAD 未诞生）时**「放弃改动」与「取消暂存」会失败 ⇒ 对应按钮**禁用** +
+ *    `title` 说明（`SCM_DISABLED_TITLES.emptyRepoUnstage` / `discardEmptyRepo`），
+ *    不做「清空文件内容」兜底（避免误删）。
+ *
+ * ## 危险操作二次确认
+ *
+ * 「放弃改动」会丢掉未保存的工作区修改 ⇒ **必须弹 `kind: 'confirm'` 弹窗**（由
+ * `EditorColumn` 用既有统一 ConfirmDialog 承接，本组件只发 `onDiscard` 请求）。
+ * 取消不写盘。
+ *
+ * 数据来自 `gitCore` RPC：`panelStatus` / `listChanges` / `recentLog`（只读，
+ * `git-status.ts` 的 `fetchSourceControlData`）+ 上列 4 个写接口（`git-status.ts`）。
  *
  * CSS 全部走 `EditorColumn.module.css` 的 `.scm*` 类；非零圆角仅分支 chip 的
- * `999px`（不新增 token 之外的非零圆角会被 visual-tokens 守门拦下 —— 分支 chip 未在
- * 本阶段渲染，故本组件不产生任何 `border-radius` 非 0 值）。
+ * `999px`（不新增 token 之外的非零圆角会被 visual-tokens 守门拦下 —— 本组件不产生
+ * 任何 `border-radius` 非 0 值）。
  * @module corum-desktop/client/editor/SourceControlView
  */
 
@@ -38,13 +53,33 @@ export const SCM_DISABLED_TITLES = {
   more: '更多操作尚未接入（缺 stage / push / stash / blame / 冲突解决接口）',
   history: '变更图谱尚未接入（缺 log 拓扑接口）',
   branch: '分支管理尚未接入（缺 listBranches 接线）',
+  /** 保守默认 ①：未跟踪文件不提供「放弃改动」（不做 `git clean`，避免删掉未提交过的文件）。 */
+  discardUntracked: '未跟踪文件不支持放弃改动（不做 git clean，避免删除未提交过的文件）',
+  /** 保守默认 ②：空仓库（HEAD 未诞生）时取消暂存会失败。 */
+  emptyRepoUnstage: '空仓库（尚无提交）暂不支持取消暂存',
+  /** 保守默认 ②：空仓库（HEAD 未诞生）时放弃改动会失败。 */
+  discardEmptyRepo: '空仓库（尚无提交）暂不支持放弃改动',
 } as const
+
+/** 视图内的写操作回调（由 `EditorColumn` 注入，组件本身不直接发请求，便于单测注入假实现）。 */
+export interface SourceControlActions {
+  /** 暂存指定文件（文件级）。 */
+  onStage: (files: string[]) => void
+  /** 取消暂存指定文件（文件级）。 */
+  onUnstage: (files: string[]) => void
+  /** 提交已暂存内容（提交信息由 `EditorColumn` 的输入框持有，此处传 message）。 */
+  onCommit: (message: string) => void
+  /** 放弃指定文件的改动（**已由调用方弹过二次确认**；未跟踪文件不会被传进来）。 */
+  onDiscard: (files: string[]) => void
+}
 
 export interface SourceControlViewProps {
   /** 工作区根（非 git 仓库时仍渲染屏面，内容区给空态提示）。 */
   projectRoot: string | null
   /** 是否 git 仓库（`panelStatus.isRepo`；null = 还在加载/不可达）。 */
   isRepo: boolean | null
+  /** HEAD 是否已诞生（空仓库 = false；此时取消暂存/放弃改动禁用）。 */
+  headExists: boolean
   branch: string | null
   ahead: number
   behind: number
@@ -52,12 +87,34 @@ export interface SourceControlViewProps {
   unstagedCount: number
   changes: ScmPartition
   commits: ScmCommitEntry[]
+  /** 提交信息输入框受控值（由 `EditorColumn` 持有）。 */
+  commitMessage: string
+  /** 提交信息变化回调。 */
+  onCommitMessageChange: (message: string) => void
+  /** 写操作回调（暂存 / 取消暂存 / 提交 / 放弃改动）。 */
+  actions: SourceControlActions
+  /** 写操作进行中（防重复点；可选）。 */
+  busy?: boolean
   /** 返回编辑器（头部 `arrow-left`；用户 2026-12-31 裁决用 `arrow-left`，与 S12–S17 统一）。 */
   onBack: () => void
 }
 
-/** 文件行：目录前缀浅色 + 文件名次级色 + 状态徽标；写操作钮全部 disabled + title。 */
-function ScmFileRow({ path, code }: { path: string; code: string }): React.ReactElement {
+/** 文件行：目录前缀浅色 + 文件名次级色 + 状态徽标；本阶段接上暂存/取消暂存/放弃改动三个行内钮。 */
+function ScmFileRow({
+  path,
+  code,
+  kind,
+  headExists,
+  actions,
+  busy,
+}: {
+  path: string
+  code: string
+  kind: 'staged' | 'unstaged'
+  headExists: boolean
+  actions: SourceControlActions
+  busy: boolean
+}): React.ReactElement {
   const { dir, name } = splitPathParts(path)
   const badge = badgeForCode(code)
   const toneClass = ({
@@ -66,18 +123,50 @@ function ScmFileRow({ path, code }: { path: string; code: string }): React.React
     delete: css.scmBadgeDelete,
     conflict: css.scmBadgeConflict,
   } as Record<ScmBadgeTone, string>)[badge.tone]
+  const untracked = kind === 'unstaged' && code === '?'
+  // 未跟踪文件不做「放弃改动」（保守默认 ①）；空仓库不做「取消暂存 / 放弃改动」（保守默认 ②）。
+  const discardDisabled = busy || untracked || !headExists
+  const discardTitle = untracked
+    ? SCM_DISABLED_TITLES.discardUntracked
+    : !headExists
+      ? SCM_DISABLED_TITLES.discardEmptyRepo
+      : '放弃改动'
+  const toggleDisabled = busy || (kind === 'staged' && !headExists)
+  const toggleTitle = kind === 'staged'
+    ? (headExists ? '取消暂存' : SCM_DISABLED_TITLES.emptyRepoUnstage)
+    : '暂存'
   return (
     <div className={css.scmFileRow} data-scm-row="" data-scm-file={path} title={path}>
       <FileCode size={12} strokeWidth={1.8} className={css.scmFileIcon} />
       {dir !== '' && <span className={css.scmFileDir}>{dir}</span>}
       <span className={css.scmFileBase}>{name}</span>
       <div className={css.spacer} />
-      {/* 行内三个写操作钮只在有改动槽位时渲染；本阶段全部 disabled（见 SCM_DISABLED_TITLES）。 */}
-      <button type="button" className={css.scmRowBtn} disabled title={SCM_DISABLED_TITLES.discardFile} aria-label="放弃改动" data-scm-action="discard">
+      {/* 行内三写操作钮：放弃改动（仅已跟踪、空仓库禁用）/ 暂存·取消暂存 / 查看变更（仍 disabled，缺 diff 接口）。 */}
+      <button
+        type="button"
+        className={css.scmRowBtn}
+        disabled={discardDisabled}
+        title={discardTitle}
+        aria-label="放弃改动"
+        data-scm-action="discard"
+        onClick={() => { if (!discardDisabled) actions.onDiscard([path]) }}
+      >
         <Undo2 size={12} strokeWidth={1.8} />
       </button>
-      <button type="button" className={css.scmRowBtn} disabled title={code === '?' ? SCM_DISABLED_TITLES.stageFile : SCM_DISABLED_TITLES.unstageAll} aria-label="暂存/取消暂存" data-scm-action="toggle-stage">
-        <Plus size={12} strokeWidth={1.8} />
+      <button
+        type="button"
+        className={css.scmRowBtn}
+        disabled={toggleDisabled}
+        title={toggleTitle}
+        aria-label={kind === 'staged' ? '取消暂存' : '暂存'}
+        data-scm-action="toggle-stage"
+        onClick={() => {
+          if (toggleDisabled) return
+          if (kind === 'staged') actions.onUnstage([path])
+          else actions.onStage([path])
+        }}
+      >
+        {kind === 'staged' ? <Minus size={12} strokeWidth={1.8} /> : <Plus size={12} strokeWidth={1.8} />}
       </button>
       <button type="button" className={css.scmRowBtn} disabled title={SCM_DISABLED_TITLES.openDiff} aria-label="查看变更" data-scm-action="open-diff">
         <Eye size={12} strokeWidth={1.8} />
@@ -87,19 +176,34 @@ function ScmFileRow({ path, code }: { path: string; code: string }): React.React
   )
 }
 
-/** 分区头：chevron + 标题 + 计数 + 右侧动作（已暂存 = minus 取消暂存全部；未暂存 = plus / undo-2）；全 disabled。 */
+/** 分区头：chevron + 标题 + 计数 + 右侧动作（已暂存 = minus 取消暂存全部；未暂存 = plus 暂存全部 / undo-2 放弃全部）。 */
 function ScmSection({
   kind,
   title,
   count,
+  headExists,
+  sectionFiles,
+  discardFiles,
+  actions,
+  busy,
   children,
 }: {
   kind: 'staged' | 'unstaged'
   title: string
   count: number
+  headExists: boolean
+  /** 本分区全部文件路径（暂存全部 / 取消暂存全部用；未暂存区含未跟踪文件）。 */
+  sectionFiles: readonly string[]
+  /** 「放弃全部改动」可操作的文件路径（**排除未跟踪文件** —— 保守默认 ①）。 */
+  discardFiles: readonly string[]
+  actions: SourceControlActions
+  busy: boolean
   children: React.ReactNode
 }): React.ReactElement {
   const [open, setOpen] = useState(true)
+  const unstageAllDisabled = busy || !headExists || sectionFiles.length === 0
+  const stageAllDisabled = busy || sectionFiles.length === 0
+  const discardAllDisabled = busy || !headExists || discardFiles.length === 0
   return (
     <div className={css.scmGroup} data-scm-section={kind}>
       <div className={css.scmSectionHead} data-scm-section-head="">
@@ -116,15 +220,48 @@ function ScmSection({
         <span className={css.scmSectionCount}>{count}</span>
         <div className={css.spacer} />
         {kind === 'staged' ? (
-          <button type="button" className={css.scmSectionAction} disabled title={SCM_DISABLED_TITLES.unstageAll} aria-label="取消暂存全部" data-scm-action="unstage-all">
+          <button
+            type="button"
+            className={css.scmSectionAction}
+            disabled={unstageAllDisabled}
+            title={!headExists ? SCM_DISABLED_TITLES.emptyRepoUnstage : '取消暂存全部'}
+            aria-label="取消暂存全部"
+            data-scm-action="unstage-all"
+            onClick={() => {
+              if (unstageAllDisabled) return
+              actions.onUnstage([...sectionFiles])
+            }}
+          >
             <Minus size={12} strokeWidth={1.8} />
           </button>
         ) : (
           <>
-            <button type="button" className={css.scmSectionAction} disabled title={SCM_DISABLED_TITLES.stageAll} aria-label="暂存全部" data-scm-action="stage-all">
+            <button
+              type="button"
+              className={css.scmSectionAction}
+              disabled={stageAllDisabled}
+              title="暂存全部"
+              aria-label="暂存全部"
+              data-scm-action="stage-all"
+              onClick={() => {
+                if (stageAllDisabled) return
+                actions.onStage([...sectionFiles])
+              }}
+            >
               <Plus size={12} strokeWidth={1.8} />
             </button>
-            <button type="button" className={css.scmSectionAction} disabled title={SCM_DISABLED_TITLES.discardFile} aria-label="放弃全部改动" data-scm-action="discard-all">
+            <button
+              type="button"
+              className={css.scmSectionAction}
+              disabled={discardAllDisabled}
+              title={!headExists ? SCM_DISABLED_TITLES.discardEmptyRepo : '放弃全部改动（仅已跟踪文件）'}
+              aria-label="放弃全部改动"
+              data-scm-action="discard-all"
+              onClick={() => {
+                if (discardAllDisabled) return
+                actions.onDiscard([...discardFiles])
+              }}
+            >
               <Undo2 size={12} strokeWidth={1.8} />
             </button>
           </>
@@ -136,12 +273,14 @@ function ScmSection({
 }
 
 /**
- * S8 源代码管理只读骨架屏（826 全宽独占）。
+ * S8 源代码管理视图（826 全宽独占）。
+ *
  * @param props - 见 {@link SourceControlViewProps}。
  */
 export function SourceControlView({
   projectRoot,
   isRepo,
+  headExists,
   branch,
   ahead,
   behind,
@@ -149,10 +288,20 @@ export function SourceControlView({
   unstagedCount,
   changes,
   commits,
+  commitMessage,
+  onCommitMessageChange,
+  actions,
+  busy = false,
   onBack,
 }: SourceControlViewProps): React.ReactElement {
   const repoMissing = projectRoot === null || isRepo === false
   const repoPending = !repoMissing && isRepo === null
+  const commitDisabled = busy || commitMessage.trim() === ''
+  const commitTitle = commitMessage.trim() === ''
+    ? '请输入提交信息'
+    : stagedCount === 0
+      ? '暂存区为空（点提交会失败并提示）'
+      : '提交已暂存内容'
   return (
     <div className={css.scmView} data-source-control-view="" data-scm-repo={isRepo === null ? 'pending' : isRepo ? 'yes' : 'no'}>
       {/* 头 `v5Qrk4`：h36 · bottom 1px `$glass-border` · pad[0,12] · gap 8。
@@ -203,15 +352,30 @@ export function SourceControlView({
         <div className={css.scmEmpty} data-scm-empty="pending">正在读取 git 状态…</div>
       ) : (
         <div className={css.scmBody} data-scm-body="">
-          {/* 提交区 `NjFVd`：提交信息输入框 + 两个按钮 + 计数。本阶段写能力全缺 ⇒ 按钮 disabled，
-              输入框也不可编辑（提交语义要求「只提交已暂存内容」，需 commitStaged 后端）。 */}
+          {/* 提交区 `NjFVd`：提交信息输入框 + 两个按钮 + 计数。提交 = `commitStaged`（只提交已暂存内容）；
+              提交并推送仍 disabled（缺 push 接口）。 */}
           <div className={css.scmCommitBox} data-scm-commit="">
             <div className={css.scmCommitMsg}>
-              <div className={css.scmCommitPlaceholder}>输入提交信息</div>
+              <input
+                type="text"
+                className={css.scmCommitInput}
+                placeholder="输入提交信息"
+                value={commitMessage}
+                aria-label="提交信息"
+                data-scm-commit-input=""
+                onChange={e => { onCommitMessageChange(e.target.value) }}
+              />
               <div className={css.scmCommitHint}>⌘↵ 提交 · ⇧⌘↵ 提交并推送</div>
             </div>
             <div className={css.scmCommitBtns}>
-              <button type="button" className={css.scmCommitBtn} disabled title={SCM_DISABLED_TITLES.commit} data-scm-action="commit">
+              <button
+                type="button"
+                className={css.scmCommitBtn}
+                disabled={commitDisabled}
+                title={commitTitle}
+                data-scm-action="commit"
+                onClick={() => { if (!commitDisabled) actions.onCommit(commitMessage) }}
+              >
                 <span className={css.scmCommitBtnLabel}>提交</span>
               </button>
               <button type="button" className={css.scmCommitPushBtn} disabled title={SCM_DISABLED_TITLES.commitAndPush} data-scm-action="commit-push">
@@ -223,17 +387,51 @@ export function SourceControlView({
           </div>
 
           {/* 已暂存 `KMTVG`（`yzM7Z` + 行） */}
-          <ScmSection kind="staged" title="已暂存" count={stagedCount}>
+          <ScmSection
+            kind="staged"
+            title="已暂存"
+            count={stagedCount}
+            headExists={headExists}
+            sectionFiles={changes.staged.map(entry => entry.path)}
+            discardFiles={[]}
+            actions={actions}
+            busy={busy}
+          >
             {changes.staged.map(entry => (
-              <ScmFileRow key={`staged:${entry.path}`} path={entry.path} code={entry.staged} />
+              <ScmFileRow
+                key={`staged:${entry.path}`}
+                path={entry.path}
+                code={entry.staged}
+                kind="staged"
+                headExists={headExists}
+                actions={actions}
+                busy={busy}
+              />
             ))}
             {changes.staged.length === 0 && <div className={css.scmSectionEmpty} data-scm-section-empty="staged">已暂存区为空</div>}
           </ScmSection>
 
           {/* 未暂存 `B3Tn9`（`sj11Z` + 行） */}
-          <ScmSection kind="unstaged" title="未暂存" count={unstagedCount}>
+          <ScmSection
+            kind="unstaged"
+            title="未暂存"
+            count={unstagedCount}
+            headExists={headExists}
+            sectionFiles={changes.unstaged.map(entry => entry.path)}
+            discardFiles={changes.unstaged.filter(entry => entry.unstaged !== '?').map(entry => entry.path)}
+            actions={actions}
+            busy={busy}
+          >
             {changes.unstaged.map(entry => (
-              <ScmFileRow key={`unstaged:${entry.path}`} path={entry.path} code={entry.unstaged} />
+              <ScmFileRow
+                key={`unstaged:${entry.path}`}
+                path={entry.path}
+                code={entry.unstaged}
+                kind="unstaged"
+                headExists={headExists}
+                actions={actions}
+                busy={busy}
+              />
             ))}
             {changes.unstaged.length === 0 && <div className={css.scmSectionEmpty} data-scm-section-empty="unstaged">没有未暂存改动</div>}
           </ScmSection>

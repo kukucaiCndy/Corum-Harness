@@ -39,7 +39,14 @@ vi.mock('../src/client/editor/SymbolSurfaces.tsx', () => ({
   ReferenceBrowser: () => null,
 }))
 vi.mock('../src/client/editor/ts-extra-libs.ts', () => ({ acquireProjectExtraLibs: () => () => {} }))
-vi.mock('@corum/corum-ui-base/client', () => ({ ConfirmDialog: () => null }))
+vi.mock('@corum/corum-ui-base/client', () => ({
+  ConfirmDialog: (props: { title: string; message: string; confirmLabel?: string; kind?: string; onConfirm?: () => void; onCancel: () => void }) => createElement('div', { 'data-mock-confirm': '', 'data-kind': props.kind ?? 'confirm' },
+    createElement('div', { 'data-confirm-title': '' }, props.title),
+    createElement('div', { 'data-confirm-message': '' }, props.message),
+    createElement('button', { type: 'button', 'data-confirm-ok': '', onClick: () => props.onConfirm?.() }, props.confirmLabel ?? '确认'),
+    createElement('button', { type: 'button', 'data-confirm-cancel': '', onClick: () => props.onCancel() }, '取消'),
+  ),
+}))
 
 const { EditorColumn } = await import('../src/client/editor/EditorColumn.tsx')
 const { createManualWorkspaceSource } = await import('../src/client/editor/project-workspace.ts')
@@ -67,8 +74,56 @@ let gitFixtures = {
   behind: 0,
   stagedCount: 2,
   unstagedCount: 3,
+  headExists: true,
   files: SCM_FILES,
   commits: SCM_COMMITS,
+}
+
+/** 记录下来的 fetch 调用（写接口断言用）：method + args。 */
+const chrome: { calls: { method: string; args: Record<string, unknown> }[] } = { calls: [] }
+
+/**
+ * 造一个 fetch 桩：只读 RPC 回固定夹具；写 RPC 回 `{ success: true }`（可指定某个写方法失败）。
+ * @param options - `failWrites` 指定某写方法返回失败与错误文案。
+ */
+function makeFetch(options: { failWrites?: Record<string, string> } = {}) {
+  return vi.fn(async (url: string, init?: { body?: string }) => {
+    const u = String(url)
+    const method = u.includes('/api/') ? u.slice(u.indexOf('/api/') + 5) : u
+    let args: Record<string, unknown> = {}
+    try {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { payload?: { args?: Record<string, unknown> } }
+      args = body.payload?.args ?? {}
+    } catch { /* 非法 body 当空参数 */ }
+    chrome.calls.push({ method, args })
+    if (u.includes('/api/gitCore/panelStatus')) {
+      return { ok: true, json: async () => ({ result: { ok: true, value: {
+        isRepo: gitFixtures.isRepo,
+        branch: gitFixtures.branch,
+        ahead: gitFixtures.ahead,
+        behind: gitFixtures.behind,
+        upstream: 'origin/main',
+        stagedCount: gitFixtures.stagedCount,
+        unstagedCount: gitFixtures.unstagedCount,
+        headExists: gitFixtures.headExists,
+      } } }) }
+    }
+    if (u.includes('/api/gitCore/listChanges')) {
+      return { ok: true, json: async () => ({ result: { ok: true, value: { files: gitFixtures.files } } }) }
+    }
+    if (u.includes('/api/gitCore/recentLog')) {
+      return { ok: true, json: async () => ({ result: { ok: true, value: { commits: gitFixtures.commits } } }) }
+    }
+    // 写接口：失败文案可配置；否则成功。
+    const failMessage = options.failWrites?.[method]
+    if (failMessage !== undefined) {
+      return { ok: true, json: async () => ({ result: { ok: false, error: { message: failMessage } } }) }
+    }
+    if (method.startsWith('gitCore/')) {
+      return { ok: true, json: async () => ({ result: { ok: true, value: { success: true, commitHash: 'abc1234' } } }) }
+    }
+    return { ok: false, json: async () => ({}) }
+  })
 }
 
 function cssRule(selector: string): string {
@@ -94,28 +149,9 @@ function makeTab(path: string) {
 
 beforeEach(() => {
   localStorage.clear()
-  gitFixtures = { isRepo: true, branch: 'main', ahead: 1, behind: 0, stagedCount: 2, unstagedCount: 3, files: SCM_FILES, commits: SCM_COMMITS }
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-    const u = String(url)
-    if (u.includes('/api/gitCore/panelStatus')) {
-      return { ok: true, json: async () => ({ result: { ok: true, value: {
-        isRepo: gitFixtures.isRepo,
-        branch: gitFixtures.branch,
-        ahead: gitFixtures.ahead,
-        behind: gitFixtures.behind,
-        upstream: 'origin/main',
-        stagedCount: gitFixtures.stagedCount,
-        unstagedCount: gitFixtures.unstagedCount,
-      } } }) }
-    }
-    if (u.includes('/api/gitCore/listChanges')) {
-      return { ok: true, json: async () => ({ result: { ok: true, value: { files: gitFixtures.files } } }) }
-    }
-    if (u.includes('/api/gitCore/recentLog')) {
-      return { ok: true, json: async () => ({ result: { ok: true, value: { commits: gitFixtures.commits } } }) }
-    }
-    return { ok: false, json: async () => ({}) }
-  }))
+  chrome.calls.length = 0
+  gitFixtures = { isRepo: true, branch: 'main', ahead: 1, behind: 0, stagedCount: 2, unstagedCount: 3, headExists: true, files: SCM_FILES, commits: SCM_COMMITS }
+  vi.stubGlobal('fetch', makeFetch())
   vi.stubGlobal('ResizeObserver', class { observe(): void {} unobserve(): void {} disconnect(): void {} })
   if (typeof globalThis.CSS === 'undefined' || typeof globalThis.CSS.escape !== 'function') {
     vi.stubGlobal('CSS', { ...(globalThis.CSS ?? {}), escape: (s: string) => s })
@@ -182,7 +218,8 @@ function makeInjected(options: { diffTab?: boolean } = {}) {
   }
 }
 
-async function mount(options: { diffTab?: boolean } = {}): Promise<void> {
+async function mount(options: { diffTab?: boolean; headExists?: boolean } = {}): Promise<void> {
+  if (options.headExists !== undefined) gitFixtures = { ...gitFixtures, headExists: options.headExists }
   try { act(() => { root.unmount() }) } catch { /* 已卸载 */ }
   container.innerHTML = ''
   root = createRoot(container)
@@ -289,25 +326,205 @@ describe('2 · 已暂存 / 未暂存两分区', () => {
   })
 })
 
-describe('3 · 所有写操作按钮 disabled + title 非空', () => {
-  it('提交 / 提交并推送 / 分区头（暂存全部、取消暂存全部、放弃全部）/ 行内三钮 / 头部变更图谱·刷新·更多：全部 disabled 且 title 说明缺什么能力', async () => {
+describe('3 · 写操作按钮：本阶段接上的 4 个能力可点，其余仍 disabled + title 非空', () => {
+  it('★ 接上的 4 个能力：暂存全部 / 行内暂存 / 取消暂存全部 / 行内取消暂存 / 提交 / 放弃改动 —— 均**不再** disabled', async () => {
     await mount()
     await openSourceControl()
     const view = container.querySelector<HTMLElement>('[data-source-control-view]')!
-    const actionBtns = Array.from(view.querySelectorAll<HTMLButtonElement>('[data-scm-action]'))
-    expect(actionBtns.length).toBeGreaterThan(8)
-    for (const btn of actionBtns) {
-      expect(btn.disabled, `${btn.getAttribute('data-scm-action')} 必须 disabled`).toBe(true)
+    // 分区头：暂存全部（未暂存）、取消暂存全部（已暂存）
+    expect(view.querySelector<HTMLButtonElement>('[data-scm-action="stage-all"]')!.disabled).toBe(false)
+    expect(view.querySelector<HTMLButtonElement>('[data-scm-action="unstage-all"]')!.disabled).toBe(false)
+    // 行内：暂存/取消暂存 + 放弃改动（已跟踪文件）
+    const unstagedRow = view.querySelector<HTMLElement>('[data-scm-section="unstaged"] [data-scm-file="src/unstaged.ts"]')!
+    expect(unstagedRow.querySelector<HTMLButtonElement>('[data-scm-action="toggle-stage"]')!.disabled).toBe(false)
+    expect(unstagedRow.querySelector<HTMLButtonElement>('[data-scm-action="discard"]')!.disabled).toBe(false)
+    const stagedRow = view.querySelector<HTMLElement>('[data-scm-section="staged"] [data-scm-file="src/staged.ts"]')!
+    expect(stagedRow.querySelector<HTMLButtonElement>('[data-scm-action="toggle-stage"]')!.disabled).toBe(false)
+    // 提交：初始提交信息为空 ⇒ 输入框可编辑（disabled 取决于 message 是否有内容，有内容后变可点）
+    const input = view.querySelector<HTMLInputElement>('[data-scm-commit-input]')!
+    expect(input.disabled).toBe(false)
+    const commitBtn = view.querySelector<HTMLButtonElement>('[data-scm-action="commit"]')!
+    expect(commitBtn.disabled).toBe(true) // 提交信息为空时 disabled
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(input, 'feat: 试试提交')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      await new Promise(r => setTimeout(r, 20))
+    })
+    expect(view.querySelector<HTMLButtonElement>('[data-scm-action="commit"]')!.disabled).toBe(false)
+  })
+
+  it('★ 未跟踪文件（`??`）的「放弃改动」按钮**禁用** + title 说明不做 git clean；「放弃全部改动」可用（跳过未跟踪）', async () => {
+    await mount()
+    await openSourceControl()
+    const view = container.querySelector<HTMLElement>('[data-source-control-view]')!
+    const untrackedRow = view.querySelector<HTMLElement>('[data-scm-section="unstaged"] [data-scm-file="docs/new.md"]')!
+    const discard = untrackedRow.querySelector<HTMLButtonElement>('[data-scm-action="discard"]')!
+    expect(discard.disabled).toBe(true)
+    expect(discard.getAttribute('title')).toBe(SCM_DISABLED_TITLES.discardUntracked)
+    expect(discard.getAttribute('title')).toMatch(/未跟踪/)
+    // 未暂存区的「暂存/取消暂存」对未跟踪文件是可点的（`git add` 能暂存新文件）
+    expect(untrackedRow.querySelector<HTMLButtonElement>('[data-scm-action="toggle-stage"]')!.disabled).toBe(false)
+    // 「放弃全部改动」仍可点（只作用于已跟踪文件；未跟踪的不参与）
+    expect(view.querySelector<HTMLButtonElement>('[data-scm-action="discard-all"]')!.disabled).toBe(false)
+  })
+
+  it('★ 空仓库（headExists=false）：取消暂存 / 放弃改动禁用 + title 说明；暂存与提交仍可用', async () => {
+    await mount({ headExists: false })
+    await openSourceControl()
+    const view = container.querySelector<HTMLElement>('[data-source-control-view]')!
+    const unstagedRow = view.querySelector<HTMLElement>('[data-scm-section="unstaged"] [data-scm-file="src/unstaged.ts"]')!
+    const discard = unstagedRow.querySelector<HTMLButtonElement>('[data-scm-action="discard"]')!
+    expect(discard.disabled).toBe(true)
+    expect(discard.getAttribute('title')).toBe(SCM_DISABLED_TITLES.discardEmptyRepo)
+    expect(discard.getAttribute('title')).toMatch(/空仓库/)
+    // 空仓库不能取消暂存：行内 toggle（已暂存行）与分区头取消暂存全部都禁用
+    expect(view.querySelector<HTMLButtonElement>('[data-scm-action="unstage-all"]')!.disabled).toBe(true)
+    expect(view.querySelector('[data-scm-action="unstage-all"]')!.getAttribute('title')).toBe(SCM_DISABLED_TITLES.emptyRepoUnstage)
+    const stagedRow = view.querySelector<HTMLElement>('[data-scm-section="staged"] [data-scm-file="src/staged.ts"]')!
+    expect(stagedRow.querySelector<HTMLButtonElement>('[data-scm-action="toggle-stage"]')!.disabled).toBe(true)
+    // 暂存仍可用（空仓库 `git add` 正常）
+    expect(view.querySelector<HTMLButtonElement>('[data-scm-action="stage-all"]')!.disabled).toBe(false)
+  })
+
+  it('提交 / 提交并推送 / 行内查看变更 / 头部变更图谱·刷新·更多 / 最近提交 history：**仍 disabled** 且 title 说明缺什么能力', async () => {
+    await mount()
+    await openSourceControl()
+    const view = container.querySelector<HTMLElement>('[data-source-control-view]')!
+    // 仍 disabled 的那批（本阶段不做它们的接口）
+    const stillDisabled = ['commit-push', 'graph', 'refresh', 'more', 'history']
+    for (const action of stillDisabled) {
+      const btn = view.querySelector<HTMLButtonElement>(`[data-scm-action="${action}"]`)!
+      expect(btn.disabled, `${action} 必须仍 disabled`).toBe(true)
       const title = btn.getAttribute('title')
-      expect(title, `${btn.getAttribute('data-scm-action')} 必须有 title 说明缺什么能力`).toBeTruthy()
+      expect(title, `${action} 必须有 title 说明缺什么能力`).toBeTruthy()
       expect(title).toMatch(/尚未接入/)
       expect(title).toMatch(/缺 /)
     }
+    // 行内「查看变更」（缺 diff 接口）仍 disabled
+    const openDiff = view.querySelector<HTMLButtonElement>('[data-scm-action="open-diff"]')!
+    expect(openDiff.disabled).toBe(true)
+    expect(openDiff.getAttribute('title')).toBe(SCM_DISABLED_TITLES.openDiff)
     // 关键写操作按钮的 title 文案（「缺 xx 接口」）
-    expect(view.querySelector('[data-scm-action="commit"]')!.getAttribute('title')).toBe(SCM_DISABLED_TITLES.commit)
     expect(view.querySelector('[data-scm-action="commit-push"]')!.getAttribute('title')).toBe(SCM_DISABLED_TITLES.commitAndPush)
-    expect(view.querySelector('[data-scm-action="stage-all"]')!.getAttribute('title')).toBe(SCM_DISABLED_TITLES.stageAll)
-    expect(view.querySelector('[data-scm-action="unstage-all"]')!.getAttribute('title')).toBe(SCM_DISABLED_TITLES.unstageAll)
+    // 全部 `[data-scm-action]` 里仍 disabled 的都带 title
+    for (const btn of Array.from(view.querySelectorAll<HTMLButtonElement>('[data-scm-action]'))) {
+      if (!btn.disabled) continue
+      expect(btn.getAttribute('title'), `${btn.getAttribute('data-scm-action')} 必须 disabled 时带 title`).toBeTruthy()
+    }
+  })
+
+  it('★ 写操作接入：点「暂存全部」发 `gitCore/stageFiles`（传未暂存文件列表）；点已暂存行内 toggle 发 `gitCore/unstageFiles`', async () => {
+    chrome.calls.length = 0
+    await mount()
+    await openSourceControl()
+    const view = container.querySelector<HTMLElement>('[data-source-control-view]')!
+    await act(async () => {
+      view.querySelector<HTMLButtonElement>('[data-scm-action="stage-all"]')!.click()
+      await new Promise(r => setTimeout(r, 30))
+    })
+    const stageCall = chrome.calls.find(c => c.method === 'gitCore/stageFiles')
+    expect(stageCall).toBeTruthy()
+    expect(stageCall!.args.files).toEqual(['src/both.ts', 'src/unstaged.ts', 'docs/new.md'])
+    chrome.calls.length = 0
+    const stagedRow = view.querySelector<HTMLElement>('[data-scm-section="staged"] [data-scm-file="src/staged.ts"]')!
+    await act(async () => {
+      stagedRow.querySelector<HTMLButtonElement>('[data-scm-action="toggle-stage"]')!.click()
+      await new Promise(r => setTimeout(r, 30))
+    })
+    const unstageCall = chrome.calls.find(c => c.method === 'gitCore/unstageFiles')
+    expect(unstageCall).toBeTruthy()
+    expect(unstageCall!.args.files).toEqual(['src/staged.ts'])
+  })
+
+  it('★ 提交：输入提交信息 → 点「提交」发 `gitCore/commitStaged`（message 原样）；暂存区为空时点提交 → 失败并弹提示', async () => {
+    chrome.calls.length = 0
+    await mount()
+    await openSourceControl()
+    const view = container.querySelector<HTMLElement>('[data-source-control-view]')!
+    const input = view.querySelector<HTMLInputElement>('[data-scm-commit-input]')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(input, 'fix(explorer): 修复对齐')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      await new Promise(r => setTimeout(r, 20))
+    })
+    await act(async () => {
+      view.querySelector<HTMLButtonElement>('[data-scm-action="commit"]')!.click()
+      await new Promise(r => setTimeout(r, 30))
+    })
+    const commitCall = chrome.calls.find(c => c.method === 'gitCore/commitStaged')
+    expect(commitCall).toBeTruthy()
+    expect(commitCall!.args).toEqual({ path: '/proj', message: 'fix(explorer): 修复对齐' })
+
+    // 暂存区为空（stagedCount=0 且 files 只留未暂存）→ 点提交仍按下去，host 返回失败 → 弹错误告知
+    gitFixtures = { ...gitFixtures, stagedCount: 0, files: SCM_FILES.filter(f => f.staged === '') }
+    vi.stubGlobal('fetch', makeFetch({ failWrites: { 'gitCore/commitStaged': '暂存区为空，没有可提交的内容' } }))
+    await mount()
+    await openSourceControl()
+    const view2 = container.querySelector<HTMLElement>('[data-source-control-view]')!
+    const input2 = view2.querySelector<HTMLInputElement>('[data-scm-commit-input]')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(input2, '消息')
+      input2.dispatchEvent(new Event('input', { bubbles: true }))
+      await new Promise(r => setTimeout(r, 20))
+    })
+    chrome.calls.length = 0
+    await act(async () => {
+      view2.querySelector<HTMLButtonElement>('[data-scm-action="commit"]')!.click()
+      await new Promise(r => setTimeout(r, 30))
+    })
+    const failed = chrome.calls.find(c => c.method === 'gitCore/commitStaged')
+    expect(failed).toBeTruthy()
+    const dialogText = container.querySelector('[data-confirm-message]')?.textContent ?? ''
+    expect(dialogText).toContain('暂存区为空')
+  })
+
+  it('★ 放弃改动**有二次确认**：点放弃 → 弹 confirm 弹窗（danger）→ **取消后不写盘**（不发 discardChanges 请求）', async () => {
+    chrome.calls.length = 0
+    await mount()
+    await openSourceControl()
+    const view = container.querySelector<HTMLElement>('[data-source-control-view]')!
+    const row = view.querySelector<HTMLElement>('[data-scm-section="unstaged"] [data-scm-file="src/unstaged.ts"]')!
+    await act(async () => {
+      row.querySelector<HTMLButtonElement>('[data-scm-action="discard"]')!.click()
+      await new Promise(r => setTimeout(r, 20))
+    })
+    // 弹窗在场（kind=confirm，标题含被放弃的文件名）
+    const dialog = container.querySelector<HTMLElement>('[data-mock-confirm]')!
+    expect(dialog).not.toBeNull()
+    expect(dialog.getAttribute('data-kind')).toBe('confirm')
+    expect(dialog.querySelector('[data-confirm-title]')!.textContent).toContain('src/unstaged.ts')
+    // 此刻还**没**发写请求（确认前不写盘）
+    expect(chrome.calls.some(c => c.method === 'gitCore/discardChanges')).toBe(false)
+    // 点「取消」→ 弹窗关闭、仍不发写请求
+    await act(async () => {
+      dialog.querySelector<HTMLButtonElement>('[data-confirm-cancel]')!.click()
+      await new Promise(r => setTimeout(r, 20))
+    })
+    expect(container.querySelector('[data-mock-confirm]')).toBeNull()
+    expect(chrome.calls.some(c => c.method === 'gitCore/discardChanges')).toBe(false)
+  })
+
+  it('★ 确认后：点「放弃改动」→ 确认 → 才发 `gitCore/discardChanges`（文件列表为该已跟踪文件）', async () => {
+    chrome.calls.length = 0
+    await mount()
+    await openSourceControl()
+    const view = container.querySelector<HTMLElement>('[data-source-control-view]')!
+    const row = view.querySelector<HTMLElement>('[data-scm-section="unstaged"] [data-scm-file="src/unstaged.ts"]')!
+    await act(async () => {
+      row.querySelector<HTMLButtonElement>('[data-scm-action="discard"]')!.click()
+      await new Promise(r => setTimeout(r, 20))
+    })
+    const dialog = container.querySelector<HTMLElement>('[data-mock-confirm]')!
+    await act(async () => {
+      dialog.querySelector<HTMLButtonElement>('[data-confirm-ok]')!.click()
+      await new Promise(r => setTimeout(r, 30))
+    })
+    const call = chrome.calls.find(c => c.method === 'gitCore/discardChanges')
+    expect(call).toBeTruthy()
+    expect(call!.args).toEqual({ path: '/proj', files: ['src/unstaged.ts'] })
   })
 
   it('返回钮（arrow-left）不是写操作：可点且点击后关闭 S8 回到编辑器', async () => {

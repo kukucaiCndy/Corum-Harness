@@ -34,6 +34,7 @@ interface PanelStatusValue {
   upstream?: string | null
   stagedCount?: number
   unstagedCount?: number
+  headExists?: boolean
 }
 
 interface ChangeFileEntry {
@@ -108,6 +109,8 @@ export interface SourceControlData {
   behind: number
   stagedCount: number
   unstagedCount: number
+  /** HEAD 是否已诞生（空仓库 = false；此时 `unstageFiles` / `discardChanges` 在 host 侧会失败）。 */
+  headExists: boolean
   /** `listChanges` 原始文件列表（已按 `XY` 两列带出 `staged` / `unstaged`，由 `partitionChanges` 分区）。 */
   files: import('./source-control-model.ts').RawChangeFile[]
   commits: import('./source-control-model.ts').ScmCommitEntry[]
@@ -121,12 +124,14 @@ export interface SourceControlData {
  * @param projectRoot - 工作区根。
  */
 export async function fetchSourceControlData(projectRoot: string): Promise<SourceControlData> {
-  const empty: SourceControlData = { isRepo: null, branch: null, ahead: 0, behind: 0, stagedCount: 0, unstagedCount: 0, files: [], commits: [] }
+  const empty: SourceControlData = { isRepo: null, branch: null, ahead: 0, behind: 0, stagedCount: 0, unstagedCount: 0, headExists: false, files: [], commits: [] }
   const status = await callGitCore<PanelStatusValue>('panelStatus', { path: projectRoot })
   if (status === null) return empty
   const isRepo = status.isRepo === true
   const branch = typeof status.branch === 'string' && status.branch.trim() !== '' ? status.branch.trim() : null
   if (!isRepo) return { ...empty, isRepo: false, branch }
+  // 旧宿主（没有 headExists 字段）按「有 HEAD」处理，避免把正常仓库的按钮全禁掉。
+  const headExists = status.headExists !== false
   const [changes, log] = await Promise.all([
     callGitCore<ListChangesValue>('listChanges', { path: projectRoot }),
     callGitCore<RecentLogValue>('recentLog', { path: projectRoot, count: 20 }),
@@ -144,7 +149,72 @@ export async function fetchSourceControlData(projectRoot: string): Promise<Sourc
     behind: typeof status.behind === 'number' ? status.behind : 0,
     stagedCount: typeof status.stagedCount === 'number' ? status.stagedCount : 0,
     unstagedCount: typeof status.unstagedCount === 'number' ? status.unstagedCount : 0,
+    headExists,
     files,
     commits,
   }
+}
+
+// ── 源代码管理写接口 RPC（`gitCore` 的 stageFiles / unstageFiles / commitStaged / discardChanges）──
+
+/** 写 RPC 的统一返回：失败带 `error`（host 侧 `{ success:false, error }` 或传输层失败都给文案）。 */
+export interface GitWriteResult {
+  success: boolean
+  error?: string
+  commitHash?: string
+}
+
+/**
+ * 调一个 `gitCore` 写方法，并把 host 的 `{ success:false, error }` 与传输层失败
+ * 统一成 `{ success:false, error }`（不抛错，调用方一律走 `if (!result.success)`）。
+ *
+ * 注意：callGitCore 把「非 ok 信封」「value undefined」都降级成 null，会把
+ * `{ success:false, error }` 这一**正常返回的结果**吃掉 —— 写接口必须能拿到它，
+ * 故单独走这条带错误直读的通道。
+ * @param method - gitCore 方法名。
+ * @param args - 方法参数。
+ */
+async function callGitCoreWrite(method: string, args: Record<string, unknown>): Promise<GitWriteResult> {
+  try {
+    const rpcId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
+    const endpoint = `gitCore/${method}`
+    const res = await fetch(`/api/${endpoint}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'client-request', rpcId, method: endpoint, payload: { args } }),
+    })
+    if (!res.ok) return { success: false, error: `请求失败（HTTP ${res.status}）` }
+    const body = (await res.json()) as { result?: { ok?: boolean; value?: GitWriteResult; error?: { message?: string } | string } }
+    const result = body.result
+    if (result === undefined) return { success: false, error: '响应缺少 result' }
+    if (result.ok !== true) {
+      const err = result.error
+      return { success: false, error: typeof err === 'string' ? err : (err?.message ?? '操作失败') }
+    }
+    const value = result.value
+    if (value === undefined) return { success: false, error: '响应缺少 value' }
+    return value
+  } catch (error) {
+    return { success: false, error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/** 文件级暂存（`git add <paths>`）。 */
+export async function stageGitFiles(projectRoot: string, files: string[]): Promise<GitWriteResult> {
+  return await callGitCoreWrite('stageFiles', { path: projectRoot, files })
+}
+
+/** 文件级取消暂存（`git restore --staged`；空仓库走 `git rm --cached`）。 */
+export async function unstageGitFiles(projectRoot: string, files: string[]): Promise<GitWriteResult> {
+  return await callGitCoreWrite('unstageFiles', { path: projectRoot, files })
+}
+
+/** 提交已暂存内容（`git commit -m`，不带 `--only`、不自动 add）。 */
+export async function commitStagedChanges(projectRoot: string, message: string): Promise<GitWriteResult> {
+  return await callGitCoreWrite('commitStaged', { path: projectRoot, message })
+}
+
+/** 放弃工作区改动（仅已跟踪文件；未跟踪/空仓库会被 host 拒绝）。 */
+export async function discardGitChanges(projectRoot: string, files: string[]): Promise<GitWriteResult> {
+  return await callGitCoreWrite('discardChanges', { path: projectRoot, files })
 }
