@@ -66,7 +66,7 @@ export class DefaultSessionDirectoryGate extends Service {
       // / recentLog / listBranches / status / getPendingGitOperations）与内存记账
       // （recordGitOperation）不需要门禁。
       gitCore: ['init', 'commitFiles', 'switchBranch', 'stageFiles', 'unstageFiles', 'commitStaged', 'discardChanges'],
-      corumReview: ['rollback', 'restoreRollback', 'setRetention', 'snapshot', 'ensureRepo', 'settleRound', 'enqueue', 'persistCapture', 'persistFrozen', 'appendJournal', 'compactJournal', 'compactFrozen', 'pruneRepo', 'applyWorktreeChanges'],
+      corumReview: ['rollback', 'restoreRollback', 'recordReject', 'undoReject', 'setRetention', 'snapshot', 'ensureRepo', 'settleRound', 'enqueue', 'persistCapture', 'persistFrozen', 'appendJournal', 'compactJournal', 'compactFrozen', 'pruneRepo', 'applyWorktreeChanges'],
       corumSessionArchive: ['importZip', 'deleteSession'],
     }
     for (const [name, methods] of Object.entries(services)) {

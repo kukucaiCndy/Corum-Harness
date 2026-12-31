@@ -65,7 +65,7 @@ test('S22 守卫 3：接受仅内存（不写盘）；拒绝必须二次确认�
   assert.doesNotMatch(acceptAllBody, /writeFile/)
   // 拒绝：二次确认弹窗（kind: 'confirm' + danger）+ onConfirm 才写盘。
   assert.match(slice, /setDialog\(\{\s*kind: 'confirm',/)
-  assert.match(slice, /warning: '拒绝不可撤销/)
+  assert.match(slice, /warning: '拒绝可撤销/)
   assert.match(slice, /danger: true/)
   assert.match(slice, /onConfirm: \(\) => \{ void performRejectReview/)
   const performIdx = slice.indexOf('const performRejectReview = useCallback(')

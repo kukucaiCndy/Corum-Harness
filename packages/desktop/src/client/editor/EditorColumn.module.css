@@ -2142,6 +2142,79 @@ body[data-ds-dark-theme] .f8Hud {
   cursor: pointer;
 }
 
+/* S22 拒绝可撤销（撤销拒绝提示条）：文档流内嵌（不绝对定位），h36 · `$glass-2` 底 ·
+   bottom 1px `$glass-border` · pad[0,12] · gap 8 · r0；文案 11.5 `$label-secondary` ·
+   「撤销拒绝」按钮 h24（1px `$brand-border-30` + `$glass-2` 底）· 关闭钮 22×22。 */
+.reviewUndoBar {
+  flex: none;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border: none;
+  border-bottom: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  font-family: 'Inter', system-ui, sans-serif;
+}
+.reviewUndoIcon {
+  flex: none;
+  color: var(--corum-brand-accent);
+}
+.reviewUndoLabel {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+.reviewUndoSpacer {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 1px;
+}
+.reviewUndoBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: 1px solid var(--corum-brand-border-30);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.reviewUndoBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.reviewUndoDismiss {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
 /* S22 `QtzXu` / `aSmZB` 逐 hunk 内嵌审查块（Monaco view-zone，文档流内嵌，绝不绝对定位盖代码）：
    top/bottom 1px `$brand-border-30` · hunk-bar h26 `$glass-2` pad[0,10] gap 8 ·
    dline h22 pad[0,12] gap 10 · 增行底 `#5FD3A61A` · 删行底 `#FF7B6E1A`。统一 r0。 */

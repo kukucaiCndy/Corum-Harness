@@ -383,6 +383,41 @@ export function apply(ctx: Context): void {
               return null
             }
           },
+          // S22 拒绝可撤销（写盘前记撤销点；host `corumReview/recordReject`）。记录失败返回 null ⇒ 调用方不写盘。
+          recordReviewReject: async (input) => {
+            const sessionId = mainSelection?.getSnapshot().sessionId
+            if (sessionId === undefined || sessionId === '') return null
+            const gitPath = input.path.replace(/^\/+/, '')
+            try {
+              const response = await connection.rpc.call('/api', 'corumReview/recordReject', {
+                args: { sessionId, path: gitPath, afterContent: input.afterContent, rejectedContent: input.rejectedContent, hunkIds: [...input.hunkIds] },
+              }) as { ok: boolean; value?: { ok: boolean; recoveryId?: string; message?: string }; error?: { message?: string } }
+              if (!response.ok || response.value === undefined || !response.value.ok || typeof response.value.recoveryId !== 'string') {
+                console.warn('[corum-desktop] corumReview/recordReject failed:', response.error?.message ?? response.value?.message)
+                return null
+              }
+              return { recoveryId: response.value.recoveryId }
+            } catch (error) {
+              console.warn('[corum-desktop] corumReview/recordReject threw:', error)
+              return null
+            }
+          },
+          // S22 拒绝可撤销（按记录 id 把被拒块改回 Agent 改后的样子；host `corumReview/undoReject`）。
+          undoReviewReject: async (recoveryId) => {
+            try {
+              const response = await connection.rpc.call('/api', 'corumReview/undoReject', {
+                args: { recoveryId },
+              }) as { ok: boolean; value?: { ok: boolean; path?: string; content?: string; message?: string }; error?: { message?: string } }
+              if (!response.ok || response.value === undefined) {
+                console.warn('[corum-desktop] corumReview/undoReject failed:', response.error?.message)
+                return null
+              }
+              return { ok: response.value.ok, ...response.value.path !== undefined ? { path: response.value.path } : {}, ...response.value.content !== undefined ? { content: response.value.content } : {}, ...response.value.message !== undefined ? { message: response.value.message } : {} }
+            } catch (error) {
+              console.warn('[corum-desktop] corumReview/undoReject threw:', error)
+              return null
+            }
+          },
           // 原生保存对话框走 window.corumDesktop 桥（红线 1 合法只读挂载；宿主未重启升级前该面缺席 ⇒ 返回明确 error）。
           saveFileDialog: async (options) => {
             const bridge = (window as unknown as { corumDesktop?: { saveFileDialog?: (opts?: { title?: string; defaultPath?: string; filters?: Array<{ name: string; extensions: string[] }> }) => Promise<{ path: string | null; cancelled?: boolean; error?: string }> } }).corumDesktop

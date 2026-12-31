@@ -72,6 +72,8 @@ interface InjectedOverrides {
   writeFile?: (path: string, content: string) => Promise<{ ok: boolean; error?: { message?: string } }>
   fetchReviewFileBefore?: ((path: string) => Promise<{ exists: boolean; content: string; created: boolean; status: 'content' | 'absent' | 'unavailable' | 'missing' } | null>) | null
   onFileChanged?: (cb: (payload: { changes: Array<{ path: string; kind: 'rename' | 'change' }> }) => void) => () => void
+  recordReviewReject?: ((input: { path: string; afterContent: string; rejectedContent: string; hunkIds: readonly string[] }) => Promise<{ recoveryId: string } | null>) | null
+  undoReviewReject?: ((recoveryId: string) => Promise<{ ok: boolean; path?: string; content?: string; message?: string } | null>) | null
 }
 
 let pushFileChanged: ((payload: { changes: Array<{ path: string; kind: 'rename' | 'change' }> }) => void) | null = null
@@ -199,6 +201,13 @@ async function mountEditor(openTabs: TabSeed[], activePath: string, overrides?: 
     ...(overrides?.fetchReviewFileBefore === null
       ? {}
       : { fetchReviewFileBefore: overrides?.fetchReviewFileBefore ?? (async () => ({ exists: true, content: BEFORE, created: false, status: 'content' as const })) }),
+    // S22 拒绝可撤销：默认不注入（旧夹具走兼容路径）；显式给了才验证记录/撤销。
+    ...(overrides?.recordReviewReject !== undefined && overrides.recordReviewReject !== null
+      ? { recordReviewReject: overrides.recordReviewReject }
+      : {}),
+    ...(overrides?.undoReviewReject !== undefined && overrides.undoReviewReject !== null
+      ? { undoReviewReject: overrides.undoReviewReject }
+      : {}),
   }
   await act(async () => {
     root.render(createElement(EditorColumn as never, injected))
@@ -214,6 +223,10 @@ function monacoProps(): typeof mockMonacoProps {
 
 function reviewBanner(): HTMLElement | null {
   return container.querySelector<HTMLElement>('[data-review-banner]')
+}
+
+function reviewUndoBar(): HTMLElement | null {
+  return container.querySelector<HTMLElement>('[data-review-undo-bar]')
 }
 
 function externalBanner(): HTMLElement | null {
@@ -321,7 +334,7 @@ describe('S22 AI 修改审查（编辑器列内嵌横幅 + 逐 hunk 内嵌块）
     const dlg = document.body.querySelector('[data-mock-confirm-dialog]') as HTMLElement | null
     expect(dlg).not.toBeNull()
     expect(dlg!.getAttribute('data-tone')).toBe('danger')
-    expect(dlg!.querySelector('[data-dialog-warning]')?.textContent).toContain('拒绝不可撤销')
+    expect(dlg!.querySelector('[data-dialog-warning]')?.textContent).toContain('拒绝可撤销')
     expect(writeFileSpy).not.toHaveBeenCalled()
     act(() => { dlg!.querySelector<HTMLButtonElement>('[data-dialog-cancel]')!.click() })
     expect(writeFileSpy).not.toHaveBeenCalled()
@@ -392,5 +405,119 @@ describe('S22 AI 修改审查（编辑器列内嵌横幅 + 逐 hunk 内嵌块）
     // 无改动（baseline === content）→ 待审 0 块 → 横幅不渲染。
     expect(reviewBanner()).toBeNull()
     expect((monacoProps()?.reviewHunks ?? []).length).toBe(0)
+  })
+
+  it('S22 拒绝可撤销：拒绝写盘前先记撤销点；写盘成功后出「撤销拒绝」提示条；确认撤销由 host 写回并主动刷新编辑器', async () => {
+    const recordSpy = vi.fn(async () => ({ recoveryId: 'rec-1' }))
+    const undoSpy = vi.fn(async (recoveryId: string) => ({
+      ok: true,
+      path: '/src/sidebar.ts',
+      content: AFTER,
+      message: undefined,
+    }))
+    const { writeFileSpy } = await mountEditor([seedTab()], '/src/sidebar.ts', {
+      recordReviewReject: recordSpy as never,
+      undoReviewReject: undoSpy as never,
+    })
+    expect(reviewUndoBar()).toBeNull()
+    // 通过 MonacoEditor 的 onReviewReject 触发「拒绝第一块」并确认。
+    const firstId = (monacoProps()?.reviewHunks ?? [])[0].id as string
+    act(() => { monacoProps()?.onReviewReject?.(firstId) })
+    const dlg = document.body.querySelector('[data-mock-confirm-dialog]') as HTMLElement | null
+    await act(async () => {
+      dlg!.querySelector<HTMLButtonElement>('[data-dialog-confirm]')!.click()
+      await new Promise(r => setTimeout(r, 0))
+    })
+    // 写盘前先记了撤销点：入参是拒绝前的 after + 拒绝后要写入的 nextContent + 被拒块 id。
+    expect(recordSpy).toHaveBeenCalledTimes(1)
+    const [recordInput] = recordSpy.mock.calls[0] as unknown as [{ path: string; afterContent: string; rejectedContent: string; hunkIds: string[] }]
+    expect(recordInput.path).toBe('/src/sidebar.ts')
+    expect(recordInput.afterContent).toBe(AFTER)
+    expect(recordInput.hunkIds).toEqual([firstId])
+    expect(recordInput.rejectedContent).toContain('  width: 264 | 210;')
+    expect(recordInput.rejectedContent).not.toContain('  width: number; // 160–360，小于 160 自动收起')
+    expect(writeFileSpy).toHaveBeenCalledTimes(1)
+    expect(writeFileSpy.mock.calls[0][1]).toBe(recordInput.rejectedContent)
+    // 写盘成功后出「撤销拒绝」提示条（文档流内嵌）。
+    const bar = reviewUndoBar()
+    expect(bar).not.toBeNull()
+    expect(bar!.getAttribute('role')).toBe('region')
+    expect(bar!.getAttribute('aria-label')).toBe('拒绝可撤销')
+    expect(bar!.querySelector('[data-review-undo-label]')?.textContent).toContain('已拒绝 1 处改动')
+    // 点「撤销拒绝」→ 弹 danger 二次确认；取消不调 host 撤销、不改编辑器。
+    const undoBtn = bar!.querySelector<HTMLButtonElement>('[data-review-undo-action]')!
+    act(() => { undoBtn.click() })
+    const undoDlg = document.body.querySelector('[data-mock-confirm-dialog]') as HTMLElement | null
+    expect(undoDlg).not.toBeNull()
+    expect(undoDlg!.getAttribute('data-title')).toBe('撤销拒绝？')
+    expect(undoDlg!.getAttribute('data-tone')).toBe('danger')
+    act(() => { undoDlg!.querySelector<HTMLButtonElement>('[data-dialog-cancel]')!.click() })
+    expect(undoSpy).not.toHaveBeenCalled()
+    expect(monacoProps()?.file.value).toBe(writeFileSpy.mock.calls[0][1])
+    // 再次点「撤销拒绝」并确认 → host 写回 Agent 改后的内容；编辑器立即刷新回 AFTER，撤销条消失。
+    act(() => { undoBtn.click() })
+    const undoDlg2 = document.body.querySelector('[data-mock-confirm-dialog]') as HTMLElement | null
+    await act(async () => {
+      undoDlg2!.querySelector<HTMLButtonElement>('[data-dialog-confirm]')!.click()
+      await new Promise(r => setTimeout(r, 0))
+    })
+    expect(undoSpy).toHaveBeenCalledTimes(1)
+    expect(undoSpy).toHaveBeenCalledWith('rec-1')
+    expect(monacoProps()?.file.value).toBe(AFTER)
+    expect(monacoProps()?.file.value).not.toContain('  width: 264 | 210;')
+    expect(reviewUndoBar()).toBeNull()
+    // 撤销后审查态恢复 2 块待审查（只改了被拒那一块，其它保持不变）。
+    expect(reviewBanner()!.querySelector('[data-review-banner-count]')?.textContent).toBe('2 处待审查 · +4 −2')
+  })
+
+  it('S22 拒绝可撤销：撤销点记录失败 → 不写盘（拒绝不执行，不留下无撤销点的拒绝）', async () => {
+    const recordSpy = vi.fn(async () => null)
+    const { writeFileSpy } = await mountEditor([seedTab()], '/src/sidebar.ts', {
+      recordReviewReject: recordSpy as never,
+      undoReviewReject: async () => ({ ok: true, content: AFTER }) as never,
+    })
+    const firstId = (monacoProps()?.reviewHunks ?? [])[0].id as string
+    act(() => { monacoProps()?.onReviewReject?.(firstId) })
+    const dlg = document.body.querySelector('[data-mock-confirm-dialog]') as HTMLElement | null
+    await act(async () => {
+      dlg!.querySelector<HTMLButtonElement>('[data-dialog-confirm]')!.click()
+      await new Promise(r => setTimeout(r, 0))
+    })
+    expect(recordSpy).toHaveBeenCalledTimes(1)
+    expect(writeFileSpy).not.toHaveBeenCalled()
+    expect(monacoProps()?.file.value).toBe(AFTER)
+    expect(reviewUndoBar()).toBeNull()
+    // 如实告知记录撤销点失败（info 弹窗）。
+    const info = document.body.querySelector('[data-mock-confirm-dialog]') as HTMLElement | null
+    expect(info).not.toBeNull()
+  })
+
+  it('S22 拒绝可撤销：撤销提示条在退出审查态（关闭提示 / 切到别的文件）后消失', async () => {
+    const recordSpy = vi.fn(async () => ({ recoveryId: 'rec-2' }))
+    const { writeFileSpy } = await mountEditor([seedTab(), seedTab({ path: '/src/other.ts', title: 'other.ts', content: BEFORE, savedContent: BEFORE })], '/src/sidebar.ts', {
+      recordReviewReject: recordSpy as never,
+      undoReviewReject: async () => ({ ok: true, path: '/src/sidebar.ts', content: AFTER }) as never,
+    })
+    const firstId = (monacoProps()?.reviewHunks ?? [])[0].id as string
+    act(() => { monacoProps()?.onReviewReject?.(firstId) })
+    const dlg = document.body.querySelector('[data-mock-confirm-dialog]') as HTMLElement | null
+    await act(async () => {
+      dlg!.querySelector<HTMLButtonElement>('[data-dialog-confirm]')!.click()
+      await new Promise(r => setTimeout(r, 0))
+    })
+    expect(writeFileSpy).toHaveBeenCalledTimes(1)
+    expect(reviewUndoBar()).not.toBeNull()
+    // 切到另一个 tab（无审查态）→ 撤销提示条消失。
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-editor-tab="/src/other.ts"]')!.click()
+      await new Promise(r => setTimeout(r, 0))
+    })
+    expect(reviewUndoBar()).toBeNull()
+    // 切回被拒文件 → 提示条不再出现（撤销入口只对当前那次拒绝有效，退出即清）。
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-editor-tab="/src/sidebar.ts"]')!.click()
+      await new Promise(r => setTimeout(r, 0))
+    })
+    expect(reviewUndoBar()).toBeNull()
   })
 })

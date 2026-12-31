@@ -36,7 +36,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { ArrowDown, ArrowUp, BookOpen, ChevronRight, CircleAlert, Code, Columns2, CornerDownRight, Eye, FileCode, FileDiff, FolderTree, GitBranch, Globe, Highlighter, Image as ImageIcon, Lock, PanelBottom, PanelRightOpen, Plus, Sparkles, TriangleAlert, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, BookOpen, ChevronRight, CircleAlert, Code, Columns2, CornerDownRight, Eye, FileCode, FileDiff, FolderTree, GitBranch, Globe, Highlighter, Image as ImageIcon, Lock, PanelBottom, PanelRightOpen, Plus, Sparkles, TriangleAlert, Undo2, X } from 'lucide-react'
 import type {} from '@corum/corum-ide-ui/client'
 import { ConfirmDialog } from '@corum/corum-ui-base/client'
 import { MonacoEditor, languageFromPath, type EditorSelection } from './MonacoEditor.tsx'
@@ -304,6 +304,37 @@ export interface EditorColumnInjected {
    * 缺省（未注入）时同样按「拿不到」处理（测试夹具可最小注入面）。
    */
   fetchReviewFileBefore?: ((path: string) => Promise<ReviewFileBeforeResult | null>) | undefined
+  /**
+   * S22 AI 修改审查 · 拒绝可撤销：写盘**前**记一条撤销点（host `corumReview/recordReject`）。
+   * 返回 `null` = 记录失败（如旧宿主 / RPC 失败）⇒ 调用方**不得写盘**（避免留下无撤销点的拒绝）。
+   * 缺省（未注入，最小测试夹具）时按兼容旧行为处理：直接写盘、不提供撤销入口。
+   */
+  recordReviewReject?: ((input: RecordReviewRejectInput) => Promise<{ recoveryId: string } | null>) | undefined
+  /**
+   * S22 AI 修改审查 · 拒绝可撤销：把一次拒绝改回 Agent 改后的样子（host `corumReview/undoReject`）。
+   * 返回 `null` = 撤销失败 / 未注入（如实提示错误，不改编辑器内容）。
+   */
+  undoReviewReject?: ((recoveryId: string) => Promise<UndoReviewRejectResult | null>) | undefined
+}
+
+/** S22 撤销点输入（与 host `corumReview/recordReject` 的入参同形，客户端侧不含 sessionId）。 */
+export interface RecordReviewRejectInput {
+  /** 编辑器侧路径（带前导 `/`；client/index.ts 负责剥成 git 相对路径）。 */
+  readonly path: string
+  /** 拒绝前（Agent 改后）的当前内容 —— 撤销时写回的目标。 */
+  readonly afterContent: string
+  /** 拒绝后即将写入的内容 —— 撤销时的冲突校验基线。 */
+  readonly rejectedContent: string
+  /** 被拒的 hunk id 列表（`beforeStart:beforeEnd`，诊断用）。 */
+  readonly hunkIds: readonly string[]
+}
+
+/** S22 撤销拒绝结果（host `corumReview/undoReject` 投影）。 */
+export interface UndoReviewRejectResult {
+  readonly ok: boolean
+  readonly path?: string
+  readonly content?: string
+  readonly message?: string
 }
 
 /** S22 审查 pre-image 取数结果（host `corumReview/fileBefore` 投影；仅 `content`/`absent` 可用）。 */
@@ -818,7 +849,7 @@ function EditorTabStrip({
   )
 }
 
-function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspaceSource, onBrowserOpenRequest, projectStates, showEditor, editorApi, explorer, readFile, searchProject, readBinary, writeFile, saveFileDialog, mkdirp, deletePath, renamePath, absolutePath, revealPath, addToConversation, addSelectionToConversation, releaseExternalPreview, startWatch, onFileChanged, terminal, fetchReviewFileBefore, browserOpen, browserUrl, onBrowserOpen, onBrowserClose }: EditorColumnProps & BrowserModeProps & { projectRoot: string | null; workspaceStatus: string; workspaceError?: string | undefined; onBrowserOpenRequest: () => void }): React.ReactElement {
+function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspaceSource, onBrowserOpenRequest, projectStates, showEditor, editorApi, explorer, readFile, searchProject, readBinary, writeFile, saveFileDialog, mkdirp, deletePath, renamePath, absolutePath, revealPath, addToConversation, addSelectionToConversation, releaseExternalPreview, startWatch, onFileChanged, terminal, fetchReviewFileBefore, recordReviewReject, undoReviewReject, browserOpen, browserUrl, onBrowserOpen, onBrowserClose }: EditorColumnProps & BrowserModeProps & { projectRoot: string | null; workspaceStatus: string; workspaceError?: string | undefined; onBrowserOpenRequest: () => void }): React.ReactElement {
   const dark = useDarkTheme()
   const hasRoot = projectRoot !== null
   const rootKey = projectKey(projectRoot ?? '')
@@ -929,6 +960,19 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
   /** 最近一次审查 pre-image 查询的完成版本（切文件/切会话后丢弃过期响应）。 */
   const reviewSeqRef = useRef(0)
   const [reviewBannerVisible, setReviewBannerVisible] = useState(false)
+  /**
+   * S22 拒绝可撤销：最近一次「拒绝」在 host 记下的撤销点（`corumReview/recordReject` 返回的 recoveryId）。
+   * 纯内存、按文件记；**只保留直到退出审查态 / 切文件 / 切会话**（记录本体在 host 落盘由保留期清理）。
+   * `null` = 当前没有可撤销的拒绝 ⇒ 不渲染撤销入口。
+   */
+  const [reviewUndo, setReviewUndo] = useState<{ readonly path: string; readonly recoveryId: string; readonly hunkIds: readonly string[] } | null>(null)
+  /** 撤销拒绝进行中（禁用按钮，避免并发写盘）。 */
+  const [reviewUndoBusy, setReviewUndoBusy] = useState(false)
+  /** 注入回调钉进 ref：`performRejectReview` 的依赖数组保持源码守卫登记的既有形态（不改守卫取样面）。 */
+  const recordReviewRejectRef = useRef(recordReviewReject)
+  recordReviewRejectRef.current = recordReviewReject
+  const undoReviewRejectRef = useRef(undoReviewReject)
+  undoReviewRejectRef.current = undoReviewReject
   /** 当前聚焦文件（普通文件 tab；diff / 外部只读预览 / 未命名 / 图片视频 / Markdown 预览态不参与审查）。 */
   const reviewTargetTab = activeTab !== null
     && activeTab.diff === undefined
@@ -1002,6 +1046,13 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
       })
     return () => { cancelled = true }
   }, [reviewTargetTab, fetchReviewFileBefore, reviewStates])
+  // S22 拒绝可撤销：撤销入口只对「当前审查目标文件」有效 —— 切文件 / 关 tab / 退出审查态即清除（host 记录按保留期清理）。
+  // 切会话由 ProjectEditorColumn 的 `key={projectKey(root ?? '')}` 整组件重挂自然清空。
+  useEffect(() => {
+    if (reviewUndo === null) return
+    const stillReviewed = reviewTargetTab !== null && reviewTargetTab.path === reviewUndo.path && reviewStates[reviewUndo.path] !== undefined
+    if (!stillReviewed) setReviewUndo(null)
+  }, [reviewTargetTab, reviewUndo, reviewStates])
   /** TS worker 跨文件引用（按文件分组 + definition/import/call/unknown；不可用时回落单文件 `occurrences`）。 */
   const [crossRefs, setCrossRefs] = useState<{ activePath: string; word: string | null; result: CrossFileReferencesResult } | null>(null)
   /**
@@ -2167,8 +2218,9 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
   /**
    * 拒绝「选中的块」：按内容反向应用（只把选中的块改回 pre-image 对应行，同文件其它块原样保留）→
    * 写盘 → **主动刷新所有打开该 path 的 tab / Monaco 模型**（不依赖 fs watch，dirty 也能立即更新）。
-   * 前置：二次确认弹窗（用户裁决 3 —— 拒绝不可撤销，本阶段以二次确认作安全网）；
-   * 若用户已手改过缓冲/磁盘（内容 ≠ 审查开始时的 after），确认文案额外提示「将被覆盖」。
+   * 前置：二次确认弹窗（用户裁决 3 —— 二次确认作安全网）；
+   * S22 后续裁决（拒绝可撤销）：写盘**前**先在 host 落一条撤销点（`corumReview/recordReject`），
+   * 记录失败就不写盘（避免留下没有撤销点的拒绝）；写盘成功后记下 recoveryId 供「撤销拒绝」使用。
    */
   const performRejectReview = useCallback(async (tab: EditorTab, state: { baseline: string }, hunkIds: readonly string[]) => {
     // 「选中的块」= hunkIds；只把这些块按内容改回 pre-image 对应行，同文件其它块保持不动。
@@ -2176,6 +2228,16 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     const nextContent = applyRejectHunks(currentContent, state.baseline, hunkIds)
     if (nextContent === currentContent) return
     try {
+      const record = recordReviewRejectRef.current
+      let recoveryId: string | null = null
+      if (record !== undefined) {
+        const recorded = await record({ path: tab.path, afterContent: currentContent, rejectedContent: nextContent, hunkIds: [...hunkIds] })
+        if (recorded === null) {
+          showError('拒绝失败：无法记录撤销点（请重启应用后再试）')
+          return
+        }
+        recoveryId = recorded.recoveryId
+      }
       const result = await writeFile(tab.path, nextContent)
       if (!result.ok) {
         showError(`拒绝失败：${result.error?.message ?? '未知错误'}`)
@@ -2192,6 +2254,8 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
       })
       setGroupA(applyRejected)
       setGroupB(applyRejected)
+      // 记下撤销点（仅最近一次拒绝可撤销；上一次记录由 host 保留期清理）。
+      if (recoveryId !== null) setReviewUndo({ path: tab.path, recoveryId, hunkIds: [...hunkIds] })
       flashSaveFeedback({ kind: 'saved' }, 1600)
     } catch (err) {
       console.error('[editor] 拒绝失败', tab.path, err)
@@ -2214,7 +2278,7 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
       message: what === 'all'
         ? `将按 Agent 改前内容（pre-image）反向应用这 ${count} 处改动，只撤销这些行，文件里的其它改动保持不动。${dirtyNote}`
         : `将把这一处改动按 Agent 改前内容（pre-image）反向应用，只撤销这几行，同文件其它改动保持不动。${dirtyNote}`,
-      warning: '拒绝不可撤销（本阶段无恢复机制），请确认。',
+      warning: '拒绝可撤销：拒绝后可在撤销提示条点「撤销拒绝」恢复为 Agent 修改后的内容，请确认。',
       confirmLabel: label,
       danger: true,
       onConfirm: () => { void performRejectReview(tab, state, hunkIds) },
@@ -2288,6 +2352,67 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [reviewPendingHunks, cursorPos.line, acceptReviewHunk, rejectSingleReview, reviewConflictBannerActive])
+
+  /**
+   * S22 拒绝可撤销（backend-based）：撤销最近一次拒绝 —— 由 host 按撤销记录把被拒块改回
+   * Agent 改后的样子（`corumReview/undoReject`，**不依赖活轮次**），返回写回后的完整内容。
+   * 成功后主动同步所有打开该 path 的 tab / Monaco 模型（不等 fs watch），并清掉撤销入口。
+   */
+  const performUndoRejectReview = useCallback(async (entry: { readonly path: string; readonly recoveryId: string }) => {
+    const undo = undoReviewRejectRef.current
+    if (undo === undefined) {
+      showError('撤销失败：当前宿主不支持撤销拒绝')
+      return
+    }
+    setReviewUndoBusy(true)
+    try {
+      const result = await undo(entry.recoveryId)
+      if (result === null) {
+        showError('撤销拒绝失败：宿主未返回结果')
+        return
+      }
+      if (!result.ok) {
+        showError(`撤销拒绝失败：${result.message ?? '未知错误'}`)
+        return
+      }
+      const restored = result.content ?? ''
+      const applyRestored = (prev: EditorGroupState): EditorGroupState => ({
+        ...prev,
+        tabs: prev.tabs.map(t => t.path === entry.path
+          ? { ...t, content: restored, savedContent: restored, externalChanged: false, externalBannerDismissed: false }
+          : t),
+      })
+      setGroupA(applyRestored)
+      setGroupB(applyRestored)
+      setReviewUndo(null)
+      flashSaveFeedback({ kind: 'saved' }, 1600)
+    } catch (err) {
+      console.error('[editor] 撤销拒绝失败', entry.path, err)
+      showError(`撤销拒绝失败：${String(err)}`)
+    } finally {
+      setReviewUndoBusy(false)
+    }
+  }, [showError, flashSaveFeedback])
+
+  /** 「撤销拒绝」二次确认（danger）：确认后由 host 写回 Agent 改后的内容。 */
+  const requestUndoRejectReview = useCallback(() => {
+    const entry = reviewUndo
+    if (entry === null) return
+    setDialog({
+      kind: 'confirm',
+      title: '撤销拒绝？',
+      message: `将把刚才拒绝的 ${entry.hunkIds.length} 处改动恢复为 Agent 修改后的内容，文件里的其它改动保持不动。`,
+      warning: '若拒绝后文件又被修改，将拒绝覆盖以保护你的改动。',
+      confirmLabel: '撤销拒绝',
+      danger: true,
+      onConfirm: () => { void performUndoRejectReview(entry) },
+    })
+  }, [reviewUndo, performUndoRejectReview])
+
+  /** 收起撤销提示（不撤销，仅不再显示；host 侧记录按保留期清理）。 */
+  const dismissUndoRejectReview = useCallback(() => {
+    setReviewUndo(null)
+  }, [])
 
   // ⌘S keyboard shortcut for save. Monaco 编辑器内由 Monaco keybinding service
   // 处理（MonacoEditor 注册 addCommand）；编辑器外（文件树聚焦等）由本 window
@@ -3648,6 +3773,10 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
       && reviewPendingHunks.length > 0
     // 双横幅并存：外部冲突横幅置顶 + 禁用一键拒绝（含逐块拒绝）；S22 横幅排在其下方。
     const reviewRejectDisabled = reviewConflictBannerActive
+    // S22 拒绝可撤销：仅当前聚焦组 + 被拒文件仍是当前审查目标文件时显示撤销条。
+    const undoEntry = isFocused && reviewUndo !== null && reviewTargetTab !== null && tab !== null && tab.path === reviewTargetTab.path && tab.path === reviewUndo.path
+      ? reviewUndo
+      : null
     return (
       <>
         {tab !== null && (
@@ -3713,6 +3842,36 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
               onClick={acceptAllReview}
             >
               接受全部
+            </button>
+          </div>
+        )}
+        {/* S22 拒绝可撤销：撤销提示条（文档流内嵌，与审查横幅同位置家族；仅最近一次拒绝可撤销）。
+            规格：h36 · `$glass-2` 底 · bottom 1px `$glass-border` · pad[0,12] · gap 8 · r0。 */}
+        {undoEntry !== null && (
+          <div className={css.reviewUndoBar} role="region" aria-label="拒绝可撤销" data-review-undo-bar="">
+            <Undo2 size={13} strokeWidth={1.8} className={css.reviewUndoIcon} data-review-undo-icon="" />
+            <span className={css.reviewUndoLabel} data-review-undo-label="">
+              已拒绝 {undoEntry.hunkIds.length} 处改动
+            </span>
+            <span className={css.reviewUndoSpacer} />
+            <button
+              type="button"
+              className={css.reviewUndoBtn}
+              data-review-undo-action=""
+              disabled={reviewUndoBusy}
+              onClick={requestUndoRejectReview}
+            >
+              撤销拒绝
+            </button>
+            <button
+              type="button"
+              className={css.reviewUndoDismiss}
+              data-review-undo-dismiss=""
+              aria-label="关闭撤销提示"
+              title="关闭撤销提示"
+              onClick={dismissUndoRejectReview}
+            >
+              <X size={12} strokeWidth={1.8} />
             </button>
           </div>
         )}
