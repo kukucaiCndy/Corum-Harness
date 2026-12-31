@@ -14,9 +14,9 @@
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, sep } from 'node:path'
+import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
-import { isSafeBranchName, parsePorcelainZ, parsePorcelainZText, splitPorcelainZ } from '../src/porcelain.ts'
+import { isSafeBranchName, parsePorcelainZ, parsePorcelainZText, splitPorcelainXY, splitPorcelainZ } from '../src/porcelain.ts'
 
 const scratch = mkdtempSync(join(tmpdir(), 'corum-porcelain-'))
 afterAll(() => { rmSync(scratch, { recursive: true, force: true }) })
@@ -161,5 +161,73 @@ describe('状态码首字符是空格（trim 陷阱，真机 2026-11-26 抓到�
 
     const paths = parsePorcelainZText(raw()).map(e => e.path).sort()
     expect(paths).toEqual(['staged.txt', 'unstaged.txt'])
+  })
+})
+
+/**
+ * `XY` 两列拆分（2026-12-31 S8 源代码管理只读骨架）。
+ *
+ * 四种组合必须覆盖：
+ * - 只已暂存：`M ` → { staged:'M', unstaged:'' }
+ * - 只未暂存：` M` → { staged:'', unstaged:'M' }
+ * - 两者都有：`MM` / `AM` → 两个分区都要出现
+ * - 两者都无：`??` 只在未暂存；空 / 仅空格 → 两侧都空
+ */
+describe('porcelain XY 两列拆分（已暂存 / 未暂存分区的地基）', () => {
+  it('只已暂存：`M  a.txt` → staged=M、unstaged 为空；`A  b.txt` 同理', () => {
+    expect(splitPorcelainXY('M ')).toEqual({ staged: 'M', unstaged: '' })
+    expect(splitPorcelainXY('A ')).toEqual({ staged: 'A', unstaged: '' })
+    expect(splitPorcelainXY('D ')).toEqual({ staged: 'D', unstaged: '' })
+    const entries = parsePorcelainZText('M  a.txt\0A  b.txt\0')
+    expect(entries.map(e => [e.path, e.staged, e.unstaged])).toEqual([['a.txt', 'M', ''], ['b.txt', 'A', '']])
+  })
+
+  it('只未暂存：` M x.txt` → unstaged=M、staged 为空（未跟踪 `?? z.txt` 只记 unstaged=`?`）', () => {
+    expect(splitPorcelainXY(' M')).toEqual({ staged: '', unstaged: 'M' })
+    expect(splitPorcelainXY(' D')).toEqual({ staged: '', unstaged: 'D' })
+    expect(splitPorcelainXY('??')).toEqual({ staged: '', unstaged: '?' })
+    const entries = parsePorcelainZText(' M x.txt\0?? z.txt\0')
+    expect(entries[0]?.staged).toBe('')
+    expect(entries[0]?.unstaged).toBe('M')
+    expect(entries[1]?.staged).toBe('')
+    expect(entries[1]?.unstaged).toBe('?')
+  })
+
+  it('两者都有：`MM` → staged=M、unstaged=M（同一文件两个分区都要列）；`AM` → staged=A、unstaged=M', () => {
+    expect(splitPorcelainXY('MM')).toEqual({ staged: 'M', unstaged: 'M' })
+    expect(splitPorcelainXY('AM')).toEqual({ staged: 'A', unstaged: 'M' })
+    const entries = parsePorcelainZText('MM both.txt\0')
+    expect(entries[0]?.staged).toBe('M')
+    expect(entries[0]?.unstaged).toBe('M')
+    expect(entries[0]?.status).toBe('MM')
+  })
+
+  it('两者都无：空串 / 两个空格 → 两侧都空（不会漏进任何分区）', () => {
+    expect(splitPorcelainXY('')).toEqual({ staged: '', unstaged: '' })
+    expect(splitPorcelainXY('  ')).toEqual({ staged: '', unstaged: '' })
+  })
+
+  it('unmerged 状态码（UU / AA / DD 等）统一归未暂存 `U`，不算已暂存', () => {
+    for (const code of ['UU', 'AA', 'DD', 'AU', 'UA', 'DU', 'UD']) {
+      expect(splitPorcelainXY(code), code).toEqual({ staged: '', unstaged: 'U' })
+    }
+  })
+
+  it('真实仓库：已暂存 M + 同文件再改（MM）+ 未跟踪新文件 → 两列同时正确', () => {
+    const { git, raw } = makeRepo('xy-split')
+    writeFileSync(join(scratch, 'xy-split', 'a.txt'), 'v1\n')
+    writeFileSync(join(scratch, 'xy-split', 'b.txt'), 'v1\n')
+    git('add', '-A')
+    git('commit', '-q', '--no-verify', '-m', 'init')
+    writeFileSync(join(scratch, 'xy-split', 'a.txt'), 'v2\n')
+    git('add', '--', 'a.txt')
+    writeFileSync(join(scratch, 'xy-split', 'a.txt'), 'v3\n')   // 同一个文件：index 有、工作区又有
+    writeFileSync(join(scratch, 'xy-split', 'b.txt'), 'b v2\n')  // 只未暂存
+    writeFileSync(join(scratch, 'xy-split', 'new.txt'), 'new\n') // 未跟踪
+
+    const byPath = new Map(parsePorcelainZText(raw()).map(e => [e.path, [e.staged, e.unstaged]]))
+    expect(byPath.get('a.txt')).toEqual(['M', 'M'])
+    expect(byPath.get('b.txt')).toEqual(['', 'M'])
+    expect(byPath.get('new.txt')).toEqual(['', '?'])
   })
 })

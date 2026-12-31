@@ -107,7 +107,11 @@ export class GitCoreService extends TypertRemoteService {
   // ── Git 面板 RPC（2026-11-26 新增）──────────────────────────────────
 
   /**
-   * Git 面板状态：当前分支 + ahead/behind + upstream。
+   * Git 面板状态：当前分支 + ahead/behind + upstream + 已暂存/未暂存计数。
+   *
+   * `stagedCount` / `unstagedCount` 来自 `git status --porcelain` 的 `XY` 两列
+   * （见 `porcelain.ts` 的 `splitPorcelainXY`）：同一个文件两列都有改动时会同时
+   * 计入两侧（`MM`），因为它在两个分区里都要列出来。非仓库 / 读不到时恒 0。
    * @param path - 工作区目录。
    */
   @Remote('panelStatus')
@@ -117,9 +121,11 @@ export class GitCoreService extends TypertRemoteService {
     behind: number
     upstream: string | null
     isRepo: boolean
+    stagedCount: number
+    unstagedCount: number
   }> {
     const { isRepo } = await this.status(path)
-    if (!isRepo) return { branch: '', ahead: 0, behind: 0, upstream: null, isRepo: false }
+    if (!isRepo) return { branch: '', ahead: 0, behind: 0, upstream: null, isRepo: false, stagedCount: 0, unstagedCount: 0 }
     const branchResult = await runGitText(path, ['rev-parse', '--abbrev-ref', 'HEAD'])
     const branch = branchResult.text
     const upstreamRaw = await runGitText(path, ['rev-parse', '--abbrev-ref', '@{upstream}'])
@@ -132,7 +138,16 @@ export class GitCoreService extends TypertRemoteService {
       ahead = Number(parts[0] ?? '0') || 0
       behind = Number(parts[1] ?? '0') || 0
     }
-    return { branch, ahead, behind, upstream, isRepo: true }
+    const porcelain = await runGitTextRaw(path, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])
+    let stagedCount = 0
+    let unstagedCount = 0
+    if (porcelain.ok) {
+      for (const entry of parsePorcelainZText(porcelain.raw)) {
+        if (entry.staged !== '') stagedCount += 1
+        if (entry.unstaged !== '') unstagedCount += 1
+      }
+    }
+    return { branch, ahead, behind, upstream, isRepo: true, stagedCount, unstagedCount }
   }
 
   /**
@@ -158,12 +173,17 @@ export class GitCoreService extends TypertRemoteService {
   }
 
   /**
-   * 未提交文件列表（状态 M/A/D/?? + 增删行数）。
+   * 未提交文件列表（状态 M/A/D/?? + 增删行数 + 已暂存/未暂存两列状态）。
+   *
+   * `staged` / `unstaged` 来自 `XY` 两列拆分（`porcelain.ts` 的 `splitPorcelainXY`）：
+   * 已暂存分区用 `staged !== ''`，未暂存分区用 `unstaged !== ''`；`MM` / `AM` 的文件
+   * 会同时出现在两个分区里（与 git 语义一致）。`status` 仍保留原两字符 trim 值，
+   * 兼容既有调用方与徽标映射。
    * @param path - 工作区目录。
    */
   @Remote('listChanges')
   async listChanges(path: string): Promise<{
-    files: { path: string; status: string; added: number; deleted: number }[]
+    files: { path: string; status: string; added: number; deleted: number; staged: string; unstaged: string }[]
   }> {
     // ⚠️ 用**未 trim** 的 stdout：porcelain 的两字符状态码里首字符可能是空格
     // （` D del.txt` = 工作区删除、未暂存），trim 会把这空格吃掉，后续 slice(3)
@@ -173,7 +193,7 @@ export class GitCoreService extends TypertRemoteService {
     // 重命名/复制记录在 -z 下是两条字段（目标在前、源在后），必须多消费一条，
     // 否则源路径会被当成一条独立记录 ⇒ 幽灵行 ⇒ 提交时 `git add` 不存在的路径。
     const entries = parsePorcelainZText(porcelain.raw)
-    const files: { path: string; status: string; added: number; deleted: number }[] = []
+    const files: { path: string; status: string; added: number; deleted: number; staged: string; unstaged: string }[] = []
     for (const entry of entries) {
       // 取增删行数（未跟踪文件不在 `git diff` 里，故为 0/0，与改动前一致）
       const numstat = await runGitText(path, ['diff', '--numstat', '--', entry.path])
@@ -184,7 +204,7 @@ export class GitCoreService extends TypertRemoteService {
         added = parts[0] === '-' ? 0 : (Number(parts[0]) || 0)
         deleted = parts[1] === '-' ? 0 : (Number(parts[1]) || 0)
       }
-      files.push({ path: entry.path, status: entry.status, added, deleted })
+      files.push({ path: entry.path, status: entry.status, added, deleted, staged: entry.staged, unstaged: entry.unstaged })
     }
     return { files }
   }

@@ -1,0 +1,427 @@
+// @vitest-environment jsdom
+/**
+ * S8「源代码管理」只读骨架（用户 2026-12-31 裁决）回归网：
+ * 1. 826 全宽独占视图（`[data-source-control-view]` 挂在 `.mainRow` 内，绝对定位盖住编辑器列 + 资源管理器）；
+ * 2. 已暂存 / 未暂存两分区正确分列（`MM` / `AM` 两列都有 → 两个分区都出现；`??` 只未暂存）；
+ * 3. 所有写操作按钮一律 `disabled` + `title` 非空（说明缺什么能力）；
+ * 4. 对比视图（`comparisonSidebar`）在源代码管理激活时隐藏 / 关闭后恢复；
+ * 5. 新 CSS 全部 `border-radius: 0`（不破 visual-tokens 守门）。
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createElement, act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+vi.mock('../src/client/editor/MonacoEditor.tsx', () => ({
+  languageFromPath: () => 'typescript',
+  MonacoEditor: (props: { file: { path: string } }) => createElement('div', { 'data-monaco-editor': '', 'data-mock-monaco': props.file.path }),
+}))
+vi.mock('../src/client/editor/DiffViewer.tsx', () => ({ DiffViewer: () => createElement('div', { 'data-mock-diff-viewer': '' }) }))
+vi.mock('../src/client/editor/PreviewView.tsx', () => ({
+  ImagePreview: () => null,
+  MarkdownPreview: () => null,
+  SvgPreview: () => null,
+  VideoPreview: () => null,
+  formatAssetByteSize: () => '',
+  formatAssetFormat: () => '',
+}))
+vi.mock('../src/client/editor/BrowserPanel.tsx', () => ({ BrowserPanel: () => null }))
+vi.mock('../src/client/editor/TerminalPanel.tsx', () => ({
+  TerminalPanel: () => null,
+  TERMINAL_DEFAULT_HEIGHT: 200,
+  clampTerminalHeight: (n: number) => n,
+}))
+vi.mock('../src/client/editor/SymbolSurfaces.tsx', () => ({
+  ContextWindow: () => null,
+  ReferenceBrowser: () => null,
+}))
+vi.mock('../src/client/editor/ts-extra-libs.ts', () => ({ acquireProjectExtraLibs: () => () => {} }))
+vi.mock('@corum/corum-ui-base/client', () => ({ ConfirmDialog: () => null }))
+
+const { EditorColumn } = await import('../src/client/editor/EditorColumn.tsx')
+const { createManualWorkspaceSource } = await import('../src/client/editor/project-workspace.ts')
+const { partitionChanges, splitXY, badgeForCode, splitPathParts } = await import('../src/client/editor/source-control-model.ts')
+const { SourceControlView, SCM_DISABLED_TITLES } = await import('../src/client/editor/SourceControlView.tsx')
+
+const editorCss = readFileSync(join(process.cwd(), 'src/client/editor/EditorColumn.module.css'), 'utf8')
+const editorTsx = readFileSync(join(process.cwd(), 'src/client/editor/EditorColumn.tsx'), 'utf8')
+
+/** 测试用 git 真值：已暂存 M（同文件再改 = MM）、只未暂存 M、未跟踪 ??、只已暂存 A。 */
+const SCM_FILES = [
+  { path: 'src/both.ts', status: 'MM', staged: 'M', unstaged: 'M', added: 1, deleted: 0 },
+  { path: 'src/staged.ts', status: 'A', staged: 'A', unstaged: '', added: 3, deleted: 0 },
+  { path: 'src/unstaged.ts', status: 'M', staged: '', unstaged: 'M', added: 0, deleted: 2 },
+  { path: 'docs/new.md', status: '??', staged: '', unstaged: '?', added: 0, deleted: 0 },
+]
+const SCM_COMMITS = [
+  { hash: 'a91f3c2', subject: '拖到最小宽度即收起资源管理器', author: 'dev', relativeDate: '3 分钟前' },
+  { hash: '7d20b41', subject: 'git 徽标与状态栏计数对齐', author: 'dev', relativeDate: '昨天' },
+]
+let gitFixtures = {
+  isRepo: true,
+  branch: 'main',
+  ahead: 1,
+  behind: 0,
+  stagedCount: 2,
+  unstagedCount: 3,
+  files: SCM_FILES,
+  commits: SCM_COMMITS,
+}
+
+function cssRule(selector: string): string {
+  return editorCss.match(new RegExp(`${selector.replace('.', '\\.')}\\s*\\{([^}]*)\\}`))?.[1] ?? ''
+}
+
+let container: HTMLDivElement
+let root: Root
+
+function makeTab(path: string) {
+  const title = path.split('/').pop() ?? path
+  return {
+    path,
+    title,
+    content: `// ${path}\n`,
+    savedContent: `// ${path}\n`,
+    language: 'typescript',
+    error: null,
+    externalChanged: false,
+    preview: false,
+  }
+}
+
+beforeEach(() => {
+  localStorage.clear()
+  gitFixtures = { isRepo: true, branch: 'main', ahead: 1, behind: 0, stagedCount: 2, unstagedCount: 3, files: SCM_FILES, commits: SCM_COMMITS }
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    const u = String(url)
+    if (u.includes('/api/gitCore/panelStatus')) {
+      return { ok: true, json: async () => ({ result: { ok: true, value: {
+        isRepo: gitFixtures.isRepo,
+        branch: gitFixtures.branch,
+        ahead: gitFixtures.ahead,
+        behind: gitFixtures.behind,
+        upstream: 'origin/main',
+        stagedCount: gitFixtures.stagedCount,
+        unstagedCount: gitFixtures.unstagedCount,
+      } } }) }
+    }
+    if (u.includes('/api/gitCore/listChanges')) {
+      return { ok: true, json: async () => ({ result: { ok: true, value: { files: gitFixtures.files } } }) }
+    }
+    if (u.includes('/api/gitCore/recentLog')) {
+      return { ok: true, json: async () => ({ result: { ok: true, value: { commits: gitFixtures.commits } } }) }
+    }
+    return { ok: false, json: async () => ({}) }
+  }))
+  vi.stubGlobal('ResizeObserver', class { observe(): void {} unobserve(): void {} disconnect(): void {} })
+  if (typeof globalThis.CSS === 'undefined' || typeof globalThis.CSS.escape !== 'function') {
+    vi.stubGlobal('CSS', { ...(globalThis.CSS ?? {}), escape: (s: string) => s })
+  }
+  Element.prototype.scrollIntoView = () => {}
+  container = document.createElement('div')
+  document.body.appendChild(container)
+  root = createRoot(container)
+})
+
+afterEach(() => {
+  act(() => { root.unmount() })
+  container.remove()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+function makeInjected(options: { diffTab?: boolean } = {}) {
+  const workspace = createManualWorkspaceSource(async () => ({ ok: true }))
+  workspace.select('/proj', true)
+  const tabs = [makeTab('/src/sidebar.tsx')]
+  const projectStates = new Map<string, unknown>()
+  if (options.diffTab === true) {
+    projectStates.set('/proj', {
+      openTabs: [
+        ...tabs,
+        { ...makeTab('/src/sidebar.tsx'), path: 'diff:///proj::x', title: 'diff · sidebar.tsx', diff: { original: 'a', modified: 'b', originalContent: 'a' } },
+      ],
+      activePath: 'diff:///proj::x',
+      openTabsB: [],
+      tabsB: [],
+      activePathB: null,
+      splitEditor: false,
+      focusedGroup: 'A',
+      explorerWidth: 280,
+      explorerCollapsed: false,
+      expandedDirs: [],
+    })
+  }
+  return {
+    workspace,
+    projectStates,
+    closeRegion: () => {},
+    editorApi: { openFile: null, openContentDiff: null, hasUnsavedChanges: null, toggleExplorer: null },
+    showEditor: () => {},
+    explorer: {
+      listDir: async () => ({ ok: true, value: { entries: [{ name: 'src', type: 'dir' }] } }),
+      generation: { getSnapshot: () => 0, subscribe: () => () => {} },
+      workspaceRoot: workspace,
+    },
+    readFile: async (path: string) => ({ ok: true, value: { content: `// ${path}\n`, language: 'typescript' } }),
+    readBinary: async () => ({ ok: false }),
+    writeFile: async () => ({ ok: true }),
+    mkdirp: async () => ({ ok: true }),
+    deletePath: async () => ({ ok: true }),
+    renamePath: async () => ({ ok: true }),
+    absolutePath: async (path: string) => ({ ok: true, value: { absolutePath: `/abs${path}` } }),
+    revealPath: async () => ({ ok: true }),
+    addToConversation: () => ({ ok: true }),
+    addSelectionToConversation: async () => ({ ok: true }),
+    releaseExternalPreview: async () => ({ ok: true }),
+    startWatch: async () => ({ ok: true }),
+    onFileChanged: () => () => {},
+  }
+}
+
+async function mount(options: { diffTab?: boolean } = {}): Promise<void> {
+  try { act(() => { root.unmount() }) } catch { /* 已卸载 */ }
+  container.innerHTML = ''
+  root = createRoot(container)
+  const workspace = createManualWorkspaceSource(async () => ({ ok: true }))
+  workspace.select('/proj', true)
+  await workspace.whenReady()
+  await act(async () => {
+    root.render(createElement(EditorColumn as never, makeInjected(options) as never))
+    await new Promise(r => setTimeout(r, 40))
+  })
+}
+
+/** 点资源管理器头的 git 钮（`aria-label="源代码管理"`）打开 S8。 */
+async function openSourceControl(): Promise<void> {
+  const btn = container.querySelector<HTMLButtonElement>('button[aria-label="源代码管理"]')
+  expect(btn).not.toBeNull()
+  await act(async () => {
+    btn!.click()
+    await new Promise(r => setTimeout(r, 60))
+  })
+}
+
+describe('1 · S8 826 全宽独占视图', () => {
+  it('点资源管理器 git 钮打开 S8：`[data-source-control-view]` 在 `.mainRow` 内（盖住编辑器列 + 资源管理器），头部有 arrow-left 返回钮', async () => {
+    await mount()
+    await openSourceControl()
+    const view = container.querySelector<HTMLElement>('[data-source-control-view]')!
+    expect(view).not.toBeNull()
+    expect(view.closest('[class*="mainRow"]')).not.toBeNull()
+    // 头 `v5Qrk4`：arrow-left 返回钮 + 标题「源代码管理」
+    const back = container.querySelector<HTMLElement>('[data-scm-back]')!
+    expect(back).not.toBeNull()
+    expect(back.getAttribute('aria-label')).toBe('返回编辑器')
+    expect(back.querySelector('svg.lucide-arrow-left')).not.toBeNull()
+    expect(view.textContent).toContain('源代码管理')
+    // 分支 chip（main / ↑1 / ↓0）与计数读数在场
+    expect(container.querySelector('[data-scm-branch-chip]')!.textContent).toContain('main')
+    expect(container.querySelector('[data-scm-count]')!.textContent).toBe('已暂存 2 · 未暂存 3')
+  })
+
+  it('826 全宽：`.scmView` 绝对定位 inset 0 盖满 `.mainRow`（`position: relative`），不是 280 右列；S8 激活时底层被 hidden', () => {
+    const view = cssRule('.scmView')
+    expect(view).toMatch(/position:\s*absolute/)
+    expect(view).toMatch(/inset:\s*0/)
+    expect(view).toMatch(/z-index:\s*\d+/)
+    expect(cssRule('.mainRow')).toMatch(/position:\s*relative/)
+    // `$glass-1` 半透明会让底层编辑器文字透出来 ⇒ S8 激活时把 `.mainRow` 的其它子项 hidden
+    expect(editorCss).toMatch(/\.mainRowScmOpen\s*>\s*:not\(\.scmView\)\s*\{[^}]*visibility:\s*hidden/)
+    // 头 `v5Qrk4` 规格：h36 / bottom 1px / pad[0,12] / gap 8
+    const head = cssRule('.scmHead')
+    expect(head).toMatch(/height:\s*36px/)
+    expect(head).toMatch(/border-bottom:\s*1px solid var\(--corum-glass-border\)/)
+    expect(head).toMatch(/padding:\s*0 12px/)
+    expect(head).toMatch(/gap:\s*8px/)
+  })
+})
+
+describe('2 · 已暂存 / 未暂存两分区', () => {
+  it('`MM` 文件两个分区都出现；`??` 只在未暂存；`A ` 只在已暂存；计数与 section 内行数一致', async () => {
+    await mount()
+    await openSourceControl()
+    const stagedSection = container.querySelector<HTMLElement>('[data-scm-section="staged"]')!
+    const unstagedSection = container.querySelector<HTMLElement>('[data-scm-section="unstaged"]')!
+    expect(stagedSection).not.toBeNull()
+    expect(unstagedSection).not.toBeNull()
+    const stagedFiles = Array.from(stagedSection.querySelectorAll('[data-scm-file]')).map(el => el.getAttribute('data-scm-file'))
+    const unstagedFiles = Array.from(unstagedSection.querySelectorAll('[data-scm-file]')).map(el => el.getAttribute('data-scm-file'))
+    // 已暂存：both.ts（MM 的 X 列 M）+ staged.ts（A）
+    expect(stagedFiles.sort()).toEqual(['src/both.ts', 'src/staged.ts'])
+    // 未暂存：both.ts（MM 的 Y 列 M）+ unstaged.ts（M）+ docs/new.md（??）
+    expect(unstagedFiles.sort()).toEqual(['docs/new.md', 'src/both.ts', 'src/unstaged.ts'])
+    expect(stagedSection.textContent).toContain('已暂存')
+    expect(stagedSection.querySelector('[data-scm-section-head]') ?? stagedSection).not.toBeNull()
+  })
+
+  it('文件行状态徽标：A 绿 / M 琥珀 / ? 绿 / D 红；文件名与目录前缀分列', async () => {
+    await mount()
+    await openSourceControl()
+    const staged = container.querySelector<HTMLElement>('[data-scm-section="staged"]')!
+    const unstaged = container.querySelector<HTMLElement>('[data-scm-section="unstaged"]')!
+    // staged.ts 是 A（成功色）；both.ts 是 M（警告色）
+    const stagedBadges = new Map(Array.from(staged.querySelectorAll('[data-scm-file]')).map(el => [el.getAttribute('data-scm-file'), el.querySelector('[data-scm-badge]')?.getAttribute('data-scm-badge')]))
+    expect(stagedBadges.get('src/both.ts')).toBe('M')
+    expect(stagedBadges.get('src/staged.ts')).toBe('A')
+    const unstagedBadges = new Map(Array.from(unstaged.querySelectorAll('[data-scm-file]')).map(el => [el.getAttribute('data-scm-file'), el.querySelector('[data-scm-badge]')?.getAttribute('data-scm-badge')]))
+    expect(unstagedBadges.get('docs/new.md')).toBe('A')
+    expect(unstagedBadges.get('src/unstaged.ts')).toBe('M')
+    // 目录前缀与文件名分列
+    const row = unstaged.querySelector('[data-scm-file="src/unstaged.ts"]')!
+    expect(row.textContent).toContain('src/')
+    expect(row.textContent).toContain('unstaged.ts')
+  })
+
+  it('最近提交列表有内容（hash `$brand-accent` JetBrains Mono + subject + 相对时间）', async () => {
+    await mount()
+    await openSourceControl()
+    const recent = container.querySelector<HTMLElement>('[data-scm-section="recent"]')!
+    expect(recent).not.toBeNull()
+    const rows = Array.from(recent.querySelectorAll('[data-scm-commit-row]'))
+    expect(rows.length).toBe(2)
+    expect(rows[0]!.textContent).toContain('a91f3c2')
+    expect(rows[0]!.textContent).toContain('拖到最小宽度即收起资源管理器')
+    expect(rows[0]!.textContent).toContain('3 分钟前')
+  })
+})
+
+describe('3 · 所有写操作按钮 disabled + title 非空', () => {
+  it('提交 / 提交并推送 / 分区头（暂存全部、取消暂存全部、放弃全部）/ 行内三钮 / 头部变更图谱·刷新·更多：全部 disabled 且 title 说明缺什么能力', async () => {
+    await mount()
+    await openSourceControl()
+    const view = container.querySelector<HTMLElement>('[data-source-control-view]')!
+    const actionBtns = Array.from(view.querySelectorAll<HTMLButtonElement>('[data-scm-action]'))
+    expect(actionBtns.length).toBeGreaterThan(8)
+    for (const btn of actionBtns) {
+      expect(btn.disabled, `${btn.getAttribute('data-scm-action')} 必须 disabled`).toBe(true)
+      const title = btn.getAttribute('title')
+      expect(title, `${btn.getAttribute('data-scm-action')} 必须有 title 说明缺什么能力`).toBeTruthy()
+      expect(title).toMatch(/尚未接入/)
+      expect(title).toMatch(/缺 /)
+    }
+    // 关键写操作按钮的 title 文案（「缺 xx 接口」）
+    expect(view.querySelector('[data-scm-action="commit"]')!.getAttribute('title')).toBe(SCM_DISABLED_TITLES.commit)
+    expect(view.querySelector('[data-scm-action="commit-push"]')!.getAttribute('title')).toBe(SCM_DISABLED_TITLES.commitAndPush)
+    expect(view.querySelector('[data-scm-action="stage-all"]')!.getAttribute('title')).toBe(SCM_DISABLED_TITLES.stageAll)
+    expect(view.querySelector('[data-scm-action="unstage-all"]')!.getAttribute('title')).toBe(SCM_DISABLED_TITLES.unstageAll)
+  })
+
+  it('返回钮（arrow-left）不是写操作：可点且点击后关闭 S8 回到编辑器', async () => {
+    await mount()
+    await openSourceControl()
+    // S8 激活时 `.mainRow` 挂 `.mainRowScmOpen`（底层编辑器列 + 资源管理器被 hidden，避免玻璃底透字）
+    expect(container.querySelector('[class*="mainRowScmOpen"]')).not.toBeNull()
+    const back = container.querySelector<HTMLButtonElement>('[data-scm-back]')!
+    expect(back.disabled).toBe(false)
+    await act(async () => {
+      back.click()
+      await new Promise(r => setTimeout(r, 30))
+    })
+    expect(container.querySelector('[data-source-control-view]')).toBeNull()
+    expect(container.querySelector('[class*="mainRowScmOpen"]')).toBeNull()
+  })
+})
+
+describe('4 · 对比视图在源代码管理激活时隐藏 / 关闭后恢复', () => {
+  it('有已打开 diff tab 时：`comparisonSidebar` 在场 → 点「显示资源管理器」回资源管理器 → 打开 S8（S8 在场、对比视图已不在）→ 关掉 S8 后恢复原编辑器现场（diff tab 仍在）', async () => {
+    await mount({ diffTab: true })
+    expect(container.querySelector('aside[aria-label="已打开的对比"]')).not.toBeNull()
+    expect(container.querySelector('[data-source-control-view]')).toBeNull()
+
+    // 对比视图在场时资源管理器让位（既有行为：右侧是 comparisonSidebar 不是 ExplorerPane）；
+    // 点「显示资源管理器」切回资源管理器，才有 git 入口。
+    const revealExplorer = container.querySelector<HTMLButtonElement>('button[aria-label="显示资源管理器"]')
+    expect(revealExplorer).not.toBeNull()
+    await act(async () => {
+      revealExplorer!.click()
+      await new Promise(r => setTimeout(r, 30))
+    })
+    expect(container.querySelector('aside[aria-label="已打开的对比"]')).toBeNull()
+    expect(container.querySelector('[data-explorer-header]')).not.toBeNull()
+
+    await openSourceControl()
+    expect(container.querySelector('[data-source-control-view]')).not.toBeNull()
+    // S8 激活期间对比视图绝不在 DOM 里（让位 / 挂起）
+    expect(container.querySelector('aside[aria-label="已打开的对比"]')).toBeNull()
+
+    const back = container.querySelector<HTMLButtonElement>('[data-scm-back]')!
+    await act(async () => {
+      back.click()
+      await new Promise(r => setTimeout(r, 30))
+    })
+    expect(container.querySelector('[data-source-control-view]')).toBeNull()
+    // 关掉 S8 后恢复原编辑器现场：资源管理器回来，diff tab 仍在 tab 条
+    expect(container.querySelector('[data-explorer-header]')).not.toBeNull()
+    expect(container.querySelector('[data-editor-tab^="diff:///"]')).not.toBeNull()
+  })
+
+  it('源码守卫：对比视图渲染条件含 `!scmOpen`，且资源管理器 git 钮走 `setScmOpen(true)`（不再只开对比列表）', () => {
+    expect(editorTsx).toMatch(/showComparisons\s*&&\s*!scmOpen\s*&&/)
+    expect(editorTsx).toMatch(/onOpenSourceControl=\{\(\) => \{ setScmOpen\(true\) \}\}/)
+    expect(editorTsx).toMatch(/const \[scmOpen, setScmOpen\] = useState\(false\)/)
+  })
+})
+
+describe('5 · 新 CSS 全部 border-radius: 0（不破 visual-tokens 守门）', () => {
+  it('`.scm*` 规则里不存在非零圆角（连分支 chip 也按本轮口径 r0）', () => {
+    const blocks = [...editorCss.matchAll(/\.scm[\w-]*\s*\{([^}]*)\}/g)].map(m => m[1])
+    expect(blocks.length).toBeGreaterThan(30)
+    for (const block of blocks) {
+      const radii = [...block.matchAll(/border-radius\s*:\s*([^;]+);/g)].map(m => m[1].trim())
+      for (const radius of radii) {
+        expect(radius === '0' || radius === '0px', `出现非零圆角 ${radius}`).toBe(true)
+      }
+    }
+  })
+})
+
+describe('6 · 纯数据模型（XY 拆分 / 分区 / 徽标 / 路径拆分）', () => {
+  it('splitXY：host 已给 staged/unstaged 时原样用；旧宿主 `status` 两字符/单字符/`??` 时降级正确', () => {
+    expect(splitXY({ path: 'a', status: 'MM', staged: 'M', unstaged: 'M' })).toEqual({ staged: 'M', unstaged: 'M' })
+    expect(splitXY({ path: 'a', status: 'MM' })).toEqual({ staged: 'M', unstaged: 'M' })
+    expect(splitXY({ path: 'a', status: ' M' })).toEqual({ staged: '', unstaged: 'M' })
+    expect(splitXY({ path: 'a', status: 'M ' })).toEqual({ staged: 'M', unstaged: '' })
+    expect(splitXY({ path: 'a', status: '??' })).toEqual({ staged: '', unstaged: '?' })
+    expect(splitXY({ path: 'a', status: 'M' })).toEqual({ staged: '', unstaged: 'M' })
+    expect(splitXY({ path: 'a', status: 'UU' })).toEqual({ staged: '', unstaged: 'U' })
+    expect(splitXY({ path: 'a', status: '' })).toEqual({ staged: '', unstaged: '' })
+  })
+
+  it('partitionChanges：`MM` 进两区、`??` 只进未暂存、`A ` 只进已暂存；两侧计数与 host 一致', () => {
+    const { staged, unstaged } = partitionChanges(SCM_FILES)
+    expect(staged.map(e => e.path).sort()).toEqual(['src/both.ts', 'src/staged.ts'])
+    expect(unstaged.map(e => e.path).sort()).toEqual(['docs/new.md', 'src/both.ts', 'src/unstaged.ts'])
+  })
+
+  it('badgeForCode：A/? → 绿；M → 琥珀；D → 红；R → 琥珀；U → 冲突红', () => {
+    expect(badgeForCode('A')).toEqual({ letter: 'A', tone: 'add' })
+    expect(badgeForCode('?')).toEqual({ letter: 'A', tone: 'add' })
+    expect(badgeForCode('M')).toEqual({ letter: 'M', tone: 'modify' })
+    expect(badgeForCode('D')).toEqual({ letter: 'D', tone: 'delete' })
+    expect(badgeForCode('R')).toEqual({ letter: 'R', tone: 'modify' })
+    expect(badgeForCode('U')).toEqual({ letter: 'U', tone: 'conflict' })
+  })
+
+  it('splitPathParts：目录前缀含尾 `/`、文件名为最后一段；无目录时 dir 为空', () => {
+    expect(splitPathParts('src/components/sidebar.tsx')).toEqual({ dir: 'src/components/', name: 'sidebar.tsx' })
+    expect(splitPathParts('README.md')).toEqual({ dir: '', name: 'README.md' })
+    expect(splitPathParts('src\\win\\a.ts')).toEqual({ dir: 'src/win/', name: 'a.ts' })
+  })
+})
+
+describe('7 · 非仓库 / 无根降级（不画假分支假计数）', () => {
+  it('非 git 仓库：仍渲染 S8 屏面，内容区给「当前工作区不是 git 仓库」空态', async () => {
+    gitFixtures = { isRepo: false, branch: '', ahead: 0, behind: 0, stagedCount: 0, unstagedCount: 0, files: [], commits: [] }
+    await mount()
+    // 非仓库时资源管理器仍挂 git 钮（不依赖 gitSummary）
+    await openSourceControl()
+    expect(container.querySelector('[data-source-control-view]')).not.toBeNull()
+    expect(container.querySelector('[data-scm-empty="no-repo"]')?.textContent).toBe('当前工作区不是 git 仓库')
+    // 不画假分支
+    expect(container.querySelector('[data-scm-branch-chip]')?.textContent).not.toContain('main')
+  })
+})

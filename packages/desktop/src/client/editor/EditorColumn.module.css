@@ -17,6 +17,7 @@
 
 /* 上方横向行：编辑器列 + 分隔 + 资源管理器。 */
 .mainRow {
+  position: relative;
   flex: 1;
   min-height: 0;
   min-width: 0;
@@ -2907,4 +2908,370 @@ body[data-ds-dark-theme] .qpOverlay {
   font-weight: normal;
   color: var(--dsw-alias-label-dimmed);
   white-space: nowrap;
+}
+
+/* ── S8「源代码管理」只读骨架（`w61It` / `F4y62W`）──────────────────────────────
+   826 全宽独占视图：绝对定位盖在 `.mainRow` 之上（盖住编辑器列 + 资源管理器列），
+   底部状态栏仍在（`HcE1P` 是 `.mainRow` 的兄弟节点）。所有写操作钮 disabled。
+   非零圆角仅分支 chip `999px`（稿面 `MRtpr` 圆点口径）；其余一律 r0。 */
+.scmView {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--corum-glass-1);
+  font-family: var(--corum-ui-font-family, 'Inter', system-ui, sans-serif);
+}
+.scmHead {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+}
+.scmHeadBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+.scmHeadBtn svg { width: 14px; height: 14px; }
+.scmHeadBtn:hover:not(:disabled) { background: var(--corum-glass-3); color: var(--dsw-alias-label-primary); }
+.scmHeadBtn:disabled { opacity: 0.4; cursor: default; }
+.scmHeadTitle {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+}
+.scmBranchChip {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  white-space: nowrap;
+}
+.scmChipIcon { width: 11px; height: 11px; color: var(--dsw-alias-label-tertiary); }
+.scmChipName {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+.scmChipArrow { display: inline-flex; align-items: center; gap: 2px; color: var(--dsw-alias-label-tertiary); font-size: calc(10px * var(--corum-ui-font-scale, 1)); }
+.scmChipNum {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.scmGraphBtn {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+.scmGraphBtn:disabled { opacity: 0.4; cursor: default; }
+.scmGraphIcon { width: 12px; height: 12px; color: var(--corum-file-teal, #0F766E); }
+.scmBody {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.scmEmpty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+.scmCommitBox {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  gap: 10px;
+  padding: 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+}
+.scmCommitMsg {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  height: 62px;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-bg-deep);
+}
+.scmCommitPlaceholder {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-dimmed);
+}
+.scmCommitHint {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-dimmed);
+}
+.scmCommitBtns {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+}
+.scmCommitBtn {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border: none;
+  border-radius: 0;
+  background: var(--dsw-alias-brand-primary);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--corum-label-on-brand);
+  cursor: pointer;
+}
+.scmCommitPushBtn {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border: 1px solid var(--corum-brand-border-30);
+  border-radius: 0;
+  background: transparent;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+.scmCommitBtn:disabled,
+.scmCommitPushBtn:disabled { opacity: 0.4; cursor: default; }
+.scmCommitBtnLabel { font-weight: inherit; color: inherit; }
+.scmCommitCount {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+.scmGroup {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: 100%;
+}
+.scmSectionHead {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 12px;
+}
+.scmSectionToggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.scmChevron { width: 11px; height: 11px; color: var(--dsw-alias-label-tertiary); }
+.scmChevronCollapsed { transform: rotate(-90deg); }
+.scmSectionTitle {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-secondary);
+}
+.scmSectionCount {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.scmSectionAction {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.scmSectionAction svg { width: 12px; height: 12px; }
+.scmSectionAction:hover:not(:disabled) { background: var(--corum-glass-3); color: var(--dsw-alias-label-primary); }
+.scmSectionAction:disabled { opacity: 0.4; cursor: default; }
+.scmSectionEmpty {
+  display: flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 12px 0 26px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+.scmFileRow {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  width: 100%;
+  height: 32px;
+  box-sizing: border-box;
+  padding: 0 12px 0 26px;
+  background: transparent;
+}
+.scmFileRow:hover { background: var(--corum-glass-3); }
+.scmFileIcon { width: 12px; height: 12px; flex: none; color: var(--dsw-alias-label-tertiary); }
+.scmFileDir {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.scmFileBase {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.scmRowBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.scmRowBtn svg { width: 12px; height: 12px; }
+.scmRowBtn:disabled { opacity: 0.4; cursor: default; }
+.scmBadge {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+}
+.scmBadgeAdd { color: var(--dsw-alias-state-success-primary); }
+.scmBadgeModify { color: var(--dsw-alias-state-warn-primary); }
+.scmBadgeDelete,
+.scmBadgeConflict { color: var(--dsw-alias-state-error-primary); }
+.scmCommitRow {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  box-sizing: border-box;
+  padding: 0 12px 0 26px;
+}
+.scmCommitRow:hover { background: var(--corum-glass-3); }
+.scmCommitHash {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--corum-brand-accent);
+}
+.scmCommitSubject {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.scmCommitDate {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+
+/* S8 激活时把 `.mainRow` 里的编辑器列 + 资源管理器列隐藏（`.scmView` 是 absolute 覆盖层，
+   但 `$glass-1` 半透明会让底下编辑器文字透出来；直接让底层不渲染 = 真正的「826 全宽独占」）。
+   关掉 S8（`.mainRowScmOpen` 摘掉）后底层立刻恢复，编辑器状态不丢。 */
+.mainRowScmOpen > :not(.scmView) {
+  visibility: hidden;
 }

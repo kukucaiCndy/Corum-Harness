@@ -29,15 +29,28 @@ interface RpcEnvelope<T> {
 interface PanelStatusValue {
   branch?: string
   isRepo?: boolean
+  ahead?: number
+  behind?: number
+  upstream?: string | null
+  stagedCount?: number
+  unstagedCount?: number
 }
 
 interface ChangeFileEntry {
   path?: string
   status?: string
+  staged?: string
+  unstaged?: string
+  added?: number
+  deleted?: number
 }
 
 interface ListChangesValue {
   files?: ChangeFileEntry[]
+}
+
+interface RecentLogValue {
+  commits?: { hash?: string; subject?: string; author?: string; relativeDate?: string }[]
 }
 
 async function callGitCore<T>(method: string, args: Record<string, unknown>): Promise<T | null> {
@@ -83,4 +96,55 @@ export async function fetchGitStatusSummary(projectRoot: string): Promise<GitSta
 export function gitBadgeForTreePath(summary: GitStatusSummary | null, treePath: string): string | null {
   if (summary === null) return null
   return summary.badgesByPath[treePath.replace(/^\/+/, '')] ?? null
+}
+
+// ── S8 源代码管理只读骨架的数据门面（`gitCore` 只读 RPC 投影）─────────────────
+
+/** S8 屏需要的只读数据（与 `SourceControlViewProps` 对应，不含 `onBack` 回调）。 */
+export interface SourceControlData {
+  isRepo: boolean | null
+  branch: string | null
+  ahead: number
+  behind: number
+  stagedCount: number
+  unstagedCount: number
+  /** `listChanges` 原始文件列表（已按 `XY` 两列带出 `staged` / `unstaged`，由 `partitionChanges` 分区）。 */
+  files: import('./source-control-model.ts').RawChangeFile[]
+  commits: import('./source-control-model.ts').ScmCommitEntry[]
+}
+
+/**
+ * 拉取 S8 屏的只读数据：`panelStatus` + `listChanges` + `recentLog(20)`。
+ *
+ * 三条 RPC 并行发（同 prefetch 一次往返）；任一条失败按空值降级（不画假数据）。
+ * 非仓库时只返回 `{ isRepo: false, …空 }`，不追加 listChanges/recentLog。
+ * @param projectRoot - 工作区根。
+ */
+export async function fetchSourceControlData(projectRoot: string): Promise<SourceControlData> {
+  const empty: SourceControlData = { isRepo: null, branch: null, ahead: 0, behind: 0, stagedCount: 0, unstagedCount: 0, files: [], commits: [] }
+  const status = await callGitCore<PanelStatusValue>('panelStatus', { path: projectRoot })
+  if (status === null) return empty
+  const isRepo = status.isRepo === true
+  const branch = typeof status.branch === 'string' && status.branch.trim() !== '' ? status.branch.trim() : null
+  if (!isRepo) return { ...empty, isRepo: false, branch }
+  const [changes, log] = await Promise.all([
+    callGitCore<ListChangesValue>('listChanges', { path: projectRoot }),
+    callGitCore<RecentLogValue>('recentLog', { path: projectRoot, count: 20 }),
+  ])
+  const files = (changes?.files ?? [])
+    .filter((f): f is ChangeFileEntry & { path: string } => typeof f.path === 'string' && f.path !== '')
+    .map(f => ({ path: f.path, status: f.status ?? '', ...(f.staged === undefined ? {} : { staged: f.staged }), ...(f.unstaged === undefined ? {} : { unstaged: f.unstaged }), added: f.added ?? 0, deleted: f.deleted ?? 0 }))
+  const commits = (log?.commits ?? [])
+    .filter(c => typeof c.hash === 'string')
+    .map(c => ({ hash: c.hash ?? '', subject: c.subject ?? '', author: c.author ?? '', relativeDate: c.relativeDate ?? '' }))
+  return {
+    isRepo: true,
+    branch,
+    ahead: typeof status.ahead === 'number' ? status.ahead : 0,
+    behind: typeof status.behind === 'number' ? status.behind : 0,
+    stagedCount: typeof status.stagedCount === 'number' ? status.stagedCount : 0,
+    unstagedCount: typeof status.unstagedCount === 'number' ? status.unstagedCount : 0,
+    files,
+    commits,
+  }
 }

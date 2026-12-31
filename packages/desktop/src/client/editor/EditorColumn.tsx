@@ -71,7 +71,9 @@ import type { MarkdownSyncSourceEditor } from './markdown-scroll-sync.ts'
 import type { ProjectSearchOptions, ProjectSearchResult } from './corum-fs-client.ts'
 import { clampExplorerPinnedHeight, deriveWordHighlightHudView, pinReferenceBrowser, referenceItemWorkspacePath, sliceContextAroundLine, stepWordHighlightIndex, uriToWorkspacePath, type PinnedReferenceSnapshot, type ReferenceGroupWithPath } from './symbol-surfaces-state.ts'
 import { SPLIT_PANE_MIN_WIDTH, clampSplitRatio, computeOverflowMenuPosition, computeTabOverflow, estimateTabWidth, formatOverflowTabLabel, mergeTabGroups, shouldAutoCollapseExplorerForSplit, type EditorGroupId, type TabOverflowResult } from './editor-tab-groups.ts'
-import { fetchGitStatusSummary, type GitStatusSummary } from './git-status.ts'
+import { fetchGitStatusSummary, fetchSourceControlData, type GitStatusSummary, type SourceControlData } from './git-status.ts'
+import { partitionChanges } from './source-control-model.ts'
+import { SourceControlView } from './SourceControlView.tsx'
 import { TerminalPanel, TERMINAL_DEFAULT_HEIGHT, clampTerminalHeight } from './TerminalPanel.tsx'
 import type { TerminalCapability } from './corum-terminal-client.ts'
 
@@ -1073,6 +1075,13 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
   const quickPickScanSeqRef = useRef(0)
   /** git 状态摘要（`gitCore` RPC；拿不到 = null，对应文案降级省略）。 */
   const [gitSummary, setGitSummary] = useState<GitStatusSummary | null>(null)
+  /**
+   * S8「源代码管理」826 全宽独占视图开关（用户 2026-12-31 裁决：S8 占满 826 全宽，
+   * 盖住编辑器列；激活时 `comparisonSidebar` 让位/隐藏，关掉后恢复）。
+   */
+  const [scmOpen, setScmOpen] = useState(false)
+  /** S8 屏只读数据（`gitCore` panelStatus + listChanges + recentLog；null = 尚未拉到）。 */
+  const [scmData, setScmData] = useState<SourceControlData | null>(null)
   /** 资源管理器外部触发根目录新建输入行的信号（tab 条 `+` 已改为新建未命名内存 tab，不再触发它，保留给 ExplorerPane 兼容 prop）。 */
   const [createRequestSignal] = useState(0)
   /** Models of closed tabs to dispose (consumed once by MonacoEditor). */
@@ -1639,6 +1648,15 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     const timer = setInterval(load, 15000)
     return () => { disposed = true; clearInterval(timer) }
   }, [projectRoot, treeRefreshGen])
+  // S8 源代码管理只读数据：面板打开时拉一次（panelStatus + listChanges + recentLog），
+  // 与 gitSummary 同一刷新节奏（treeRefreshGen 变化也重拉）；关掉面板不清数据（重开瞬间就有内容）。
+  useEffect(() => {
+    if (!scmOpen) return
+    if (projectRoot === null) { setScmData(null); return }
+    let disposed = false
+    void fetchSourceControlData(projectRoot).then((data) => { if (!disposed) setScmData(data) })
+    return () => { disposed = true }
+  }, [scmOpen, projectRoot, treeRefreshGen])
 
   const languageLabel = (() => {
     switch (activeTab?.language) {
@@ -3921,7 +3939,25 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     >
       {browserOpen && <BrowserPanel onClose={onBrowserClose} {...(browserUrl === null ? {} : { initialUrl: browserUrl })} />}
       {!browserOpen && (
-      <div className={css.mainRow}>
+      <div className={scmOpen ? `${css.mainRow} ${css.mainRowScmOpen}` : css.mainRow}>
+      {/* S8 源代码管理（`w61It` / `F4y62W`）：826 全宽独占视图（`.scmView` 绝对定位盖住 `.mainRow` 整行 =
+          编辑器列 + 资源管理器列）⇒ 激活时 545 编辑器列与 280 资源管理器一并被盖住，「已打开的对比」
+          （`comparisonSidebar`）自然让位隐藏（它在右侧 explorerPane 内、被本层遮住，且本层优先于它）。
+          关掉（`onBack`）后回到原编辑器现场。状态栏（`HcE1P`）是 `.mainRow` 的兄弟节点、仍在底部。 */}
+      {scmOpen && (
+        <SourceControlView
+          projectRoot={projectRoot}
+          isRepo={scmData?.isRepo ?? null}
+          branch={scmData?.branch ?? null}
+          ahead={scmData?.ahead ?? 0}
+          behind={scmData?.behind ?? 0}
+          stagedCount={scmData?.stagedCount ?? 0}
+          unstagedCount={scmData?.unstagedCount ?? 0}
+          changes={partitionChanges(scmData?.files ?? [])}
+          commits={scmData?.commits ?? []}
+          onBack={() => { setScmOpen(false) }}
+        />
+      )}
       <div className={css.editorMain} ref={editorMainRef} data-editor-main="" data-split-editor={splitEditor || undefined}>
         {/* S6 `HwW7a`：双栏时渲染 A 组 tab 条 + 1px sash（`Nu3PI`）+ B 组 tab 条；单栏时只有一条 tab 条。
             两条分栏 sash 共享 `splitRatio`（flexGrow A=ratio / B=1-ratio），视觉保持 1px 宽，热区由 ::after 提供。 */}
@@ -4064,7 +4100,9 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
               style={explorerDragHeight !== null ? { flex: 'none', height: `${explorerDragHeight}px` } : undefined}
               data-explorer-top=""
             >
-            {showComparisons && (activeTab?.diff !== undefined || comparisonTabs.length > 0) ? (
+            {/* 用户 2026-12-31 裁决 5：源代码管理激活时「对比视图」让位（隐藏）；关掉 S8 后恢复原状。
+                `!scmOpen` 让它在 S8 激活时不渲染（挂起），S8 关闭后按原条件恢复。 */}
+            {showComparisons && !scmOpen && (activeTab?.diff !== undefined || comparisonTabs.length > 0) ? (
               <aside className={css.comparisonSidebar} aria-label="已打开的对比">
                 <div className={css.comparisonHeader}>
                   <span>源代码管理 · 对比 <span className={css.comparisonCount}>{comparisonTabs.length}</span></span>
@@ -4108,7 +4146,7 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
               onCompare={openDiffTab}
               onAddToChat={onAddToChat}
               onOpenInRight={openExplorerFileToRight}
-              onOpenSourceControl={() => { setShowComparisons(true) }}
+              onOpenSourceControl={() => { setScmOpen(true) }}
               createRequestSignal={createRequestSignal}
               onOpenFolder={() => { void openFolderByPicker() }}
             />

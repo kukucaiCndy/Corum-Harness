@@ -32,6 +32,40 @@ export interface PorcelainEntry {
   status: string
   /** 重命名/复制的源路径；非 R/C 记录为 `null`。 */
   renameSource: string | null
+  /**
+   * `XY` 第 1 列 —— **暂存区（index）相对 HEAD 的状态**；无暂存改动为 `''`。
+   *
+   * `XY` 两列必须拆开：`MM` / `AM` 这类同时含「已暂存 + 未暂存」的记录，只靠
+   * `status.trim()` 一个字符串无法判断该进哪个分区（同一个文件需要同时出现在
+   * 「已暂存」与「未暂存」两个分区）。`?`（未跟踪）只记在 `unstaged`。
+   */
+  staged: string
+  /**
+   * `XY` 第 2 列 —— **工作区相对 index 的状态**；无未暂存改动为 `''`。
+   * 未跟踪文件为 `'?'`；合并冲突（unmerged）统一记为 `'U'`。
+   */
+  unstaged: string
+}
+
+/** git status 的 unmerged（合并冲突）两字状态码集合。 */
+const UNMERGED_CODES = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU'])
+
+/**
+ * 按 `XY` 两列语义拆分状态码。
+ *
+ * - 第 1 列 `X` = 暂存区（index）相对 HEAD：`' '` 或 `'?'`（未跟踪）不算暂存；
+ * - 第 2 列 `Y` = 工作区相对 index：`' '` 不算改动；未跟踪记 `'?'`；
+ * - unmerged（`UU` / `AA` / `DD` / `AU` / `UA` / `DU` / `UD`）两列都是冲突标记、
+ *   不是可提交的暂存内容 ⇒ 统一归到未暂存侧 `'U'`（冲突解决能力尚未接入）。
+ * @param xy - git 原样的两字符 `XY`。
+ */
+export function splitPorcelainXY(xy: string): { staged: string; unstaged: string } {
+  const x = xy[0] ?? ' '
+  const y = xy[1] ?? ' '
+  if (UNMERGED_CODES.has(x + y)) return { staged: '', unstaged: 'U' }
+  const staged = x === ' ' || x === '?' ? '' : x
+  const unstaged = y === ' ' ? '' : y
+  return { staged, unstaged }
 }
 
 /**
@@ -61,11 +95,12 @@ export function parsePorcelainZ(records: readonly string[]): PorcelainEntry[] {
     if (record === undefined || record.length < 4) continue
     const status = record.slice(0, 2)
     const path = record.slice(3)
+    const { staged, unstaged } = splitPorcelainXY(status)
     if (/[RC]/.test(status)) {
       const renameSource = records[++i] ?? null
-      entries.push({ path, status: status.trim(), renameSource })
+      entries.push({ path, status: status.trim(), renameSource, staged, unstaged })
     } else {
-      entries.push({ path, status: status.trim(), renameSource: null })
+      entries.push({ path, status: status.trim(), renameSource: null, staged, unstaged })
     }
   }
   return entries
