@@ -163,6 +163,25 @@
   flex: 1;
 }
 
+/* S22 第三阶段：编辑器侧待审块数（文件行 / 摘要行）。视觉与 subagentChip 同档
+   （r0 + glass 描边 + 三级文字），仅多一层品牌色 6% 底把「待审」与元信息区分开。 */
+.pendingBadge,
+.pendingTotal {
+  flex: none;
+  padding: 0 calc(5px * var(--corum-density-scale, 1));
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 6%, transparent);
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  line-height: 14px;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+
+.pendingTotal {
+  margin-left: calc(8px * var(--corum-density-scale, 1));
+}
+
 .actions {
   display: flex;
   flex: none;

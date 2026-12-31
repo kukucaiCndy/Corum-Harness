@@ -27,6 +27,7 @@ import type { EditorApiRef, EditorColumnInjected, ProjectEditorState } from './e
 import { createBuiltinBrowserPanelBus } from './editor/builtin-browser-signal.ts'
 import { isFloatingWindow } from './window-role.ts'
 import { createCorumEditor, createEditorReadySource, type CorumEditorService } from './editor/corum-editor.ts'
+import { createCorumReviewSync, type CorumReviewSyncService } from './editor/review-sync.ts'
 import { createFontPrefs, setFontPrefsInstance, type FontPrefsStore } from './editor/font-prefs.ts'
 import { createDisplayPrefs, setDisplayPrefsInstance, type DisplayPrefsStore } from './editor/display-prefs.ts'
 import { createCorumFsClient, type CorumFsClient } from './editor/corum-fs-client.ts'
@@ -59,6 +60,14 @@ declare module '@deepseek-ai/cordis' {
      * （dev-conventions §2.4 红线 2/3）。
      */
     corumEditor: CorumEditorService
+    /**
+     * S22 第三阶段「AI 修改审查 · 与左侧 Review 卡双向同步」（cordis 服务，跨 bundle
+     * 单例）：编辑器侧发布「文件 → 待审 / 总块数」，Review 卡（corum-ui-chat）经收窄
+     * 能力接口只读 + 触发（acceptFile / rejectFile / acceptAll / rejectAll）。
+     * 状态归属在编辑器侧（只有它有 pre-image 与块切分能力）；实现见
+     * editor/review-sync.ts（红线 1：跨 bundle 共享状态必须是 cordis 服务）。
+     */
+    corumReviewSync: CorumReviewSyncService
     /**
      * fork（corum）P2-8：corumFs 的 11 个 RPC 封装服务（原散在 apply 闭包的注入面）。
      * 本包 provide；消费方经 inject 取（同 bundle 的 EditorColumn 仍走注入面，行为不变）。
@@ -319,6 +328,14 @@ export function apply(ctx: Context): void {
     // dispose 时自动撤销注册。
     editorCtx.provide('corumEditor', corumEditor)
 
+    // ── S22 第三阶段：AI 修改审查 ↔ 左侧 Review 卡双向同步（corumReviewSync 服务）──
+    // 状态归属在编辑器侧（EditorColumn 经 inject 面拿到本服务：发布待审块数 + 登记
+    // 接受/拒绝执行面）；Review 卡（corum-ui-chat）inject 本服务，经收窄能力接口只读 +
+    // 触发。红线 1：跨 bundle 共享状态只能走 cordis 服务（root reflect.store 单例），
+    // 不能用 window 全局 / 模块级单例。
+    const corumReviewSync = createCorumReviewSync()
+    editorCtx.provide('corumReviewSync', corumReviewSync)
+
     // ── 「请求在编辑器区显示内置浏览器面板」总线（见 builtin-browser-signal.ts）──
     // 监听装在**插件 apply**（每窗常驻），不是 EditorColumn —— 编辑器区默认隐藏，
     // 请求到达时 EditorColumn 往往还没挂载，装在组件里的监听会丢信号。
@@ -337,6 +354,8 @@ export function apply(ctx: Context): void {
           closeRegion: () => { editorCtx.layout.closeRegion('corum.editor') },
           showEditor: () => { editorCtx.layout.setRegionHidden('corum.editor', false) },
           editorApi: editorApiRef,
+          // S22 第三阶段：编辑器 ↔ Review 卡双向同步服务（编辑器发布待审块数、接收接受/拒绝）。
+          reviewSync: corumReviewSync,
           workspace: workspaceRootSnapshot,
           // 清除手动选目录覆盖后立刻重算一次会话根，恢复随会话跟随。
           clearManualWorkspaceOverride: () => { workspaceRootSnapshot.clearManualOverride(); syncRoot() },

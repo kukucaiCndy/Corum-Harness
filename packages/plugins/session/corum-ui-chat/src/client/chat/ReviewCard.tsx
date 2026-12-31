@@ -56,6 +56,13 @@ export function ReviewCard({
 } & ReviewCardActions) {
   const [open, setOpen] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
+  /**
+   * S22 第三阶段（编辑器 ↔ Review 卡双向同步）：卡片范围内的**待审块数合计**
+   * （编辑器侧快照里的 pending 之和；编辑器没打开的文件不带 pendingHunks，不参与合计）。
+   * `> 0` 时在摘要行显示「待审 N 块」（实时更新：编辑器接受 / 拒绝 → pending 变化 →
+   * review-source 重新投影 → 本组件重渲染）。
+   */
+  const pendingTotal = changes.files.reduce((sum, file) => sum + (file.pendingHunks ?? 0), 0)
 
   const revertAll = () => {
     if (busy) return
@@ -88,6 +95,12 @@ export function ReviewCard({
               removed: changes.totalRemoved,
             })}
           </span>
+          {/* S22 第三阶段：紧凑档也显示待审块数合计（无编辑器审查态时不渲染）。 */}
+          {pendingTotal > 0 && (
+            <span className={css.pendingBadge} data-review-pending-total={pendingTotal}>
+              {t('review.pendingHunks', { count: pendingTotal })}
+            </span>
+          )}
           <span className={css.spacer} />
           <span className={css.compactView}>{t('review.view')}</span>
         </button>
@@ -111,6 +124,12 @@ export function ReviewCard({
           <span className={css.added}>+{changes.totalAdded}</span>
           <span className={css.removed}>−{changes.totalRemoved}</span>
         </span>
+        {/* S22 第三阶段：编辑器侧待审块数合计（无编辑器审查态时不渲染，卡片保持原样）。 */}
+        {pendingTotal > 0 && (
+          <span className={css.pendingTotal} data-review-pending-total={pendingTotal}>
+            {t('review.pendingHunks', { count: pendingTotal })}
+          </span>
+        )}
         <span className={css.spacer} />
       </button>
       <div className={css.actions}>
@@ -156,6 +175,12 @@ export function ReviewCard({
                 {file.fromSubagent !== undefined && (
                   <span className={css.subagentChip} title={file.fromSubagent}>
                     {t('review.fromSubagent')}
+                  </span>
+                )}
+                {/* S22 第三阶段：该文件在编辑器里的待审块数（编辑器没打开该文件时不渲染）。 */}
+                {file.pendingHunks !== undefined && file.pendingHunks > 0 && (
+                  <span className={css.pendingBadge} data-review-pending={file.pendingHunks}>
+                    {t('review.pendingHunks', { count: file.pendingHunks })}
                   </span>
                 )}
                 <span className={css.added}>+{file.added}</span>

@@ -17,6 +17,43 @@ import type { SessionEventSource } from '@deepseek-ai/dsh-api-session-controller
 import { subagentChildSubscribe } from '../chat-runtime.ts'
 import { emptyReviewChanges, type ReviewChanges } from './review-changes.ts'
 
+/**
+ * 编辑器侧「AI 修改审查」同步能力（S22 第三阶段）—— cordis 服务 `corumReviewSync`
+ * 的**收窄能力接口**（dev-conventions §2.4 红线 2/3：实现由 desktop client 另一
+ * bundle provide，chat 不依赖它，只声明自己要用到的面）。
+ *
+ * 状态归属在编辑器侧（只有它有 pre-image 与块切分能力）；Review 卡只读（快照 /
+ * 订阅）并触发（接受 / 拒绝）。状态唯一性由 cordis 服务保证（红线 1：跨 bundle
+ * 共享状态不得用 window 全局 / 模块级单例）。
+ */
+export interface ReviewSyncCapability {
+  /** 某文件当前待审块数（未知文件 ⇒ 0）。 */
+  getPendingCount(path: string): number
+  /** 快照（**稳定引用**：内容没变时复用同一对象，给 uSES 消费方用）。 */
+  getSnapshot(): { readonly files: readonly EditorReviewFileSnapshot[] }
+  /** 订阅变更，返回取消函数（编辑器侧接受 / 拒绝 / 新开文件都会通知）。 */
+  onChange(listener: () => void): () => void
+  /** 该文件所有待审块标为已接受（已接受的块不动、不写盘）。 */
+  acceptFile(path: string): void
+  /** 该文件所有待审块走拒绝（已接受的块不动）。 */
+  rejectFile(path: string): Promise<void>
+  acceptAll(): void
+  rejectAll(): Promise<void>
+}
+
+/** 单个文件在编辑器侧的审查态快照（服务快照的元素形状）。 */
+export interface EditorReviewFileSnapshot {
+  /** 归一后的路径（裸相对路径，无前导 `/`）。 */
+  readonly path: string
+  readonly pending: number
+  readonly total: number
+}
+
+/** 路径归一：编辑器侧路径带前导 `/`，Review 卡 / host 是裸 git 相对路径。 */
+function normalizeReviewPath(path: string): string {
+  return path.replace(/^\/+/, '')
+}
+
 /** Review 卡对外面：当前聚合 + 动作 + 单文件原文（供看 diff）。 */
 export interface ReviewSource extends ObservableSnapshot<ReviewChanges> {
   recoveries: ObservableSnapshot<readonly ReviewRecovery[]>
@@ -97,13 +134,19 @@ function unwrap<T>(response: { ok: boolean; value?: T; error?: { message?: strin
  * @param sessionId - 会话 id（host 用它索引活轮次）。
  * @param connection - RPC 句柄。
  * @param eventSource - 会话事件窗；仅用作**刷新信号**（写入会推进事件序列号）。
+ * @param sync - 编辑器侧审查同步能力（cordis 服务 `corumReviewSync` 的收窄面）。
+ *   缺省（旧宿主 / 测试夹具）= 卡片行为与第三阶段之前完全一致（不显示待审块数、
+ *   「保留 / 撤销」只走 host RPC）。
  */
 export function createReviewSource(
   sessionId: string,
   connection: ConnectionHandle,
   eventSource: SessionEventSource,
+  sync?: ReviewSyncCapability | undefined,
 ): ReviewSource {
   let current: ReviewChanges = emptyReviewChanges()
+  /** 最近一次 host 快照的聚合结果（编辑器侧审查态变化时据此重新投影，不重新打 RPC）。 */
+  let hostFiles: AggregatedFile[] = []
   let roundIndex = 0
   /**
    * 单文件「已看过」标记：`path → 当时的内容 blob 哈希`。
@@ -154,6 +197,66 @@ export function createReviewSource(
     for (const listener of recoveryListeners) listener()
   }
 
+  /** 编辑器侧审查态快照：归一路径 → `{ pending, total }`（缺省能力时为空 Map）。 */
+  const syncFilesOf = (): Map<string, EditorReviewFileSnapshot> => {
+    if (sync === undefined) return new Map()
+    return new Map(sync.getSnapshot().files.map(file => [normalizeReviewPath(file.path), file]))
+  }
+
+  /**
+   * 把 host 聚合投影成卡片形状（纯本地计算：`hostFiles` + 「已看过」标记 + 编辑器侧审查态）。
+   *
+   * S22 第三阶段投影规则：
+   * - 编辑器持有该文件的审查态且**待审块数归零**（`pending === 0`）⇒ 本轮已全部处理完，
+   *   文件**从卡片消失**（列在 `.filter` 里）；
+   * - `pendingHunks` 带出编辑器侧待审块数（Review 卡渲染「待审 N 块」）；编辑器没打开的
+   *   文件没有块状态（快照里没有它）⇒ 不带该字段，卡片照旧列文件。
+   */
+  const project = (): ReviewChanges => {
+    const syncFiles = syncFilesOf()
+    const files = hostFiles
+      .filter(file => seen.get(file.path) !== file.hash)
+      .map(file => {
+        const entry = syncFiles.get(normalizeReviewPath(file.path))
+        return {
+          path: file.path,
+          added: file.added,
+          removed: file.removed,
+          // hash 必须带出来（keepAll/keepFile 依赖它做内容级「已看过」判定），
+          // 否则投影后的对象里 hash 恒为 undefined → seen 永远写不进 → 文件每次 refresh 重现。
+          hash: file.hash,
+          // git 版不需要逐条 op（旧实现用它做反推与统计），留空数组保持形状兼容。
+          ops: [],
+          // 子会话归属标注（ReviewCard 显示「子 Agent」chip 用）。
+          ...file.ownerLabel === undefined ? {} : { fromSubagent: file.ownerLabel },
+          ...entry === undefined ? {} : { pendingHunks: entry.pending },
+        }
+      })
+      .filter(file => file.pendingHunks === undefined || file.pendingHunks > 0)
+    return {
+      totalAdded: files.reduce((sum, f) => sum + f.added, 0),
+      totalRemoved: files.reduce((sum, f) => sum + f.removed, 0),
+      files,
+      revertOrder: [],
+    }
+  }
+
+  /** 投影并通知订阅方（内容没变就不通知，避免每次事件都重渲染卡片）。 */
+  const commit = (): void => {
+    const next = project()
+    const same = next.totalAdded === current.totalAdded
+      && next.totalRemoved === current.totalRemoved
+      && next.files.length === current.files.length
+      && next.files.every((f, i) => f.path === current.files[i]?.path
+        && f.added === current.files[i]?.added
+        && f.removed === current.files[i]?.removed
+        && f.hash === current.files[i]?.hash
+        && f.pendingHunks === current.files[i]?.pendingHunks)
+    if (same) return
+    current = next
+    for (const listener of listeners) listener()
+  }
+
   /** 拉一次快照并转成卡片形状（问题 2：父会话轮次 ∪ 所有子会话轮次去重并集）。 */
   const refresh = async (): Promise<void> => {
     if (inFlight) { again = true; return }
@@ -192,37 +295,8 @@ export function createReviewSource(
         }
       }
       owners = new Map([...byPath.values()].map(f => [f.path, f.owner]))
-      const files = [...byPath.values()]
-        .filter(file => seen.get(file.path) !== file.hash)
-        .map(file => ({
-          path: file.path,
-          added: file.added,
-          removed: file.removed,
-          // hash 必须带出来（keepAll/keepFile 依赖它做内容级「已看过」判定），
-          // 否则投影后的对象里 hash 恒为 undefined → seen 永远写不进 → 文件每次 refresh 重现。
-          hash: file.hash,
-          // git 版不需要逐条 op（旧实现用它做反推与统计），留空数组保持形状兼容。
-          ops: [],
-          // 子会话归属标注（ReviewCard 显示「子 Agent」chip 用）。
-          ...file.ownerLabel === undefined ? {} : { fromSubagent: file.ownerLabel },
-        }))
-      const next: ReviewChanges = {
-        totalAdded: files.reduce((sum, f) => sum + f.added, 0),
-        totalRemoved: files.reduce((sum, f) => sum + f.removed, 0),
-        files,
-        revertOrder: [],
-      }
-      // 内容没变就不通知（避免每次事件都重渲染卡片）。
-      const same = next.totalAdded === current.totalAdded
-        && next.totalRemoved === current.totalRemoved
-        && next.files.length === current.files.length
-        && next.files.every((f, i) => f.path === current.files[i]?.path
-          && f.added === current.files[i]?.added
-          && f.removed === current.files[i]?.removed
-          && f.hash === current.files[i]?.hash)
-      if (same) return
-      current = next
-      for (const listener of listeners) listener()
+      hostFiles = [...byPath.values()]
+      commit()
     } finally {
       inFlight = false
       if (again) { again = false; void refresh() }
@@ -265,6 +339,9 @@ export function createReviewSource(
   })
   void refresh()
   void refreshRecoveries()
+  // S22 第三阶段：编辑器侧审查态变化（接受 / 拒绝 / 新开文件）→ 立刻重新投影（**双向**：
+  // 编辑器一操作，Review 卡不等轮询、不等下一次 RPC 就反映出来）。
+  sync?.onChange(() => { commit() })
 
   return {
     recoveries: { getSnapshot: () => recoveries, subscribe: listener => { recoveryListeners.add(listener); return () => { recoveryListeners.delete(listener) } } },
@@ -285,18 +362,35 @@ export function createReviewSource(
     },
     revertAll: async () => {
       const operationId = crypto.randomUUID()
-      // 问题 2：聚合口径下按**归属会话**分组撤销——父侧文件撤父轮次，子会话文件
-      // 撤各自子会话中当前显示的文件。逐会话调用后汇总。
-      const byOwner = new Map<string, string[]>()
-      for (const file of current.files) {
-        const owner = owners.get(file.path) ?? sessionId
-        const list = byOwner.get(owner) ?? []
-        list.push(file.path)
-        byOwner.set(owner, list)
-      }
+      // S22 第三阶段（用户裁决 2）：「全部撤销」= **只撤销还没处理的块，已接受过的块不动**。
+      // 编辑器持有审查态的文件走编辑器的拒绝路径（按内容反向应用待审块 + 落撤销点可撤销，
+      // 不依赖活轮次）；编辑器**没打开**的文件没有块状态，保持既有 host rollback 路径
+      // （按归属会话分组撤销——父侧文件撤父轮次，子会话文件撤各自子会话轮次）。
+      const syncFiles = syncFilesOf()
+      const listedPaths = current.files.map(file => file.path)
+      const knownPaths = listedPaths.filter(path => syncFiles.has(normalizeReviewPath(path)))
+      const unknownPaths = listedPaths.filter(path => !syncFiles.has(normalizeReviewPath(path)))
       let restored = 0
       let failed = 0
       const problems: string[] = []
+      if (sync !== undefined && knownPaths.length > 0) {
+        // 覆盖判定：编辑器持有的审查文件全都在卡片里 ⇒ 一次 rejectAll；否则逐文件
+        // rejectFile（避免把卡片之外的隐藏文件也一起撤了）。
+        const covered = [...syncFiles.keys()].every(key => listedPaths.some(path => normalizeReviewPath(path) === key))
+        if (covered) {
+          await sync.rejectAll()
+        } else {
+          for (const path of knownPaths) await sync.rejectFile(path)
+        }
+        for (const path of knownPaths) restored += syncFiles.get(normalizeReviewPath(path))?.pending ?? 0
+      }
+      const byOwner = new Map<string, string[]>()
+      for (const path of unknownPaths) {
+        const owner = owners.get(path) ?? sessionId
+        const list = byOwner.get(owner) ?? []
+        list.push(path)
+        byOwner.set(owner, list)
+      }
       await Promise.all([...byOwner.keys()].map(async (owner) => {
         const value = await call<{ ok: boolean; restored: number; failed: number; message?: string }>(
           'corumReview/rollback', { sessionId: owner, paths: byOwner.get(owner), operationId },
@@ -328,6 +422,9 @@ export function createReviewSource(
       // 「点全部保留不生效」就是它）。
       // 记下「当时的内容哈希」：文件之后再变，标记自动失效。
       for (const file of current.files) { seen.set(file.path, file.hash) }
+      // 用户裁决 3：「全部保留」= 所有待审块标为已接受 —— 编辑器侧接受是**纯内存标记**
+      // （不写盘），未在编辑器打开的文件没有块状态，上面的 seen 已是全部动作。
+      sync?.acceptAll()
       current = emptyReviewChanges()
       for (const listener of listeners) listener()
     },
@@ -335,6 +432,10 @@ export function createReviewSource(
       const target = current.files.find(f => f.path === path)
       // 记内容哈希（C1）：该文件之后再被改动时标记自动失效。
       if (target !== undefined) seen.set(path, target.hash)
+      // 用户裁决 4（双向同步）：该文件**在编辑器里打开且有待审块** ⇒ 所有待审块标为已接受；
+      // 没在编辑器打开的文件没有块状态（服务侧查不到该路径 ⇒ no-op），仍按
+      // 「标记已看过」走 —— 两种边界都成立。
+      sync?.acceptFile(path)
       const files = current.files.filter(f => f.path !== path)
       current = {
         totalAdded: files.reduce((sum, f) => sum + f.added, 0),
@@ -345,6 +446,17 @@ export function createReviewSource(
       for (const listener of listeners) listener()
     },
     revertFile: async (path: string) => {
+      // S22 第三阶段（用户裁决 2）：「撤销此文件」= **只撤销还没处理的块、已接受的块不动**。
+      // 编辑器持有该文件的审查态（有待审块）⇒ 走编辑器的拒绝路径（反向应用待审块 +
+      // 落撤销点，可撤销；不依赖活轮次）。编辑器没打开的文件没有块状态，退回既有
+      // host rollback 路径。
+      const entry = syncFilesOf().get(normalizeReviewPath(path))
+      if (sync !== undefined && entry !== undefined && entry.pending > 0) {
+        await sync.rejectFile(path)
+        await refresh()
+        await refreshRecoveries()
+        return { ok: true, reverted: entry.pending, failed: 0, skipped: 0 }
+      }
       // 问题 2：按归属会话路由（子会话文件撤销子会话轮次）。
       const owner = owners.get(path) ?? sessionId
       const value = await call<{ ok: boolean; restored: number; failed: number; message?: string }>(

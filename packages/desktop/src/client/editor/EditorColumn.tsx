@@ -62,6 +62,7 @@ import { EditorBreadcrumb } from './Breadcrumb.tsx'
 import { EditorInlineBanner } from './EditorInlineBanner.tsx'
 import { READONLY_LARGE_FILE_DESCRIPTION, isFileTooLargeError, readonlyBreadcrumbLabel, readonlyLargeFileBannerTitle } from './readonly-large-file.ts'
 import { applyRejectHunks, computeReviewHunks, formatReviewBannerCount, formatReviewHunkTitle, pendingReviewHunks, pickActiveReviewHunk, summarizeReviewHunks, type ReviewHunk } from './review-inline-diff.ts'
+import { type CorumReviewSyncService, type ReviewSyncFileSnapshot, type ReviewSyncHandler } from './review-sync.ts'
 import { ContextWindow, ReferenceBrowser, type ReferenceTargetLocation } from './SymbolSurfaces.tsx'
 import type { CrossFileReferencesResult } from './cross-file-references.ts'
 import { ProjectSearchPanel } from './ProjectSearchPanel.tsx'
@@ -315,6 +316,12 @@ export interface EditorColumnInjected {
    * 返回 `null` = 撤销失败 / 未注入（如实提示错误，不改编辑器内容）。
    */
   undoReviewReject?: ((recoveryId: string) => Promise<UndoReviewRejectResult | null>) | undefined
+  /**
+   * S22 第三阶段 · 与左侧 Review 卡双向同步（cordis 服务 `corumReviewSync`，client/index.ts
+   * 创建并传入）。编辑器把「各审查文件的待审块数」经它发布给 Review 卡，并把 Review 卡触发的
+   * 「保留 / 撤销」转成编辑器里的接受 / 拒绝。缺省（最小测试夹具）时整段 no-op。
+   */
+  reviewSync?: CorumReviewSyncService | undefined
 }
 
 /** S22 撤销点输入（与 host `corumReview/recordReject` 的入参同形，客户端侧不含 sessionId）。 */
@@ -849,7 +856,7 @@ function EditorTabStrip({
   )
 }
 
-function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspaceSource, onBrowserOpenRequest, projectStates, showEditor, editorApi, explorer, readFile, searchProject, readBinary, writeFile, saveFileDialog, mkdirp, deletePath, renamePath, absolutePath, revealPath, addToConversation, addSelectionToConversation, releaseExternalPreview, startWatch, onFileChanged, terminal, fetchReviewFileBefore, recordReviewReject, undoReviewReject, browserOpen, browserUrl, onBrowserOpen, onBrowserClose }: EditorColumnProps & BrowserModeProps & { projectRoot: string | null; workspaceStatus: string; workspaceError?: string | undefined; onBrowserOpenRequest: () => void }): React.ReactElement {
+function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspaceSource, onBrowserOpenRequest, projectStates, showEditor, editorApi, explorer, readFile, searchProject, readBinary, writeFile, saveFileDialog, mkdirp, deletePath, renamePath, absolutePath, revealPath, addToConversation, addSelectionToConversation, releaseExternalPreview, startWatch, onFileChanged, terminal, fetchReviewFileBefore, recordReviewReject, undoReviewReject, reviewSync, browserOpen, browserUrl, onBrowserOpen, onBrowserClose }: EditorColumnProps & BrowserModeProps & { projectRoot: string | null; workspaceStatus: string; workspaceError?: string | undefined; onBrowserOpenRequest: () => void }): React.ReactElement {
   const dark = useDarkTheme()
   const hasRoot = projectRoot !== null
   const rootKey = projectKey(projectRoot ?? '')
@@ -2524,6 +2531,97 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     editorApi.hasUnsavedChanges = () => hasUnsavedEditorTabs(tabsRef.current)
     return () => { editorApi.hasUnsavedChanges = null }
   }, [editorApi])
+
+  // ── S22 第三阶段：AI 修改审查 ↔ 左侧 Review 卡双向同步（cordis 服务 `corumReviewSync`）──
+  // 状态归属在编辑器侧（只有它有 pre-image 与块切分能力）：这里
+  //   ① 把「各审查文件 → 待审 / 总块数」发布给服务（Review 卡据此显示「待审 N 块」，
+  //      待审归零的文件从卡片消失）；
+  //   ② 把 Review 卡触发的「保留 / 撤销」执行成编辑器里的接受 / 拒绝（接受纯内存不写盘、
+  //      拒绝走既有的反向应用 + 撤销点 + 主动刷新路径），保证两侧操作语义一致。
+  // `reviewSync` 未注入（最小测试夹具）时整段 no-op。
+  const reviewLiveRef = useRef({ states: reviewStates, tabs: tabsRef.current })
+  reviewLiveRef.current = { states: reviewStates, tabs: tabsRef.current }
+  const reviewTargetPathRef = useRef<string | null>(null)
+  reviewTargetPathRef.current = reviewTargetTab === null ? null : reviewTargetTab.path
+  const performRejectReviewRef = useRef(performRejectReview)
+  performRejectReviewRef.current = performRejectReview
+  /** 发布给 Review 卡的审查态快照：只含「有审查态且有打开 tab」的文件（没打开的没有块状态）。 */
+  const reviewSyncFiles = useMemo<ReviewSyncFileSnapshot[]>(() => {
+    const tabsByPath = new Map<string, EditorTab>()
+    for (const tab of [...groupA.tabs, ...groupB.tabs]) tabsByPath.set(tab.path, tab)
+    const files: ReviewSyncFileSnapshot[] = []
+    for (const [path, state] of Object.entries(reviewStates)) {
+      const tab = tabsByPath.get(path)
+      if (tab === undefined) continue
+      const hunks = computeReviewHunks(state.baseline, tab.content)
+      files.push({
+        // 原样给编辑器侧路径（带前导 `/`）：服务负责归一给 Review 卡，并按原始键
+        // 把 Review 卡的动作转发回这里（reviewStates 的键就是带前导 `/` 的原始路径）。
+        path,
+        pending: pendingReviewHunks(hunks, state.acceptedIds).length,
+        total: hunks.length,
+      })
+    }
+    return files
+  }, [reviewStates, groupA.tabs, groupB.tabs])
+  useEffect(() => {
+    reviewSync?.publish(reviewSyncFiles)
+  }, [reviewSync, reviewSyncFiles])
+  useEffect(() => {
+    if (reviewSync === undefined) return
+    /** 该文件当前待审块 id（按最新审查态 + tab 内容重算；无审查态 / 未打开 ⇒ 空）。 */
+    const pendingIdsOf = (path: string): string[] => {
+      const live = reviewLiveRef.current
+      const state = live.states[path]
+      if (state === undefined) return []
+      const tab = live.tabs.find(item => item.path === path)
+      if (tab === undefined) return []
+      return pendingReviewHunks(computeReviewHunks(state.baseline, tab.content), state.acceptedIds).map(hunk => hunk.id)
+    }
+    /** 只把 `ids` 里还没接受过的块记入 acceptedIds（纯内存、不写盘）。 */
+    const markAccepted = (path: string, ids: readonly string[]): void => {
+      if (ids.length === 0) return
+      setReviewStates(prev => {
+        const state = prev[path]
+        if (state === undefined) return prev
+        const fresh = ids.filter(id => !state.acceptedIds.includes(id))
+        if (fresh.length === 0) return prev
+        return { ...prev, [path]: { ...state, acceptedIds: [...state.acceptedIds, ...fresh] } }
+      })
+    }
+    /** 拒绝该文件的**待审**块（已接受的块不在待审列表里 ⇒ 不动；走既有拒绝路径）。 */
+    const rejectPath = async (path: string): Promise<void> => {
+      const live = reviewLiveRef.current
+      const state = live.states[path]
+      if (state === undefined) return
+      const tab = live.tabs.find(item => item.path === path)
+      if (tab === undefined) return
+      const ids = pendingIdsOf(path)
+      if (ids.length === 0) return
+      await performRejectReviewRef.current(tab, state, ids)
+    }
+    const handler: ReviewSyncHandler = {
+      acceptFile: (path) => { markAccepted(path, pendingIdsOf(path)) },
+      acceptAll: () => {
+        for (const path of Object.keys(reviewLiveRef.current.states)) markAccepted(path, pendingIdsOf(path))
+      },
+      rejectFile: async (path) => { await rejectPath(path) },
+      rejectAll: async () => {
+        const paths = Object.keys(reviewLiveRef.current.states)
+        // 顺序：当前聚焦文件放最后 —— 「撤销拒绝」只有一个撤销点（最近一次拒绝），
+        // 让它在用户眼前那页上（其余文件的撤销记录仍各自落在 host）。
+        const focused = reviewTargetPathRef.current
+        const ordered = [...paths.filter(path => path !== focused), ...paths.filter(path => path === focused)]
+        for (const path of ordered) await rejectPath(path)
+      },
+    }
+    reviewSync.setHandler(handler)
+    return () => {
+      // 卸载即失去全部审查态（状态在组件内存里）⇒ 注销执行面并清空对外发布。
+      reviewSync.setHandler(null)
+      reviewSync.publish([])
+    }
+  }, [reviewSync])
   useEffect(() => {
     // 未打开文件夹（无根）时不启动项目根递归 watch（切到根后会重新挂载本 effect 启动 watch）。
     if (projectRoot === null) return
