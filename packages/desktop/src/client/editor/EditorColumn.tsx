@@ -65,6 +65,8 @@ import { applyRejectHunks, computeReviewHunks, formatReviewBannerCount, formatRe
 import { ContextWindow, ReferenceBrowser, type ReferenceTargetLocation } from './SymbolSurfaces.tsx'
 import type { CrossFileReferencesResult } from './cross-file-references.ts'
 import { ProjectSearchPanel } from './ProjectSearchPanel.tsx'
+import { QuickPickOverlay } from './QuickPickOverlay.tsx'
+import { QUICK_PICK_MAX_ROWS, recentQuickPickFiles, scanQuickPickFiles, type QuickPickCommand } from './quick-pick.ts'
 import type { MarkdownSyncSourceEditor } from './markdown-scroll-sync.ts'
 import type { ProjectSearchOptions, ProjectSearchResult } from './corum-fs-client.ts'
 import { clampExplorerPinnedHeight, deriveWordHighlightHudView, pinReferenceBrowser, referenceItemWorkspacePath, sliceContextAroundLine, stepWordHighlightIndex, uriToWorkspacePath, type PinnedReferenceSnapshot, type ReferenceGroupWithPath } from './symbol-surfaces-state.ts'
@@ -1063,6 +1065,12 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
   const [findBreadcrumbCount, setFindBreadcrumbCount] = useState<string | null>(null)
   /** 面包屑回溯栈（真实光标落点历史；回溯 ←/→ 唯一入口在面包屑）。 */
   const [navHistory, setNavHistory] = useState<NavHistoryState>({ entries: [], index: -1 })
+  /** S21 快速打开与命令面板：`null`=关闭；`{ initialQuery }` 标记本次唤出的预置输入（`⌘P`='' / `⇧⌘P`='>'）。 */
+  const [quickPick, setQuickPick] = useState<{ initialQuery: string } | null>(null)
+  /** 一次 BFS 扫描得到的全部候选文件（工作区相对路径 + 所属根，切根后旧结果视为空）。 */
+  const [quickPickScan, setQuickPickScan] = useState<{ root: string; files: string[] }>({ root: '', files: [] })
+  const [quickPickScanning, setQuickPickScanning] = useState(false)
+  const quickPickScanSeqRef = useRef(0)
   /** git 状态摘要（`gitCore` RPC；拿不到 = null，对应文案降级省略）。 */
   const [gitSummary, setGitSummary] = useState<GitStatusSummary | null>(null)
   /** 资源管理器外部触发根目录新建输入行的信号（tab 条 `+` 已改为新建未命名内存 tab，不再触发它，保留给 ExplorerPane 兼容 prop）。 */
@@ -2911,6 +2919,113 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     splitTabToRight('A', path)
   }, [splitTabToRight])
 
+  // ── S21 快速打开（⌘P）与命令面板（⇧⌘P）────────────────────────────────────
+  // 一个浮层 + 按前缀切模式（用户裁决 1/2）：`⌘P` 空输入、`⇧⌘P` 预置 `>`；无前缀只列文件、`>` 只列命令、`:` 跳行。
+  // 数据源走客户端 BFS（复用现有 `corumFs/list`，不新增 host RPC）；上限 20000 文件 / 15 秒墙钟（`quick-pick.ts`）。
+  // 快捷键只在编辑器列内生效（`isEditorShortcutInScope`，与 `⌘O` / `⌘N` 同款守卫）。
+  /** 回焦到编辑器（关闭浮层后）：优先真实 Monaco 输入区，jsdom / 预览态下无该节点时静默跳过。 */
+  const restoreEditorFocus = useCallback(() => {
+    requestAnimationFrame(() => {
+      const host = editorMainRef.current?.querySelector('[data-monaco-editor]')
+      const target = host?.querySelector('.native-edit-context, textarea.inputarea') as HTMLElement | null
+      target?.focus()
+    })
+  }, [])
+
+  const closeQuickPick = useCallback((opts?: { restoreFocus?: boolean }) => {
+    quickPickScanSeqRef.current++
+    setQuickPick(null)
+    setQuickPickScanning(false)
+    if (opts?.restoreFocus !== false) restoreEditorFocus()
+  }, [restoreEditorFocus])
+
+  const openQuickPick = useCallback((initialQuery: string) => {
+    if (projectRoot === null) return
+    setQuickPick({ initialQuery })
+    const root = projectRoot
+    // 同根已有扫描结果就复用（切根则清空重扫）；打开期间的新旧扫描用 seq 作废。
+    setQuickPickScan(prev => (prev.root === root ? prev : { root, files: [] }))
+    const seq = ++quickPickScanSeqRef.current
+    setQuickPickScanning(true)
+    void (async () => {
+      const result = await scanQuickPickFiles(explorer.listDir, {
+        isCancelled: () => seq !== quickPickScanSeqRef.current,
+      })
+      if (seq !== quickPickScanSeqRef.current) return
+      setQuickPickScan({ root, files: result.files })
+      setQuickPickScanning(false)
+    })()
+  }, [projectRoot, explorer.listDir])
+
+  const quickPickOpenedPaths = useMemo(() => new Set([...groupA.tabs, ...groupB.tabs].map(tab => tab.path)), [groupA.tabs, groupB.tabs])
+  const quickPickRecent = useMemo(
+    () => recentQuickPickFiles(navHistory.entries, path => !isNonTreeEditorPath(path), QUICK_PICK_MAX_ROWS),
+    [navHistory],
+  )
+
+  const quickPickOpenFile = useCallback((path: string, opts?: { right?: boolean }) => {
+    closeQuickPick({ restoreFocus: false })
+    if (opts?.right === true) splitTabToRight(effectiveFocusGroup, path)
+    else void openFileInGroup(effectiveFocusGroup, path, { pin: true })
+    restoreEditorFocus()
+  }, [closeQuickPick, splitTabToRight, openFileInGroup, effectiveFocusGroup, restoreEditorFocus])
+
+  /** 当前文件「引用到上下文」：复用文件树右键同一条 `onAddToChat`（`@path` 进当前会话草稿）。 */
+  const quickPickCiteCurrentFile = useCallback(() => {
+    if (activePath === null || isNonTreeEditorPath(activePath)) return
+    onAddToChat(activePath)
+  }, [activePath, onAddToChat])
+
+  const quickPickRunCommand = useCallback((id: QuickPickCommand['id']) => {
+    closeQuickPick({ restoreFocus: false })
+    if (id === 'editor.toggle-split') toggleSplitEditor()
+    else quickPickCiteCurrentFile()
+    restoreEditorFocus()
+  }, [closeQuickPick, toggleSplitEditor, quickPickCiteCurrentFile, restoreEditorFocus])
+
+  const quickPickJumpLine = useCallback((line: number) => {
+    closeQuickPick({ restoreFocus: false })
+    const monaco = getCorumMonacoInstance()
+    if (monaco?.revealLine !== undefined) monaco.revealLine(line)
+    restoreEditorFocus()
+  }, [closeQuickPick, restoreEditorFocus])
+
+  // `⌘P` / `⇧⌘P`：window capture + 编辑器列作用域守卫（会话输入框等列外输入框内不触发）。
+  // 用物理 `code`（`KeyP`）判键，避开 macOS Option 等产生的非字母键字符；不按 `key` 判（也满足既有源码守卫）。
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.repeat) return
+      if (e.code !== 'KeyP') return
+      const cmd = (e.metaKey && !e.ctrlKey) || (e.ctrlKey && !e.metaKey)
+      if (!cmd || e.altKey) return
+      if (!isEditorShortcutInScope(e.target, editorMainRef.current)) return
+      e.preventDefault()
+      e.stopPropagation()
+      openQuickPick(e.shiftKey ? '>' : '')
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [openQuickPick])
+
+  // `⇧⌘L` 全局「引用到上下文」（用户裁决 4：window capture + preventDefault + stopPropagation 拦截，
+  // 让 Monaco 的 `editor.action.selectHighlights`（选择所有匹配项）收不到这个键 —— 用户明确接受该取舍）。
+  // 作用域与编辑器列一致：会话输入框等列外输入框内不触发（避免打字时误把当前文件塞进草稿）。
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.repeat) return
+      if (e.code !== 'KeyL') return
+      const cmd = (e.metaKey && !e.ctrlKey) || (e.ctrlKey && !e.metaKey)
+      if (!cmd || !e.shiftKey || e.altKey) return
+      if (!isEditorShortcutInScope(e.target, editorMainRef.current)) return
+      if (activePath === null || isNonTreeEditorPath(activePath)) return
+      e.preventDefault()
+      e.stopPropagation()
+      quickPickCiteCurrentFile()
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [quickPickCiteCurrentFile, activePath])
+
   /** 写系统剪贴板（navigator.clipboard → execCommand 兜底），用于 tab 右键「复制路径」。 */
   const copyTabPathToClipboard = useCallback((path: string) => {
     setTabMenu(null)
@@ -4204,6 +4319,24 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
               onCancel={() => { setDialog(null) }}
             />
           )
+      )}
+
+      {/* S21 `SfhTW` / `hJ8wD` 快速打开与命令面板浮层：绝对定位在主行容器内、相对 826 工作区水平居中
+          （x=153 = (826 − 520) / 2）、y=52（距工作区顶 52px，盖住面包屑底部 8px —— 稿面如此）。
+          无遮罩；点外部 / Esc 关闭后焦点归还编辑器（`closeQuickPick`）。 */}
+      {quickPick !== null && (
+        <QuickPickOverlay
+          key={quickPick.initialQuery}
+          initialQuery={quickPick.initialQuery}
+          scanning={quickPickScanning}
+          files={quickPickScan.root === (projectRoot ?? '') ? quickPickScan.files : []}
+          recent={quickPickRecent}
+          openedPaths={quickPickOpenedPaths}
+          onClose={() => { closeQuickPick() }}
+          onOpenFile={quickPickOpenFile}
+          onRunCommand={quickPickRunCommand}
+          onJumpLine={quickPickJumpLine}
+        />
       )}
     </div>
   )

@@ -5,6 +5,7 @@
    圆角裁决（`X6Timl` 圆点口径）：ellipse / dot / dirty / indicator 一律圆形，容器 / 按钮 / tab / 菜单仍 r0。 */
 
 .column {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -2716,3 +2717,194 @@ body[data-ds-dark-theme] .diffView :global(.monaco-editor .inline-deleted-margin
    实机验穿：加这条后 blockquote / li / p / th / td 的 computed fontFamily 全部以 Inter 开头，
    而行内 `code` 与代码块 `pre` 仍是 Mono（它们各有直接声明，继承竞争不过）。 */
 .previewMarkdown.previewMarkdown > div { font-family: 'Inter', var(--dsw-font-family); }
+
+/* ── S21 `SfhTW` / `hJ8wD` 快速打开（⌘P）与命令面板（⇧⌘P）浮层 ─────────────────────────────
+   规格（2026-12-31 逐字段核对 `doc/UXDesign/编辑器.pen`）：
+   - 容器 `hJ8wD`：w520 · 高内容自适应 · `$menu-bg`（light #FFFFFF / dark #1B1B27）·
+     1px `$glass-border-active`（inner）· 阴影 `0 12px 32px #00000080` · r0 · 无 padding/gap · 竖向。
+   - 定位：相对 826 工作区水平居中（x = (826 − 520) / 2 = 153）、y = 52（距工作区顶 52px）。
+     用「left: 50% + margin-left: -260px（−w/2）」相对父容器居中 —— 826 宽时精确落在 x=153
+     （与 `quick-pick.ts` 的 QUICK_PICK_X 同式），面板更宽/更窄时仍居中不跑偏。
+   - 输入行 `NP1Xd` h40/BG `$bg-deep`/bottom 1px `$glass-border`/gap 8/pad [0,12]；
+     列表 `WUK0F` pad [4,0]；item h32/gap 8/pad [0,12]；底栏 `ogIHa` h26/top 1px/gap 12/pad [0,12]。
+   - 所有圆角一律 0（`editor-visual-tokens.test.mjs` 只允许 2 处 999px 圆点）。 */
+
+.qpOverlay {
+  position: absolute;
+  top: 52px;
+  left: 50%;
+  margin-left: -260px;
+  width: 520px;
+  z-index: 900;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  border-radius: 0;
+  background: #FFFFFF;
+  border: 1px solid var(--corum-glass-border-active);
+  box-shadow: 0 12px 32px #00000080;
+}
+body[data-ds-dark-theme] .qpOverlay {
+  background: #1B1B27;
+}
+.qpInputRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  flex: none;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+  background: var(--corum-bg-deep);
+  border-radius: 0;
+}
+.qpSearchIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--corum-brand-accent);
+}
+.qpInput {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  outline: none;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  caret-color: var(--corum-brand-accent);
+}
+.qpHint {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+.qpList {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 4px 0;
+  border-radius: 0;
+  scrollbar-width: thin;
+}
+.qpItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  flex: none;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.qpItemActive {
+  background: var(--corum-accent-tint);
+}
+.qpItemIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: var(--corum-brand-accent);
+}
+.qpItemIcon svg {
+  width: 13px;
+  height: 13px;
+}
+.qpItemLabel {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+}
+.qpItemActive .qpItemLabel {
+  font-weight: 600;
+}
+.qpItemPath {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.qpItemSpacer {
+  flex: 1;
+  min-width: 0;
+  height: 1px;
+}
+.qpItemMeta {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-dimmed);
+  white-space: nowrap;
+}
+.qpItemActive .qpItemMeta {
+  color: var(--corum-brand-accent);
+}
+.qpState {
+  display: flex;
+  align-items: center;
+  height: 32px;
+  flex: none;
+  padding: 0 12px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+.qpFoot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 26px;
+  flex: none;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-top: 1px solid var(--corum-glass-border);
+  background: var(--corum-glass-1);
+  border-radius: 0;
+}
+.qpFootHint {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+.qpFootEsc {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-dimmed);
+  white-space: nowrap;
+}
