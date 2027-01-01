@@ -4507,6 +4507,11 @@ body[data-ds-dark-theme] .graphLane4 { color: var(--corum-file-pink, #FF9BC8); }
 .mainRowCommitDiffOpen > .graphView {
   display: none;
 }
+/* S16 提交头打开的提交 Diff 不经过 S12（`!graphOpen`）⇒ 由本规则把 S8（`.scmView`）藏掉；
+   图谱路由下 S8 已由 `.mainRowGraphOpen > .scmView` 藏掉，本规则不改变既有行为。 */
+.mainRowCommitDiffOpen > .scmView {
+  display: none;
+}
 /* 头 `p91qOL`：h36 · bottom 1px `$glass-border` · `$glass-1` · gap 8 · pad[0,12]。 */
 .commitDiffHead {
   display: flex;

@@ -22,8 +22,8 @@
  *   · 行：h22 · gap 10 · pad[0,10] · center：行号宽 18 右对齐 JetBrains Mono 10.5
  *     `$label-dimmed` + code JetBrains Mono 11.5 `$label-primary`（空行 `$label-dimmed`）。
  * - `blame-hint` `G6f773`：h28 · pad[0,12] · Inter 11 `$label-tertiary`（稿面原文）。
- * - 返回钮回源代码管理；点提交头 ⇒ 在变更图谱里定位该提交（`onOpenCommit`）；
- *   工作区未提交块没有提交可跳转（禁用 + title）。
+ * - 返回钮回源代码管理；点提交头 ⇒ 打开提交 Diff（查看详情 / 打开 diff，`onOpenCommitDiff`，
+ *   不跳变更图谱）；工作区未提交块没有提交可跳转（禁用 + title）。
  * - 全部 CSS `border-radius: 0`（visual-tokens 守门只允许全文件 2 处 999px，已用在别处）。
  *
  * ## 只读
@@ -75,8 +75,8 @@ export interface BlameViewProps {
   loading?: boolean
   /** 重新拉取 Blame（头部刷新钮，只读）。 */
   onRefresh: () => void
-  /** 点击某块提交头 ⇒ 在变更图谱里定位该提交（未提交块不触发）。 */
-  onOpenCommit: (hash: string) => void
+  /** 点击某块提交头 ⇒ 打开该提交的提交 Diff（查看详情 / 打开 diff；未提交块不触发）。 */
+  onOpenCommitDiff: (hash: string) => void
   /** 返回源代码管理（头部 `arrow-left`）。 */
   onBack: () => void
 }
@@ -85,11 +85,11 @@ export interface BlameViewProps {
 function BlameGroup({
   group,
   index,
-  onOpenCommit,
+  onOpenCommitDiff,
 }: {
   group: BlameCommitGroup
   index: number
-  onOpenCommit: (hash: string) => void
+  onOpenCommitDiff: (hash: string) => void
 }): React.ReactElement {
   const bar = barClass(group, index)
   const canJump = !group.isUncommitted && group.hash !== ''
@@ -102,10 +102,10 @@ function BlameGroup({
         type="button"
         className={css.blameCommitHead}
         disabled={!canJump}
-        title={canJump ? `在变更图谱中定位提交 ${group.shortHash}` : BLAME_DISABLED_TITLES.uncommitted}
+        title={canJump ? `查看提交 ${group.shortHash} 的详情与 diff` : BLAME_DISABLED_TITLES.uncommitted}
         data-blame-commit-head={group.isUncommitted ? 'uncommitted' : group.hash}
         data-blame-commit={group.hash}
-        onClick={() => { if (canJump) onOpenCommit(group.hash) }}
+        onClick={() => { if (canJump) onOpenCommitDiff(group.hash) }}
       >
         <span className={`${css.blameCommitBar} ${bar}`} data-blame-bar="" />
         <span className={css.blameCommitHash} data-blame-hash="">{hashText}</span>
@@ -140,7 +140,7 @@ export function BlameView({
   blame,
   loading = false,
   onRefresh,
-  onOpenCommit,
+  onOpenCommitDiff,
   onBack,
 }: BlameViewProps): React.ReactElement {
   const { dir, name } = splitPathParts(file)
@@ -216,7 +216,7 @@ export function BlameView({
             key={`${group.isUncommitted ? 'uncommitted' : group.hash}:${String(group.startLine)}`}
             group={group}
             index={index}
-            onOpenCommit={onOpenCommit}
+            onOpenCommitDiff={onOpenCommitDiff}
           />
         ))}
         {/* blame-hint `G6f773`：稿面原文 */}

@@ -1216,6 +1216,11 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
   /** S16 只读刷新计数（刷新钮 bump；不触发任何写操作）。 */
   const [blameRefreshGen, setBlameRefreshGen] = useState(0)
   /**
+   * S16 里点提交头打开 S18 提交 Diff 时「返回应回到的 Blame 文件」（`null` = 不是从 Blame
+   * 进来的 ⇒ 返回回变更图谱）。提交 Diff 返回后据此回到同一文件的 Blame。
+   */
+  const [commitDiffBackToBlame, setCommitDiffBackToBlame] = useState<string | null>(null)
+  /**
    * S15「Stash」826 全宽独占视图开关（`eQukx`；`false` = 未打开，显示 S8）。
    * 从 S8 头部「更多」菜单的 Stash 项进入，返回时回到源代码管理。
    */
@@ -2121,22 +2126,29 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
   /** S16 Blame 的刷新回调（只读重拉；bump 本地刷新计数即可让 effect 重跑）。 */
   const refreshBlame = useCallback((): void => { setBlameRefreshGen(g => g + 1) }, [])
   /**
-   * 从 Blame 的提交块跳变更图谱并选中该提交：关掉 Blame / 其它子视图，打开 S12 并把
-   * `graphSelectedHash` 预置成目标 hash（S12 数据拉到后「已有选中且仍在列表里则保留」）。
+   * 从 Blame 的提交头打开 S18 提交 Diff（查看详情 / 打开 diff，**不跳变更图谱**）：
+   * 关掉 Blame 并记住返回文件，只设 `commitDiffHash`（`graphOpen` 保持关）。
    */
-  const openGraphAtCommit = useCallback((hash: string): void => {
-    if (hash === '') return
+  const openBlameCommitDiff = useCallback((hash: string): void => {
+    if (hash === '' || blameFile === null) return
+    const backTo = blameFile
     setBlameFile(null)
     setBlameData(null)
-    setLineStage(null)
-    setBranchOpen(false)
-    setBranchSwitchError(null)
+    setCommitDiffBackToBlame(backTo)
+    setCommitDiffHash(hash)
+    setCommitDiffFocus(null)
+  }, [blameFile])
+  /**
+   * 关闭从 Blame 打开的 S18 提交 Diff ⇒ 回到同一文件的 Blame：清掉提交 Diff 状态后把
+   * `blameFile` 还原（Blame 的拉取 effect 会自动重拉）。
+   */
+  const closeBlameCommitDiff = useCallback((): void => {
+    const backTo = commitDiffBackToBlame
     setCommitDiffHash(null)
     setCommitDiffFocus(null)
-    setScmOpen(true)
-    setGraphOpen(true)
-    setGraphSelectedHash(hash)
-  }, [])
+    setCommitDiffBackToBlame(null)
+    if (backTo !== null) setBlameFile(backTo)
+  }, [commitDiffBackToBlame])
   /**
    * 打开 S15 Stash（从 S8 头部「更多」菜单进入；关掉其它子视图）。
    * 826 全宽独占覆盖层（与 S8 / S12 / S13 / S14 / S16 / S18 同一套口径），返回时回 S8。
@@ -4918,6 +4930,25 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
           onBack={closeCommitDiff}
         />
       )}
+      {/* S16 → S18：Blame 提交头打开提交 Diff（用户裁决：hint「点击提交头可查看详情或
+          打开 diff」⇒ 打开提交 Diff，不跳变更图谱）。渲染条件挂在 S18（图谱）路由之后、
+          Blame 路由之前：`graphOpen` 保持关 ⇒ 不出现 S12；`.mainRowCommitDiffOpen` 挂上
+          把 S8 藏掉；返回时 `closeBlameCommitDiff` 还原 `blameFile` 回同一文件的 Blame。 */}
+      {scmOpen && lineStage === null && !graphOpen && commitDiffBackToBlame !== null && commitDiffHash !== null && (
+        <CommitDiffView
+          hash={commitDiffHash}
+          detail={commitDiffDetail}
+          files={commitDiffFiles}
+          loading={commitDiffLoading}
+          focusFile={commitDiffFocus}
+          hasPrev={commitDiffHasPrev}
+          hasNext={commitDiffHasNext}
+          onPrev={() => { commitDiffStep(-1) }}
+          onNext={() => { commitDiffStep(1) }}
+          backLabel="返回 Blame"
+          onBack={closeBlameCommitDiff}
+        />
+      )}
       {/* S16 Blame（`q0n0a` / `aL2YC`）：与 S8/S12/S13/S14/S18 同一套 826 全宽独占覆盖层
           （`.blameView` 绝对定位盖住 `.mainRow` 整行）。从 S8 文件行的 Blame 钮进入；返回时
           回到源代码管理。渲染条件挂在 S8 之后（`scmOpen && lineStage === null && blameFile !== null`，
@@ -4930,7 +4961,7 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
           blame={blameData}
           loading={blameLoading}
           onRefresh={refreshBlame}
-          onOpenCommit={openGraphAtCommit}
+          onOpenCommitDiff={openBlameCommitDiff}
           onBack={closeBlame}
         />
       )}

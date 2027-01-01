@@ -88,7 +88,9 @@ export interface CommitDiffViewProps {
   hasNext: boolean
   onPrev: () => void
   onNext: () => void
-  /** 返回变更图谱（头部 `arrow-left`）。 */
+  /** 返回钮文案（默认「返回变更图谱」；从 S16 提交头进入时传「返回 Blame」）。 */
+  backLabel?: string
+  /** 返回上一屏（头部 `arrow-left`；默认回变更图谱，从 S16 进入时回 Blame）。 */
   onBack: () => void
 }
 
@@ -245,6 +247,7 @@ export function CommitDiffView({
   hasNext,
   onPrev,
   onNext,
+  backLabel = '返回变更图谱',
   onBack,
 }: CommitDiffViewProps): React.ReactElement {
   const bodyRef = useRef<HTMLDivElement | null>(null)
@@ -290,8 +293,8 @@ export function CommitDiffView({
         <button
           type="button"
           className={css.scmHeadBtn}
-          aria-label="返回变更图谱"
-          title="返回变更图谱"
+          aria-label={backLabel}
+          title={backLabel}
           data-commit-diff-back=""
           onClick={onBack}
         >

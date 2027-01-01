@@ -9,7 +9,8 @@
  *    行 h22（行号 18 右对齐 + code 11.5）、blame-hint；
  * 3. 未提交改动块：`isUncommitted` 行聚合为「未提交」块（hash 显示未提交、author 工作区、
  *    提交头禁用不可跳转）；
- * 4. 点某块提交头 ⇒ 跳变更图谱并**选中该提交**（非 HEAD 的提交也能选中）；
+ * 4. 点某块提交头 ⇒ 打开**提交 Diff**（查看详情 / 打开 diff：该提交的详情 + 文件 diff），
+ *    **不跳变更图谱**（S12 不出现）；提交 Diff 的返回钮回 Blame；
  * 5. 返回钮回源代码管理；刷新钮重发只读 `gitCore/fileBlame`；
  * 6. 视图层边界：空文件 / 二进制 / 文件不存在 各自给明确态（不画假行）；
  * 7. 纯函数 `groupBlameLines` / `blameMetaText`（连续同提交分组 / 同 hash 不相邻不合并 / 去重提交数）；
@@ -174,6 +175,16 @@ function makeFetch() {
         success: false, error: '读取提交详情失败', hash: '', shortHash: '', parents: [], author: '', date: '', subject: '', files: [],
       }
       return { ok: true, json: async () => ({ result: { ok: true, value } }) }
+    }
+    if (u.includes('/api/gitCore/commitFileDiff')) {
+      const hash = String(args.hash ?? '')
+      const file = String(args.file ?? '')
+      return { ok: true, json: async () => ({ result: { ok: true, value: {
+        success: true, hash, file, status: 'M',
+        before: hash === H2 ? 'const two = 1\n' : 'const prev = 1\n',
+        after: hash === H2 ? 'export function two() {\n  return 2\n}\n' : 'const next = 1\n',
+        binary: false,
+      } } }) }
     }
     if (u.includes('/api/gitCore/fileBlame')) {
       const file = String(args.file ?? '')
@@ -374,7 +385,7 @@ describe('2 · 视图结构对照 `.pen`（q0n0a / aL2YC）', () => {
     // 块 1（HEAD 提交）：hash / author / time / msg 逐值
     const head1 = groups[0]!.querySelector<HTMLButtonElement>('[data-blame-commit-head]')!
     expect(head1.disabled).toBe(false)
-    expect(head1.getAttribute('title')).toBe('在变更图谱中定位提交 aaaaaaa')
+    expect(head1.getAttribute('title')).toBe('查看提交 aaaaaaa 的详情与 diff')
     expect(head1.querySelector('[data-blame-hash]')!.textContent).toBe('aaaaaaa')
     expect(head1.querySelector('[data-blame-author]')!.textContent).toBe('kukucaiCndy')
     expect(head1.querySelector('[data-blame-time]')!.textContent).toBe('3 分钟前')
@@ -412,33 +423,57 @@ describe('2 · 视图结构对照 `.pen`（q0n0a / aL2YC）', () => {
   })
 })
 
-describe('3 · 点提交头 ⇒ 跳变更图谱并选中该提交', () => {
-  it('★ 点非 HEAD 的提交块（H2）⇒ 关掉 Blame、打开图谱、该提交行 `data-graph-selected="true"`', async () => {
+describe('3 · 点提交头 ⇒ 打开提交 Diff（查看详情 / 打开 diff），不跳变更图谱', () => {
+  it('★ 点非 HEAD 的提交块（H2）⇒ 关掉 Blame、打开提交 Diff（该提交的详情与 diff）、不出现图谱；返回钮回 Blame', async () => {
     await mount()
     await openSourceControl()
     await openBlame('src/both.ts')
     const head2 = container.querySelector<HTMLButtonElement>(`[data-blame-group="${H2}"] [data-blame-commit-head]`)!
     expect(head2.disabled).toBe(false)
+    expect(head2.getAttribute('title')).toBe('查看提交 bbbbbbb 的详情与 diff')
     await act(async () => {
       head2.click()
       await new Promise(r => setTimeout(r, 160))
     })
+    // Blame 关掉；提交 Diff 出现；**不跳变更图谱**（S12 不在 DOM 里）
     expect(container.querySelector('[data-blame-view]')).toBeNull()
     expect(container.querySelector('[class*="mainRowBlameOpen"]')).toBeNull()
-    const graph = container.querySelector<HTMLElement>('[data-graph-view]')!
-    expect(graph).not.toBeNull()
-    // 图谱已选中 H2（不是默认的 HEAD = H3）
-    const row2 = graph.querySelector<HTMLElement>(`[data-graph-row="${H2}"]`)!
-    expect(row2).not.toBeNull()
-    expect(row2.getAttribute('data-graph-selected')).toBe('true')
-    const row3 = graph.querySelector<HTMLElement>(`[data-graph-row="${H3}"]`)!
-    expect(row3.getAttribute('data-graph-selected')).toBeNull()
-    // 详情面板拉到该提交（commitDetail 请求带的 hash = H2）
-    const detailCall = chrome.calls.find(c => c.method === 'gitCore/commitDetail' && c.args.hash === H2)
-    expect(detailCall).toBeTruthy()
+    expect(container.querySelector('[data-graph-view]')).toBeNull()
+    const view = container.querySelector<HTMLElement>('[data-commit-diff-view]')!
+    expect(view).not.toBeNull()
+    expect(view.getAttribute('data-commit-diff-hash')).toBe(H2)
+    expect(container.querySelector('[class*="mainRowCommitDiffOpen"]')).not.toBeNull()
+    // 显示的是该提交的详情与文件 diff
+    expect(view.querySelector('[data-commit-diff-chip]')!.textContent).toContain('bbbbbbb')
+    expect(view.querySelector('[data-commit-diff-title]')!.textContent).toBe('feat: two')
+    expect(view.querySelector('[data-commit-diff-author]')!.textContent).toBe('bob')
+    expect(view.querySelector('[data-commit-diff-time]')!.textContent).toBe('12-03 20:07')
+    expect(view.querySelector('[data-commit-diff-parent]')!.textContent).toBe('父提交 ccccccc')
+    expect(view.querySelector('[data-commit-diff-file="src/both.ts"]')).not.toBeNull()
+    const addedRows = Array.from(view.querySelectorAll<HTMLElement>('[data-commit-diff-row="added"]'))
+    expect(addedRows.length).toBeGreaterThan(0)
+    expect(addedRows.some(el => (el.querySelector('[data-commit-diff-code]')!.textContent ?? '').includes('export function two()'))).toBe(true)
+    // RPC：commitDetail + commitFileDiff 都带 H2
+    expect(chrome.calls.some(c => c.method === 'gitCore/commitDetail' && c.args.hash === H2)).toBe(true)
+    expect(chrome.calls.some(c => c.method === 'gitCore/commitFileDiff' && c.args.hash === H2 && c.args.file === 'src/both.ts')).toBe(true)
+    // 返回钮回 Blame（不是回源代码管理 / 不是回图谱）
+    const back = view.querySelector<HTMLButtonElement>('[data-commit-diff-back]')!
+    expect(back.getAttribute('aria-label')).toBe('返回 Blame')
+    await act(async () => {
+      back.click()
+      await new Promise(r => setTimeout(r, 120))
+    })
+    expect(container.querySelector('[data-commit-diff-view]')).toBeNull()
+    expect(container.querySelector('[class*="mainRowCommitDiffOpen"]')).toBeNull()
+    expect(container.querySelector('[data-graph-view]')).toBeNull()
+    expect(container.querySelector('[class*="mainRowBlameOpen"]')).not.toBeNull()
+    const blameView = container.querySelector<HTMLElement>('[data-blame-view]')!
+    expect(blameView).not.toBeNull()
+    expect(blameView.querySelector('[data-blame-file]')!.textContent).toBe('both.ts')
+    expect(Array.from(blameView.querySelectorAll('[data-blame-group]')).map(g => g.getAttribute('data-blame-group'))).toEqual([H3, H2, 'uncommitted'])
   })
 
-  it('未提交块的头被禁用（点击不跳图谱、不改变视图）', async () => {
+  it('未提交块的头被禁用（点击不打开提交 Diff、不改变视图）', async () => {
     await mount()
     await openSourceControl()
     await openBlame('src/both.ts')
@@ -450,6 +485,7 @@ describe('3 · 点提交头 ⇒ 跳变更图谱并选中该提交', () => {
     })
     expect(container.querySelector('[data-blame-view]')).not.toBeNull()
     expect(container.querySelector('[data-graph-view]')).toBeNull()
+    expect(container.querySelector('[data-commit-diff-view]')).toBeNull()
   })
 })
 
@@ -591,6 +627,10 @@ describe('6 · 源码守卫（CSS 全 r0 / 写门禁表 / 既有守卫不破）'
     expect(editorTsx).toMatch(/scmOpen && lineStage === null && blameFile !== null && \(\s*<BlameView/)
     expect(editorTsx).toMatch(/css\.mainRowBlameOpen/)
     expect(editorTsx).toMatch(/fetchFileBlame/)
+    // 新增：S16 提交头打开的提交 Diff（不经过图谱 ⇒ `!graphOpen`）+ 返回回 Blame
+    expect(editorTsx).toMatch(/scmOpen && lineStage === null && !graphOpen && commitDiffBackToBlame !== null && commitDiffHash !== null && \(\s*<CommitDiffView/)
+    expect(editorTsx).toMatch(/onOpenCommitDiff=\{openBlameCommitDiff\}/)
+    expect(editorTsx).toMatch(/backLabel="返回 Blame"/)
     // SourceControlView：文件行 Blame 钮接上 onOpenBlame
     const scmTsx = readFileSync(join(process.cwd(), 'src/client/editor/SourceControlView.tsx'), 'utf8')
     const scmCode = scmTsx.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')
@@ -602,6 +642,10 @@ describe('6 · 源码守卫（CSS 全 r0 / 写门禁表 / 既有守卫不破）'
     expect(blameViewCode).not.toMatch(/gitCore\//)
     expect(blameViewCode).not.toMatch(/stageFiles|unstageFiles|commitStaged|discardChanges|stageLines|unstageLines|commitFiles|switchBranch|push|pull|fetch/)
     expect(blameViewCode).not.toMatch(/stash/i)
+    // BlameView：提交头接 onOpenCommitDiff（不再有 onOpenCommit）；未提交禁用文案不变
+    expect(blameViewCode).toContain('onOpenCommitDiff')
+    expect(blameViewCode).not.toContain('onOpenCommit(')
+    expect(blameViewCode).toContain('工作区未提交的改动没有提交可跳转')
     // blame.ts 纯数据层不发请求
     const blameCode = blameTs.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')
     expect(blameCode).not.toMatch(/fetch\(/)
