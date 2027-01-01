@@ -466,8 +466,10 @@ describe('2 · 视图结构对照 `.pen`（Pt1ua / LUR7X）', () => {
     const binary = view.querySelector<HTMLElement>('[data-commit-diff-file="bin.dat"]')!
     expect(binary.querySelector('[data-commit-diff-binary="bin.dat"]')!.textContent).toBe('二进制文件不支持文本 diff')
     expect(binary.querySelectorAll('[data-commit-diff-row]').length).toBe(0)
-    // diff-hint 稿面原文
+    // diff-hint 稿面原文（默认路径 = 从图谱进入，文案与改动前逐字一致）
     expect(view.querySelector('[data-commit-diff-hint]')!.textContent).toBe('按提交查看完整 diff；可 Cherry-pick / Revert，或返回变更图谱继续浏览。')
+    // 图谱入口的 hint 走默认 backLabel ⇒ 不应出现 Blame 字样
+    expect(view.querySelector('[data-commit-diff-hint]')!.textContent).not.toContain('返回 Blame')
     // 折叠/展开 file-head（h34 按钮）
     const headBtn = readme.querySelector<HTMLButtonElement>('[data-commit-diff-file-head="docs/README.md"]')!
     expect(headBtn.getAttribute('aria-expanded')).toBe('true')

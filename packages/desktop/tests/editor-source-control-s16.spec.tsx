@@ -459,6 +459,10 @@ describe('3 · 点提交头 ⇒ 打开提交 Diff（查看详情 / 打开 diff�
     // 返回钮回 Blame（不是回源代码管理 / 不是回图谱）
     const back = view.querySelector<HTMLButtonElement>('[data-commit-diff-back]')!
     expect(back.getAttribute('aria-label')).toBe('返回 Blame')
+    // 底部 hint 跟着 backLabel 走：从 Blame 进入 ⇒ 说「返回 Blame」，不再说「返回变更图谱」
+    const blameHint = view.querySelector('[data-commit-diff-hint]')!.textContent
+    expect(blameHint).toContain('返回 Blame')
+    expect(blameHint).not.toContain('返回变更图谱')
     await act(async () => {
       back.click()
       await new Promise(r => setTimeout(r, 120))

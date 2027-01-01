@@ -269,6 +269,9 @@ export function CommitDiffView({
     ? '父提交 （根提交）'
     : `父提交 ${parents[0]!.slice(0, 7)}`
   const loadingFiles = loading || (detailOk && files === null)
+  // 返回钮文案由入口决定（图谱「返回变更图谱」/ Blame「返回 Blame」）；hint 跟着走。
+  // 英文/标识符结尾的 backLabel 后补一个空格（中英混排读起来自然），中文结尾保持原文不变。
+  const hintText = `按提交查看完整 diff；可 Cherry-pick / Revert，或${backLabel}${/[A-Za-z0-9]$/.test(backLabel) ? ' ' : ''}继续浏览。`
 
   // 从文件行进入时滚动到该文件块（jsdom 无 scrollIntoView 时跳过）。
   useEffect(() => {
@@ -409,7 +412,7 @@ export function CommitDiffView({
 
       {/* diff-hint `fbRhD`：h30 · pad[0,12] · Inter 11 `$label-tertiary`（稿面原文）。 */}
       <div className={css.commitDiffHint} data-commit-diff-hint="">
-        按提交查看完整 diff；可 Cherry-pick / Revert，或返回变更图谱继续浏览。
+        {hintText}
       </div>
     </div>
   )
