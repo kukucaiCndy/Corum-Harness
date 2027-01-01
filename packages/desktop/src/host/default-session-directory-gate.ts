@@ -57,7 +57,25 @@ export class DefaultSessionDirectoryGate extends Service {
       terminals: ['spawn', 'startSend'],
       shell: ['run', 'start'],
       corumGit: ['init', 'ensureRepo'],
-      corumReview: ['rollback', 'restoreRollback', 'setRetention', 'snapshot', 'ensureRepo', 'settleRound', 'enqueue', 'persistCapture', 'persistFrozen', 'appendJournal', 'compactJournal', 'compactFrozen', 'pruneRepo', 'applyWorktreeChanges'],
+      // git-core（`@corum/corum-git-core` cordis 服务 `gitCore`，host 侧 RPC 面）：
+      // 写方法全部纳入写门禁（迁移默认会话目录期间拒绝）。`commitFiles` / `switchBranch`
+      // 是 2026-11-26 既有写接口，此前**不在**表内，本次一并补入；`stageFiles` /
+      // `unstageFiles` / `commitStaged` / `discardChanges` 是 2026-12-31 新增的
+      // 源代码管理文件级写接口；`stageLines` / `unstageLines` 是 2026-12-31 第三阶段
+      // 新增的逐行暂存写接口（`git apply --cached`，改 index）；`fetch` / `pull` / `push`
+      // 是 2026-12-31 第四阶段新增的远程写接口（fetch 改 refs/remotes，pull 合并进工作树，
+      // push 写远程）；`switchBranchSafe` 是 2026-12-31 第五阶段新增的分支切换写接口
+      // （带未提交改动保护，走 `git switch` / `--track`）；`stashPush` / `stashApply` /
+      // `stashPop` / `stashDrop` 是 2026-12-31 第九阶段新增的 Stash 写接口（改工作树 /
+      // index / stash 列表；`stashDrop` 永久删除条目）；`resolveConflictFile` /
+      // `finishMerge` / `abortMerge` 是 2026-12-31 第十阶段新增的合并冲突写接口（写工作树
+      // / index / 合并提交 / 中止合并）。`init` 与
+      // `ensureRepoRemote` 最终都走 `init`（实例属性被 guard 包装 ⇒ 内部 this.init
+      // 同样受门禁）。只读 RPC（panelStatus / listChanges / lineDiff / recentLog /
+      // listBranches / branchOverview / status / getPendingGitOperations / aheadBehind /
+      // conflictStatus）与内存记账（recordGitOperation）不需要门禁。
+      gitCore: ['init', 'commitFiles', 'switchBranch', 'switchBranchSafe', 'stageFiles', 'unstageFiles', 'commitStaged', 'discardChanges', 'stageLines', 'unstageLines', 'fetch', 'pull', 'push', 'stashPush', 'stashApply', 'stashPop', 'stashDrop', 'resolveConflictFile', 'finishMerge', 'abortMerge'],
+      corumReview: ['rollback', 'restoreRollback', 'recordReject', 'undoReject', 'setRetention', 'snapshot', 'ensureRepo', 'settleRound', 'enqueue', 'persistCapture', 'persistFrozen', 'appendJournal', 'compactJournal', 'compactFrozen', 'pruneRepo', 'applyWorktreeChanges'],
       corumSessionArchive: ['importZip', 'deleteSession'],
     }
     for (const [name, methods] of Object.entries(services)) {

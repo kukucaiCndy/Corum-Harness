@@ -53,7 +53,7 @@ export interface ModelSelectCss {
   itemCheck: string
 }
 
-export function ModelSelectWithEffort({ groups, value, onChange, css, ariaLabel, disabled }: {
+export function ModelSelectWithEffort({ groups, value, onChange, css, ariaLabel, disabled, effortLabelOverride }: {
   groups: readonly ModelProviderGroup[]
   /** 当前选中（'' provider/model = 跟随 Agent 默认，由调用方解析）。 */
   value: ModelRouteSelection | null
@@ -61,6 +61,8 @@ export function ModelSelectWithEffort({ groups, value, onChange, css, ariaLabel,
   css: ModelSelectCss
   ariaLabel: string
   disabled?: boolean
+  /** 未手选模型/档位时的副标文案覆盖（如空态默认显示「默认」）。 */
+  effortLabelOverride?: string
 }) {
   const [open, setOpen] = useState(false)
   const [pane, setPane] = useState<'root' | 'model' | 'effort'>('root')
@@ -77,7 +79,7 @@ export function ModelSelectWithEffort({ groups, value, onChange, css, ariaLabel,
   const effectiveEffort = value?.reasoningEffort ?? reasoning?.defaultEffort
   const effortName = reasoning === undefined
     ? undefined
-    : reasoning.efforts.find((e) => e.id === effectiveEffort)?.name ?? effectiveEffort
+    : (effortLabelOverride ?? reasoning.efforts.find((e) => e.id === effectiveEffort)?.name ?? effectiveEffort)
 
   // 点面板外部 / Esc 关闭（Esc 在子面板先返回 root）。
   useEffect(() => {
@@ -132,7 +134,7 @@ export function ModelSelectWithEffort({ groups, value, onChange, css, ariaLabel,
       >
         <span className={css.triggerName}>{modelLabel}</span>
         {effortName !== undefined && <span className={css.triggerEffort}>· {effortName}</span>}
-        <ChevronDown size={14} className={css.chevron} />
+        <ChevronDown size={16} className={css.chevron} />
       </button>
       {open && (
         <div className={css.panel} role="menu" aria-label={ariaLabel}>

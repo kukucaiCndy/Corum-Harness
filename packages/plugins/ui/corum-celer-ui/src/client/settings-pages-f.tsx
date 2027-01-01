@@ -23,8 +23,10 @@
  */
 import { useCallback, useEffect, useState } from 'react'
 import type { ReactElement } from 'react'
+import { ChevronRight } from 'lucide-react'
 import { Card, EmptyNote, ErrorLine, FootNote, Sec } from './settings-controls.tsx'
 import { useAsyncAction, useNamespace } from './settings-hooks.ts'
+import type { ProjectOption } from './settings-face.ts'
 import type { SettingsPageProps } from './SettingsCenter.tsx'
 import css from './SettingsCenter.module.css'
 
@@ -332,61 +334,72 @@ export function MemorySettingsPage({ face }: SettingsPageProps): ReactElement {
   )
 }
 
-/* ── S2 智能体记忆 / S4 项目经验（降级）────────────────────────── */
+/* ── S2 智能体记忆 / S4 项目经验（真实列表 + 空间页入口）────────── */
 
-/** 设计稿列表行的占位结构（数据不可用时按稿渲染、禁用）。 */
-interface MemListRowSpec {
+/** 记忆列表行（S2/S4 共用；行尾带 chevron ⇒ 点进二级空间页）。 */
+interface MemListRow {
   readonly key: string
   readonly initials: string
+  readonly name: string
   readonly role: string
   readonly n: string
   readonly note: string
 }
 
-/** S2 设计稿的 5 行（开启记忆的 Agent）。 */
-const DESIGN_AGENT_ROWS: readonly MemListRowSpec[] = [
-  { key: 'pm', initials: 'PM', role: '项目统筹 · 需求拆解', n: '42 条', note: '长期为主' },
-  { key: 'dev', initials: 'DV', role: '编码实现 · 重构', n: '51 条', note: '含 12 条永久' },
-  { key: 'qa', initials: 'QA', role: '验证 · 回归', n: '23 条', note: '长期为主' },
-  { key: 'res', initials: 'RS', role: '调研 · 选型', n: '12 条', note: '多为临时' },
-  { key: 'rev', initials: 'RV', role: '代码审查', n: '—', note: '尚未沉淀' },
-]
+/** 名称首字母缩写（头像用的 1-2 个大写字母）。 */
+function initialsOf(name: string): string {
+  const latin = name.replace(/[^A-Za-z]/g, '')
+  if (latin.length >= 2) return latin.slice(0, 2).toUpperCase()
+  return name.slice(0, 2).toUpperCase()
+}
 
-/** S4 设计稿的 5 行（有经验的项目）。 */
-const DESIGN_PROJECT_ROWS: readonly MemListRowSpec[] = [
-  { key: 'ch', initials: 'CH', role: '主仓 · 开源桌面端 · 4 个 Agent', n: '38 条', note: '长期为主' },
-  { key: 'kd', initials: 'KD', role: '分叉仓 · Agent OS · 6 个 Agent', n: '27 条', note: '含 10 条永久' },
-  { key: 'cs', initials: 'CS', role: '官网重构 · 营销页 · 2 个 Agent', n: '13 条', note: '多为短期' },
-  { key: 'ds', initials: 'DS', role: '组件库 · 视觉规范 · 3 个 Agent', n: '8 条', note: '长期为主' },
-  { key: 'pm', initials: 'PM', role: '插件市场 · 目录运营 · 2 个 Agent', n: '—', note: '尚未沉淀' },
-]
-
-/** 记忆列表（S2/S4 共用的降级骨架）。 */
-function MemList({ rows, hint }: { rows: readonly MemListRowSpec[]; hint: string }): ReactElement {
+/** 汇总卡（hint + 三个统计；拿不到的数字留 `—`）。 */
+function MemSumCard({ hint, stats }: {
+  hint: string
+  stats: readonly { readonly v: string; readonly k: string }[]
+}): ReactElement {
   return (
     <Card>
       <span className={css.memHint} style={{ lineHeight: 1.35 }}>{hint}</span>
       <div className={css.memSumRow}>
-        <span className={css.memStat}><span className={css.memStatV}>—</span><span className={css.memStatK}>已开记忆</span></span>
-        <span className={css.memStat}><span className={css.memStatV}>—</span><span className={css.memStatK}>有记忆的</span></span>
-        <span className={css.memStat}><span className={css.memStatV}>—</span><span className={css.memStatK}>记忆总条数</span></span>
+        {stats.map(s => (
+          <span key={s.k} className={css.memStat}>
+            <span className={css.memStatV}>{s.v}</span>
+            <span className={css.memStatK}>{s.k}</span>
+          </span>
+        ))}
       </div>
-      {rows.map((r, i) => (
+    </Card>
+  )
+}
+
+/** 列表卡（真实行；行尾 chevron 表示可进入二级空间页）。 */
+function MemRowsCard({ rows, onOpen }: {
+  rows: readonly MemListRow[]
+  onOpen?: ((row: MemListRow) => void) | undefined
+}): ReactElement {
+  return (
+    <Card>
+      {rows.map(r => (
         <button
           key={r.key}
           type="button"
           className={css.memListRow}
-          data-off={i === rows.length - 1 ? 'true' : 'false'}
-          disabled
+          disabled={onOpen === undefined}
+          onClick={() => { onOpen?.(r) }}
         >
           <span className={css.avatar} data-size="sm">{r.initials}</span>
           <span className={css.memListMeta}>
+            <span className={css.memListNl}>
+              <span className={css.memListName}>{r.name}</span>
+            </span>
             <span className={css.memListRole}>{r.role}</span>
           </span>
           <span className={css.memListStat}>
             <span className={css.memListN}>{r.n}</span>
             <span className={css.memListNote}>{r.note}</span>
           </span>
+          <ChevronRight size={16} strokeWidth={2} className={css.memListChev} aria-hidden />
         </button>
       ))}
     </Card>
@@ -394,19 +407,20 @@ function MemList({ rows, hint }: { rows: readonly MemListRowSpec[]; hint: string
 }
 
 /**
- * 记忆 · 智能体记忆（设计稿 `K3x6l`）。
+ * 记忆 · 智能体记忆（设计稿 `uxcrL` / `K3x6l`）。
  *
  * 数据面：`corumAgent/listProfiles` 在 celer 下**可达**（2026-12-25 实测：返回 40 个
  * preset，每行带 `memoryEnabled`；`memory/listFacts` 也 200）。本页据此列出
- * 「开启了记忆的 Agent」——**每行都是真数据**（昵称 / 职责），不再渲设计稿的假名单。
+ * 「开启了记忆的 Agent」——**每行都是真数据**（昵称 / 职责）。行尾 chevron 打开
+ * S3「记忆空间」二级页（`onOpenMemorySpace`）。
  * 每 Agent 的记忆条数设计稿有（「42 条」），但 `listFacts` 不按 Agent 汇总 ⇒ 该列
  * 留 `—`，不编数字。
  *
  * @param props - 设置页外壳（用其 `rpc`）。
  * @returns 页面。
  */
-export function MemoryAgentsPage({ face }: SettingsPageProps): ReactElement {
-  const [rows, setRows] = useState<readonly MemListRowSpec[] | null>(null)
+export function MemoryAgentsPage({ face, onOpenMemorySpace }: SettingsPageProps): ReactElement {
+  const [rows, setRows] = useState<readonly MemListRow[] | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -419,13 +433,17 @@ export function MemoryAgentsPage({ face }: SettingsPageProps): ReactElement {
         )
         if (!alive) return
         const enabled = (res?.profiles ?? []).filter(p => p.memoryEnabled === true)
-        setRows(enabled.map(p => ({
-          key: p.id,
-          initials: initialsOf(p.nickname ?? p.id),
-          role: [p.nickname ?? p.id, p.title].filter(part => part !== undefined && part !== '').join(' · '),
-          n: '—',
-          note: '记忆已开',
-        })))
+        setRows(enabled.map((p) => {
+          const name = p.nickname ?? p.id
+          return {
+            key: p.id,
+            initials: initialsOf(name),
+            name,
+            role: p.title !== undefined && p.title !== '' ? p.title : '已开启记忆',
+            n: '—',
+            note: '记忆已开',
+          }
+        }))
         setError(null)
       } catch (cause) {
         if (!alive) return
@@ -440,52 +458,96 @@ export function MemoryAgentsPage({ face }: SettingsPageProps): ReactElement {
   return (
     <>
       <Sec title="开启了记忆的 Agent">
+        <MemSumCard
+          hint="每个 Agent 有自己的记忆空间（跨会话、跨项目的方法论）。项目内的经验去「项目经验」看。"
+          stats={[
+            { v: rows === null ? '—' : String(rows.length), k: '已开记忆' },
+            { v: '—', k: '有记忆的' },
+            { v: '—', k: '记忆总条数' },
+          ]}
+        />
+      </Sec>
+      <Sec title="Agent 列表">
         {error !== null
           ? <Card><ErrorLine>{`记忆列表读取失败：${error}`}</ErrorLine></Card>
           : rows === null
             ? <Card><EmptyNote>加载中…</EmptyNote></Card>
             : rows.length === 0
               ? <Card><EmptyNote>没有开启记忆的 Agent——到「Agent 预设」里给某个 Agent 打开记忆。</EmptyNote></Card>
-              : <MemList rows={rows} hint="每个 Agent 有自己的记忆空间（跨会话、跨项目的方法论）。项目内的经验去「项目经验」看。" />}
-      </Sec>
-      <Sec title="Agent 列表">
-        <Card>
-          {rows === null
-            ? <EmptyNote>{error === null ? '加载中…' : 'Agent 列表不可用（宿主 RPC 未响应）。'}</EmptyNote>
-            : <EmptyNote>{rows.length === 0 ? '暂无开启了记忆的 Agent。' : `共 ${String(rows.length)} 个 Agent 开启了记忆（记忆条数未按 Agent 汇总，留 —）。`}</EmptyNote>}
-        </Card>
+              : (
+                <MemRowsCard
+                  rows={rows}
+                  onOpen={(row) => { onOpenMemorySpace?.({ agentId: row.key, agentName: row.name }) }}
+                />
+              )}
       </Sec>
       <FootNote>记忆维度只归属 Agent：在编码（IDE）组合中可查看每个 Agent 的已沉淀记忆。</FootNote>
     </>
   )
 }
 
-/** 名称首字母缩写（头像用的 1-2 个大写字母）。 */
-function initialsOf(name: string): string {
-  const latin = name.replace(/[^A-Za-z]/g, '')
-  if (latin.length >= 2) return latin.slice(0, 2).toUpperCase()
-  return name.slice(0, 2).toUpperCase()
-}
-
 /**
- * 记忆 · 项目经验（设计稿 `eDzI4`）。
+ * 记忆 · 项目经验（设计稿 `IkDjp` / `eDzI4`）。
  *
- * 与 2026-09-22「移除项目记忆」裁决冲突 ⇒ 页内事实陈述（骨架按稿、整组禁用）。
- * @param _props - 无数据面。
+ * 与 2026-09-22「移除项目记忆」裁决一致：项目维度已从记忆后端移除（经验归属
+ * Agent）。本页的「有经验的项目」列表改用 `workspaces` 的真实工作区名（`face.projects`）
+ * 作为项目来源；行尾 chevron 打开 S5「项目经验空间」二级页（空态表格 + 事实说明）。
+ *
+ * @param props - 设置页外壳（用其 `projects` 只读面）。
  * @returns 页面。
  */
-export function MemoryProjectPage(_props: SettingsPageProps): ReactElement {
+export function MemoryProjectPage({ face, onOpenProjectExperience }: SettingsPageProps): ReactElement {
+  const [projects, setProjects] = useState<readonly ProjectOption[] | null>(
+    face.projects === undefined ? [] : null,
+  )
+
+  useEffect(() => {
+    if (face.projects === undefined) {
+      setProjects([])
+      return
+    }
+    const read = (): void => { setProjects(face.projects?.list() ?? []) }
+    read()
+    const off = face.projects.subscribe(read)
+    return off
+  }, [face])
+
+  const rows: readonly MemListRow[] = (projects ?? []).map(p => ({
+    key: p.id,
+    initials: initialsOf(p.name),
+    name: p.name,
+    role: p.path !== '' ? p.path : '工作区项目',
+    n: '—',
+    note: '暂无项目经验',
+  }))
+
   return (
     <>
       <Sec title="有经验的项目">
-        <MemList rows={DESIGN_PROJECT_ROWS} hint="每个项目有自己的经验空间（项目内所有 Agent 共享、跨会话、跨成员）。点进去可以按来源 Agent 查看，并对单条做修剪或改档。" />
+        <MemSumCard
+          hint="每个项目有自己的经验空间（项目内所有 Agent 共享、跨会话、跨成员）。点进去可以按来源 Agent 查看，并对单条做修剪或改档。"
+          stats={[
+            { v: projects === null ? '—' : String(projects.length), k: '项目数' },
+            { v: '—', k: '有经验的' },
+            { v: '—', k: '经验总条数' },
+          ]}
+        />
       </Sec>
       <Sec title="项目列表">
-        <Card>
-          <EmptyNote>项目维度已移除：经验归属 Agent，请到「智能体记忆」查看。</EmptyNote>
-        </Card>
+        {face.projects === undefined
+          ? <Card><EmptyNote>工作区列表不可用：项目维度已移除，经验归属 Agent 记忆。</EmptyNote></Card>
+          : projects === null
+            ? <Card><EmptyNote>加载中…</EmptyNote></Card>
+            : rows.length === 0
+              ? <Card><EmptyNote>暂无项目（还没有工作区）。</EmptyNote></Card>
+              : (
+                <MemRowsCard
+                  rows={rows}
+                  onOpen={(row) => { onOpenProjectExperience?.({ projectName: row.name }) }}
+                />
+              )}
       </Sec>
-      <FootNote>该维度不再提供数据。</FootNote>
+      <FootNote>项目维度已移除：经验归属 Agent 记忆（到「智能体记忆」查看）。</FootNote>
     </>
   )
 }

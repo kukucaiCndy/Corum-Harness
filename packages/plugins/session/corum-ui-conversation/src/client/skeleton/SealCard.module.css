@@ -1,27 +1,59 @@
-/* 角封展开态 · 卡 1（设计源 `AI 会话.pen` → `pg00400`「show · 态1 卡1」）。
-   208 宽 · `#1E1E2B` · gap 12 · pad [16,16,28,16]；从输入卡左缘向上弹出。 */
+/* 角封展开态 · 卡 1 / 卡 2（设计源 `AI 会话.pen` → `uqkB6` 空态稿 `njR6p` / `ak63p` + `cYrng` / `ryDvX`）。
+   布局不变：所有段、1px 分隔线、骨架恒渲染；字段缺席只换灰色「—」。
+   高度由卡片根 inline style 给定（档 A 380 / 档 B 458），卡 1 与卡 2 严格同一 height。 */
 .card {
   position: absolute;
-  bottom: calc(100% + 8px);
-  left: 0;
-  z-index: 6;
+  /* 绝对定位包含块是输入卡 padding box ⇒ bottom: calc(100% + 1px) 使 border-box 底边与输入框顶共线。 */
+  bottom: calc(100% + 1px);
+  left: -1px;
+  z-index: 8;
   display: flex;
   flex-direction: row;
-  align-items: stretch;
+  align-items: flex-start;
   box-sizing: border-box;
   width: 208px;
-  border: 1px solid var(--corum-glass-border, rgba(255, 255, 255, 0.08));
-  border-radius: 14px;
+  border: 1px solid rgba(242, 239, 229, 0.18);
+  border-radius: 0;
   background: #1E1E2B;
-  box-shadow: 0 18px 44px #00000080;
+  box-shadow: 0 18px 46px #00000080;
+  transition: width 180ms cubic-bezier(.16, 1, .3, 1);
 }
 
-/* 卡 2（设计稿 `pg00400` 态 2：**同容器加宽到 720** = 左列 208 原样 + 右列 512 增量）。 */
+/* 卡 2：与输入框（包含块 `[data-composer-card]`）同宽、左右缘对齐。
+   绝对定位包含块是输入卡 padding box（比 border-box 左右各窄 1px）：
+   `.card` 的 `left: -1px` 已使 border-box 左缘对齐输入卡左缘（差 0px），
+   故宽度取 `calc(100% + 2px)` 使 border-box 右缘也对齐输入卡右缘（差 0px）。 */
 .card[data-expanded='true'] {
-  width: 720px;
+  width: calc(100% + 2px);
+  max-width: none;
+  box-sizing: border-box;
 }
 
-/* 左列（卡 1 的 208 列；展开后原样保留 —— 「卡 2 不是替换卡 1，而是卡 1 的延伸」）。 */
+.biteClip {
+  position: absolute;
+  left: -1px;
+  bottom: -1px;
+  width: 18.5px;
+  height: 18.5px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.bite {
+  position: absolute;
+  left: -18.5px;
+  top: 0;
+  width: 37px;
+  height: 37px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: #0A0A12;
+}
+
+/* 左列（卡 1 的 208 列；卡 2 里同构原样保留）：pad [16,16,28,16]，gap 12。
+   结构固定 ctx(64) → div(1) → compress(21) → metrics(37) → div(1) → subs(152/230)：
+   档 A：64+1+21+37+1+152 + 5*12 = 336 + pad 上下 44 = 380 精确闭合；
+   档 B：subs=230 ⇒ 336-152+230=414 + 44 = 458 精确闭合。 */
 .left {
   display: flex;
   flex: none;
@@ -34,6 +66,8 @@
 
 .ctx {
   display: flex;
+  flex: none;
+  height: 64px;
   gap: 12px;
   align-items: flex-start;
 }
@@ -65,20 +99,21 @@
   color: #F2EFE5;
   font-size: calc(13px * var(--corum-ui-font-scale, 1));
   font-weight: 700;
-  line-height: 1;
+  line-height: 1.2;
 }
 
 .ringKey {
   color: #969188;
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
-  line-height: 1;
+  line-height: 1.2;
 }
 
 .legend {
   display: flex;
   flex: 1 1 auto;
+  height: 64px;
   flex-direction: column;
-  gap: 2px;
+  justify-content: space-between;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -86,9 +121,11 @@
 
 .legendRow {
   display: flex;
+  height: 13px;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  line-height: 13px;
 }
 
 .legendName {
@@ -100,9 +137,11 @@
 }
 
 .dot {
+  flex: none;
   width: 4px;
   height: 4px;
   border-radius: 50%;
+  corner-shape: round;
 }
 
 .legendValue {
@@ -110,51 +149,135 @@
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
 }
 
+/* 空态统一灰：值 / 标题 / 占位统一 #676257 */
+.valueMuted {
+  color: #676257 !important;
+}
+
 .divider {
   display: block;
+  flex: none;
+  width: 100%;
   height: 1px;
   background: #F2EFE524;
 }
 
+/* 「压缩」行（恒显示）：高 21、左右横排 */
+.compress {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  height: 21px;
+}
+
+.compressLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.compressText {
+  color: #969188;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  line-height: 13px;
+  white-space: nowrap;
+}
+
+.compressBtn {
+  flex: none;
+  padding: 4px 8px;
+  border: 1px solid #F2EFE524;
+  border-radius: 0;
+  background: transparent;
+  color: #676257;
+  font-family: inherit;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 700;
+  line-height: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+  /* 固定 40×21（外宽含描边；内宽 24 放得下 2 个 11px 汉字 + letter-spacing） */
+  width: 40px;
+  height: 21px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.compressBtnActive {
+  border-color: #F2EFE552;
+  color: var(--celer-brand-accent, #A9ACFF);
+}
+
+.compressBtnActive:hover {
+  background: rgba(169, 172, 255, 0.12);
+}
+
+/* 两格指标：恒渲染「缓存命中」「费用预估」 */
 .metrics {
   display: flex;
+  flex: none;
+  width: 100%;
+  height: 37px;
   gap: 12px;
 }
 
 .metric {
   display: flex;
+  flex: 1;
   flex-direction: column;
   gap: 3px;
+  min-width: 0;
 }
 
 .metricKey {
   color: #969188;
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  line-height: 13px;
 }
 
 .metricValue {
   color: #F2EFE5;
   font-size: calc(17px * var(--corum-ui-font-scale, 1));
   font-weight: 700;
+  line-height: 21px;
 }
 
+/* 子 Agent 段（恒渲染）：档 A 高 152 / 档 B 高 230 */
 .subs {
   display: flex;
+  flex: none;
   flex-direction: column;
   gap: 9px;
+  width: 100%;
+  height: 152px;
+}
+
+.subsTall {
+  height: 230px;
 }
 
 .subsHead {
   display: flex;
-  align-items: baseline;
+  flex: none;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
+  height: 13px;
+  line-height: 13px;
 }
 
 .subsTitle {
   color: #A7A299;
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
   font-weight: 700;
+  letter-spacing: 0.4px;
 }
 
 .subsTotal {
@@ -164,98 +287,387 @@
 
 .subRow {
   display: flex;
-  align-items: center;
+  flex: none;
+  align-items: flex-start;
   gap: 8px;
+  height: 30px;
+}
+
+/* 6px 圆点 + 上 5px 偏移，与第一行 12px 名字视觉中线对齐。 */
+.subDotWrap {
+  display: block;
+  flex: none;
+  width: 6px;
+  height: 11px;
+  padding-top: 5px;
+  line-height: 0;
+  box-sizing: border-box;
 }
 
 .subDot {
-  flex: none;
+  display: block;
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #6E6960;
+  corner-shape: round;
+}
+
+.subBody {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 
 .subName {
   color: #F2EFE5;
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
   font-weight: 700;
+  line-height: 15px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* ── 卡 2 右列（设计稿 `pg00400` 态 2：512 增量 · pad[16,20] · gap 16）───────── */
+.subStatus {
+  color: #969188;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  line-height: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subsLink {
+  display: block;
+  flex: none;
+  width: 100%;
+  height: 13px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: #A9ACFF;
+  font-family: inherit;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 700;
+  line-height: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.subsLink:hover {
+  color: #C2C4FF;
+}
+
+.subsPlain {
+  display: block;
+  flex: none;
+  color: #969188;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 700;
+  line-height: 13px;
+}
+
+/* 子 Agent 空态占位骨架（`njR6p` xi4SZ / `ak63p` tFxkS）：
+   档 A 高 152 - 头 13 - gap 9 = 130；3 行 30 + 2*9 + hint 13 = 121（底留 9px 余量）。
+   档 B 高 230 - 头 13 - gap 9 = 208；5 行 30 + 4*9 + 9 + hint 13 = 208 精确闭合。 */
+.subsEmpty {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  height: 130px;
+}
+
+.subsEmptyTall {
+  height: 208px;
+}
+
+.subPhRow {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+}
+
+.subPhDot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: #3A3833;
+}
+
+.subPhText {
+  color: #676257;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  line-height: 14px;
+}
+
+.subsEmptyHint {
+  color: #676257;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  line-height: 13px;
+}
+
+/* ── 卡 2 右列（`ak63p` `rmDEG`：511 宽 · pad[16,20] · 左右 1px 竖线 #F2EFE52E） ─ */
+.vDivider {
+  flex: none;
+  align-self: stretch;
+  width: 1px;
+  background: #F2EFE52E;
+}
+
 .right {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: 16px;
+  justify-content: space-between;
   box-sizing: border-box;
+  height: 100%;
   min-width: 0;
   padding: 16px 20px;
-  border-left: 1px solid #F2EFE524;
 }
 
-.rightBlock {
+.rowTop {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  gap: 24px;
+  height: 153px;
+}
+
+.readoutBlock {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 14px;
+  width: 242px;
+}
+
+.readoutGrid {
   display: flex;
   flex-direction: column;
   gap: 14px;
 }
 
-.rightTitle {
-  color: #969188;
-  font-size: calc(11px * var(--corum-ui-font-scale, 1));
-  font-weight: 700;
-}
-
+/* 固定 3 行 × 2 列（每行一个 flex 行或 2 列 grid —— 这里用 grid 每格严格对位 6 格） */
 .readoutGrid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  column-gap: 12px;
+  row-gap: 14px;
 }
 
 .readout {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  min-width: 0;
 }
 
 .readoutKey {
   color: #969188;
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  line-height: 13px;
 }
 
 .readoutValue {
   color: #F2EFE5;
   font-size: calc(13px * var(--corum-ui-font-scale, 1));
   font-weight: 700;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.speedBlock {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rightTitle {
+  color: #969188;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 700;
+  line-height: 13px;
+}
+
+.rightSummary {
+  color: #969188;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  line-height: 13px;
 }
 
 .speedRow {
   display: inline-flex;
   align-items: baseline;
   gap: 6px;
+  height: 24px;
 }
 
 .speedValue {
   color: #F2EFE5;
   font-size: calc(20px * var(--corum-ui-font-scale, 1));
   font-weight: 700;
+  line-height: 24px;
 }
 
 .speedUnit {
   color: #A7A299;
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  line-height: 13px;
 }
 
 .speedNote {
   color: #969188;
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  line-height: 13px;
 }
 
-/* 展开入口（设计稿：吸附在卡片右缘外侧的 16×64 竖长条 · 只有右侧圆角 8 ·
-   静息 1.8s 呼吸式外移 2px；展开后同位置翻成 chevrons-left）。 */
+.chart {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  width: 100%;
+  height: 58px;
+}
+
+/* 正常态 20 柱（`ryDvX` → `xnbRH`）：fill `$brand-accent` #A9ACFF + 逐根递增 opacity。 */
+.barsNormal {
+  flex: 1;
+  min-width: 0;
+  background: var(--celer-brand-accent, var(--dsw-alias-brand-primary, #A9ACFF));
+  border-radius: 0;
+}
+
+/* 空态 20 柱（`ak63p` → `O5a01`）：fill #2A2A33 + 同一组 0.40→1 递增 opacity。 */
+.barsEmpty {
+  flex: 1;
+  min-width: 0;
+  background: #2A2A33;
+  border-radius: 0;
+}
+
+.chartAxis {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: #969188;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  line-height: 13px;
+}
+
+.rightDivider {
+  display: block;
+  flex: none;
+  width: 100%;
+  height: 1px;
+  background: #F2EFE524;
+}
+
+.rowBottom {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  gap: 24px;
+  height: 155px;
+}
+
+.bottomBlock {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+}
+
+.bottomHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 13px;
+}
+
+.bottomDivider {
+  flex: none;
+  width: 1px;
+  height: 155px;
+  background: #F2EFE524;
+}
+
+.phTask {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 15px;
+}
+
+.phDot5 {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: #3A3833;
+}
+
+.phName {
+  color: #676257;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  line-height: 14px;
+}
+
+.phSpacer {
+  flex: 1 1 auto;
+  height: 1px;
+}
+
+.phStatus {
+  color: #676257;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  line-height: 13px;
+}
+
+.bottomHint {
+  color: #676257;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  line-height: 13px;
+}
+
+.phWs {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 2px;
+  height: 30px;
+}
+
+.phWsNameRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 15px;
+}
+
+.wsHint {
+  color: #676257;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  line-height: 13px;
+}
+
+/* 展开长条 16×64（吸附右缘外侧，直角 r0） */
 .strip {
   position: absolute;
   top: 50%;
@@ -263,56 +675,54 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  box-sizing: border-box;
   width: 16px;
   height: 64px;
   padding: 0;
-  border: 1px solid var(--corum-glass-border, rgba(255, 255, 255, 0.08));
-  border-left: none;
-  border-radius: 0 8px 8px 0;
+  border: 1px solid rgba(242, 239, 229, 0.18);
+  border-radius: 0;
   background: #1E1E2B;
   color: #A9ACFF;
   cursor: pointer;
   transform: translateY(-50%);
+  transition: transform 120ms ease-out, background-color 120ms ease-out, color 120ms ease-out,
+    width 120ms ease-out, height 120ms ease-out;
   animation: sealStripBreath 1.8s ease-in-out infinite;
 }
 
+.strip:hover {
+  animation: none;
+  transform: translate(2.5px, -50%);
+  background: #A9ACFF33;
+  color: var(--celer-label-primary, #F2EFE5);
+}
+
+.strip:active {
+  transition-duration: 90ms;
+  width: 15px;
+  height: 60px;
+  background: #A9ACFF42;
+}
+
 .stripChevrons {
-  font-size: 10px;
-  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
 }
 
 @keyframes sealStripBreath {
-  0%, 100% { transform: translate(0, -50%); }
-  50% { transform: translate(2px, -50%); }
+  0%, 100% {
+    transform: translate(0, -50%);
+    background-color: #1E1E2B;
+  }
+  50% {
+    transform: translate(2px, -50%);
+    background-color: #A9ACFF1F;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .strip { animation: none; }
-}
-
-/* 子 Agent 列表的「查看全部 N 个 › / 收起 3 个 ‹」（设计稿 `pg00400`：链路本身是
-   按钮 · 整行可点 · 热区含 6px 内边距；默认/悬停/按下/抬起回弹）。 */
-.subsLink {
-  display: block;
-  width: 100%;
-  margin: 0 -6px;
-  padding: 4px 6px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: #A9ACFF;
-  font: inherit;
-  font-size: calc(11px * var(--corum-ui-font-scale, 1));
-  font-weight: 700;
-  text-align: left;
-  cursor: pointer;
-}
-
-.subsLink:hover {
-  background: #A9ACFF14;
-}
-
-.subsLink:active {
-  background: #A9ACFF24;
-  color: #F2EFE5;
+  .card { transition: none; }
 }

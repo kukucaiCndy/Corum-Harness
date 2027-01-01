@@ -1,0 +1,112 @@
+/* DeleteConfirmDialog — `dHgst` 删除确认弹窗：w360 / r0 / pad 18 / gap 12 / `$menu-bg` / `$glass-border-active`。 */
+
+.scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0;
+  background: #0E0E1C99;
+  backdrop-filter: none;
+}
+
+/* `dHgst` dialog：w360 · r0 · pad 18 · gap 12 · 1px `$glass-border-active` · 阴影 0 10px 28px #00000080。
+   底色 `$menu-bg`：light #FFFFFF / dark #1B1B27（照 UnsavedCloseDialog / tabContextMenu 惯例）。 */
+.dialog {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 360px;
+  max-width: calc(100vw - 48px);
+  box-sizing: border-box;
+  padding: 18px;
+  border: 1px solid var(--corum-glass-border-active);
+  border-radius: 0;
+  background: #FFFFFF;
+  box-shadow: 0 10px 28px #00000080;
+}
+
+:global(body[data-ds-dark-theme]) .dialog {
+  background: #1B1B27;
+}
+
+/* `vnK1b` 标题行：trash-2 14 `$state-error` + 标题（gap 8）。 */
+.header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.title {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(13.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+/* `r7jPy` 正文：Inter 12 normal lineHeight 1.5 `$label-secondary`。 */
+.desc {
+  width: 100%;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* `ZkWB5` 按钮组：右对齐 · gap 8。 */
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  width: 100%;
+}
+
+/* 按钮公共：h28 · pad [0,12] · r0。 */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 0;
+  cursor: pointer;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  box-sizing: border-box;
+  white-space: nowrap;
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* `cRJbh` 取消：1px `$glass-border` · `$glass-2` 底 · `$label-primary` 400。 */
+.btnCancel {
+  border: 1px solid var(--corum-glass-border);
+  background: var(--corum-glass-2);
+  color: var(--dsw-alias-label-primary);
+  font-weight: 400;
+}
+
+/* `OASEp` 危险键：fill `$state-error-tint`（无同名 CSS 变量，用同值 `--dsw-alias-code-diff-deleted`：
+   light #B3261E14 / dark #FF7B6E1F）· 1px `$state-error` 描边 · `$state-error` 600 字。 */
+.btnDanger {
+  border: 1px solid var(--dsw-alias-state-error-primary);
+  background: var(--dsw-alias-code-diff-deleted, #FF7B6E1F);
+  color: var(--dsw-alias-state-error-primary);
+  font-weight: 600;
+}

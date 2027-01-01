@@ -73,6 +73,7 @@ import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import type {} from '@deepseek-ai/dsh-session'
 import { parseBashWriteTargets, parsePorcelainPaths, selectUnionCandidates } from './corum-bash-writes.ts'
 import { ReviewRecoveryStore, type RecoverySummary } from './corum-review-recovery.ts'
+import { RejectUndoStore } from './corum-review-undo.ts'
 import {
   MAX_SESSION_LEDGER,
   isGuestRound,
@@ -454,6 +455,12 @@ export class CorumReviewService extends TypertRemoteService {
   private readonly warnedOnce = new Set<string>()
   private retentionDays = DEFAULT_RETENTION_DAYS
   private readonly recovery = new ReviewRecoveryStore(join(process.env.DSH_HOME ?? resolveDshHome('~/.corum'), 'review-recovery'))
+  /**
+   * 「拒绝」的撤销记录仓（**独立于活轮次**）。放在 `$CORUM_HOME/review/` 下与影子仓库
+   * 同级（默认会话目录迁移会整目录搬走）；`rollback` 的 recovery batch 依赖活轮次，
+   * 轮次收尾后失效，故拒绝的撤销必须自己落盘（见 corum-review-undo 文件头）。
+   */
+  private readonly rejectUndos = new RejectUndoStore(join(process.env.DSH_HOME ?? resolveDshHome('~/.corum'), 'review'))
 
   constructor(ctx: Context) {
     super(ctx, 'corumReview')
@@ -476,6 +483,10 @@ export class CorumReviewService extends TypertRemoteService {
       }
     }
     adoptRetention()
+    // 撤销记录按保留期清理（每次启动一次，避免记录随重启累积）。
+    try { this.rejectUndos.prune(this.retentionDays) } catch (error) {
+      ctx.logger.warn(`corum-review prune reject undos failed: ${String(error)}`)
+    }
     // rc3：设置变更经 `settings/document-updated` 事件推送（describe() 返回
     // 普通数组，不是 ObservableSnapshot）。订阅该事件重新读 retentionDays。
     ctx.effect(() => {
@@ -1921,6 +1932,84 @@ export class CorumReviewService extends TypertRemoteService {
       ...result.failed.length > 0 ? { message: result.failed.map(file => `${file.path}: ${file.message}`).join('; ') } : {} }
   }
 
+  /**
+   * 记录一次「拒绝」的撤销点（**写盘前**调用）。
+   *
+   * 语义与 `rollback` 的 recovery 完全相反：那是「把文件改回改前」，这里是「把被拒绝的
+   * 那几行改回 Agent 改后的样子」。不依赖活轮次 —— 轮次收尾 / 工作区仍在时都能记、都能
+   * 撤销（`rollback` 在轮次 settle 后直接失效，见 `:1850-1856`）。
+   *
+   * 记录 = `{ id, sessionId, workspace, path, hunks, createdAt, mode, after, rejected }`：
+   * `after` 是拒绝前的磁盘内容（撤销要写回的目标），`rejected` 是拒绝后即将写入的内容
+   * （撤销时的冲突校验基线），`hunks` 是被拒块 id 列表（诊断用）。落在
+   * `$CORUM_HOME/review/<workspace 哈希>/reject-undo/<id>.json`，保留期与轮次 ref 同一
+   * 口径（`retentionDays`），总数上限 `MAX_REJECT_UNDOS`。
+   *
+   * @param sessionId - 会话 id（仅记录归属；不用于查找）。
+   * @param path - 工作区相对路径（git 形态，与 `fileBefore` 同形）。
+   * @param afterContent - 拒绝前（Agent 改后）的当前内容（撤销时写回）。
+   * @param rejectedContent - 拒绝后要写入的内容（撤销时用来判冲突）。
+   * @param hunkIds - 被拒的 hunk id（可选）。
+   * @returns `ok:false` 时调用方**不得**继续写盘（拒绝不可执行）。
+   */
+  @Remote('recordReject')
+  async recordReject(
+    sessionId: string,
+    path: string,
+    afterContent: string,
+    rejectedContent: string,
+    hunkIds?: readonly string[],
+  ): Promise<{ ok: boolean; recoveryId?: string; message?: string }> {
+    const round = this.rounds.get(sessionId)
+    const frozen = this.frozen.get(sessionId)
+    const workspace = round?.workspace ?? frozen?.workspace ?? this.sessionCwds.get(sessionId)
+    if (workspace === undefined || workspace === '') return { ok: false, message: '当前没有可撤销的工作区' }
+    const normalized = this.realpathOr(workspace)
+    if (!this.workspaceAlive(normalized)) return { ok: false, message: '工作区已不存在，无法记录撤销点' }
+    const result = this.rejectUndos.save({
+      sessionId,
+      workspace: normalized,
+      path,
+      afterContent,
+      rejectedContent,
+      hunkIds: Array.isArray(hunkIds) ? hunkIds : [],
+    })
+    if (!result.ok) return { ok: false, message: result.message }
+    return { ok: true, recoveryId: result.id }
+  }
+
+  /**
+   * 撤销一次「拒绝」：把被拒的那几行改回 Agent 改后的样子（写回 `after` 内容）。
+   *
+   * **只改被拒的那几行**：`after` 是拒绝前那一刻的完整内容，而拒绝时写入的是「按 pre-image
+   * 反向应用选中块」的 `rejected`；写回 `after` 即精确恢复被拒块，同文件其它块的变化
+   * 原样保留（拒绝阶段就已经留在 `after` 里，撤销不再触碰它们）。
+   *
+   * **不依赖活轮次**：记录在磁盘上（`reject-undo/<id>.json`），不在 `rounds` / `recovery`
+   * 的 batch 里；轮次收尾后仍可调。仅校验工作区仍在 + 当前磁盘内容仍等于 `rejected`
+   * （冲突即拒绝，不覆盖用户后续修改）。
+   *
+   * @param recoveryId - `recordReject` 返回的记录 id。
+   * @returns 成功时带 `path` / `content`（写回的完整内容，调用方据此主动刷新编辑器）；
+   *          记录不存在 / 冲突 / 写失败时 `ok:false` + `message`。
+   */
+  @Remote('undoReject')
+  async undoReject(recoveryId: string): Promise<{
+    ok: boolean
+    path?: string
+    content?: string
+    workspace?: string
+    message?: string
+  }> {
+    const found = this.rejectUndos.find(recoveryId)
+    if (found === null) return { ok: false, message: '撤销记录不存在或已撤销' }
+    const { record } = found
+    const result = this.rejectUndos.undo(record)
+    if (!result.ok) return { ok: false, message: result.message }
+    this.rejectUndos.remove(record.id)
+    return { ok: true, path: record.path, content: result.content, workspace: record.workspace }
+  }
+
   /** 保留天数当前值。 */
   @Remote('retention')
   async retention(): Promise<{ days: number }> {
@@ -1931,6 +2020,10 @@ export class CorumReviewService extends TypertRemoteService {
   @Remote('setRetention')
   async setRetention(days: number): Promise<{ days: number }> {
     this.setRetentionDays(days)
+    // 撤销记录与轮次 ref 同一保留期口径：改保留天数时一并清理过期记录。
+    try { this.rejectUndos.prune(this.retentionDays) } catch (error) {
+      this.ctx.logger.warn(`corum-review prune reject undos failed: ${String(error)}`)
+    }
     for (const workspace of [...this.repos.keys()]) {
       const repo = this.repos.get(workspace)
       if (repo === undefined) continue

@@ -1,0 +1,251 @@
+/* 未命名 tab「保存到」面板：全直角 r0、玻璃 token 底色 + 1px 边框（box-shadow 同 tabContextMenu）。 */
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.28);
+}
+
+.panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 440px;
+  max-width: calc(100vw - 48px);
+  padding: 14px 16px 12px;
+  box-sizing: border-box;
+  border-radius: 0;
+  background: var(--corum-glass-1);
+  backdrop-filter: blur(16px) saturate(140%);
+  border: 1px solid var(--corum-glass-border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  color: var(--dsw-alias-label-primary);
+  font-family: 'Inter', system-ui, sans-serif;
+}
+
+.header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.title {
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.subtitle {
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.locationRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+}
+
+.locationLabel {
+  flex: none;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-secondary);
+}
+
+.locationPath {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-primary);
+}
+
+.rootButton {
+  flex: none;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  cursor: pointer;
+}
+
+.rootButton:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.treeBox {
+  height: 210px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px 0;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-1);
+}
+
+.dirRow {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 26px;
+  padding-right: 8px;
+  box-sizing: border-box;
+}
+
+.dirToggle,
+.dirToggleSpacer {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.dirToggle {
+  cursor: pointer;
+}
+
+.dirToggle:disabled {
+  cursor: default;
+}
+
+.dirSelect {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-family: inherit;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  text-align: left;
+  cursor: pointer;
+}
+
+.dirSelect span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dirSelect:hover:not(:disabled) {
+  background: var(--corum-glass-3);
+}
+
+.dirSelectActive,
+.dirSelectActive:hover:not(:disabled) {
+  background: var(--corum-glass-3);
+  color: var(--corum-brand-accent, var(--dsw-alias-brand-primary));
+}
+
+.hint {
+  padding: 4px 10px;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.fieldRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.fieldLabel {
+  flex: none;
+  width: 42px;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-secondary);
+}
+
+.input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  color: var(--dsw-alias-label-primary);
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  box-sizing: border-box;
+  outline: none;
+}
+
+.input:focus {
+  border-color: var(--corum-brand-accent, var(--dsw-alias-brand-primary));
+}
+
+.input:disabled {
+  opacity: 0.55;
+}
+
+.error {
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-state-error-primary);
+  line-height: 1.45;
+}
+
+.footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.cancelBtn,
+.submitBtn {
+  height: 28px;
+  padding: 0 14px;
+  border-radius: 0;
+  font-family: inherit;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  cursor: pointer;
+}
+
+.cancelBtn {
+  border: 1px solid var(--corum-glass-border);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+}
+
+.submitBtn {
+  border: 1px solid var(--corum-brand-accent, var(--dsw-alias-brand-primary));
+  background: var(--corum-brand-accent, var(--dsw-alias-brand-primary));
+  color: var(--corum-label-on-brand, #FFFFFF);
+}
+
+.cancelBtn:disabled,
+.submitBtn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}

@@ -15,8 +15,8 @@ interface TurnNavigatorProps {
   readonly t: ChatViewSlotProps['t']
 }
 
-/** Fixed pitch between neighbouring marks; overflow scrolls inside the frame. */
-const TURN_SPACING_PX = 10
+/** Fixed pitch between neighbouring marks (2px bar + 10px gap); overflow scrolls inside the frame. */
+const TURN_SPACING_PX = 12
 /** Rail padding above the first mark and below the last one, per end. */
 const RAIL_INSET_PX = 6
 /** Fade band the mask reserves at a scrollable end. */
@@ -30,6 +30,19 @@ type TurnFrameStyle = CSSProperties & {
   readonly '--turn-natural-height': string
   readonly '--turn-rail-inset': string
   readonly '--turn-scroll-top': string
+}
+
+type MarkBarStyle = CSSProperties & {
+  readonly '--turn-bar-width': string
+}
+
+/** Bar width tapering outward from the hovered (or active) mark (14px peak → 8px base). */
+function markBarWidth(distance: number): number {
+  if (distance === 0) return 14
+  if (distance === 1) return 12
+  if (distance === 2) return 10
+  if (distance === 3) return 9
+  return 8
 }
 
 function itemPosition(index: number): TurnPositionStyle {
@@ -128,6 +141,7 @@ function TurnNavigatorRail({ items, activeTurn, busyTurn, onNavigate, t }: TurnN
 
   if (items.length < 2) return null
   const previewIndex = items.findIndex(item => item.turn === previewTurn)
+  const centerIndex = previewIndex >= 0 ? previewIndex : items.findIndex(item => item.turn === activeTurn)
   const preview = previewIndex < 0 ? undefined : items[previewIndex]
   const previewPosition = previewIndex < 0 ? undefined : itemPosition(previewIndex)
   const previewAtPointer = (event: PointerEvent<HTMLElement>): void => {
@@ -164,6 +178,8 @@ function TurnNavigatorRail({ items, activeTurn, busyTurn, onNavigate, t }: TurnN
           <div className={css.marks}>
             {items.map((item, index) => {
               const active = item.turn === activeTurn
+              const dist = centerIndex < 0 ? Infinity : Math.abs(index - centerIndex)
+              const barStyle: MarkBarStyle = { '--turn-bar-width': `${String(markBarWidth(dist))}px` }
               const showingPreview = item.turn === previewTurn
               const classes = [css.mark]
               if (item.anchor.kind === 'unloaded') classes.push(css.markUnloaded)
@@ -175,6 +191,7 @@ function TurnNavigatorRail({ items, activeTurn, busyTurn, onNavigate, t }: TurnN
                   <button
                     type="button"
                     className={classes.join(' ')}
+                    style={barStyle}
                     aria-label={t(
                       item.anchor.kind === 'loaded' ? 'chat.turnNavigation.jump' : 'chat.turnNavigation.jumpLoad',
                       { turn: item.turn },

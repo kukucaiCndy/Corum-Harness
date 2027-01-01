@@ -1,6 +1,6 @@
 import { Fragment, memo, useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
-import { Undo2 } from 'lucide-react'
+import { Undo2, UserRound } from 'lucide-react'
 import type { PendingSubmission } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { MessageImageSource } from '@corum/corum-ui-conversation/client'
@@ -283,10 +283,11 @@ function UserStyleBubble({
       data-time-hover-root
     >
       <div className={css.userStack}>
-        {/* 设计稿 riOKX h：You + time（用户气泡框上方） */}
+        {/* 设计稿 `J0yqo` `nqbnK`：单行「你 · 14:32」fs 11 normal `$label-tertiary`。 */}
         <div className={css.userHeader}>
-          <span className={css.userHeaderWho}>You</span>
-          <span className={css.userHeaderTime}>{time !== undefined ? new Date(time).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) : ''}</span>
+          <span className={css.userHeaderText}>
+            {`${t('message.you')}${time === undefined ? '' : ` · ${new Date(time).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`}`}
+          </span>
         </div>
         {attachments.length > 0 && (
           <div className={css.attachmentRow} data-message-attachments>
@@ -323,8 +324,13 @@ function UserStyleBubble({
             {t('message.referenceSummary', { labels: referenceLabels.join(t('message.referenceSeparator')) })}
           </div>
         )}
+        {/* 设计稿 `QBBrM` `user-actions`：气泡下方（栈内）右对齐 · gap 2 · opacity .6。 */}
+        {actions?.(text)}
       </div>
-      {actions?.(text)}
+      {/* 设计稿 `u6yvHL` 用户头像框：28×28 `$glass-3`+border · `user-round` 15。 */}
+      <span className={css.userAvatar} aria-hidden>
+        <UserRound size={15} strokeWidth={2} />
+      </span>
     </div>
   )
 }
@@ -444,10 +450,10 @@ export function PendingSubmissionBubble({ submission, renderMessageImages, t }: 
       pending={submission.placement === 'steering'}
       echo
       t={t}
+      time={submission.time}
       actions={text => (
         <MessageIconActions
           text={text}
-          time={submission.time}
           clock="start"
           className={css.actions}
           t={t}
@@ -480,7 +486,6 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
       actions={text => (
         <MessageIconActions
           text={text}
-          time={data.time}
           clock="start"
           className={css.actions}
           t={t}

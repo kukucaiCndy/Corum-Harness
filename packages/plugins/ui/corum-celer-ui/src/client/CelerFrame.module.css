@@ -151,10 +151,41 @@
   box-sizing: border-box;
 }
 
-/* 右区关闭：会话块吃满剩余宽（② / ⑩「右区域关闭 → 会话栏吃满 1335」；窗口更宽时同样吃满）。 */
+/* 右区关闭：会话块吃满剩余宽（② / ⑩「右区域关闭 → 会话栏吃满 1335」；窗口更宽时同样吃满）。
+   D1 修正（轨道 A：右关时面板开关贴死右缘 x=1572，设计 `U6lBL/FGHBv` x=1564 ⇒ 距右 8）：
+   会话段补 `padding-right: 8`（`--celer-toggle-inset`），让最右的面板开关距会话块右缘 8px。 */
 .frame[data-right-open='false'] .titlebarConversation {
   flex: 1 1 auto;
   width: auto;
+  padding-right: var(--celer-toggle-inset, 8px);
+  box-sizing: border-box;
+}
+
+/* 会话顶栏内嵌进 40px 标题栏会话段（Q1 用户 2026-12-26 拍板，设计 `AI 会话.pen` →
+   `J0yqo` a3qTaS/PloiH）：occupant = ConversationSessionHeader（会话标题 / 父›子面包屑
+   + 右侧 `conversation.session.header.utilities` 的恒显轨迹钮）。
+   `flex: 1` 占满到面板开关之前 ⇒ 轨迹钮（headerUtilities 右对齐）恒在会话段右侧、
+   面板开关左边（gap 8），位置不跳动。 */
+.sessionHeaderSlot {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  min-width: 0;
+  height: 100%;
+}
+/* 未钉住（收起）态：会话段里还坐着收起态的头部（macOS 的展开/搜索按钮 @80/112；
+   Win/Linux 的常显品牌头 264 宽）⇒ 会话顶栏让到它们右边，不叠字。 */
+.frame[data-platform='darwin'][data-sidebar-occupies='false'] .sessionHeaderSlot {
+  padding-left: 146px;
+}
+.frame:not([data-platform='darwin'])[data-sidebar-occupies='false'] .sessionHeaderSlot {
+  padding-left: 272px;
+}
+/* header 自身在标题栏里只坐一行：收掉它的右内边距让轨迹钮到面板开关的间距恰为 8px
+   （`J0yqo` NZDAe/PloiH：轨迹 28×28 与面板开关 36 区 gap 8）。空白处保持拖动
+   （titlebar 整条 drag；按钮由 conversation 的 `.header button { no-drag }` 凿孔）。 */
+.sessionHeaderSlot header {
+  padding-right: 8px;
 }
 
 /* 面板 TAB 条（设计稿 MLDq4：gap 6 · 高 40 · 从右区左缘 +8 起） */
@@ -477,13 +508,25 @@
    消息流与 composer 都在 `.scrollBody`（= `[data-conversation-scroll]`）里，
    故在它上面重定义两个 token 即可覆盖 `.root` 的声明。 */
 .conversation :global([data-conversation-scroll]) {
-  --dsh-chat-content-width: clamp(520px, calc(var(--dsh-conversation-column-width, 860px) - 40px), 860px);
+  /* Q5/Q6 用户拍板：会话区默认正文基线 15px / line-height 1.6（24px）。
+     `--dsh-content-font-size` 在 body 上被写为 `calc(15px * var(--corum-ui-font-scale,1))`
+     （见 index.tsx），这里把行高增量改写成 `size * 1.6 - 24px`，于是全链的
+     `calc(24px + delta)` 在默认档恰好 24px、缩放时按比例跟随（15→24、18→28.8）。 */
+  --dsh-content-font-delta: calc(var(--dsh-content-font-size, 15px) * 1.6 - 24px);
+  --dsh-chat-content-width: 860px;
   /* 输入卡 = 内容列（设计稿两者同 860，不 +32） */
   --dsh-composer-card-max-width: var(--dsh-chat-content-width);
+  /* 设计稿 `J0yqo` `R1afKo` 内容列 gap 12（fork 默认 16）。 */
+  --dsh-chat-flow-gap: 12px;
 }
-/* 主栏宽度三档（设计稿 `Ey88X` D 板：720 / 620 / 520 精简）。档位由壳按主栏实测
-   宽度算好写在 `<main data-composer-tier>` 上（见 `composerTierOf`）；这里把内容列与
-   输入卡钉成离散三档，不再随列宽连续变化。 */
+/* 主栏宽度四档（Q5/Q6 定稿：满栏 ≥860 → 860；分栏主栏按 hVsk1 D7：≥700 → 720、
+   620–699 → 620、<620 → 520）。档位由壳按主栏实测宽度算好写在
+   `<main data-composer-tier>` 上（见 `composerTierOf`）；卡片一律 `width:100%` +
+   `max-width: <档位>` ⇒ 508 窄栏里自然收到可用宽（min(档位, 100%)），不溢出。 */
+.conversation[data-composer-tier='860'] :global([data-conversation-scroll]) {
+  --dsh-chat-content-width: 860px;
+  --dsh-composer-card-max-width: 860px;
+}
 .conversation[data-composer-tier='720'] :global([data-conversation-scroll]) {
   --dsh-chat-content-width: 720px;
   --dsh-composer-card-max-width: 720px;
@@ -495,6 +538,16 @@
 .conversation[data-composer-tier='520'] :global([data-conversation-scroll]) {
   --dsh-chat-content-width: 520px;
   --dsh-composer-card-max-width: 520px;
+  /* 508 窄栏：左右留白收到 12px（避免双重 padding 把输入卡压到 471）。 */
+  --dsh-composer-side-clearance: 12px;
+}
+/* 消息流左右留白与输入卡同源（Q5/Q6）：设计稿内容列与输入卡同宽同轴
+   （J0yqo 860 居中 / LnRWd flow pad[16,238]）；fork 的 `.scroll` 原用
+   clearance+16（比输入卡再窄 32）→ celer 下钳到 clearance，窄栏（508）两列
+   都收到 12px 留白、同宽不溢出。 */
+.conversation :global([data-chat-scroll]) {
+  padding-left: var(--dsh-composer-side-clearance);
+  padding-right: var(--dsh-composer-side-clearance);
 }
 /* 设计稿 `AI 会话.pen` 会话区没有「内容列宽度手柄」（grep widthHandle = 0 命中）——
    fork 那对左右拖宽条在 celer 下隐藏（宽度由会话块宽度按设计稿公式推导，不再手工拖）。 */
@@ -506,20 +559,9 @@
   flex: 1 1 auto;
   width: auto;
 }
-/* 会话顶栏带子（高 44，设计稿 `AI 会话.pen` pg00524：会话标题 + 右侧轨迹按钮，
-   子 Agent 走面包屑）。occupant（ConversationSessionHeader）自带 44 高与单行内容，
-   本块只负责占位与「不压住下面滚动区」（flex:none + min-height:0）。
-   无会话时 occupant 自己 display:none ⇒ 本块高 0 不占位（它 .headerHidden 是
-   `display:none`，父块随之塌缩）。 */
-.sessionTopbar {
-  display: flex;
-  flex-direction: column;
-  flex: none;
-  min-height: 0;
-  /* 设计稿 `pg00524` 顶栏 44：`session-topbar` 高 44（pad [0,14,0,18] 在 occupant 里）。 */
-  height: 44px;
-  box-sizing: border-box;
-}
+/* Q1 用户 2026-12-26 拍板：原 44px 独立会话顶栏行（`.sessionTopbar`）已删除 ——
+   会话顶栏内嵌进 40px 窗口标题栏会话段（见 `.sessionHeaderSlot`），
+   body 从 y=40 直接是消息流。 */
 /* 三个 slot（顶栏 36 / 消息流 / Chat Input 96）：设计稿 stroke #00000000 = 无描边 */
 /* 设计稿：会话栏是一整格居中提示（不再是 顶栏 36 / 消息流 / Chat Input 96 三段占位） */
 .conversationSlot {
@@ -721,9 +763,11 @@
    列宽 = sidebar + 1 分隔线 —— handle 是行内流里的最后一个子项（5px 宽 -2px margin = 1px），
    正好占那 1px。*/
 
-/* ── 会话分栏（设计源 `AI 会话.pen` → `Ey88X` B 板）────────────────────────
-   会话块内横排：主栏（顶栏 + 对话）| 分隔条 9px | 副栏（只读 566）。
-   主栏 flex 吃余量，副栏固定宽（由 `clampSplitSecondary` 夹在 560–980 的主栏区间内）。 */
+/* ── 会话分栏（设计源 `AI 会话.pen` → `Ey88X` B 板 + D5/D8/D11 定稿）──────────
+   会话块内横排：主栏（对话）| 分隔条 9px | 副栏（只读 566）。
+   主栏 flex 吃余量；副栏固定宽（由 `clampSplitSecondary` 夹在 560–980 的主栏区间内）。
+   窄窗单栏（D5 G 板）与并排**共用同一棵子树**（只切外层 data 属性）⇒ 副栏会话组件
+   实例不卸载、滚动位置保留（G③）。 */
 .splitBody {
   display: flex;
   flex: 1 1 auto;
@@ -741,10 +785,17 @@
   min-height: 0;
 }
 
-/* 分隔条 9px、可拖（设计稿 `divider · 可拖 9px`，fill #FFFFFF0A；悬停/拖拽时提亮）。 */
+/* 窄窗单栏：主栏隐藏（仍挂载，滚动位置保留），副栏槽吃满整宽。 */
+.splitMain[data-hidden='true'] {
+  display: none;
+}
+
+/* 分隔条 9px、可拖（设计稿 `Ey88X` B 板 `divider · 可拖 9px`，fill #FFFFFF0A；
+   悬停/拖拽时提亮。D8：吸附预览时 底 #A9ACFF33 + 左右各 1px #A9ACFF）。 */
 .splitDivider {
   flex: none;
   width: 9px;
+  box-sizing: border-box;
   cursor: col-resize;
   background: #FFFFFF0A;
   transition: background 120ms ease;
@@ -754,8 +805,15 @@
   background: #FFFFFF1A;
 }
 
+.splitDivider[data-snap='true'] {
+  background: #A9ACFF33;
+  border-left: 1px solid #A9ACFF;
+  border-right: 1px solid #A9ACFF;
+}
+
+/* 副栏槽（宽度承载 + 吸附提示的定位基准）。宽由内联 style / 开合动效给。 */
 .splitSecondary {
-  position: relative; /* 吸附提示「松手即合栏」的定位基准 */
+  position: relative;
   display: flex;
   flex: none;
   flex-direction: column;
@@ -765,9 +823,20 @@
   border-left: 1px solid var(--corum-glass-border, rgba(255, 255, 255, 0.08));
 }
 
-/* 窄窗降级（设计稿 `Ey88X` P6.10：<1200 不并排）——单栏显示子会话，
-   顶部一条 44 高的「‹ 返回会话」面包屑（分隔条在窄窗里换成这一条）。 */
-.narrowPane {
+/* 窄窗单栏（D5 G 板）：副栏槽吃满会话块宽（单栏 = 子会话本身）。 */
+.splitSecondary[data-narrow='true'] {
+  flex: 1 1 auto;
+  width: 100%;
+  border-left: none;
+}
+
+/* G 板「返回」后隐藏副栏槽（store 保持打开、实例仍挂载 ⇒ 不销毁副栏状态）。 */
+.splitSecondary[data-narrow-dismissed='true'] {
+  display: none;
+}
+
+/* 副栏内容宿主：吸附预览的 45% 压暗只作用在这一层（提示徽标是兄弟节点，不被压暗）。 */
+.splitPaneHost {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
@@ -776,26 +845,71 @@
   height: 100%;
 }
 
-.narrowBack {
+.splitSecondary[data-snap='true'] .splitPaneHost {
+  opacity: 0.45;
+}
+
+/* ── 窄窗 G 板 44 顶栏（面包屑 + 返回钮 24×24；D5 定稿）──
+   44 高 · pad 0/12 · gap 8 · 底边 1px `$glass-border`：btn-back 24×24（lucide
+   arrow-left 16）→ 父 crumb 13/400 → chevron-right 12 → 当前 crumb 13.5/600 →
+   弹性空白 → 轨迹钮 28×28。 */
+.narrowHead {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   box-sizing: border-box;
   height: 44px;
-  padding: 0 14px;
-  border: none;
+  padding: 0 12px;
   border-bottom: 1px solid var(--corum-glass-border, rgba(255, 255, 255, 0.08));
+}
+
+.narrowHead[data-open='false'] {
+  display: none;
+}
+
+.narrowBack {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
   background: transparent;
   color: var(--celer-label-secondary, var(--dsw-alias-label-secondary));
-  font: inherit;
-  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
   cursor: pointer;
-  text-align: left;
 }
 
 .narrowBack:hover {
   color: var(--celer-label-primary, var(--dsw-alias-label-primary));
+}
+
+.narrowHeaderSlot {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  min-width: 0;
+  height: 100%;
+}
+
+/* 窄窗顶栏复用 ConversationSessionHeader 的面包屑：它自带 `padding: 0 12px`，
+   而这一行已经由 `.narrowHead` 给了 pad 0/12 + gap 8 ⇒ 收掉它的水平内边距。 */
+.narrowHeaderSlot header {
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.narrowHeaderFallback {
+  min-width: 0;
+  overflow: hidden;
+  font-size: calc(13.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--celer-label-primary, var(--dsw-alias-label-primary));
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* 记忆归档（取片台）宿主：零尺寸、常驻（LightTable 自己是 fixed portal，见
@@ -808,87 +922,71 @@
   pointer-events: none;
 }
 
-/* 吸附合栏预览（设计稿 `Ey88X` E 板）：副栏 < 380 时 —— 分隔条转靛蓝、副栏压到
-   45% 透明、浮出「松手即合栏」；松手才真合。 */
-.splitDivider[data-snap='true'] {
-  background: #A9ACFF33;
-}
-
-.splitSecondary[data-snap='true'] {
-  opacity: 0.45;
-}
-
+/* 吸附合栏预览提示徽标（D8 定稿）：96×24 · pad 4/8 · 底 #A9ACFF · 字 #0E0E1C
+   11px/700 · 直角 r0 · **距副栏左缘 12 / 距底边 12**（不是 right:12/top:50%）；
+   浮在副栏之上、不在被 opacity .45 压暗的 `.splitPaneHost` 子树里。 */
 .snapTip {
   position: absolute;
-  z-index: 2;
-  top: 50%;
-  right: 12px;
-  transform: translateY(-50%);
-  padding: 3px 8px;
-  border-radius: 8px;
+  left: 12px;
+  bottom: 12px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 96px;
+  height: 24px;
+  padding: 4px 8px;
+  border-radius: 0;
   background: #A9ACFF;
   color: #0E0E1C;
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 700;
+  line-height: 1;
   white-space: nowrap;
   pointer-events: none;
 }
 
-/* 开栏动效（设计稿 `Ey88X` P6.8：开栏 220ms ease-out，副栏自右滑入 + 淡入；
-   主栏宽度随之压缩。只做**挂载时**的开栏 —— 合栏 180ms 向右滑出尚未实现）。 */
-@keyframes celerSplitIn {
-  from {
-    transform: translateX(24px);
-    opacity: 0;
-  }
-  to {
-    transform: none;
-    opacity: 1;
-  }
+/* 开栏动效（D11 定稿 / `Ey88X` P6.8）：220ms cubic-bezier(.16, 1, .3, 1) ——
+   副栏宽度 0 → 目标宽，主栏（flex 余量）与副栏宽同曲线同步插值（不再瞬时跳变）。 */
+@keyframes celerSplitOpen {
+  from { width: 0; }
+  to { width: var(--celer-split-open-w, 566px); }
 }
 
-.splitSecondary {
-  animation: celerSplitIn 220ms ease-out;
+.splitSecondary[data-opening='true'] {
+  animation: celerSplitOpen 220ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.narrowPane {
-  animation: celerSplitIn 220ms ease-out;
+/* 合栏动效（D11 定稿）：180ms cubic-bezier(.4, 0, 1, 1) —— **整窗格连内容**
+   translateX(0 → 100%) 滑出 + 淡出，同时副栏宽收到 0（主栏宽度同步插值）；副栏组件
+   实例在 180ms 内保持挂载（不重挂会话视图、不丢滚动位置），结束后才卸载。 */
+@keyframes celerSplitClose {
+  from { width: var(--celer-split-w, 566px); }
+  to { width: 0; }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .splitSecondary,
-  .narrowPane {
-    animation: none;
-  }
+@keyframes celerSplitSlideOut {
+  from { transform: none; opacity: 1; }
+  to { transform: translateX(100%); opacity: 0; }
 }
 
-/* 合栏动效（设计稿 `Ey88X` P6.8：合栏 180ms 向右滑出）。只做视觉的滑出壳：
-   宽度取下最后一刻的副栏宽，向右平移并淡出，滑完即摘（不含子会话内容）。 */
-@keyframes celerSplitOut {
-  from {
-    transform: none;
-    opacity: 1;
-  }
-  to {
-    transform: translateX(100%);
-    opacity: 0;
-  }
+.splitSecondary[data-closing='true'] {
+  overflow: hidden;
+  animation: celerSplitClose 180ms cubic-bezier(0.4, 0, 1, 1) forwards;
 }
 
-.splitClosing {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 1;
-  background: var(--celer-bg-elevated, var(--dsw-alias-bg-base));
-  border-left: 1px solid var(--corum-glass-border, rgba(255, 255, 255, 0.08));
-  pointer-events: none;
-  animation: celerSplitOut 180ms ease-out forwards;
+.splitSecondary[data-closing='true'] .splitPaneHost {
+  animation: celerSplitSlideOut 180ms cubic-bezier(0.4, 0, 1, 1) forwards;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .splitClosing {
+  .splitSecondary[data-opening='true'],
+  .splitSecondary[data-closing='true'],
+  .splitSecondary[data-closing='true'] .splitPaneHost {
     animation: none;
-    display: none;
+  }
+  .splitSecondary[data-closing='true'] {
+    width: 0;
   }
 }

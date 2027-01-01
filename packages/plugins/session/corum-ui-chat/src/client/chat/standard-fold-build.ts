@@ -13,14 +13,17 @@ import { hasAssistantReplyContent } from '../contract/assistant-content.ts'
 import type { AssistantBlock, ToolCallBlock } from '@corum/corum-ui-conversation/client'
 import type { ChatNodeStore } from '../contract/snapshot.ts'
 import { foldPartOfTool, standardFoldOf, type FoldPart, type FoldStep, type StandardFold } from './standard-fold.ts'
+import { isRenderableStreamNode } from './stream-visibility.ts'
 
 export type { StandardFold } from './standard-fold.ts'
 
-/** 取一个工具块的名字（running 与 result 两侧都有 `name`）。 */
+/** 取一个工具块的名字（running root 有 `name`；tool-result 的名字在 `root.call.name`）。 */
 function toolNameOf(root: unknown): string {
   if (root === null || typeof root !== 'object') return ''
-  const name = (root as { name?: unknown }).name
-  return typeof name === 'string' ? name : ''
+  const direct = (root as { name?: unknown }).name
+  if (typeof direct === 'string') return direct
+  const nested = (root as { call?: { name?: unknown } }).call?.name
+  return typeof nested === 'string' ? nested : ''
 }
 
 /** 已落定且报错（`RunningToolCall` 没有 `kind`，只有结果节点才有 `isError`）。 */
@@ -31,7 +34,7 @@ function toolFailed(root: unknown): boolean {
 }
 
 /** 一个节点在折叠判决里的类别（`undefined` = 这个 kind 不参与折叠，永远保留）。 */
-function foldPartOfNode(kind: string, data: unknown): FoldPart | undefined {
+export function foldPartOfNode(kind: string, data: unknown): FoldPart | undefined {
   switch (kind) {
     case 'tool-call': {
       const name = toolNameOf((data as { root?: unknown } | undefined)?.root)
@@ -73,6 +76,8 @@ export function buildStandardFolds(
     if (spec !== undefined && spec.turn === turn) specs.set(turn, spec)
     const kind = node.kind as string
     if (TURN_PROCESS_INDEPENDENT_KINDS.has(kind)) continue
+    // 主信息流根本不渲染的成员（context / system-prompt / 纯 tool-call 空壳 step 等）不参与折叠计数。
+    if (!isRenderableStreamNode(node)) continue
     const part = foldPartOfNode(kind, node.data)
     /* v8 ignore next -- foldPartOfNode 恒返回值 */
     if (part === undefined) continue

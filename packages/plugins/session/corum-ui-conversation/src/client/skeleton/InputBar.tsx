@@ -16,7 +16,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, CSSProperties, KeyboardEvent, MouseEvent, ReactNode } from 'react'
 import clsx from 'clsx'
-import { Hash, Image as ImageIcon, SquareSlash } from 'lucide-react'
+import { Sparkles } from 'lucide-react'
 import {
   IconCloseOutlineMedium, IconPlusOutlineMedium, IconWarningOutlineMedium, Toast, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -31,19 +31,63 @@ import type {} from '@deepseek-ai/dsh-session-stats/client'
 // wire types: apiproxy's sessions contract declares it, and client-runtime's
 // api-remotes import already places it in every client program.
 import type { Translate } from '@deepseek-ai/dsh-client-ui-slots'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ComposerBarProps } from '../contract/slots.ts'
 import { contextOccupancy } from '../context-occupancy.ts'
-import { Seal } from './Seal.tsx'
-import { SealCard, type SealCardSegment } from './SealCard.tsx'
+import { DEFAULT_SEAL_PERCENT, Seal } from './Seal.tsx'
+import { HeroPermissionSelect } from './EmptySelectPopups.tsx'
+import { ContextPlusMenu } from './ContextPlusMenu.tsx'
+import type { ContextSkillItem } from './ContextPlusMenu.tsx'
+import {
+  SealCard, countSealCompressions, deriveSealSubagents,
+  type SealCardSegment, type SealCardSubagent, type SealChildSessionState, type SealCompactionNodeLike,
+} from './SealCard.tsx'
 import { ComposerContentEditable } from '../input/editor/ComposerContentEditable.tsx'
 import { DecoratorPortals } from '../input/editor/DecoratorPortals.tsx'
 import { registerComposerKeymap } from '../input/editor/keymap.ts'
 import { attachmentErrorText, imageSizeText } from '../image-labels.ts'
 import { PermissionSelect } from './PermissionSelect.tsx'
 import type { PermissionSelectValue } from './PermissionSelect.tsx'
+import { watchSealOutsideDismiss } from './seal-dismiss.ts'
 import css from './InputBar.module.css'
 
-export type InputBarProps = ComposerBarProps
+export type InputBarProps = ComposerBarProps & {
+  /** 跨包标准钩子（`corum-ui-chat` 经 SessionStandardProps 注入）；窄接口避免跨包运行时耦合。 */
+  useChat?: <T>(selector: (snapshot: ChatCompactionSnapshot) => T) => T
+}
+
+/** `useChat` 快照窄结构：只需节点遍历（兼容 `ChatNodeStore.values()` 与 Map）。 */
+interface ChatCompactionSnapshot {
+  readonly nodes: { values(): Iterable<SealCompactionNodeLike> }
+}
+
+const ABSENT_CHAT_SNAPSHOT: ChatCompactionSnapshot = { nodes: { values: () => [] } }
+const selectAbsentChat = <T,>(selector: (snapshot: ChatCompactionSnapshot) => T): T => selector(ABSENT_CHAT_SNAPSHOT)
+const selectSealCompressions = (snapshot: ChatCompactionSnapshot): number => countSealCompressions(snapshot.nodes.values())
+
+/** Minimum exact context-window ratio required before a manual `/compact` is allowed. */
+export const MANUAL_COMPACT_MIN_RATIO = 0.35
+
+/**
+ * Resolve why a manual compaction must be blocked right now, or null when allowed.
+ * @param occupancy - current token-meter occupancy (usedTokens / contextWindow).
+ * @param inProgress - whether a previous manual compaction is still in flight.
+ * @returns user-facing Chinese block reason, or null to proceed with `/compact`.
+ */
+export function manualCompactBlockReason(
+  occupancy: { usedTokens: number; contextWindow: number } | null,
+  inProgress?: boolean,
+): string | null {
+  if (inProgress) return '正在压缩中，请稍候'
+  if (occupancy === null || occupancy.contextWindow <= 0) {
+    return '上下文占用数据尚未就绪，请稍后再试'
+  }
+  const ratio = occupancy.usedTokens / occupancy.contextWindow
+  if (ratio < MANUAL_COMPACT_MIN_RATIO) {
+    return `当前上下文占用约 ${String(Math.round(ratio * 100))}%，达到 35% 后才能再次压缩`
+  }
+  return null
+}
 
 /**
  * fork（corum）2026-11-21：`hooks.connectionState` 缺席时占位的选择器钩子。
@@ -62,10 +106,13 @@ export const InputBar = memo(function InputBar({
   retryFileUpload,
   resolveSubmitMode, toggleCommandMenu, stop, subagentChildrenCount, command, t,
   renderSlot, useFileUploads, useNotices, useLexicon, useMenuLauncher,
-  useConnectionState,
+  useConnectionState, useSessions,
+  useChat,
+  listSkills, openSkillMenu,
   dismissNotice, useProjection, sessionId, variant, disabled: inert = false, blocked,
+  heroSeal = false,
   workspacePickerOpen = false, onRequestWorkspace,
-  placeholder, accessory, toolbarLeading, polishDraft, permissionPresets,
+  placeholder, accessory, toolbarLeading, polishDraft, polishDraftText, permissionPresets,
 }: InputBarProps) {
   const input = useInput(s => s)
   const notice = useNotices(s => s)
@@ -95,21 +142,20 @@ export const InputBar = memo(function InputBar({
   const commandMenuOpen = useMenuLauncher(source => source === 'command')
   const [ctxOpen, setCtxOpen] = useState(false)
   const ctxMenuRef = useRef<HTMLDivElement | null>(null)
-  // ＋ 弹窗（设计稿 popup-context）：点外部 / Esc 收起。
+  const plusButtonRef = useRef<HTMLButtonElement | null>(null)
+  const [ctxSkills, setCtxSkills] = useState<readonly ContextSkillItem[]>([])
+  const [ctxSkillsLoading, setCtxSkillsLoading] = useState(false)
+
+  // 「+」菜单打开时拉取当前会话真实技能列表（官方 skills/list，经 apply.ts 注入）。
   useEffect(() => {
-    if (!ctxOpen) return undefined
-    const onDown = (e: globalThis.MouseEvent): void => {
-      const target = e.target as Node
-      if (ctxMenuRef.current !== null && !ctxMenuRef.current.contains(target)) setCtxOpen(false)
-    }
-    const onKey = (e: globalThis.KeyboardEvent): void => { if (e.key === 'Escape') setCtxOpen(false) }
-    document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [ctxOpen])
+    if (!ctxOpen || listSkills === undefined) return undefined
+    let alive = true
+    setCtxSkillsLoading(true)
+    listSkills()
+      .then((list) => { if (alive) { setCtxSkills(list); setCtxSkillsLoading(false) } })
+      .catch(() => { if (alive) setCtxSkillsLoading(false) })
+    return () => { alive = false }
+  }, [ctxOpen, listSkills])
   const promptError = useSession(s => s.promptError) ?? null
   const running = useSession(s => s.running) ?? false
   const subagent = useSession(s => s.subagent) ?? null
@@ -179,19 +225,32 @@ export const InputBar = memo(function InputBar({
   const contextPressure = useProjection('contextPressure')
   const sealPercent = contextOccupancy(contextPressure)?.percent ?? undefined
   const sessionStats = useProjection('sessionStats')
+  // 已落盘压缩次数：从 chat 快照（useChat）实时统计手动成功落盘的 /compact + 自动压缩 checkpoint。
+  // selector 返回 primitive number（引用稳定）；useChat 缺席（非 chat target / 测试台）时用恒定空源，
+  // 保持钩子无条件调用（与上方 readConnectionState 同一纪律）。
+  const readChat = useChat ?? selectAbsentChat
+  const sealCompressions = readChat(selectSealCompressions)
   const sealRounds = sessionStats === undefined
     ? undefined
     : { turns: sessionStats.turns, steps: sessionStats.steps }
   /**
-   * 卡 1 展开态（设计源 `AI 会话.pen` → `pg00400` 态 1）：点角封开合。
-   *
-   * 环的四段只画数据面真有的三段（对话/工具/系统，来自 `contextBreakdown`），余量并入
-   * 「未用」凑成 100%（设计稿第四段「检索」无投影 ⇒ 不画、不编）。压缩行与费用预估
-   * 同样无投影 ⇒ 那两块整段不渲染（见 `SealCard` 头注释的降级表）。
+   * 卡 1 展开态（设计源 `AI 会话.pen` → `uqkB6` 空态稿「布局不变」）：点角封开合。
+   * 环的四段来自 `contextBreakdown`（对话/工具/系统 + 残差「其他」#6E6960）；
+   * 数据缺席时段位与骨架恒渲染，只把字段值换成灰色「—」。
    */
   const [sealOpen, setSealOpen] = useState(false)
+  const manualCompactInFlight = useRef(false)
   /** 卡 1 → 卡 2（同容器加宽到 720；设计稿 `pg00400` 态 2）。 */
   const [sealExpanded, setSealExpanded] = useState(false)
+  // 点卡片与角封币以外的区域或按 Esc ⇒ 一次性收起卡 1 / 卡 2；
+  // 展开条在 [data-seal-card-root] 内部，点它只走 onToggleExpanded（卡 2 → 卡 1）。
+  useEffect(() => {
+    if (!sealOpen) return
+    return watchSealOutsideDismiss(document, () => {
+      setSealExpanded(false)
+      setSealOpen(false)
+    })
+  }, [sealOpen])
   const contextBreakdown = useProjection('contextBreakdown')
   const tokenUsage = useProjection('tokenUsage')
   const subagentCatalog = useProjection('subagentCatalog')
@@ -207,10 +266,10 @@ export const InputBar = memo(function InputBar({
     const rest = Math.max(0, used - known)
     return [
       ...parts.map(part => ({ ...part, percent: (part.tokens / used) * 100 })),
-      { key: 'free', label: '未用', tokens: rest, color: '#6E6960', percent: (rest / used) * 100 },
+      { key: 'free', label: '其他', tokens: rest, color: '#6E6960', percent: (rest / used) * 100 },
     ]
   }, [contextBreakdown, contextPressure])
-  /** 缓存命中率 = cacheRead / (cacheRead + cacheWrite + uncachedInput)（缺数据则不渲染该格）。 */
+  /** 缓存命中率 = cacheRead / (cacheRead + cacheWrite + uncachedInput)（缺数据显示「—」）。 */
   const sealCacheHit = useMemo<number | undefined>(() => {
     if (tokenUsage === undefined) return undefined
     const read = tokenUsage.cacheReadTokens ?? 0
@@ -221,9 +280,8 @@ export const InputBar = memo(function InputBar({
     return (read / total) * 100
   }, [tokenUsage])
   /**
-   * 卡 2 右列 · 会话读数：全部来自 `tokenUsage` + `sessionStats`（缺项不渲染）。
-   * 「工具调用 N 次」设计稿有，但 `sessionStats.steps` 是步数不是工具调用次数
-   * （轮次那一格已经用掉了 steps）⇒ 该格不渲染，不拿 steps 顶替。
+   * 卡 2 右列 · 会话读数：来自 `tokenUsage` + `sessionStats`（缺项显示「—」）。
+   * 「工具调用 N 次」无 durable 工具次数投影（`steps` 是步数不是工具调用次数）⇒ 显示「—」。
    */
   const sealReadouts = useMemo(() => {
     if (tokenUsage === undefined && sessionStats === undefined) return undefined
@@ -251,11 +309,35 @@ export const InputBar = memo(function InputBar({
       firstTokenMs: ttftSteps > 0 ? (sessionStats.ttftMs ?? 0) / ttftSteps : undefined,
     }
   }, [sessionStats])
-  /** 子 Agent 列表（投影只给 id + label ⇒ 只渲染名字，状态行不渲染）。 */
-  const sealSubagents = useMemo<readonly { id: string; name: string }[] | undefined>(() => {
-    if (subagentCatalog === undefined || subagentCatalog.length === 0) return undefined
-    return subagentCatalog.map(entry => ({ id: entry.id, name: entry.label ?? entry.id }))
-  }, [subagentCatalog])
+  /**
+   * 子 Agent 行（`subagentCatalog` + `sessions.list` 子会话运行态）：
+   * 从 `sessions.list.byId` 只挑最小字段子集并做值相等比较，避免列表其它会话变动触发无谓重渲。
+   */
+  const catalogRef = useRef(subagentCatalog)
+  catalogRef.current = subagentCatalog
+  const sealChildStates = useSessions(
+    s => (catalogRef.current ?? []).map((entry): SealChildSessionState | undefined => {
+      const row = s.byId[entry.id as SessionId]
+      return row === undefined
+        ? undefined
+        : { title: row.title, displayTitle: row.displayTitle, running: row.running, updatedAt: row.updatedAt }
+    }),
+    (left, right) => {
+      if (left.length !== right.length) return false
+      return left.every((item, index) => {
+        const other = right[index]
+        if (item === undefined || other === undefined) return item === other
+        return item.running === other.running
+          && item.updatedAt === other.updatedAt
+          && item.title === other.title
+          && item.displayTitle === other.displayTitle
+      })
+    },
+  )
+  const sealSubagents = useMemo<readonly SealCardSubagent[] | undefined>(
+    () => deriveSealSubagents(subagentCatalog, sealChildStates),
+    [subagentCatalog, sealChildStates],
+  )
   /**
    * 访问模式胶囊的可切换档位（rc3：`permissions` 投影只带 currentValue，
    * 档位表在进程级 `corumAgent/listPermissionPresets`）。拉取失败 ⇒ 保持
@@ -430,6 +512,7 @@ export const InputBar = memo(function InputBar({
   const canAcceptDrop = subagent === null && !locked && !machineBusy && addFiles !== undefined
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const imageInputRef = useRef<HTMLInputElement | null>(null)
   const onPickFiles = (e: ChangeEvent<HTMLInputElement>): void => {
     const picked = e.target.files === null ? [] : [...e.target.files]
     // Reset so picking the same file again re-fires the change event.
@@ -498,21 +581,23 @@ export const InputBar = memo(function InputBar({
     if (keyboard !== undefined) toggleCommandMenu?.(keyboard.caretSpan())
   }
 
-  /** popup-context 第 1 项：在光标处插入 `@`，由官方触发管线弹出上下文候选。 */
-  const onAddContext = (): void => {
-    setCtxOpen(false)
-    keyboard?.paste('@')
-  }
-  /** popup-context 第 2 项：复用既有指令菜单（/ 命令与技能）。 */
-  const onOpenCommands = (): void => {
-    setCtxOpen(false)
-    onToggleCommandMenu()
-  }
-  /** popup-context 第 3 项：复用既有文件选择器（0.1.3 通用文件上传）。 */
-  const onUploadImage = (): void => {
-    setCtxOpen(false)
-    fileInputRef.current?.click()
-  }
+  // ⌘O（mac）/ Ctrl+O 唤起「上传文件」原生选择器（通用文件 input，不带 accept 限制）。
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent): void => {
+      if ((!e.metaKey && !e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'o') return
+      if (subagent !== null || locked || machineBusy || addFiles === undefined) return
+      e.preventDefault()
+      fileInputRef.current?.click()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => { window.removeEventListener('keydown', onKey) }
+  }, [subagent, locked, machineBusy, addFiles])
+
+  const focusEditor = useCallback((): void => {
+    editor?.getRootElement()?.focus({ preventScroll: true })
+  }, [editor])
+
+  const canUpload = subagent === null && !locked && !machineBusy && addFiles !== undefined
 
   // The no-session Workspace trigger: the resident editable div acts as the
   // picker trigger for keyboard users (no editor is bound in this state).
@@ -583,6 +668,25 @@ export const InputBar = memo(function InputBar({
     ? null
     : <PermissionSelect key={sessionId} value={accessValue} locked={locked} command={command} t={t} />
 
+  // blank 会话空态权限胶囊与工具排：对齐 S2 `G7DHGm` 浮层外观（中文标准名 + 描述 + 高风险标），
+  // 选择仍走原会话内 `/permission <presetId>` 命令（含完全访问由 host 审批/风险语义处理）。
+  const heroPermOptions = (permissionOptions ?? []).map(o => ({ id: o.value, name: o.name, ...(o.description === undefined ? {} : { description: o.description }) }))
+  const heroAccessSelect: ReactNode = accessValue === undefined
+    ? null
+    : (
+      <HeroPermissionSelect
+        options={heroPermOptions}
+        value={accessValue.currentValue}
+        disabled={locked}
+        t={t}
+        onNotify={showToast}
+        onChange={(id) => {
+          if (command === undefined || id === accessValue.currentValue) return
+          void command(`/permission ${id}`).catch(() => false)
+        }}
+      />
+    )
+
   // fork（corum）：提示词润色（设计稿 sparkle，输入区右上角）——**唯一入口**。
   // 润色实现由 apply.ts 经 contract 的 `polishDraft` 下发（corumAgent.polishConversation
   // + 最近 6 条 user/AI 最终输出），结果写回草稿。
@@ -590,22 +694,30 @@ export const InputBar = memo(function InputBar({
   // 占位，而 ConversationRoot 又在工具栏里另挂了一个 Wand2 按钮（真实现）——同屏两个。
   // 现按设计稿只保留本按钮，并把真实现接进来；工具栏那份已删。
   const [polishing, setPolishing] = useState(false)
-  const canPolish = polishDraft !== undefined && !locked && !polishing && draft.trim() !== ''
+  const polishFn = sessionId !== undefined && polishDraft !== undefined
+    ? (t: string) => polishDraft(String(sessionId), t)
+    : polishDraftText
+  const canPolish = polishFn !== undefined && inputActions !== undefined && !locked && !polishing && draft.trim() !== ''
   const runPolish = useCallback(async (): Promise<void> => {
-    if (polishDraft === undefined || sessionId === undefined || inputActions === undefined) return
+    if (polishFn === undefined || inputActions === undefined) return
     const text = draft.trim()
     if (text === '' || polishing) return
     setPolishing(true)
     try {
-      const polished = await polishDraft(String(sessionId), text)
-      if (polished.trim() !== '') inputActions.setDraft(polished)
+      const polished = await polishFn(text)
+      if (polished.trim() !== '') {
+        inputActions.setDraft(polished)
+        // 让新文本先在模糊态中替换，下一帧再解除模糊渐显。
+        await new Promise<void>(resolve => setTimeout(resolve, 50))
+      }
     } catch (error) {
-      // 润色失败不静默：草稿保持不变，错误留给 console（与 ConversationRoot 时期一致）。
-      console.error('[conversation] polish failed', error)
+      console.warn('[conversation] polish failed', error)
+      const message = error instanceof Error ? error.message : String(error)
+      showToast(`提示词优化失败：${message.slice(0, 60)}`)
     } finally {
       setPolishing(false)
     }
-  }, [polishDraft, sessionId, inputActions, draft, polishing])
+  }, [polishFn, inputActions, draft, polishing, showToast])
 
   // Claim ghost hint: rendered by CSS as generated content after the last
   // paragraph while the claim's args are blank (a hint implies a single-line
@@ -637,9 +749,17 @@ export const InputBar = memo(function InputBar({
       : canSteerQueue
         ? t('placeholder.steerQueue')
         : planActive ? t('placeholder.plan') : t('placeholder.default'))
+  // D7 520 档占位去尾句（「描述一个开发任务，用 @ 添加上下文」）；CSS 按档位切换。
+  const placeholderShort = placeholderText === t('placeholder.default') ? t('placeholder.defaultShort') : placeholderText
 
   return (
-    <div className={clsx(css.root, variant === 'hero' && css.hero)}>
+    <div
+      className={clsx(css.root, (variant === 'hero' || heroSeal === true) && css.hero, heroSeal === true && css.heroSealRoot)}
+      /* 角封凸出输入卡顶边 22px 且绝对定位不撑文档流 ⇒ 由 .root 的 padding-top 为它预留
+         占位（见 InputBar.module.css `.root[data-seal-visible='true']`），避免上方 dock
+         卡（如沉淀卡）与轮步字重叠。条件与下面 Seal 的渲染门完全一致。 */
+      data-seal-visible={sessionId !== undefined && variant !== 'hero' && heroSeal !== true ? 'true' : undefined}
+    >
       {toast !== null && (
         <Toast
           key={toast.seq}
@@ -714,7 +834,7 @@ export const InputBar = memo(function InputBar({
           click's reopen (close-then-open flickers the chip's open echo). */}
       <div
         ref={cardRef}
-        className={clsx(css.card, workspaceTrigger && css.cardWorkspaceTrigger)}
+        className={clsx(css.card, workspaceTrigger && css.cardWorkspaceTrigger, (variant === 'hero' || heroSeal === true) && css.heroCard)}
         data-composer-card
         onClick={workspaceTrigger ? onRequestWorkspace : undefined}
         onPointerDown={workspaceTrigger ? (e) => { e.stopPropagation() } : undefined}
@@ -722,10 +842,13 @@ export const InputBar = memo(function InputBar({
         {sessionId !== undefined && (
           <div className={css.overlayAnchor}>{renderSlot('conversation.input.overlay', {})}</div>
         )}
-        {/* 角封（设计源 AI 会话.pen → VVoDi I0w5TJ + i4SE5d 未展开态）：
-            绝对定位在卡左上角（coin 圆心 = 卡左上角）。有会话且输入区在 dock
-            态（变体非 hero）时才渲染——空态/hero 不画（设计稿 `nes6F` 是另一套）。 */}
-        {sessionId !== undefined && variant !== 'hero' && (
+        {/* 角封：会话 dock 态渲染完整角封（含轮步字 + 卡 1）；空态（hero 变体或
+            heroSeal=true 的 blank 会话）只画币 34 + 1/4 徽轨，无轮步字、不可点，
+            徽轨回落设计示例弧 18.6%，也不给 .root 加 26px padding-top（币凸出落在
+            外层舞台的 30px gap 内，距上方快捷卡底仍有 8px 净空）。 */}
+        {heroSeal === true || variant === 'hero' ? (
+          <Seal percent={DEFAULT_SEAL_PERCENT} bare />
+        ) : sessionId !== undefined ? (
           <>
             <Seal
               percent={sealPercent}
@@ -737,19 +860,39 @@ export const InputBar = memo(function InputBar({
               }}
             />
             {sealOpen && (
-              <SealCard
-                occupancyPercent={sealPercent}
-                segments={sealSegments}
-                cacheHitPercent={sealCacheHit}
-                subagents={sealSubagents}
-                expanded={sealExpanded}
-                readouts={sealReadouts}
-                speed={sealSpeed}
-                onToggleExpanded={() => { setSealExpanded(open => !open) }}
-              />
+              <>
+                <SealCard
+                  occupancyPercent={sealPercent}
+                  segments={sealSegments}
+                  cacheHitPercent={sealCacheHit}
+                  compressionsDone={sealCompressions}
+                  subagents={sealSubagents}
+                  expanded={sealExpanded}
+                  readouts={sealReadouts}
+                  speed={sealSpeed}
+                  onCompact={command === undefined
+                    ? undefined
+                    : () => {
+                        const reason = manualCompactBlockReason(contextOccupancy(contextPressure), manualCompactInFlight.current)
+                        if (reason !== null) {
+                          showToast(reason)
+                          return Promise.resolve(false)
+                        }
+                        manualCompactInFlight.current = true
+                        return command('/compact').then(
+                          (ok) => { if (!ok) showToast('压缩请求未成功，请稍后再试'); return ok },
+                          () => { showToast('压缩请求未成功，请稍后再试'); return false },
+                        ).finally(() => { manualCompactInFlight.current = false })
+                      }}
+                  onCompactUnavailable={() => { showToast('当前会话不可手动压缩') }}
+                  onToggleExpanded={() => { setSealExpanded(open => !open) }}
+                />
+                {/* 共享边折痕（设计稿 `uyQMK`）：展开态才画，从输入框左缘 +26 到右缘。 */}
+                <span className={css.crease} data-seal-crease="true" aria-hidden="true" />
+              </>
             )}
           </>
-        )}
+        ) : null}
         {accessory !== undefined && <div className={css.accessory}>{accessory}</div>}
         {renderSlot('conversation.input.attachments', {
           attachments,
@@ -765,7 +908,7 @@ export const InputBar = memo(function InputBar({
         })}
         {/* 设计稿 qVHA8 input-line：输入框（placeholder + sparkle 图标） */}
         <div ref={scrollRef} className={css.scroll} data-input-scroll>
-          <div className={css.grow}>
+          <div className={css.grow} data-polishing={polishing ? 'true' : undefined}>
             <ComposerContentEditable
               editor={workspaceTrigger ? null : editor}
               editable={editable}
@@ -784,47 +927,37 @@ export const InputBar = memo(function InputBar({
             />
             {empty && !claimActive && (
               <div aria-hidden className={css.placeholder} data-composer-placeholder>
-                {placeholderText}
+                <span className={css.placeholderFull}>{placeholderText}</span>
+                <span className={css.placeholderShort}>{placeholderShort}</span>
               </div>
             )}
             <DecoratorPortals editor={workspaceTrigger ? null : editor} />
           </div>
-          {/* 设计稿 sparkle 图标（提示词优化按钮，输入区右上角）：19×19。
-              fork（corum）：接真实现（polishDraft → 写回草稿），空草稿/润色中禁用。 */}
-          {!workspaceTrigger && (
-            <button
-              type="button"
-              className={css.sparkleIcon}
-              aria-label="优化提示词"
-              aria-busy={polishing ? 'true' : undefined}
-              title={polishing ? '润色中…' : 'AI 润色（结合对话上下文优化本次提问）'}
-              disabled={!canPolish}
-              onClick={() => { void runPolish() }}
-            >
-              {/* 魔法棒（lucide wand-2）：2026-09-16 用户定调——输入框只保留润色、图标换魔法棒。
-                  翻译是给预设 Agent 提示词用的（在 Agent 预设编辑器），不在输入框。 */}
-              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72Z" />
-                <path d="m14 7 3 3" />
-                <path d="M5 6v4" />
-                <path d="M19 14v4" />
-                <path d="M10 2v2" />
-                <path d="M7 8H3" />
-                <path d="M21 16h-4" />
-                <path d="M11 7H9" />
-              </svg>
-            </button>
-          )}
         </div>
+        {/* 设计稿 sparkle 图标（提示词优化按钮，输入卡右上角）：19×19，距卡右/上外缘各 12px
+            （.card border 1px，故 CSS right/top 各 11px）。直接挂在 .card 内，不受滚动区裁剪。 */}
+        {!workspaceTrigger && (
+          <button
+            type="button"
+            className={css.sparkleIcon}
+            data-polishing={polishing ? 'true' : undefined}
+            aria-label="优化提示词"
+            aria-busy={polishing ? 'true' : undefined}
+            title={polishing ? '润色中…' : 'AI 润色（结合对话上下文优化本次提问）'}
+            disabled={!canPolish}
+            onClick={() => { void runPolish() }}
+          >
+            <Sparkles size={19} strokeWidth={1.8} />
+          </button>
+        )}
         {/* 设计稿 htxWi toolbar：+ / 🛡 / @Agent / spacer / 模型 / 🎤 / 发送，gap 6 */}
         <div className={css.row}>
           <div className={css.tools}>
-            {/* 设计稿 tbtn-plus（2026-12-14 统一合并）：单一 ➕ → popup-context 三项
-                （添加上下文 / 使用·调用命令和技能 / 上传图片）。原先的「＋ 指令」与
-                「回形针 附件」两个按钮并入这一个。 */}
+            {/* `Oymmw`「+」菜单：330 宽四组两级玻璃面板（`ContextPlusMenu` 共享组件） */}
             <div className={css.ctxMenu} ref={ctxMenuRef}>
               <Tooltip label={t('input.context')} side="top" delayMs={500}>
                 <button
+                  ref={plusButtonRef}
                   type="button"
                   className={css.tbtn}
                   aria-label={t('input.context')}
@@ -838,41 +971,32 @@ export const InputBar = memo(function InputBar({
                 </button>
               </Tooltip>
               {ctxOpen && (
-                <div className={css.ctxPopup} role="menu" aria-label={t('input.context')}>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className={css.ctxItem}
-                    disabled={keyboard === undefined}
-                    onMouseDown={keepFocus}
-                    onClick={onAddContext}
-                  >
-                    <Hash size={14} className={css.ctxItemIcon} />
-                    <span>{t('context.add')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className={css.ctxItem}
-                    disabled={keyboard === undefined || toggleCommandMenu === undefined}
-                    onMouseDown={keepFocus}
-                    onClick={onOpenCommands}
-                  >
-                    <SquareSlash size={14} className={css.ctxItemIcon} />
-                    <span>{t('context.commands')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className={css.ctxItem}
-                    disabled={subagent !== null || locked || machineBusy || addFiles === undefined}
-                    onMouseDown={keepFocus}
-                    onClick={onUploadImage}
-                  >
-                    <ImageIcon size={14} className={css.ctxItemIcon} />
-                    <span>{t('context.uploadImage')}</span>
-                  </button>
-                </div>
+                <ContextPlusMenu
+                  anchorEl={ctxMenuRef.current}
+                  triggerAnchorEl={ctxMenuRef.current}
+                  anchorTriggerEl={ctxMenuRef.current?.querySelector('button') ?? plusButtonRef.current}
+                  onClose={() => { setCtxOpen(false) }}
+                  focusEditor={focusEditor}
+                  {...(canUpload ? {
+                    onUploadFiles: () => { fileInputRef.current?.click() },
+                    onUploadImages: () => { imageInputRef.current?.click() },
+                  } : {
+                    onUploadFiles: () => { showToast('当前会话不可上传文件') },
+                    onUploadImages: () => { showToast('当前会话不可上传图片') },
+                  })}
+                  {...(keyboard !== undefined ? {
+                    onReferenceFile: () => { keyboard.paste('@') },
+                    onPickSkill: (name: string) => { keyboard.paste(`/${name} `) },
+                    onInsertCommand: (text: string) => { keyboard.paste(text) },
+                  } : {})}
+                  {...(openSkillMenu !== undefined ? { onOpenAllSkills: openSkillMenu } : {})}
+                  {...(toggleCommandMenu !== undefined && keyboard !== undefined
+                    ? { onOpenMoreCommands: () => { toggleCommandMenu(keyboard.caretSpan()) } }
+                    : {})}
+                  skills={ctxSkills}
+                  skillsLoading={ctxSkillsLoading}
+                  onNotify={showToast}
+                />
               )}
             </div>
             <input
@@ -883,21 +1007,33 @@ export const InputBar = memo(function InputBar({
               hidden
               onChange={onPickFiles}
             />
+            <input
+              ref={imageInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              disabled={subagent !== null}
+              hidden
+              onChange={onPickFiles}
+            />
             {/* 访问模式选择器（随时可更改，PermissionSelect 常显）：渲染真正的可切换
                 菜单（accessSelect），不是静态图标。locked 仅在会话被移除/离线/被
                 block 时禁用，正常情况下可随时切换档位。 */}
-            {accessSelect}
+            {heroSeal === true ? heroAccessSelect : accessSelect}
             {toolbarLeading}
-            {input === undefined || sessionId === undefined
-              ? null
-              : renderSlot('conversation.input.left', {})}
+            {/* 空态无 Git 分支按钮（用户裁决）：git 按钮注册在 conversation.input.left
+                （corum-ui-commit-card GitPanelButton）。heroSeal（blank 会话空态）不渲染该槽；
+                会话激活态（非 hero 且非 heroSeal）保持不变。 */}
+            {!heroSeal && input !== undefined && sessionId !== undefined
+              ? renderSlot('conversation.input.left', {})
+              : null}
           </div>
           {/* 设计稿 spacer：fill_container */}
           <div className={css.spacer} />
           <div className={css.trailing}>
-            {input === undefined || sessionId === undefined
-              ? null
-              : renderSlot('conversation.input.right', {})}
+            {!heroSeal && input !== undefined && sessionId !== undefined
+              ? renderSlot('conversation.input.right', {})
+              : null}
             {/* 设计稿 tbtn-model：模型选择按钮（26 高 r8） */}
             {sessionId === undefined ? null : renderSlot('conversation.input.model', { locked: modelSeatLocked })}
             {/* fork（corum）：设计稿 tbtn-voice——26×26 r8 + mic 图标 18×18
@@ -970,7 +1106,7 @@ export const InputBar = memo(function InputBar({
           </div>
         </div>
       </div>
-      {variant === 'composer' && input !== undefined && sessionId !== undefined
+      {variant === 'composer' && !heroSeal && input !== undefined && sessionId !== undefined
         ? renderSlot('conversation.composer.dock', {})
         : null}
     </div>

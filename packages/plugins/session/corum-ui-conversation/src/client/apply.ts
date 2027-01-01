@@ -5,6 +5,7 @@ import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import { createSnapshotStore, type BoundActions } from '@deepseek-ai/dsh-client-store'
 import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 // Type-only service and declaration merges used by this assembly.
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
@@ -39,7 +40,7 @@ import type { ViewTab } from './contract/views.ts'
 import type {
   ComposerBarInjected, ConversationInjected, ConversationSessionHeaderInjected,
   ConversationSessionInjected, DraftFileUploads, NewTaskOptions,
-  PermissionSelect as PermissionPresetCatalog,
+  PermissionSelect as PermissionPresetCatalog, WorkspaceFocusSource,
 } from './contract/slots.ts'
 import type { InputNotice } from './contract/input.ts'
 import { createConversationStore, readConversationViewPreference } from './stores.ts'
@@ -198,6 +199,29 @@ function sidebarModeLayout(ctx: Context): SidebarModeCapableLayout {
     return { setSidebarMode() { /* shell has no sidebar mode face */ } }
   }
   return layout as unknown as SidebarModeCapableLayout
+}
+
+/** 侧栏工作区焦点的局部窄能力接口（celer 壳在根同步 apply 里 provide）。 */
+interface SidebarWorkspaceFocusCapable {
+  getFocusedWorkspaceId(): string | undefined
+  subscribe?(listener: () => void): () => void
+}
+
+/**
+ * 回调期延迟取 `sidebarWorkspaceFocus`（红线 3 能力探测 + 红线 4 可选 `false` 口径）。
+ * **不**写进本包 `inject` 数组：IDE 壳（`cordis.ide.patch.yml`）不 provide 该服务，
+ * 硬 inject 会让本包永久 pending；缺面时返回 undefined（消费方按无焦点 S1c 处理）。
+ */
+function sidebarWorkspaceFocusCapable(ctx: Context): SidebarWorkspaceFocusCapable | undefined {
+  try {
+    const svc = ctx.get('sidebarWorkspaceFocus', false) as
+      | { getFocusedWorkspaceId?: unknown; subscribe?: unknown }
+      | undefined
+    if (svc === undefined || svc === null || typeof svc.getFocusedWorkspaceId !== 'function') return undefined
+    return svc as SidebarWorkspaceFocusCapable
+  } catch {
+    return undefined
+  }
 }
 
 /** Resolve the session-scoped Conversation action face, failing loud. */
@@ -363,6 +387,8 @@ export function apply(ctx: Context, config: Config = Config({})): void {
       }
     },
   })
+
+  let polishTextRunner: ((text: string, sessionId?: string) => Promise<string>) | undefined
 
   const registerConversationRoot = () => slots.register({
     name: 'conversation',
@@ -630,6 +656,18 @@ export function apply(ctx: Context, config: Config = Config({})): void {
               return undefined
             }
           },
+          listPresetOptions: async () => {
+            const result = await connection.rpc.call('/api', 'agentPresets/list', { args: {} })
+            if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
+            const presets = (result.value as { presets?: { id: string; name?: string }[] })?.presets ?? []
+            return presets.map(p => ({ id: p.id, ...(p.name === undefined ? {} : { label: p.name }) }))
+          },
+          selectAgentPreset: async (sessionId, presetId) => {
+            const result = await connection.rpc.call('/api', 'agentPresets/select', {
+              args: { agentId: sessionId, agentPreset: presetId },
+            })
+            if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
+          },
           selectTaskAgent: async (sessionId, profileId) => {
             await call('corumAgent', 'selectTaskAgentProfile', { sessionId, profileId })
             /**
@@ -696,26 +734,122 @@ export function apply(ctx: Context, config: Config = Config({})): void {
               .filter((w) => !isHostAllocatedSessionDir(w.path))
               .map((w) => ({ id: String(w.workspaceId), title: w.title, path: w.path }))
           },
+          getWorkspaceFocus: (): WorkspaceFocusSource | null => {
+            const svc = sidebarWorkspaceFocusCapable(ctx)
+            if (svc === undefined) return null
+            return {
+              getSnapshot: () => {
+                try {
+                  const id = svc.getFocusedWorkspaceId()
+                  return typeof id === 'string' && id !== '' ? id : undefined
+                } catch {
+                  return undefined
+                }
+              },
+              subscribe: (listener) => {
+                if (typeof svc.subscribe !== 'function') return () => {}
+                try {
+                  const off = svc.subscribe(listener)
+                  return typeof off === 'function' ? off : () => {}
+                } catch {
+                  return () => {}
+                }
+              },
+            }
+          },
+          selectSessionWorkspace: async (sessionId, target) => {
+            // blank 会话首条消息前换工作区：host 的 session cwd 在建会话时写死不可改，
+            // 故按目标位置新建会话并迁移草稿 / 附件 / Agent 预设 / 模型选择后切过去（原 blank 未发消息，留在后台无影响）。
+            const from = inputHub.shell(sessionId as SessionId)
+            const draft = from.snapshot.draft
+            const attachmentIds = from.snapshot.attachmentIds
+            const projValues = sessions.list.getSnapshot().projectionsBySession?.[sessionId as SessionId]?.values as
+              | { agentPreset?: unknown; modelSelection?: { next?: { provider: string; model: string; reasoningEffort?: string } | null } }
+              | undefined
+            const currentPreset = typeof projValues?.agentPreset === 'string' ? projValues.agentPreset : undefined
+            const currentModel = projValues?.modelSelection?.next ?? undefined
+            const createOpts = target === null
+              ? {}
+              : 'workspaceId' in target
+                ? { workspaceId: target.workspaceId as WorkspaceId }
+                : { cwd: target.path }
+            const nextId = await sessions.create(createOpts)
+            if (currentPreset !== undefined) {
+              try {
+                await connection.rpc.call('/api', 'agentPresets/select', { args: { agentId: nextId, agentPreset: currentPreset } })
+              } catch { /* 预设继承失败不阻断切换 */ }
+            }
+            if (currentModel != null) {
+              try {
+                await connection.rpc.call('/api', 'session/selectModel', {
+                  args: {
+                    request: {
+                      sessionId: nextId,
+                      provider: currentModel.provider,
+                      model: currentModel.model,
+                      ...(currentModel.reasoningEffort === undefined ? {} : { reasoningEffort: currentModel.reasoningEffort }),
+                    },
+                  },
+                })
+              } catch { /* 模型继承失败不阻断切换 */ }
+            }
+            const next = inputHub.shell(nextId)
+            let carryFiles = attachmentIds.length === 0
+            if (!carryFiles) {
+              carryFiles = next.addAttachments(attachmentIds)
+              if (carryFiles && sessions.binding(nextId) !== undefined) {
+                concreteConversation(ctx).rebindDraftFiles(nextId, attachmentIds)
+              }
+            }
+            if (draft !== '') {
+              next.setDraft(draft)
+              from.setDraft('')
+            }
+            if (carryFiles && attachmentIds.length > 0) {
+              for (const id of attachmentIds) from.removeAttachment(id)
+            }
+            corumNavigation.openSession(nextId)
+          },
         }
       })(),
       polishDraft: (() => {
         const connection = ctx.get('connection') as ConnectionHandle
         const call = makeCorumRpcCall(connection)
-        return async (sid: string, text: string) => {
-          // 拉泳道事件 → 最近 6 条「user 提问 + AI 最终输出」（text 块，不含 reasoning/tool）。
-          const r = await call<{ events: Array<{ type: string; data: unknown }> }>('corumAgent', 'getTaskSessionEvents', { sessionId: sid, fromSeq: 0 })
-          const history: Array<{ role: 'user' | 'assistant'; text: string }> = []
-          for (const e of r.events) {
-            const content = (e.data as { content?: Array<{ type: string; text?: string }> } | undefined)?.content ?? []
-            const text2 = content.filter(c => c.type === 'text').map(c => c.text ?? '').join('\n').trim()
-            if (text2 === '') continue
-            if (e.type === 'user/message') history.push({ role: 'user', text: text2 })
-            else if (e.type === 'assistant/message') history.push({ role: 'assistant', text: text2 })
+        const runPolishText = async (text: string, sessionId?: string): Promise<string> => {
+          let history: Array<{ role: 'user' | 'assistant'; text: string }> = []
+          if (sessionId !== undefined && sessionId !== '') {
+            try {
+              // 拉泳道事件 → 最近 6 条「user 提问 + AI 最终输出」；超时/失败降级空历史，绝不阻断润色。
+              const r = await Promise.race([
+                call<{ events: Array<{ type: string; data: unknown }> }>('corumAgent', 'getTaskSessionEvents', { sessionId, fromSeq: 0 }),
+                new Promise<never>((_, reject) => { setTimeout(() => { reject(new Error('history timeout')) }, 5000) }),
+              ])
+              for (const e of r.events) {
+                const content = (e.data as { content?: Array<{ type: string; text?: string }> } | undefined)?.content ?? []
+                const text2 = content.filter(c => c.type === 'text').map(c => c.text ?? '').join('\n').trim()
+                if (text2 === '') continue
+                if (e.type === 'user/message') history.push({ role: 'user', text: text2 })
+                else if (e.type === 'assistant/message') history.push({ role: 'assistant', text: text2 })
+              }
+              history = history.slice(-6)
+            } catch (error) {
+              console.warn('[conversation] polish history fetch failed, fallback to empty history', error)
+              history = []
+            }
           }
-          const out = await call<{ polished: string }>('corumAgent', 'polishConversation', { text, history: history.slice(-6) })
+          const out = await call<{ polished: string }>('corumAgent', 'polishConversation', { text, history })
+          if (typeof out?.polished !== 'string' || out.polished.trim() === '') {
+            throw new Error('模型未返回有效的润色结果')
+          }
           return out.polished
         }
+        polishTextRunner = runPolishText
+        return (sid: string, text: string) => runPolishText(text, sid || undefined)
       })(),
+      polishPrompt: (text: string) => {
+        if (polishTextRunner === undefined) return Promise.reject(new Error('润色服务尚未就绪'))
+        return polishTextRunner(text, undefined)
+      },
       // 提示词中英互译（corumAgent/translatePrompt，方向自动判定）——单段文本，
       // 不需会话历史，与 polishDraft 同型下发供 InputBar 翻译按钮调用。
       translateDraft: (() => {
@@ -853,6 +987,8 @@ export function apply(ctx: Context, config: Config = Config({})): void {
       }
       if (sessionId === undefined) {
         return {
+          listSkills: undefined,
+          openSkillMenu: undefined,
           keyboard: undefined,
           addFiles: undefined,
           removeAttachment: undefined,
@@ -878,6 +1014,28 @@ export function apply(ctx: Context, config: Config = Config({})): void {
       const inputTriggers = inputHub.inputTriggers(sessionId)
       return {
         keyboard: shell,
+        listSkills: async () => {
+          const connection = ctx.get('connection') as ConnectionHandle | undefined
+          if (connection === undefined) return []
+          const result = await connection.rpc.call('/api', 'skills/list', { args: { request: { sessionId } } })
+          if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
+          const skills = (result.value as { skills?: { name: string; description?: string }[] } | null)?.skills ?? []
+          return skills.map(s => ({ name: s.name, ...(s.description === undefined ? {} : { description: s.description }) }))
+        },
+        openSkillMenu: inputTriggers === undefined
+          ? undefined
+          : () => {
+            shell.dismissPopup()
+            const snapshot = shell.snapshot
+            const span = shell.caretSpan()
+            inputTriggers.toggleSource('skill', {
+              trigger: '/',
+              query: '',
+              quoted: false,
+              position: snapshot.draft.slice(0, span.start).trim() === '' ? 'leading' : 'inline',
+              span: { ...span, draftRev: snapshot.draftRev },
+            })
+          },
         addFiles: (files) => {
           if (sessions.binding(sessionId) === undefined) return t('file.sessionUnavailable')
           try {

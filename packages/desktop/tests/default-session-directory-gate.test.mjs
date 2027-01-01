@@ -108,3 +108,46 @@ test('同步 Shell.start 保留原 handle，并等待后台 done 后才允许迁
   await gate.prepare()
   assert.throws(() => shell.start(), /迁移/)
 })
+
+test('写门禁表含 git-core 的写方法（4 个文件级 + 2 个逐行 + 3 个远程 + commitFiles/switchBranch）：prepare 后全部拒绝，release 后恢复', async () => {
+  const ctx = new Context()
+  const gate = new module.DefaultSessionDirectoryGate(ctx)
+  // 模拟 gitCore 服务面：把写方法挂成 async（gate 通过 ctx.inject('gitCore') 自动 guard）。
+  const calls = []
+  const gitCore = {
+    init: async () => { calls.push('init'); return { initialized: false } },
+    commitFiles: async () => { calls.push('commitFiles'); return { success: true } },
+    switchBranch: async () => { calls.push('switchBranch'); return { success: true } },
+    stageFiles: async () => { calls.push('stageFiles'); return { success: true } },
+    unstageFiles: async () => { calls.push('unstageFiles'); return { success: true } },
+    commitStaged: async () => { calls.push('commitStaged'); return { success: true } },
+    discardChanges: async () => { calls.push('discardChanges'); return { success: true } },
+    stageLines: async () => { calls.push('stageLines'); return { success: true } },
+    unstageLines: async () => { calls.push('unstageLines'); return { success: true } },
+    fetch: async () => { calls.push('fetch'); return { success: true } },
+    pull: async () => { calls.push('pull'); return { success: true } },
+    push: async () => { calls.push('push'); return { success: true } },
+    lineDiff: async () => { calls.push('lineDiff'); return { success: true } },
+    aheadBehind: async () => { calls.push('aheadBehind'); return { isRepo: true, ahead: 0, behind: 0 } },
+    panelStatus: async () => { calls.push('panelStatus'); return { isRepo: true } },
+  }
+  ctx.provide('gitCore', gitCore)
+  await new Promise(done => setImmediate(done))
+  await gate.prepare()
+  // 门禁包装器在调原方法**之前**同步 throw（迁移期间直接拒绝，不等原方法跑起来）。
+  for (const name of ['init', 'commitFiles', 'switchBranch', 'stageFiles', 'unstageFiles', 'commitStaged', 'discardChanges', 'stageLines', 'unstageLines', 'fetch', 'pull', 'push']) {
+    assert.throws(() => gitCore[name](), /迁移/, name)
+  }
+  // 只读 RPC 不在表内 ⇒ 迁移期间照常可调（不被误禁；`lineDiff` 是逐行暂存的只读数据面，
+  // `aheadBehind` 是分支 chip 的只读读数面）
+  assert.deepEqual(await gitCore.panelStatus(), { isRepo: true })
+  assert.deepEqual(await gitCore.lineDiff(), { success: true })
+  assert.deepEqual(await gitCore.aheadBehind(), { isRepo: true, ahead: 0, behind: 0 })
+  assert.deepEqual(calls, ['panelStatus', 'lineDiff', 'aheadBehind'])
+  gate.release()
+  assert.deepEqual(await gitCore.stageFiles(), { success: true })
+  assert.deepEqual(await gitCore.stageLines(), { success: true })
+  assert.deepEqual(await gitCore.pull(), { success: true })
+  assert.deepEqual(await gitCore.push(), { success: true })
+  assert.deepEqual(calls, ['panelStatus', 'lineDiff', 'aheadBehind', 'stageFiles', 'stageLines', 'pull', 'push'])
+})

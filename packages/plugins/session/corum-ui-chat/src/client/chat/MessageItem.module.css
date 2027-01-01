@@ -1,67 +1,95 @@
-/* User bubble: right-aligned column (bubble + IconActions). Figma
-   User_Bubble/message_container 659:38813 — r22 fill, actions gap 6 below. */
+/* User bubble（设计源 `AI 会话.pen` → `J0yqo` `nuHgU` / `hPARv` / `u6yvHL`）：
+   右对齐行 = 栈（头「你 · HH:mm」+ 玻璃气泡 + 操作行）+ 右侧 28×28 用户头像框。 */
 
 .userRow {
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: calc(6px * var(--corum-density-scale, 1));
+  flex-direction: row;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 10px;
+  min-width: 0;
 }
 
 .userStack {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: calc(8px * var(--corum-density-scale, 1));
+  align-items: flex-end;
+  gap: 6px;
   min-width: 0;
-  /* The figma 525px cap held as a share of the width axis (525/748 ≈ 0.702):
-     resolves to the original 525px on the default column and widens with a
-     dragged or adaptive column. The 748px fallback covers mounts outside the
-     conversation column, where the axis variable is absent. */
-  max-width: min(calc(var(--dsh-chat-content-width, 748px) * 0.702), 82%);
+  /* 设计稿气泡内文固定宽 600（`v7hJIp`）⇒ 气泡最大 600 + pad 28 = 628；
+     窄栏按可用宽自适应（不溢出）。 */
+  max-width: min(628px, 82%);
 }
 
-/* 设计稿 riOKX h：You + time（用户气泡框上方），gap 8，alignItems: center。
-   与气泡框左对齐（align-self: flex-start），而不是右对齐。
-   颜色使用 --dsw-alias-label-secondary（浅色），在深色背景下可见。 */
+/* 用户头：「你 · 14:32」fs 11 normal `$label-tertiary`（`nqbnK` 单行文本）。 */
 .userHeader {
   display: flex;
   align-items: center;
   gap: calc(8px * var(--corum-density-scale, 1));
-  align-self: flex-start;
 }
 
-.userHeaderWho {
-  font-size: calc(15px * var(--corum-ui-font-scale, 1));
-  font-weight: 600;
+.userHeaderText {
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+
+/* 用户头像框（`u6yvHL`）：28×28 · `$glass-3` + `$glass-border`/1 · 直角 r0 ·
+   icon `user-round` 15 `$label-secondary`。 */
+.userAvatar {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-3);
   color: var(--dsw-alias-label-secondary);
 }
 
-.userHeaderTime {
-  font-size: calc(14px * var(--corum-ui-font-scale, 1));
-  font-weight: normal;
-  color: var(--dsw-alias-label-secondary);
-}
 .bubble {
-  /* Figma's 525px cap held as a share of the width axis (525/748 ≈ 0.702) so
-     the bubble widens with a user-dragged or adaptive column; percentage
-     keeps narrow windows sane. */
   max-width: 100%;
-  /* fork（corum 重设计）：user 品牌实底气泡——brand-primary 实底 + on-brand 字 +
-     右下小角（说话方），对齐 corum 液态玻璃设计语言。 */
-  background: var(--dsw-alias-brand-primary);
-  border-radius: 14px 14px 4px 14px;
-  /* 42px single-line bubble at the default size: 22 line + 10 vertical
-     padding each side; the Settings font-size preference moves size and line
-     height together through the body-published axis. */
-  padding: calc(10px * var(--corum-density-scale, 1)) calc(16px * var(--corum-density-scale, 1));
-  font-size: var(--dsh-content-font-size, 14px);
-  line-height: calc(22px + var(--dsh-content-font-delta, 0px));
-  color: var(--corum-label-on-brand);
+  box-sizing: border-box;
+  /* 设计稿 `nuHgU`：$glass-2 底 + **无描边**（stroke #00000000）、无圆角 r0、pad [10,14]、
+     正文 fs 15 / lh 1.6（24px）`$label-primary` —— 不再是 brand-primary 实底气泡。 */
+  background: var(--corum-glass-2);
+  border: none;
+  border-radius: 0;
+  padding: 10px 14px;
+  font-size: var(--dsh-content-font-size, 15px);
+  line-height: 1.6;
+  color: var(--dsw-alias-label-primary);
   /* The projected user text is inline runs; the bubble owns wrapping so a
      decorated single-line message stays one line. */
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* 用户操作行（`QBBrM` `user-actions`）：gap 2 · opacity .6 · 按钮 22×22 icon 13。 */
+.userStack .actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 22px;
+  opacity: 0.6;
+}
+
+.actions button {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.actions button svg {
+  width: 13px;
+  height: 13px;
 }
 
 .referenceSummary {

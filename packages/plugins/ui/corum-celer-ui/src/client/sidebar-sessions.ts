@@ -231,6 +231,31 @@ export function applyManualOrder(
 }
 
 /**
+ * 按置顶顺序重排会话行：置顶区（`pinnedIds` 顺序即显示顺序，最新置顶在最前）
+ * → 非置顶区（保持 `rows` 原顺序）。不存在的 id 跳过，重复 id 只取一次。
+ *
+ * 与工作区 `orderWorkspaceItems` 的置顶逻辑同口径（2026-12-24 用户既定规则）。
+ * @param rows - 已按当前排序模式排好的行（置顶前）。
+ * @param pinnedIds - 置顶会话 id（最新置顶在最前）。
+ * @returns 置顶区在前的行列表。
+ */
+export function applySessionPinOrder<T extends { readonly id: string }>(
+  rows: readonly T[],
+  pinnedIds: readonly string[],
+): T[] {
+  const byId = new Map<string, T>()
+  for (const row of rows) byId.set(row.id, row)
+  const pinnedOut: T[] = []
+  const taken = new Set<string>()
+  for (const id of pinnedIds) {
+    const hit = byId.get(id)
+    if (hit !== undefined && !taken.has(id)) { pinnedOut.push(hit); taken.add(id) }
+  }
+  const restOut = rows.filter(row => !taken.has(row.id))
+  return [...pinnedOut, ...restOut]
+}
+
+/**
  * 计算拖拽放下后的新顺序（插入位置计算）。
  *
  * @param currentOrder - 当前顺序（id 数组）。
@@ -326,6 +351,18 @@ export interface UiSessionServiceFace {
 }
 
 /**
+ * `notifications` 服务窄化面（`corum-desktop` client 半 provide 的通知 store）。
+ *
+ * 只读未读计数所需的最小面：快照 = `CorumNotification[]`，未读 = `!read` 的条数
+ * （store 自己的注释即此口径：「未读数 = `!read` 的条数，即 bell 徽标数字」）。
+ * 服务缺席（纯 web / 精简组合）时 `ctx.get('notifications', false)` 返回 undefined ⇒ 未读 0。
+ */
+export interface NotificationsServiceFace {
+  readonly getSnapshot?: () => readonly { readonly read?: boolean | undefined }[]
+  readonly subscribe?: (listener: () => void) => () => void
+}
+
+/**
  * `workspaces` 服务窄化面。
  *
  * 字段位置按实机快照：`workspaceId` / `path` / `title` / `sessionIds` ——
@@ -368,8 +405,8 @@ export interface WorkspaceOrderBridge {
   getWorkspaceManualOrders?: (() => Promise<Record<string, string[]>>) | undefined
   setWorkspaceManualOrder?: ((workspaceId: string, order: string[]) => Promise<void>) | undefined
   /** 工作区列表的排序模式 / 手动顺序 / 置顶顺序（`desktop-settings.json`）。 */
-  getWorkspaceListPrefs?: (() => Promise<{ sortMode: 'recency' | 'manual'; manualOrder: readonly string[]; pinned: readonly string[] }>) | undefined
-  setWorkspaceListPrefs?: ((prefs: Partial<{ sortMode: 'recency' | 'manual'; manualOrder: string[]; pinned: string[] }>) => Promise<unknown>) | undefined
+  getWorkspaceListPrefs?: (() => Promise<{ sortMode: 'recency' | 'manual'; manualOrder: readonly string[]; pinned: readonly string[]; pinnedSessions: readonly string[] }>) | undefined
+  setWorkspaceListPrefs?: ((prefs: Partial<{ sortMode: 'recency' | 'manual'; manualOrder: string[]; pinned: string[]; pinnedSessions: string[] }>) => Promise<unknown>) | undefined
 }
 
 /**
@@ -411,6 +448,11 @@ export interface SidebarSessionsFace {
   readonly selectSession: (id: string) => Promise<string | null>
   /** 当前激活的会话 id（用于高亮）。 */
   readonly activeSessionId: () => string | undefined
+  /**
+   * 切侧栏导航的当前页（`task` / `market` / `integrations` / `plugins` / `skills` /
+   * `mcp` / `extensions`）。唯一状态源 —— 导航选中态与集成中心子项的展开态都由它派生。
+   */
+  readonly selectNav: (id: string) => void
   /** 能力是否齐备。 */
   readonly capabilities: {
     readonly sessions: boolean
@@ -422,6 +464,8 @@ export interface SidebarSessionsFace {
   readonly expandedWorkspace: () => string | undefined
   /** 展开 / 收起工作区（展开新的自动收起旧的）。 */
   readonly toggleWorkspace: (id: string) => void
+  /** 显式写入工作区焦点（点行内 ⊕ 新建会话时置为焦点；undefined 清除焦点），不改变手风琴以外的状态。 */
+  readonly setFocusedWorkspaceId: (id: string | undefined) => void
   /** 新建工作区（选目录）。失败返回错误文案，成功返回 null。 */
   readonly createWorkspace: () => Promise<string | null>
   /** 重命名工作区。失败返回错误文案，成功返回 null。 */
@@ -444,6 +488,8 @@ export interface SidebarSessionsFace {
   readonly getPinnedWorkspaces: () => readonly string[]
   /** 置顶 / 取消置顶一个工作区（置顶时放到最前）。 */
   readonly togglePinnedWorkspace: (workspaceId: string) => void
+  /** 置顶 / 取消置顶一个任务列表散会话（置顶时放到最前；落盘）。 */
+  readonly togglePinnedSession: (sessionId: string) => void
   /** 会话行动作的能力面（缺席即对应菜单项不渲染 / 不禁用死按钮）。 */
   readonly capabilities2: {
     readonly renameSession: boolean
@@ -506,6 +552,7 @@ export function workspaceDisplayName(item: { title?: string; path?: string }): s
  * @param orderBridge - 手动排序持久化桥（缺席传 undefined）。
  * @param now - 当前时间戳（默认 `Date.now()`；单测注入）。
  * @param sessionOps - 会话行动作面（右键菜单用；缺席即对应菜单项不渲染）。
+ * @param notifications - `notifications` 服务窄化面（未读角标；缺席 = 未读 0）。
  * @returns 侧栏数据面。
  */
 export function createSidebarSessionsFace(
@@ -516,6 +563,7 @@ export function createSidebarSessionsFace(
   orderBridge: WorkspaceOrderBridge | undefined,
   now: number = Date.now(),
   sessionOps: SessionOps | undefined = undefined,
+  notifications: NotificationsServiceFace | undefined = undefined,
 ): SidebarSessionsFace {
   const activeId = (): string | undefined => navigation?.selection?.getSnapshot()?.sessionId
   const capabilities = {
@@ -524,6 +572,13 @@ export function createSidebarSessionsFace(
     create: typeof sessions?.create === 'function',
     navigate: typeof navigation?.openSession === 'function',
   }
+
+  // 当前导航选中页（唯一状态源）。默认「任务 / 普通会话」语境 ⇒ 任务 active、集成中心收起。
+  // 2026-12-26 Q4 拍板：集成中心子项的展开态改由页面状态驱动（不再写死 active /
+  // 也不再在 CelerSidebar 里用本地 useState(true) 恒展开）。
+  let selectedNav = 'task'
+  /** 可被选中的导航页 id（「项目」带锁 = 未上线语义，不可选中）。 */
+  const SELECTABLE_NAV = new Set(['task', 'market', 'integrations', 'plugins', 'skills', 'mcp', 'extensions'])
 
   // 手风琴状态：一次只展开一个工作区（设计稿规则 5）。
   let expandedWs: string | undefined = undefined
@@ -536,6 +591,8 @@ export function createSidebarSessionsFace(
   // 工作区列表的手动顺序（工作区 id 数组）+ 置顶顺序（最新置顶在最前）。
   let wsListManualOrder: string[] = []
   let pinnedWorkspaces: string[] = []
+  // 任务列表（散会话）的置顶顺序（最新置顶在最前）。
+  let pinnedSessions: string[] = []
 
   // 启动时从主进程读一次手动顺序。
   if (orderBridge?.getWorkspaceManualOrders !== undefined) {
@@ -556,6 +613,7 @@ export function createSidebarSessionsFace(
       if (prefs.sortMode === 'manual' || prefs.sortMode === 'recency') sortModes.workspaces = prefs.sortMode
       if (Array.isArray(prefs.manualOrder)) wsListManualOrder = prefs.manualOrder.filter(id => typeof id === 'string')
       if (Array.isArray(prefs.pinned)) pinnedWorkspaces = prefs.pinned.filter(id => typeof id === 'string')
+      if (Array.isArray(prefs.pinnedSessions)) pinnedSessions = prefs.pinnedSessions.filter(id => typeof id === 'string')
       notify()
     }).catch(() => { /* 读失败不打断 */ })
   }
@@ -661,6 +719,20 @@ export function createSidebarSessionsFace(
     return wsReady && sReady
   }
 
+  /**
+   * 未读消息数（`notifications` store 的真实未读数 = `!read` 的条数；服务缺席 / 空 = 0）。
+   * 设计稿 `X9DxN ZuKm9` 的角标只在 > 0 时渲染 —— 0 不画块是正确的默认态，
+   * 设计稿上的数字 3 是示例数据（不写死）。
+   */
+  const unreadCount = (): number => {
+    const items = notifications?.getSnapshot?.() ?? []
+    let n = 0
+    for (const item of items) {
+      if (item !== null && typeof item === 'object' && item.read !== true) n += 1
+    }
+    return n
+  }
+
   const face: SidebarSessionsFace = {
     capabilities,
     activeSessionId: () => activeId(),
@@ -676,8 +748,11 @@ export function createSidebarSessionsFace(
       // 归档会话**不出现在侧栏列表**（`workspaces.list.archivedSessionIds` 是归档集
       // 的唯一口径；归档 = 隐藏出列表，日志保留。右键菜单「归档」的可见效果就靠这里）。
       const archivedSet = new Set(workspaces?.list?.getSnapshot()?.archivedSessionIds ?? [])
+      // 空草稿会话（`blank: true`，未发首条消息）**不进侧栏历史列表**：既不污染
+      // 「任务」散会话列表（looseSessions），也不进工作区子会话（projectWorkspaceGroups
+      // 消费同一个 all）；发出首条消息后 blank 变 false 自动出现（S4 规格）。
       const all = readSessions(sessionsSnap?.byId)
-        .filter(s => !archivedSet.has(s.id))
+        .filter(s => !s.blank && !archivedSet.has(s.id))
         .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
       const statusMap = uiSession?.sessionStatus?.getSnapshot()
       const wsGroups = projectWorkspaceGroups(all, current, statusMap)
@@ -693,33 +768,46 @@ export function createSidebarSessionsFace(
       if (sortModes.loose === 'manual') {
         const savedLoose = manualOrderCache.get(LOOSE_ORDER_KEY)
         looseOrdered = applyManualOrder(loose, savedLoose ?? [])
-        if (looseOrdered.length > (savedLoose?.length ?? 0)) {
-          manualOrderCache.set(LOOSE_ORDER_KEY, looseOrdered.map(m => m.id))
+        // 手动顺序只描述非置顶会话（置顶区恒由 `pinnedSessions` 决定；拖拽不覆盖置顶）。
+        const looseNonPinned = looseOrdered.map(m => m.id).filter(id => !pinnedSessions.includes(id))
+        if (looseNonPinned.length > (savedLoose?.length ?? 0)) {
+          manualOrderCache.set(LOOSE_ORDER_KEY, looseNonPinned)
         }
       } else {
         looseOrdered = loose
       }
+      // 置顶区永远在非置顶区之前（最新置顶在最前；置顶不受 recency 时间刷新影响）。
+      const loosePinned = applySessionPinOrder(looseOrdered, pinnedSessions)
       const snapshot: SidebarData = {
         brand: { wordmark: 'eler', version: '0.2.0' },
+        // 导航选中态按当前页派生（**不写死**）：
+        // - 默认 / 普通会话语境：只有「任务」active，集成中心无 active（CelerSidebar 据此收起子项）
+        // - 在集成中心父页：父行 active（展开 + chevron-up）
+        // - 在某个子页：该子项 active（父行仅展开态，按设计稿 X9DxN `Mb06L` + `YMrdb`）
         nav: [
-          { id: 'task', label: '任务', icon: 'message-square', active: true },
+          { id: 'task', label: '任务', icon: 'message-square', ...(selectedNav === 'task' ? { active: true } : {}) },
           { id: 'project', label: '项目', icon: 'folder-kanban', locked: true },
-          { id: 'market', label: '市场', icon: 'store' },
+          { id: 'market', label: '市场', icon: 'store', ...(selectedNav === 'market' ? { active: true } : {}) },
           {
             id: 'integrations',
             label: '集成中心',
             icon: 'blocks',
             expandable: true,
+            ...(selectedNav === 'integrations' ? { active: true } : {}),
             children: [
-              { id: 'plugins', label: '插件', active: true },
-              { id: 'skills', label: '技能' },
-              { id: 'mcp', label: 'MCP 服务器' },
-              { id: 'extensions', label: '扩展包' },
+              { id: 'plugins', label: '插件', ...(selectedNav === 'plugins' ? { active: true } : {}) },
+              { id: 'skills', label: '技能', ...(selectedNav === 'skills' ? { active: true } : {}) },
+              { id: 'mcp', label: 'MCP 服务器', ...(selectedNav === 'mcp' ? { active: true } : {}) },
+              { id: 'extensions', label: '扩展包', ...(selectedNav === 'extensions' ? { active: true } : {}) },
             ],
           },
         ],
         newSessionLabel: '新会话',
-        looseSessions: looseOrdered.map(raw => projectRow(raw, current, statusMap?.get(raw.id))),
+        // 只有散会话带 `pinned` 标记；工作区内会话（projectWorkspaceGroups）不带。
+        looseSessions: loosePinned.map(raw => ({
+          ...projectRow(raw, current, statusMap?.get(raw.id)),
+          pinned: pinnedSessions.includes(raw.id),
+        })),
         looseSortMode: sortModes.loose,
         workspaces: {
           label: '工作区',
@@ -728,7 +816,7 @@ export function createSidebarSessionsFace(
           sortMode: sortModes.workspaces,
           hasWorkspaces: wsGroups.length > 0,
         },
-        foot: { name: '本机使用', sub: '未登录', edition: '社区版', unread: 0 },
+        foot: { name: '本机使用', sub: '未登录', edition: '社区版', unread: unreadCount() },
       }
       // 无条件缓存（uSES 稳定引用）；就绪由订阅侧推。
       snapshotCache = snapshot
@@ -739,8 +827,20 @@ export function createSidebarSessionsFace(
       const invalidate = (): void => { snapshotCache = undefined; listener() }
       const a = sessions?.list?.subscribe?.(invalidate)
       const b = workspaces?.list?.subscribe?.(invalidate)
-      const c = navigation?.selection?.subscribe?.(invalidate)
+      // 导航选中态：外部切到某个会话（任何入口）时，无论此前停在哪一页都落回「任务」
+      // 语境（集成中心随之收起）。只对**换了一个非空会话**生效 —— 清空选择（关闭会话）
+      // 不回退，避免用户刚点进集成中心就被拉回任务。
+      let lastSessionId = activeId()
+      const onSelection = (): void => {
+        const cur = activeId()
+        if (cur !== undefined && cur !== lastSessionId) selectedNav = 'task'
+        lastSessionId = cur
+        invalidate()
+      }
+      const c = navigation?.selection?.subscribe?.(onSelection)
       const d = uiSession?.sessionStatus?.subscribe?.(invalidate)
+      // 未读角标的数据源（notifications store）：变更即使缓存失效并通知。
+      const e = notifications?.subscribe?.(invalidate)
       // 主动刷新两个源（让 host 的 ready/added 事件推数据过来）。
       void sessions?.refresh?.()
       void workspaces?.refresh?.()
@@ -749,11 +849,18 @@ export function createSidebarSessionsFace(
       // ⇒ subscribe 后永不通知 ⇒ 缓存停在 pending 时的空列表）。主动推一次兜底。
       snapshotCache = undefined
       listener()
-      return () => { listeners.delete(listener); a?.(); b?.(); c?.(); d?.() }
+      return () => { listeners.delete(listener); a?.(); b?.(); c?.(); d?.(); e?.() }
+    },
+    selectNav: (id) => {
+      if (!SELECTABLE_NAV.has(id) || selectedNav === id) return
+      selectedNav = id
+      notify()
     },
     createSession: async (workspaceId?: string) => {
       if (typeof sessions?.create !== 'function') return '当前组合未提供新建会话能力'
       try {
+        // S1b / S1c：指定工作区建会话 ⇒ 焦点落在该工作区；点「新会话」（无参）⇒ 焦点离开工作区。
+        expandedWs = workspaceId
         const opts = workspaceId !== undefined ? { workspaceId } : {}
         // 在对象上调用（保 this）：解绑会丢 this（`sessions.create` / `navigation.openSession`）。
         const id = await sessions.create(opts)
@@ -761,6 +868,8 @@ export function createSidebarSessionsFace(
         if (typeof navigation?.openSession === 'function') {
           if (await waitForSessionRow(sessions, id)) navigation.openSession(id)
         }
+        // 新建并打开会话 ⇒ 落回「任务 / 普通会话」语境。
+        if (selectedNav !== 'task') { selectedNav = 'task'; notify() }
         sessions.refresh?.()
         return null
       } catch (error) {
@@ -773,6 +882,8 @@ export function createSidebarSessionsFace(
         // 必须在 navigation 对象上调用（保 this）——解绑调用实测报
         // `TypeError: Cannot set properties of undefined (setting 'userTouched')`。
         navigation.openSession(id)
+        // 打开会话 ⇒ 落回「任务 / 普通会话」语境（导航高亮回「任务」、集成中心收起）。
+        if (selectedNav !== 'task') { selectedNav = 'task'; notify() }
         return null
       } catch (error) {
         return error instanceof Error ? error.message : String(error)
@@ -781,6 +892,11 @@ export function createSidebarSessionsFace(
     expandedWorkspace: () => expandedWs,
     toggleWorkspace: (id) => {
       expandedWs = expandedWs === id ? undefined : id
+      notify()
+    },
+    setFocusedWorkspaceId: (id) => {
+      if (expandedWs === id) return
+      expandedWs = id
       notify()
     },
     createWorkspace: async () => {
@@ -830,8 +946,12 @@ export function createSidebarSessionsFace(
     },
     getManualOrder: (workspaceId) => manualOrderCache.get(workspaceId) ?? [],
     saveManualOrder: (workspaceId, order) => {
-      manualOrderCache.set(workspaceId, order)
-      orderBridge?.setWorkspaceManualOrder?.(workspaceId, order).catch(() => { /* 排序只是观感 */ })
+      // 散会话的手动顺序不含置顶 id：置顶区恒由 `pinnedSessions` 排序，拖拽只重排非置顶区。
+      const next = workspaceId === LOOSE_ORDER_KEY
+        ? order.filter(id => !pinnedSessions.includes(id))
+        : order
+      manualOrderCache.set(workspaceId, next)
+      orderBridge?.setWorkspaceManualOrder?.(workspaceId, next).catch(() => { /* 排序只是观感 */ })
       notify()
     },
     getWorkspaceListOrder: () => wsListManualOrder,
@@ -850,6 +970,17 @@ export function createSidebarSessionsFace(
         pinnedWorkspaces = pinnedWorkspaces.filter(id => id !== workspaceId)
       }
       orderBridge?.setWorkspaceListPrefs?.({ pinned: pinnedWorkspaces }).catch(() => { /* 只是观感 */ })
+      notify()
+    },
+    togglePinnedSession: (sessionId) => {
+      const idx = pinnedSessions.indexOf(sessionId)
+      if (idx === -1) {
+        // 新置顶**放到最前**（用户要求：最新置顶的在最上面）。
+        pinnedSessions = [sessionId, ...pinnedSessions]
+      } else {
+        pinnedSessions = pinnedSessions.filter(id => id !== sessionId)
+      }
+      orderBridge?.setWorkspaceListPrefs?.({ pinnedSessions }).catch(() => { /* 只是观感 */ })
       notify()
     },
     capabilities2: {

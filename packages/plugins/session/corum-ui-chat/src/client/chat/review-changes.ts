@@ -39,6 +39,14 @@ export interface ReviewFileChange {
    * 该文件来自某个子会话轮次（pre-image/撤销按它路由）；缺省 = 父会话自身改动。
    */
   readonly fromSubagent?: string
+  /**
+   * S22 第三阶段（编辑器 ↔ Review 卡双向同步）：该文件在编辑器里的**待审块数**
+   * （来自 `corumReviewSync` 服务快照）。
+   * - 缺省 = 编辑器没打开该文件 / 没有它的审查态（卡片照旧列文件，不显示块数）；
+   * - `> 0` = 卡片显示「待审 N 块」；
+   * - `0` 的文件在投影时已被过滤掉（「全部处理完的文件从卡片消失」）。
+   */
+  readonly pendingHunks?: number
 }
 
 /** Review 卡完整聚合：总 diff + 每文件 diff。 */

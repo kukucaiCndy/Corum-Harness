@@ -3696,7 +3696,7 @@ export class CorumAgentService extends TypertRemoteService {
     const config = this.requirePolishConfig()
     const kindText = typeof kind === 'string' && kind.trim() !== '' ? kind.trim() : 'prompt'
     const system = polishPromptSystem(kindText)
-    const polished = await runPolishEngine(this.ctx, config, system, source)
+    const polished = await runPolishEngine(this.ctx, config, system, source, { maxTokens: 4096 })
     return { polished: polished.trim() }
   }
 
@@ -3719,7 +3719,7 @@ export class CorumAgentService extends TypertRemoteService {
       : recent.map(h => `${h.role === 'user' ? 'User' : 'AI'}: ${h.text}`).join('\n')
     const system = polishConversationSystem()
     const prompt = `Conversation context:\n${context}\n\nDraft:\n${source}`
-    const raw = await runPolishEngine(this.ctx, config, system, prompt)
+    const raw = await runPolishEngine(this.ctx, config, system, prompt, { maxTokens: 4096 })
     const parsed = parsePolishEnvelope(raw)
     return parsed ?? { polished: raw.trim(), intent: 'unknown' }
   }
@@ -3731,13 +3731,13 @@ export class CorumAgentService extends TypertRemoteService {
     if (source === '') return { translated: '' }
     const config = this.requirePolishConfig()
     const system = translatePromptSystem()
-    const translated = await runPolishEngine(this.ctx, config, system, source)
+    const translated = await runPolishEngine(this.ctx, config, system, source, { maxTokens: 4096 })
     return { translated: translated.trim() }
   }
 
-  /** 取润色配置；未配置时抛错。实现见 `polish-service.ts`（按关注点抽出的模块）。 */
+  /** 取润色配置；显式配置优先，未配置时从当前默认模型兜底。实现见 `polish-service.ts`。 */
   private requirePolishConfig(): PolishConfig {
-    return requirePolishConfigOf()
+    return requirePolishConfigOf(this.ctx)
   }
 
   @Remote('verify')

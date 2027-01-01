@@ -28,7 +28,7 @@ import { ChatView } from './chat/ChatView.tsx'
 import './corum-reskin.css'
 import { registerChatNodeRenderers } from './chat/register-node-renderers.ts'
 import { registerConversationNodes } from './conversation-nodes/register.ts'
-import { createReviewSource, type ReviewSource } from './chat/review-source.ts'
+import { createReviewSource, type ReviewSource, type ReviewSyncCapability } from './chat/review-source.ts'
 import { registerReviewDock } from './chat/ReviewDock.tsx'
 import { DetailsPanel } from './details/DetailsPanel.tsx'
 import { en, NS, zh } from './locale.ts'
@@ -37,7 +37,6 @@ import { createChatStore } from './stores.ts'
 import { TranscriptViewPolicy } from './transcript-view.ts'
 import { DensityPolicy } from './density.ts'
 import { bindOpenSplitChild, type SplitSessionCapability } from './chat/open-split-child.ts'
-import { DensitySeg, type DensitySegInjected } from './settings/DensitySeg.tsx'
 import { patchUpdateQueueWire } from './update-queue-wire.ts'
 import { createChatRuntime, primeSubagentChildCache, primeSubagentProgressChannel, type ChatRuntimeService } from './chat-runtime.ts'
 import { FileToolView } from './toolviews/FileToolView.tsx'
@@ -86,6 +85,13 @@ declare module '@deepseek-ai/cordis' {
      * 保障、零运行时耦合；改面时两侧同步——注释锚定 corum-editor.ts 源）。
      */
     corumEditor: EditorOpenCapable
+    /**
+     * S22 第三阶段「AI 修改审查 · 与左侧 Review 卡双向同步」的服务面镜像：实现由
+     * desktop client（@corum/corum-desktop，另一 bundle）provide（见其
+     * editor/review-sync.ts），本地声明镜像 + 收窄能力接口 `ReviewSyncCapability`
+     * （与 corumEditor 同款手法：编译期保障、零运行时耦合）。
+     */
+    corumReviewSync: ReviewSyncCapability
   }
 }
 
@@ -217,6 +223,9 @@ export const inject = [
   // 统一事件中心三-2：corum:open-in-editor 跨 bundle CustomEvent → corumEditor
   // cordis 服务（desktop client provide；红线 4 必须 inject 声明）。
   'corumEditor',
+  // S22 第三阶段：AI 修改审查 ↔ Review 卡双向同步（desktop client provide 的
+  // corumReviewSync 服务；红线 4 必须 inject 声明 —— 与 corumEditor 同源同装配点）。
+  'corumReviewSync',
   // P2-3（2026-09-09 复核补齐）：本包 3 处 ctx.get('connection')（reviewSource /
   // chatRuntime.setSession / getAgentName RPC）此前未声明 inject——红线 4 违规。
   // connection 是官方 client 平台服务（ui-conversation/desktop 同款注入），
@@ -285,6 +294,9 @@ export function apply(ctx: Context): void {
         String(binding.sessionId),
         ctx.get('connection') as ConnectionHandle,
         binding.eventSource,
+        // S22 第三阶段：编辑器侧审查同步（cordis 服务，收窄能力接口）。旧宿主 / 未装配
+        // 该服务时传 undefined ⇒ 卡片退回第三阶段之前的行为（不显示待审块数）。
+        ctx.corumReviewSync,
       )
       reviewSources.set(binding, source)
     }
@@ -427,21 +439,10 @@ export function apply(ctx: Context): void {
     }),
   }, TranscriptViewRow))
 
-  // 信息流密度三档 seg（设计源 AI 会话.pen → LnRWd 三块板的 session-topbar：
-  // 「标题 | sp | seg 紧凑 / 标准 / 完整 | 轨迹按钮」）。落在会话顶栏右侧工具位
-  // （`conversation.session.header.utilities`，list 槽，升序）——
-  // order -1 让它在 celer 壳的轨迹按钮（order 0）**左侧**。
-  ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
-    name: 'conversation.session.header.utilities',
-    id: 'density-seg',
-    order: -1,
-    locale: NS,
-    inject: (): DensitySegInjected => ({
-      // 段控读「意图档」（点下去立刻高亮）；连点合并成一次发布（R5 合并避让）。
-      hooks: { density: density.desired },
-      setDensity: (tier) => { density.setMode(tier) },
-    }),
-  }, DensitySeg))
+  // Q2 用户 2026-12-26 拍板：顶栏右侧**只放恒显轨迹钮**，密度 seg 移出顶栏 ——
+  // 原先挂 `conversation.session.header.utilities` 的 `density-seg` 注册已移除。
+  // `DensityPolicy` / chat 内 `useDensity` / 持久化逻辑保留不动；密度改由设置中心
+  // 「外观与通知 → 会话流信息密度」控制（写同一 `corum-chat` ns 的 `density` 字段）。
 
   ctx.slots.inject('conversation.view', () => {
     const disposeView = ctx.slots.register({

@@ -7,7 +7,7 @@
      the sides narrow with the shared width axis); the bottom gradient mask
      is owned by the chat scroller. No top pad: the composer stack's gap owns
      the space above; the status strip still carries its own margin. */
-  padding: 0 var(--dsh-composer-side-clearance) calc(8px * var(--corum-density-scale, 1));
+  padding: 0 var(--dsh-composer-side-clearance) calc(2px * var(--corum-density-scale, 1));
 }
 
 .hero {
@@ -15,6 +15,42 @@
      the hero wrapper is full-width on narrow viewports, so this padding is
      the only thing keeping the card off the edges there. */
   padding: 0 var(--dsh-composer-side-clearance);
+}
+
+/* 空态（`vqdIs` / `ei62g`）：输入卡外框精确 720×114 r0（blank 会话也用 `.hero` 档
+   行高 52；底 pad 按稿取 10，含 2px 边框外框高为 114，用户已拍板接受；`.hero` 单独作用域不影响非空态其它 CSS 级联）。 */
+.heroSealRoot {
+  width: 720px;
+  max-width: 100%;
+  padding: 0 !important;
+}
+.heroCard {
+  height: 114px;
+  max-width: 720px;
+}
+.heroCard .scroll {
+  flex: none;
+  height: 52px;
+  min-height: 52px;
+  max-height: 52px;
+}
+.heroCard [data-composer-input] {
+  min-height: 52px;
+  max-height: 52px;
+  line-height: 24px;
+  font-size: 17px;
+}
+
+/* 角封（币 34 + 徽轨 44 + 顶上轮步字）绝对定位于输入卡左上角 (-23,-23)，凸出卡顶边
+   22px（轮步字占卡顶上方 14px、最高凸出物 22px）。因为它 position:absolute 不撑文档流，
+   composerSeat 的高度只由「上方 dock 卡 + 输入卡」算出来 ⇒ 沉淀卡等 dock 卡底边会压到
+   轮步字上（实测重叠 8.6px）。此处以文档流 padding-top 为角封预留占位，使 composerSeat
+   整体高度 = 上方 dock 卡 + 角封净空 + 输入卡，避免沉淀卡与轮步字重叠。
+   26px ⇒ 沉淀卡底边距轮步字顶 = 26 − 14 + composerStack gap(6) = 18px 净空。
+   longhand padding-top：不覆盖 .root 原有的 padding 左右/下。仅 dock 态（有会话且非 hero，
+   即 Seal 真的渲染）才加，hero 空态居中布局不受影响。 */
+.root[data-seal-visible='true'] {
+  padding-top: 26px;
 }
 
 .notice {
@@ -115,17 +151,19 @@
   gap: calc(10px * var(--corum-density-scale, 1));
   width: 100%;
   max-width: var(--dsh-composer-card-max-width);
+  /* 下内边距按稿取 10（用户拍板方案 A）：pad [12,12,10,14] 全量对齐稿值，不再为闭合 112 压成 8。
+     CSS 1px 边框占布局（pen 的 stroke 是内描边不占位）⇒ 外框高 = 12+52+10+28+10+2 = 114（用户已接受）；
+     520 档同理 12+46+10+28+10+2 = 108。 */
   padding: calc(12px * var(--corum-density-scale, 1)) calc(12px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1)) calc(14px * var(--corum-density-scale, 1));
   /* Input stroke: black/0.10 light, white/0.06 dark (figma darkmode note says
      the input border is one notch weaker than buttons) — exactly the
      l2-darkmode-thin pair. Fill: the input surface token (elevated in dark). */
-  /* fork（corum 液态玻璃）：glass-2 半透明底 + 玻璃光边 + backdrop blur，
-     输入区圆角 16px，透出底部 ambient 光斑。 */
+  /* 设计稿 `ei62g` Chat Input：$glass-2 + $glass-border/1、**无 cornerRadius（直角 0）**、
+     pad [12,12,10,14] · gap 10 · 稿标高 112（CSS 含 2px 边框实际外框高 114，已拍板）。 */
   border: 1px solid var(--corum-glass-border);
-  border-radius: 16px;
+  border-radius: 0;
   background: var(--corum-glass-2);
   backdrop-filter: var(--corum-glass-blur, blur(20px) saturate(140%));
-  box-shadow: var(--dsw-shadow-lv2);
   /* The draft text follows the Settings font-size preference (the textarea,
      mirror, and backdrop all inherit from here, so the three layers stay in
      step); the line height keeps the default 10px leading via the shared px
@@ -156,12 +194,12 @@
   content: '';
   position: absolute;
   inset: -1px;
-  /* fork：跟随输入卡的 16px 玻璃圆角。 */
-  border-radius: 16px;
+  /* 输入卡直角（`ei62g` 无 cornerRadius）。 */
+  border-radius: 0;
   background: var(--dsw-alias-border-l4);
   transition: background-color 100ms ease;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='100%25' height='100%25' fill='none' rx='16' ry='16' stroke='black' stroke-width='2' stroke-dasharray='4 4'/%3E%3C/svg%3E");
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='100%25' height='100%25' fill='none' rx='16' ry='16' stroke='black' stroke-width='2' stroke-dasharray='4 4'/%3E%3C/svg%3E");
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='100%25' height='100%25' fill='none' rx='0' ry='0' stroke='black' stroke-width='2' stroke-dasharray='4 4'/%3E%3C/svg%3E");
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='100%25' height='100%25' fill='none' rx='0' ry='0' stroke='black' stroke-width='2' stroke-dasharray='4 4'/%3E%3C/svg%3E");
   pointer-events: none;
 }
 
@@ -183,6 +221,22 @@
   padding: calc(10px * var(--corum-density-scale, 1)) calc(12px * var(--corum-density-scale, 1)) 0;
 }
 
+/* 角封展开态共享边折痕（设计源 `AI 会话.pen` → `uyQMK`：x=126 = 输入框左缘 +26、
+   y=560 = 输入框顶边、宽 694 到输入框右缘、1px、fill #F2EFE524）。
+   绝对定位包含块是本卡 padding box（含 1px 边框）⇒ 补回 1px：
+   border-box 左缘 +26 = padding-box left 25；border-box 顶边 = top -1；
+   padding-box right -1 即 border-box 右缘。层级高于卡 1（6）、低于角封币（12）。 */
+.crease {
+  position: absolute;
+  left: 25px;
+  right: -1px;
+  top: -1px;
+  height: 1px;
+  background: #F2EFE524;
+  pointer-events: none;
+  z-index: 7;
+}
+
 /* Floating overlay anchor (menu / popupSelect shell): entries position
    themselves against the card (bottom: 100% + gap); closed entries render null. */
 .overlayAnchor {
@@ -195,6 +249,7 @@
    contenteditable grows with its content inside; the 14-line cap lives here
    because this is the box the cap describes. */
 .scroll {
+  min-height: 52px;
   max-height: var(--dsh-composer-text-max-height);
   overflow-y: auto;
 }
@@ -205,11 +260,52 @@
   position: relative;
 }
 
+.grow .input {
+  transition: filter 300ms ease, opacity 300ms ease, transform 300ms ease;
+  transform-origin: left top;
+}
+
+/* 润色中：高斯模糊轻呼吸 + 文字字形上的渐变流光（background-clip: text，空白区完全透明，绝不出现背景色块） */
+.grow[data-polishing='true'] .input {
+  color: transparent;
+  background-image: linear-gradient(100deg, #A9ACFF 0%, #F2EFE5 40%, #A9ACFF 60%, #969188 100%);
+  background-size: 220% 100%;
+  background-position: 100% 0;
+  background-repeat: no-repeat;
+  background-color: transparent;
+  background-clip: text;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  filter: blur(1.6px) drop-shadow(0 0 8px rgba(169, 172, 255, 0.28));
+  opacity: 0.95;
+  animation: polishTextFlow 1.5s ease-in-out infinite alternate;
+  pointer-events: none;
+  user-select: none;
+}
+
+.grow[data-polishing='true'] .input * {
+  color: transparent;
+  background-color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+@keyframes polishTextFlow {
+  from {
+    background-position: 100% 0;
+    filter: blur(2px) drop-shadow(0 0 6px rgba(169, 172, 255, 0.2));
+  }
+  to {
+    background-position: 0% 0;
+    filter: blur(1px) drop-shadow(0 0 10px rgba(169, 172, 255, 0.38));
+  }
+}
+
 /* Machine pending dot (adjudicating / submitting). */
 .pending {
   width: 8px;
   height: 8px;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--dsw-alias-state-business-primary);
   animation: input-pending 1s ease-in-out infinite alternate;
 }
@@ -220,14 +316,15 @@
 }
 
 /* The contenteditable draft surface (grows with its content; .scroll caps
-   and scrolls it). 设计稿 htxWi input-line：fontSize 17，height 100。 */
+   and scrolls it). 设计稿 `ei62g` `d3h38` input-line：高 **52**、pad [0,0,0,10]、
+   占位 fs **17**（注意：占位 17px 与消息正文 15px 是两条轴，别混）。 */
 .input {
   box-sizing: border-box;
-  padding: calc(4px * var(--corum-density-scale, 1)) calc(12px * var(--corum-density-scale, 1)) 0 calc(16px * var(--corum-density-scale, 1));
+  padding: calc(8px * var(--corum-density-scale, 1)) 28px 0 calc(10px * var(--corum-density-scale, 1));
   font-family: var(--dsw-font-family);
   font-size: calc(17px * var(--corum-ui-font-scale, 1));
   line-height: 1.5;
-  min-height: 100px;
+  min-height: 52px;
   white-space: pre-wrap;
   word-break: break-word;
   overflow-wrap: anywhere;
@@ -251,16 +348,28 @@
   color: var(--dsw-alias-label-caption);
 }
 
-/* figma 34:10434: #ADB2B8 light / #81858C dark — the caption pair exactly.
-   设计稿 htxWi placeholder：fontSize 17。 */
+/* 设计稿 `ei62g` placeholder（`wWpOC`）：fs 17 · $label-tertiary；输入行 pad 左 10。 */
 .placeholder {
   position: absolute;
-  inset: 4px 12px auto 16px;
+  inset: 8px 28px auto 10px;
   color: var(--dsw-alias-label-tertiary);
   font-size: calc(17px * var(--corum-ui-font-scale, 1));
   line-height: 1.5;
   pointer-events: none;
   user-select: none;
+}
+
+/* D7 520 档占位去尾句（「描述一个开发任务，用 @ 添加上下文」）；其余档显示全量。 */
+.placeholderShort {
+  display: none;
+}
+
+:global([data-composer-tier='520']) .placeholderFull {
+  display: none;
+}
+
+:global([data-composer-tier='520']) .placeholderShort {
+  display: inline;
 }
 
 .inputDisabled {
@@ -278,13 +387,16 @@
   min-height: 52px;
 }
 
-/* 宽栏保持单行；会话区缩窄时允许工具组和模型/发送组分行。 */
+/* 设计稿 `ei62g` `ZNigV` toolbar：高 **28** · gap 6 · alignItems center。
+   D7 硬约束：三档（720/620/520）工具条**始终单行**（文字与图标、文字与按钮
+   不重叠），主钮固定行尾 —— 不再允许折行。 */
 .row {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: calc(6px * var(--corum-density-scale, 1));
+  height: 28px;
   padding: 0;
   min-width: 0;
 }
@@ -300,7 +412,8 @@
 .tools {
   gap: calc(6px * var(--corum-density-scale, 1));
   flex: 0 1 auto;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  min-width: 0;
   max-width: 100%;
 }
 
@@ -334,7 +447,7 @@
      18×18 / 19×19）。2026-09-09 复刻语音按钮时 CDP 量到 computed width=14px 才发现。 */
   padding: 0;
   border: none;
-  border-radius: 8px;
+  border-radius: 0;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
@@ -369,7 +482,7 @@
   width: 230px;
   padding: 6px;
   border: 1px solid var(--corum-glass-border, var(--dsw-alias-border-l1));
-  border-radius: 12px;
+  border-radius: 0;
   /* 下拉/浮层统一不透明底（2026-12-14 用户定调）。 */
   background: var(--corum-popup-bg, var(--dsw-alias-bg-base));
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
@@ -381,7 +494,7 @@
   width: 100%;
   padding: 7px 9px;
   border: none;
-  border-radius: 8px;
+  border-radius: 0;
   background: transparent;
   color: var(--dsw-alias-label-primary);
   font: inherit;
@@ -435,15 +548,15 @@
 }
 
 .tbtnAgentAt {
-  font-size: calc(16px * var(--corum-ui-font-scale, 1));
-  font-weight: 600;
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-weight: 500;
   color: var(--dsw-alias-label-secondary);
   flex: none;
 }
 
 .tbtnAgentLabel {
-  font-size: calc(16px * var(--corum-ui-font-scale, 1));
-  font-weight: normal;
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-weight: 500;
   color: var(--dsw-alias-label-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -469,7 +582,7 @@
 }
 
 .tbtnModelLabel {
-  font-size: calc(16px * var(--corum-ui-font-scale, 1));
+  font-size: calc(14px * var(--corum-ui-font-scale, 1));
   font-weight: normal;
   color: var(--dsw-alias-label-secondary);
   overflow: hidden;
@@ -505,26 +618,52 @@
 /* 设计稿 sparkle 图标（输入行右侧）：19×19，可点击 */
 .sparkleIcon {
   position: absolute;
-  right: 12px;
-  top: 12px;
+  right: 11px;
+  top: 11px;
   width: 19px;
   height: 19px;
   padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 4;
   border: none;
   background: transparent;
-  color: var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-label-tertiary, #969188);
   cursor: pointer;
   pointer-events: auto;
-  transition: color 100ms ease;
+  transition: color 100ms ease, opacity 200ms ease;
 }
 
 .sparkleIcon:hover:not(:disabled) {
-  color: var(--dsw-alias-label-secondary);
+  color: var(--celer-brand-accent, #A9ACFF);
 }
 
 .sparkleIcon:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+.sparkleIcon[data-polishing='true'] {
+  color: var(--celer-brand-accent, #A9ACFF);
+  opacity: 1;
+  animation: polishSpin 1.4s linear infinite;
+  filter: drop-shadow(0 0 6px rgba(169, 172, 255, 0.55));
+}
+
+@keyframes polishSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .grow[data-polishing='true'] .input {
+    animation: none;
+    filter: blur(1.5px);
+    opacity: 0.7;
+    transition: none;
+  }
+  .sparkleIcon[data-polishing='true'] { animation: none; }
 }
 
 /* Plan / Read-only / model — native <select>, chip-like closed chrome
@@ -585,4 +724,13 @@
 
 .noticeClose:hover {
   color: var(--dsw-alias-label-secondary);
+}
+
+/* D7 520 档：input-line 收成 46 高 ⇒ 含 2px 边框外框高 114 → 108（12+46+10+28+10+2 = 108）。 */
+:global([data-composer-tier='520']) .scroll {
+  min-height: 46px;
+}
+
+:global([data-composer-tier='520']) .input {
+  min-height: 46px;
 }

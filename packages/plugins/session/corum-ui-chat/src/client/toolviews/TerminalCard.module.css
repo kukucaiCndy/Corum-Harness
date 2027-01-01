@@ -1,42 +1,42 @@
-/* fork（corum）：终端卡（设计稿「★ 四族工具卡 · 统一折叠骨架 40px」）。
+/* fork（corum）：终端卡 —— 无壳单行 24px（2026-12-27）。
  *
- * 2026-10-22 修订（折叠态减半 + 四族统一），与 FileToolCard 同骨架：
- *   毛玻璃卡 r12 + 光边 + padding 8 + gap 8。
- *   **折叠态 = 8 + 24 头行 + 8 = 40px**（原 74–77px）。
+ * 唯一权威 = `doc/UXDesign/AI 会话.pen` `dtXhp`（三态 `a2jsk` / `l5beK` / `irXvo`）
+ * 与展开块 `Y0tKU`（`sYU4J` / `FV6Mx`）：
+ *   根 padding [2,0]、gap 6、head 高 20（由 20×20 按钮撑高）⇒ 折叠精确 24px；
+ *   head gap 8；iconbox 16 内 SquareTerminal 14 $label-tertiary（失败 $state-error）；
+ *   标题「运行」12.5 / 600 $label-secondary；命令 mono 12 / 500 $label-tertiary 去 chip 壳；
+ *   行数 mono 11 / 500 $label-dimmed 去壳；状态 mono 11 / 600 去壳；
+ *   复制命令 / chevron 均 20×20 无框、icon 13 $label-tertiary；
+ *   展开体 fill #FFFFFF08（rgba(255,255,255,0.031)）、pad [8,10]、gap 2、带行号 12.5 mono；
+ *   「复制输出」在展开体框内底部右侧，透明无框、icon 13 $label-tertiary、字 12 normal $label-secondary。
  *
- * 头行 = **右侧成组对齐**（与文件卡同一机制）：图标盒 + 标题 + 命令行 chip
- *   （fit_content，长命令尾部省略）+ spacer（吸收剩余）+ 行数 chip + 状态 chip
- *   + 24px 按钮组。右边缘严格对齐。
- * ⚠️ 命令行由「单独占一行」改为**收进头部 chip**：原折叠态是「头行 + 命令行」
- *   两行，这是 74px 的成因；现在只有一行。 */
-
-/* ⚠️ 等宽字族**必须**用 `--ds-font-family-code`，别用 `--dsw-font-markdown-code-block`。
-   后者是**字体简写**（实测计算值 `11px/19px "SF Mono", …`，带字号+行高），喂给
-   `font-family` 是**无效声明** ⇒ 计算值阶段失效、静默回落到继承值（Inter），
-   不报错也不生效。本文件原有 5 处这种写法，靠字族 fallback 才没露馅（2026-09-16 收口，
-   与 CodeCard.module.css 的 `34b3ac6` 同一口径）。 */
+ * ⚠️ 等宽字族用 `--ds-font-family-code`（--dsw-font-markdown-code-block 是字体简写，
+ * 喂给 font-family 会静默失效）。
+ */
 
 .card {
   display: flex;
   flex-direction: column;
-  gap: calc(8px * var(--corum-density-scale, 1));
-  padding: calc(8px * var(--corum-density-scale, 1));
-  /* 与文件卡同款外边距（FileToolCard.module.css 的 .card）：4px 0 4px 4px。
-     实测缺了它 → 终端卡左边缘 446、文件卡 450，同一列里**差 4px**，看着不齐。 */
-  margin: calc(4px * var(--corum-density-scale, 1)) 0 calc(4px * var(--corum-density-scale, 1)) calc(4px * var(--corum-density-scale, 1));
-  background: var(--corum-glass-1);
-  border: 1px solid var(--corum-glass-border);
-  border-radius: 12px;
+  gap: calc(6px * var(--corum-density-scale, 1));
+  padding: calc(2px * var(--corum-density-scale, 1)) 0;
+  margin: 0;
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  backdrop-filter: none;
 }
 
-/* ── 头行 ────────────────────────────────────────────────────────── */
-
+/* ── 头行（20px，gap 8）────────────────────────────────────────────── */
 .head {
   display: flex;
   align-items: center;
-  gap: calc(6px * var(--corum-density-scale, 1));
-  /* 折叠态恒为单行 40px：头行就是这一行，不再有第二行命令行。 */
-  height: 24px;
+  width: 100%;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  height: calc(20px * var(--corum-density-scale, 1));
+  min-width: 0;
 }
 
 .iconBox {
@@ -44,46 +44,48 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  background: var(--corum-glass-2);
-  border: 1px solid var(--corum-glass-border);
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  border: none;
 }
 
 .iconBoxIcon {
-  color: var(--dsw-alias-brand-text);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.card[data-status='fail'] .iconBoxIcon,
+.fallback[data-status='fail'] .iconBoxIcon {
+  color: var(--dsw-alias-state-error-primary);
 }
 
 .title {
   flex: none;
   font-family: var(--corum-ui-font-family, Inter, sans-serif);
-  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
   font-weight: 600;
-  color: var(--dsw-alias-label-primary);
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
   white-space: nowrap;
 }
 
-/* 命令行 chip（2026-10-22 新增）：命令**收进头部**，取代原先单独占一行的
-   `.cmdRow`。fit_content 宽度 + 长命令尾部省略（hover title 与「复制命令」
-   给全文），与文件卡的 path chip 同规格。
-   ⚠️ min-width: 0 是 ellipsis 生效的前提，否则会把右侧那一组挤出去。 */
+/* 命令：去底去框 pad 0，mono 12 / 500 $label-tertiary，flex:1 吃掉剩余宽度。 */
 .cmdChip {
-  /* 吃掉全部剩余宽度：命令是这一行里唯一该伸缩的段（路径在文件卡里同理）。
-     ⚠️ 早期写了 max-width:260px 把它钉成定宽 —— 实测在 676px 卡上恒为 260px，
-     窗口变宽也不动，右侧那组被晾在中间。改为 flex:1 1 auto 后命令随卡片宽度伸缩，
-     长命令在窄卡上尾部省略、在宽卡上多显示。min-width:0 是 ellipsis 生效的前提。 */
   flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
-  padding: calc(3px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
-  border-radius: 8px;
-  background: var(--corum-glass-2);
-  border: 1px solid var(--corum-glass-border);
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  border: none;
   font-family: var(--ds-font-family-code, 'JetBrains Mono', ui-monospace, monospace);
-  font-size: calc(11px * var(--corum-ui-font-scale, 1));
-  font-weight: 600;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 500;
+  line-height: 16px;
   color: var(--dsw-alias-label-tertiary);
 }
 
@@ -94,209 +96,208 @@
   min-width: 0;
 }
 
-/* 状态 pill：r8 + glass-2 + glass-border + pad [3,8] + gap 5 */
+/* 状态文字：去底去框 pad 0，mono 11 / 600。 */
 .statusPill {
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: calc(5px * var(--corum-density-scale, 1));
-  padding: calc(3px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
-  border-radius: 8px;
-  background: var(--corum-glass-2);
-  border: 1px solid var(--corum-glass-border);
+  gap: 0;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  border: none;
   font-family: var(--ds-font-family-code, 'JetBrains Mono', ui-monospace, monospace);
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
   font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
 }
 
-.statusText {
-  color: var(--dsw-alias-label-primary);
-}
+.statusText { color: var(--dsw-alias-label-primary); }
+.statusTextSuccess { color: var(--dsw-alias-state-success-primary); }
+.statusTextError { color: var(--dsw-alias-state-error-primary); }
 
-.statusTextSuccess {
-  color: var(--dsw-alias-state-success-primary);
-}
-
-.statusTextError {
-  color: var(--dsw-alias-state-error-primary);
-}
-
-/* 行数 chip（与 statusPill 同壳，文字 tertiary） */
+/* 行数：去底去框 pad 0，mono 11 / 500 $label-dimmed。 */
 .chip {
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: calc(5px * var(--corum-density-scale, 1));
-  padding: calc(3px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
-  border-radius: 8px;
-  background: var(--corum-glass-2);
-  border: 1px solid var(--corum-glass-border);
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  border: none;
   font-family: var(--ds-font-family-code, 'JetBrains Mono', ui-monospace, monospace);
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
-  font-weight: 600;
-  color: var(--dsw-alias-label-tertiary);
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--dsw-alias-label-dimmed, #6E6960);
+  white-space: nowrap;
 }
 
-.spacer {
-  flex: 1;
-}
+.spacer { flex: 1; }
 
 /* ── 按钮 ────────────────────────────────────────────────────────── */
 
-/* 通用按钮壳：r8 + glass-2 + glass-border + pad [4,10] + gap 6 */
+/* 「复制输出」按钮（展开体内底部）：透明无底无框 pad 0、icon 13 $label-tertiary、字 12 normal $label-secondary。 */
 .btn {
   flex: none;
   display: inline-flex;
   align-items: center;
   gap: calc(6px * var(--corum-density-scale, 1));
-  padding: calc(4px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
-  border-radius: 8px;
-  background: var(--corum-glass-2);
-  border: 1px solid var(--corum-glass-border);
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  border: none;
   cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease;
+  transition: color 0.15s ease;
 }
 
-.btn:hover {
-  background: var(--corum-glass-3);
-  border-color: var(--corum-glass-border-active);
-}
+.btn:hover { background: transparent; }
+
+.btn:hover .btnLabel { color: var(--dsw-alias-label-primary); }
 
 .btnIcon {
   flex: none;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .btnLabel {
   font-family: var(--corum-ui-font-family, Inter, sans-serif);
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
   color: var(--dsw-alias-label-secondary);
 }
 
-/* 24×24 方形图标按钮（2026-10-22 统一）：与文件卡的 .action / 图标盒同规格
-   （24×24 + r7 + glass-2 + glass-border）。原先 chevron 是 28×25 无边框的
-   透明按钮，与文件卡的 24×24 方形按钮不同款 —— 四族统一后改为同款。
-   图标按钮尺寸统一是「右边缘严格对齐」的一部分：宽度一致，右端才齐。 */
+/* 20×20 头部图标按钮（复制命令 / chevron），icon 13 $label-tertiary，hover 提亮 $label-primary。 */
 .iconBtn {
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 20px;
+  height: 20px;
   padding: 0;
-  border-radius: 7px;
-  background: var(--corum-glass-2);
-  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: transparent;
+  border: none;
   cursor: pointer;
-  color: var(--dsw-alias-label-secondary);
-  transition: color 0.15s ease, border-color 0.15s ease;
+  color: var(--dsw-alias-label-tertiary);
+  transition: color 0.15s ease;
 }
 
-.iconBtn:hover {
-  color: var(--dsw-alias-label-primary);
-  border-color: var(--corum-glass-border-active);
-}
+.iconBtn:hover { color: var(--dsw-alias-label-primary); }
 
 .chevronBtn {
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 0;
   background: transparent;
   border: none;
   cursor: pointer;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-tertiary);
   transition: color 0.15s ease;
 }
 
-.chevronBtn:hover {
-  color: var(--dsw-alias-label-primary);
-}
+.chevronBtn:hover { color: var(--dsw-alias-label-primary); }
 
-/* ── 展开体 ──────────────────────────────────────────────────────── */
-
+/* ── 展开体（#FFFFFF08 内衬 + 行号）────────────────────────────────── */
 .body {
   display: flex;
   flex-direction: column;
   gap: calc(2px * var(--corum-density-scale, 1));
-  padding: calc(10px * var(--corum-density-scale, 1));
-  border-radius: 10px;
-  background: var(--corum-glass-2);
+  width: 100%;
+  box-sizing: border-box;
+  padding: calc(8px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+  border: none;
+  border-radius: 0;
+  background: rgba(255, 255, 255, 0.031); /* #FFFFFF08 */
 }
 
 .bodyLine {
+  display: flex;
+  align-items: baseline;
+  gap: calc(10px * var(--corum-density-scale, 1));
+  padding: 0 calc(4px * var(--corum-density-scale, 1));
   font-family: var(--ds-font-family-code, 'JetBrains Mono', ui-monospace, monospace);
   font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  line-height: 18px;
+}
+
+.bodyNo {
+  flex: none;
+  min-width: 20px;
+  text-align: right;
+  font-family: var(--ds-font-family-code, 'JetBrains Mono', ui-monospace, monospace);
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  color: var(--dsw-alias-label-dimmed, #6E6960);
+}
+
+.bodyCode {
+  flex: 1 1 auto;
+  min-width: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
 }
 
-.bodyLineCommand {
-  color: var(--dsw-alias-label-primary);
-}
+.bodyLineCommand { color: var(--dsw-alias-label-primary); }
+.bodyLineDim { color: var(--dsw-alias-label-secondary); }
+.bodyLineSuccess { color: var(--dsw-alias-state-success-primary); }
+.bodyLinePlain { color: var(--dsw-alias-label-primary); }
+.bodyLineFailure { color: var(--dsw-alias-state-error-primary); }
 
-.bodyLineDim {
-  color: var(--dsw-alias-label-secondary);
-}
-
-.bodyLineSuccess {
-  color: var(--dsw-alias-state-success-primary);
-}
-
-.bodyLinePlain {
-  color: var(--dsw-alias-label-primary);
-}
-
-.bodyLineFailure {
-  color: var(--dsw-alias-state-error-primary);
-}
-
-/* 输出体底部的动作行（设计稿 sCrmX 的 `term > out-actions`，2026-09-15 用户定调
-   「展开后框内有复制输出比较合理」）。
-   只有「复制输出」一个控件，靠透明 spacer 推到行尾。**折叠态不渲染本行**。 */
+/* 输出体底部动作行（复制输出贴右，框内底部右侧；折叠态不渲染）。 */
 .outActions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
+  padding: calc(6px * var(--corum-density-scale, 1)) calc(4px * var(--corum-density-scale, 1)) 0 calc(4px * var(--corum-density-scale, 1));
   gap: calc(8px * var(--corum-density-scale, 1));
   width: 100%;
+  box-sizing: border-box;
 }
 
-/* 透明弹性占位，把按钮顶到行尾（对应设计稿 out-actions 的 `spacer`：
-   `fill_container` 宽 + 1px 高 + 全透明填充）。 */
 .outActionsSpacer {
   flex: 1 1 auto;
   height: 1px;
 }
 
-/* ── fallback（model=null 时渲染，不崩、不吞错） ──────────────────── */
+/* ── fallback（model=null：同一无壳头行 + #FFFFFF08 展开体给原文）───── */
 
 .fallback {
   display: flex;
   flex-direction: column;
-  gap: calc(8px * var(--corum-density-scale, 1));
-  padding: calc(8px * var(--corum-density-scale, 1));
-  margin: calc(4px * var(--corum-density-scale, 1)) 0 calc(4px * var(--corum-density-scale, 1)) calc(4px * var(--corum-density-scale, 1));
-  background: var(--corum-glass-1);
-  border: 1px solid var(--corum-glass-border);
-  border-radius: 12px;
+  gap: calc(6px * var(--corum-density-scale, 1));
+  padding: calc(2px * var(--corum-density-scale, 1)) 0;
+  margin: 0;
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
 }
 
 .fallbackHead {
   display: flex;
   align-items: center;
-  gap: calc(6px * var(--corum-density-scale, 1));
-  height: 24px;
+  width: 100%;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  height: calc(20px * var(--corum-density-scale, 1));
+  min-width: 0;
 }
 
 .fallbackBody {
-  border-radius: 8px;
+  border-radius: 0;
   padding: calc(8px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
-  background: var(--corum-glass-2);
+  background: rgba(255, 255, 255, 0.031); /* #FFFFFF08 */
   font-family: var(--ds-font-family-code, 'JetBrains Mono', ui-monospace, monospace);
   font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
   color: var(--dsw-alias-label-primary);

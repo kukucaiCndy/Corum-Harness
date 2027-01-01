@@ -141,6 +141,15 @@ export interface TurnProcessOwnerProps {
     readonly foldedFailed: number
     readonly parts: readonly { readonly part: string; readonly count: number }[]
   } | undefined
+  /**
+   * 实际折进组的**可见**步骤总数与分项（由 ChatNodeList 按主信息流真实可渲染成员算出）。
+   * 紧凑档与标准档都下发；有本字段时 `TurnProcessNodeView` 优先用它，不再用整轮预聚合计数。
+   */
+  readonly effectiveFold?: {
+    readonly foldedCount: number
+    readonly failedCount?: number | undefined
+    readonly parts: readonly { readonly part: string; readonly count: number }[]
+  } | undefined
 }
 
 /** Full props of one keyed Chat renderer. */

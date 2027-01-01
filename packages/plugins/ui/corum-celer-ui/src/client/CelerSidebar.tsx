@@ -30,8 +30,8 @@ import {
   Archive, Bell, Blocks, Briefcase, ChartColumn, Check, ChevronDown, ChevronRight, ChevronUp,
   CircleCheck, CirclePlus, Download, Ellipsis, Folder, FolderKanban, FolderOpen, FolderPlus,
   GitFork, GripVertical, History,
-  Lock, MessageSquare, PanelLeftClose, PanelLeftOpen, Pencil, Pin, Plus, RefreshCw, RotateCw,
-  Search, Settings, Sparkles, SquarePen, Star, Store, Trash2, User,
+  Lock, MessageSquare, Package, PanelLeftClose, PanelLeftOpen, Pencil, Pin, Plus, RefreshCw, RotateCw,
+  Search, Server, Settings, Sparkles, SquarePen, Star, Store, Trash2, User, WandSparkles,
 } from 'lucide-react'
 import { CelerMark } from './CelerMark.tsx'
 import { UsageStatsModal } from './UsageStatsModal.tsx'
@@ -65,6 +65,8 @@ export interface SessionRow {
   /** 状态点颜色（设计稿四色）。 */
   readonly dot: 'success' | 'brand' | 'warn' | 'idle'
   readonly active?: boolean | undefined
+  /** 是否置顶（仅任务列表的散会话会带；工作区内会话不带）。 */
+  readonly pinned?: boolean | undefined
 }
 
 /** 工作区集合。 */
@@ -103,7 +105,13 @@ export interface SidebarData {
   }
 }
 
-/** 设计稿 ⑥ 的示例数据（静态态用，真数据由 sidebarSessions face 提供）。 */
+/**
+ * 设计稿 ⑥ 的示例数据（静态态用，真数据由 sidebarSessions face 提供）。
+ *
+ * 导航选中态（2026-12-26 Q4 拍板：集成中心子项改路由/页面态驱动展开）：
+ * 默认落在「任务 / 普通会话」语境 —— 只有「任务」active，集成中心**收起**（无子项），
+ * 不再写死「插件」常亮（旧静态样本 `X9DxN` 的「任务 + 插件」双高亮是示例，不是默认态）。
+ */
 export const DESIGN_SIDEBAR_DATA: SidebarData = {
   brand: { wordmark: 'eler', version: '0.2.0' },
   nav: [
@@ -116,7 +124,7 @@ export const DESIGN_SIDEBAR_DATA: SidebarData = {
       icon: 'blocks',
       expandable: true,
       children: [
-        { id: 'plugins', label: '插件', active: true },
+        { id: 'plugins', label: '插件' },
         { id: 'skills', label: '技能' },
         { id: 'mcp', label: 'MCP 服务器' },
         { id: 'extensions', label: '扩展包' },
@@ -153,6 +161,24 @@ function NavIcon({ kind, active }: { kind: NavItem['icon']; active: boolean }): 
     case 'folder-kanban': return <FolderKanban {...props} />
     case 'store': return <Store {...props} />
     case 'blocks': return <Blocks {...props} />
+  }
+}
+
+/**
+ * 「集成中心」4 个子项的图标映射（设计稿 `X9DxN q5c7qY` 四位各不相同，13px）。
+ *
+ * 插件 = `blocks` · 技能 = `wand-sparkles` · MCP 服务器 = `server` · 扩展包 = `package`。
+ * 选中态 icon 色 `$brand-text`，未选中 `$label-secondary`（同节点 `Mb06L` / `Wnxzu`）。
+ */
+function NavSubIcon({ id, active }: { id: string; active: boolean }): ReactElement {
+  const color = active ? 'var(--celer-brand-text)' : 'var(--celer-label-secondary)'
+  const props = { size: 13, strokeWidth: 2, color }
+  switch (id) {
+    case 'plugins': return <Blocks {...props} />
+    case 'skills': return <WandSparkles {...props} />
+    case 'mcp': return <Server {...props} />
+    case 'extensions': return <Package {...props} />
+    default: return <Blocks {...props} />
   }
 }
 
@@ -695,6 +721,12 @@ function SessionRowView({ row, compact, onSelect, drag: dragOptions, onContextMe
           />
         )
         : <span className={css.sessionTitle}>{row.title}</span>}
+      {/* 置顶标记（仅散会话带 `pinned`；放在时间左侧，与时间同级的 flex:none 小标） */}
+      {row.pinned === true && (
+        <span className={css.wsPinMark} data-session-pinned="true" aria-label="已置顶">
+          <Pin size={11} strokeWidth={2} color="var(--celer-brand-accent)" />
+        </span>
+      )}
       <span className={css.sessionTime}>{row.time}</span>
       {/* 拖拽手柄（仅手动排序模式 + 仅工作区内会话；recency 不渲染） */}
       {manual && (
@@ -729,6 +761,9 @@ function SessionRowView({ row, compact, onSelect, drag: dragOptions, onContextMe
 /** ⋯ 菜单的三项文案（设计稿逐字照抄）。 */
 const WS_MENU_ITEMS = ['打开文件夹', '重命名', '从列表中移除'] as const
 
+/** 远端会话菜单能力全缺席时用的占位（置顶项不受它门禁）。 */
+const NO_SESSION_MENU_CAPS = { rename: false, archive: false, fork: false, distill: false } as const
+
 /**
  * 会话行右键菜单（2026-12-23 用户要求；设计稿 `design.lib.pen` 侧栏区域**没有**
  * 这个菜单的设计 —— 已按设计稿同一套菜单语言补规格，见
@@ -738,13 +773,21 @@ const WS_MENU_ITEMS = ['打开文件夹', '重命名', '从列表中移除'] as 
  * gap 8 / fs 12 / 图标 13 `$label-secondary` / 浮层 `$overlay-bg` + 1px `$glass-border`
  * + 阴影 0 8 24 `#08080FCC`）—— 同一套菜单，不另创风格。
  *
- * 能力缺席的项**不渲染**（`capabilities` 为 false）—— 不留「点了没反应」的死按钮。
+ * 能力缺席的项**不渲染**（`capabilities` 为 false）—— 不留「点了没反应」的死按钮；
+ * 置顶项例外（2026-12-24 用户要求）：散会话恒渲染，不受其它能力门禁。
  */
-function SessionMenu({ x, y, capabilities, onAction, onClose }: {
+function SessionMenu({ x, y, canPin, pinned, capabilities, onAction, onTogglePin, sessionId, onClose }: {
   x: number
   y: number
+  /** 是否可置顶（只有任务列表的散会话可置顶；工作区内会话传 false）。 */
+  canPin: boolean
+  /** 该会话当前是否已置顶（决定文案「取消置顶 / 置顶」）。 */
+  pinned: boolean
   capabilities: { readonly rename: boolean; readonly archive: boolean; readonly fork: boolean; readonly distill: boolean }
   onAction: (action: 'rename' | 'archive' | 'fork' | 'distill') => void
+  onTogglePin: (sessionId: string) => void
+  /** 被右键的会话 id（置顶项用）。 */
+  sessionId: string
   onClose: () => void
 }): ReactElement {
   const ref = useRef<HTMLDivElement | null>(null)
@@ -767,7 +810,8 @@ function SessionMenu({ x, y, capabilities, onAction, onClose }: {
     { key: 'distill', label: '提炼经验', icon: <Sparkles size={13} strokeWidth={2} color="var(--celer-label-secondary)" /> },
   ]
   const visible = entries.filter(e => capabilities[e.key])
-  if (visible.length === 0) return <></>
+  // 置顶项不受 capabilities 门禁（散会话恒可置顶）；其余全缺席且不可置顶才不渲染菜单。
+  if (!canPin && visible.length === 0) return <></>
   // ⚠️ 用 portal 挂到 body：`.sidebar` 有 `backdrop-filter` ⇒ 它成为 position:fixed 的
   // **包含块**，fixed 的 top 会相对侧栏（y=40 起）而不是视口 ⇒ 实测 style.top=385px 的
   // 菜单画在 425px（差 40 = 标题栏高度）。portal 到 body 后 top 就是视口坐标。
@@ -779,6 +823,19 @@ function SessionMenu({ x, y, capabilities, onAction, onClose }: {
       data-session-menu="true"
       style={{ left: x, top: y }}
     >
+      {/* 置顶 / 取消置顶（第一项；散会话恒渲染，不受其它能力门禁） */}
+      {canPin && (
+        <button
+          type="button"
+          role="menuitem"
+          className={css.sessionMenuItem}
+          data-session-menu-item="pin"
+          onClick={() => { onTogglePin(sessionId); onClose() }}
+        >
+          <Pin size={13} strokeWidth={2} color={pinned ? 'var(--celer-brand-accent)' : 'var(--celer-label-secondary)'} />
+          <span className={css.sessionMenuItemText}>{pinned ? '取消置顶' : '置顶'}</span>
+        </button>
+      )}
       {visible.map(entry => (
         <button
           key={entry.key}
@@ -930,7 +987,13 @@ function SortMenu({ mode, onPick, onClose }: {
     { key: 'manual', label: '手动排序', icon: <GripVertical size={13} strokeWidth={2} color="var(--celer-label-primary)" /> },
   ]
   return (
-    <div className={css.sortMenu} ref={ref} role="menu">
+    <div
+      className={css.sortMenu}
+      ref={ref}
+      role="menu"
+      onClick={e => { e.stopPropagation() }}
+      onPointerDown={e => { e.stopPropagation() }}
+    >
       {items.map(item => {
         const selected = mode === item.key
         return (
@@ -1281,6 +1344,8 @@ export interface CelerUpdateState {
  * 侧栏组件需要的动作面（由 CelerFrame 从 sidebarSessions face 传入）。
  */
 export interface SidebarActions {
+  /** 切主导航 / 集成中心子项的当前页（`task` / `market` / `integrations` / 子页 id）。 */
+  onSelectNav?: (id: string) => void
   /** 展开 / 收起工作区（手风琴）。 */
   onToggleWorkspace?: (id: string) => void
   /** 新建工作区（选目录）。 */
@@ -1293,6 +1358,8 @@ export interface SidebarActions {
   onOpenWorkspaceFolder?: (workspaceId: string, path: string) => void
   /** 在工作区内新建会话。 */
   onCreateSessionInWorkspace?: (workspaceId: string) => void
+  /** 写入侧栏工作区焦点（点工作区行 ⊕ 时先于建会话调用，S1b）。 */
+  onSetWorkspaceFocus?: (workspaceId: string | undefined) => void
   /** 切排序模式（`target` 决定是「任务」还是「工作区」那份排序）。 */
   onSetSortMode?: (mode: SortMode, target: SortTarget) => void
   /** 保存某工作区的手动顺序（落 `desktop-settings.json`）。 */
@@ -1301,6 +1368,8 @@ export interface SidebarActions {
   onSaveWorkspaceListOrder?: (order: string[]) => void
   /** 置顶 / 取消置顶一个工作区（置顶时放到最前）。 */
   onTogglePinWorkspace?: (workspaceId: string) => void
+  /** 置顶 / 取消置顶一个任务列表散会话（置顶时放到最前）。 */
+  onTogglePinSession?: (sessionId: string) => void
   /** 会话行右键：重命名。失败返回错误文案（null = 成功）。 */
   onRenameSession?: (sessionId: string, title: string) => Promise<string | null>
   /** 会话行右键：归档。 */
@@ -1444,8 +1513,10 @@ export function CelerSidebar({
 
   // 会话分组「任务」折叠态（设计稿 group · 今天 的 btn · 展开/收起）。
   const [sessionsCollapsed, setSessionsCollapsed] = useState(false)
-  // 「集成中心」子项展开态（设计稿 qMkj2 收起态：子项与行尾 chevron 都消失）。
-  const [integrationsExpanded, setIntegrationsExpanded] = useState(true)
+  // 「集成中心」子项的展开态**由当前页面态派生**（2026-12-26 Q4 拍板：路由 / 页面状态驱动）：
+  // 当前页落在集成中心父行或其任一子项（`active` 落在自己身上或子项上）→ 展开，其余语境
+  // （默认「任务」）→ 收起（设计稿 `J0yqo` / `qMkj2` 的 119 高收起态）。
+  // 不再有独立的本地展开 state —— 旧的 `useState(true)` 会让任意页都展开 4 子项（nav 恒 229）。
   // 8 行视口展开态（点「更多 N 条」后：按钮收起 + 视口可滚）。
   const [sessionsExpanded, setSessionsExpanded] = useState(false)
   // 排序方式子菜单（工作区标题 ⋯ 用；任务标题 ⋯ 用同一个组件、各自 state）。
@@ -1454,7 +1525,7 @@ export function CelerSidebar({
   // 任务分组头悬停（露 ⋯ 排序钮）—— 与工作区标题的 ⋯ 同一个交互模式。
   const [slotHeadHovered, setSlotHeadHovered] = useState(false)
   // 会话行右键菜单（坐标 = 鼠标点，fixed 定位）+ 重命名中的会话 id。
-  const [sessionMenu, setSessionMenu] = useState<{ id: string; x: number; y: number } | null>(null)
+  const [sessionMenu, setSessionMenu] = useState<{ id: string; x: number; y: number; canPin: boolean } | null>(null)
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null)
   // 手动排序拖拽（设计稿 eNE2a / qMkj2：手柄 + 浮起行 + 落点线 + 自动滚动 + 保存回执）。
   const rootRef = useRef<HTMLDivElement | null>(null)
@@ -1482,61 +1553,104 @@ export function CelerSidebar({
   }
 
   const handlePlusInWorkspace = (workspaceId: string): void => {
+    // S1b：点该行 ⊕ 也算工作区获得焦点 —— 先写焦点再建会话（原建会话行为不变）。
+    actions?.onSetWorkspaceFocus?.(workspaceId)
     actions?.onCreateSessionInWorkspace?.(workspaceId)
+  }
+
+  /** 切当前页（导航选中态由 `sidebar-sessions` face 里的唯一状态源持有，经 actions 回传）。 */
+  const selectNav = (id: string): void => { actions?.onSelectNav?.(id) }
+
+  /**
+   * 顶部导航点击。点「任务」时同时切换下方任务列表的展开/收起：
+   * 已在 `task` 且当前展开 → 只收起；否则（含从其它页切回 / 当前已收起）→ 选中 `task` 并展开。
+   */
+  const onNavClick = (item: NavItem): void => {
+    if (item.id === 'task') {
+      if (item.active === true && !sessionsCollapsed) {
+        setSessionsCollapsed(true)
+        return
+      }
+      selectNav(item.id)
+      setSessionsCollapsed(false)
+      return
+    }
+    selectNav(item.id)
   }
 
   return (
     <div className={css.sidebar} ref={rootRef} data-pinned={pinned ? 'true' : 'false'} data-head-buttons={headButtons}>
       <CelerBrandHead brand={data.brand} pinned={pinned} onCollapse={onCollapse} />
 
-      {/* nav · 4 项（+ 集成中心 4 子项） */}
+      {/* nav · 4 项（+ 集成中心 4 子项，仅当当前页在集成中心语境时展开） */}
       <nav className={css.nav} aria-label="主导航">
-        {data.nav.map((item) => (
-          <div key={item.id}>
-            <div
-              className={css.navItem}
-              data-nav-id={item.id}
-              data-active={item.active === true ? 'true' : 'false'}
-              data-locked={item.locked === true ? 'true' : 'false'}
-              data-expandable={item.expandable === true ? 'true' : undefined}
-              {...(item.expandable === true
-                ? {
-                    role: 'button',
-                    tabIndex: 0,
-                    'aria-expanded': integrationsExpanded,
-                    onClick: () => { setIntegrationsExpanded(v => !v) },
-                    onKeyDown: (e: ReactKeyboardEvent<HTMLDivElement>) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault()
-                        setIntegrationsExpanded(v => !v)
-                      }
-                    },
-                  }
-                : {})}
-            >
-              {item.active === true && <span className={css.navIndicator} />}
-              <NavIcon kind={item.icon} active={item.active === true} />
-              <span className={css.navLabel}>{item.label}</span>
-              <span className={css.navSpacer} />
-              {item.locked === true && <Lock size={11} strokeWidth={2} color="var(--celer-label-tertiary)" />}
-              {item.expandable === true && (
-                integrationsExpanded
-                  ? <ChevronUp size={13} strokeWidth={2} color="var(--celer-label-tertiary)" />
-                  : <ChevronDown size={13} strokeWidth={2} color="var(--celer-label-tertiary)" />
+        {data.nav.map((item) => {
+          // 展开态 = 当前页在集成中心父行或其任一子项上（设计稿 X9DxN q5c7qY 的展开态；
+          // J0yqo / qMkj2 的收起态 = 当前页在「任务」等其它语境）。
+          const expanded = item.expandable === true
+            && (item.active === true || item.children?.some(c => c.active === true) === true)
+          const interactive = item.locked !== true
+          return (
+            <div key={item.id}>
+              <div
+                className={css.navItem}
+                data-nav-id={item.id}
+                data-active={item.active === true ? 'true' : 'false'}
+                data-locked={item.locked === true ? 'true' : 'false'}
+                data-expandable={item.expandable === true ? 'true' : undefined}
+                {...(interactive
+                  ? {
+                      role: 'button',
+                      tabIndex: 0,
+                      ...(item.expandable === true ? { 'aria-expanded': expanded } : {}),
+                      onClick: () => { onNavClick(item) },
+                      onKeyDown: (e: ReactKeyboardEvent<HTMLDivElement>) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          onNavClick(item)
+                        }
+                      },
+                    }
+                  : {})}
+              >
+                {item.active === true && <span className={css.navIndicator} />}
+                <NavIcon kind={item.icon} active={item.active === true} />
+                <span className={css.navLabel}>{item.label}</span>
+                <span className={css.navSpacer} />
+                {item.locked === true && <Lock size={11} strokeWidth={2} color="var(--celer-label-tertiary)" />}
+                {item.expandable === true && (
+                  expanded
+                    ? <ChevronUp size={13} strokeWidth={2} color="var(--celer-label-tertiary)" />
+                    : <ChevronDown size={13} strokeWidth={2} color="var(--celer-label-tertiary)" />
+                )}
+              </div>
+              {item.children !== undefined && item.children.length > 0 && (item.expandable !== true || expanded) && (
+                <div className={css.navSub}>
+                  {item.children.map((sub) => (
+                    <div
+                      key={sub.id}
+                      className={css.navSubItem}
+                      data-sub-id={sub.id}
+                      data-active={sub.active === true ? 'true' : 'false'}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => { selectNav(sub.id) }}
+                      onKeyDown={(e: ReactKeyboardEvent<HTMLDivElement>) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          selectNav(sub.id)
+                        }
+                      }}
+                    >
+                      <NavSubIcon id={sub.id} active={sub.active === true} />
+                      <span className={css.navSubLabel}>{sub.label}</span>
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
-            {item.children !== undefined && item.children.length > 0 && (item.expandable !== true || integrationsExpanded) && (
-              <div className={css.navSub}>
-                {item.children.map((sub) => (
-                  <div key={sub.id} className={css.navSubItem} data-sub-id={sub.id} data-active={sub.active === true ? 'true' : 'false'}>
-                    <Blocks size={13} strokeWidth={2} color={sub.active === true ? 'var(--celer-brand-text)' : 'var(--celer-label-secondary)'} />
-                    <span className={css.navSubLabel}>{sub.label}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        ))}
+          )
+        })}
       </nav>
 
       <div className={css.divider} />
@@ -1553,8 +1667,8 @@ export function CelerSidebar({
           <div className={css.sessionSlot} data-collapsed={sessionsCollapsed ? 'true' : 'false'}>
             <div className={css.sessionSlotViewport} data-expanded={viewportExpanded ? 'true' : 'false'} ref={manualSort.slotListRef}>
               {/* 「任务」分组头：chevron 常显（与「集成中心」的展开/收起箭头同一套：展开=chevron-up、
-                  收起=chevron-down），点它切换展开/收起；⋯ 排序入口仍悬停才显示。
-                  （2026-12-24 用户：「还是改回来」+「箭头方向和集成中心收起展开时用的统一」。）
+                  收起=chevron-down）；整行可点（点击整行/「任务」文字/箭头都切换展开-收起，箭头与 ⋯
+                  各自 stopPropagation 只切一次）；⋯ 排序入口仍悬停才显示。
                   用户要求「手动排序不需要写那四个字，仅在菜单看选中项」⇒ 分组头**不渲染 sortChip**。
                   ⋯ 在左、chevron 在右（2026-12-23 要求互换）。 */}
               <div
@@ -1562,6 +1676,16 @@ export function CelerSidebar({
                 data-collapsed={sessionsCollapsed ? 'true' : 'false'}
                 data-session-group="true"
                 data-hovered={slotHeadHovered ? 'true' : undefined}
+                role="button"
+                tabIndex={0}
+                aria-expanded={!sessionsCollapsed}
+                onClick={() => { setSessionsCollapsed(v => !v) }}
+                onKeyDown={(e: ReactKeyboardEvent<HTMLDivElement>) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    setSessionsCollapsed(v => !v)
+                  }
+                }}
                 onMouseEnter={() => { setSlotHeadHovered(true) }}
                 onMouseLeave={() => { setSlotHeadHovered(false) }}
               >
@@ -1575,6 +1699,9 @@ export function CelerSidebar({
                     data-session-group-menu-btn="true"
                     aria-label="任务排序方式"
                     onClick={e => { e.stopPropagation(); setLooseSortMenuOpen(v => !v) }}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' || e.key === ' ') e.stopPropagation()
+                    }}
                   >
                     <Ellipsis size={12} strokeWidth={2} color="var(--celer-label-secondary)" />
                   </button>
@@ -1585,7 +1712,10 @@ export function CelerSidebar({
                   data-session-group-toggle="true"
                   aria-expanded={!sessionsCollapsed}
                   aria-label="展开/收起「任务」"
-                  onClick={() => { setSessionsCollapsed(v => !v) }}
+                  onClick={(e) => { e.stopPropagation(); setSessionsCollapsed(v => !v) }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') e.stopPropagation()
+                  }}
                 >
                   {/* 方向与「集成中心」（nav 项）完全一致：展开=chevron-up，收起=chevron-down */}
                   {sessionsCollapsed
@@ -1608,7 +1738,7 @@ export function CelerSidebar({
                   row={row}
                   onSelect={onSelectSession}
                   drag={manualSort.looseDragOptions}
-                  onContextMenu={(id, x, y) => { setSessionMenu({ id, x, y }) }}
+                  onContextMenu={(id, x, y) => { setSessionMenu({ id, x, y, canPin: true }) }}
                   renaming={renamingSessionId === row.id}
                   onSubmitRename={(title) => {
                     setRenamingSessionId(null)
@@ -1749,7 +1879,7 @@ export function CelerSidebar({
                                 compact
                                 onSelect={onSelectSession}
                                 drag={manualSort.dragOptionsFor(ws)}
-                                onContextMenu={(id, x, y) => { setSessionMenu({ id, x, y }) }}
+                                onContextMenu={(id, x, y) => { setSessionMenu({ id, x, y, canPin: false }) }}
                                 renaming={renamingSessionId === row.id}
                                 onSubmitRename={(title) => {
                                   setRenamingSessionId(null)
@@ -1798,6 +1928,10 @@ export function CelerSidebar({
             </div>
           </div>
         </div>
+
+        {/* divider（设计稿 X9DxN `DMgdn`：body 里位于 `f6Cf7` scroll 与 `P2LTeW` foot 之间；
+            fill 透明 = 不画线，只是缝隙。滚动区内另有设计稿 `zM1nM` 那条（slot → 工作区）。 */}
+        <div className={css.divider} />
 
         {/* 移除 toast */}
         {toast !== undefined && <RemoveToast message={toast} />}
@@ -1919,20 +2053,24 @@ export function CelerSidebar({
       )}
 
       {/* 会话行右键菜单（fixed 定位在鼠标点；点外部 / Esc 关闭）。 */}
-      {sessionMenu !== null && actions?.sessionMenuCapabilities !== undefined && (
+      {sessionMenu !== null && (sessionMenu.canPin || actions?.sessionMenuCapabilities !== undefined) && (
         <SessionMenu
           x={sessionMenu.x}
           y={sessionMenu.y}
-          capabilities={actions.sessionMenuCapabilities}
+          canPin={sessionMenu.canPin}
+          pinned={data.looseSessions.find(r => r.id === sessionMenu.id)?.pinned === true}
+          sessionId={sessionMenu.id}
+          capabilities={actions?.sessionMenuCapabilities ?? NO_SESSION_MENU_CAPS}
+          onTogglePin={(id) => { actions?.onTogglePinSession?.(id) }}
           onAction={(action) => {
             const id = sessionMenu.id
             const fail = (error: string | null): void => {
               if (error !== null) showToast(`操作失败：${error}`)
             }
             if (action === 'rename') setRenamingSessionId(id)
-            else if (action === 'archive') void actions.onArchiveSession?.(id).then(fail)
-            else if (action === 'fork') void actions.onForkSession?.(id).then(fail)
-            else if (action === 'distill') void actions.onDistillSession?.(id).then(fail)
+            else if (action === 'archive') void actions?.onArchiveSession?.(id).then(fail)
+            else if (action === 'fork') void actions?.onForkSession?.(id).then(fail)
+            else if (action === 'distill') void actions?.onDistillSession?.(id).then(fail)
           }}
           onClose={() => { setSessionMenu(null) }}
         />

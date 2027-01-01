@@ -1,5 +1,6 @@
 import { Fragment, memo, useMemo } from 'react'
 import type { ReactNode } from 'react'
+import { Bot } from 'lucide-react'
 import { JsonBlock, MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { MarkdownFileMentions } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ChatNodeOwnerProps, ChatViewSlotProps } from '../contract/slots.ts'
@@ -11,15 +12,21 @@ import { useAgentName } from './agent-name-context.ts'
 import { AssistantProse } from './AssistantProse.tsx'
 import css from './AssistantMarkdown.module.css'
 
-/** 设计稿 x1mv8q head：Agent 头（avatar + who + dur），每次回复前显示。
- *  who 显示当前会话 Agent 的 nickname（2026-08-31 用户定调），非 corum Agent
- *  会话/查询失败回退「Corum Agent」。 */
-function AgentHeader({ time }: { time?: string }) {
+/** 设计稿 `J0yqo` `h6Wvk6` turn-head：avatar 28×28 渐变 + who 14/600 `$brand-text`
+ *  + 「本轮」tag（pad[2,6] `$brand-bg` fs10）+ spacer + time 12 `$label-tertiary`。
+ *  who 显示当前会话 Agent 的 nickname（2026-08-31 用户定调），缺失回退「Celer Agent」
+ *  （设计稿 `q6zIMQ` 原文）。
+ *  由 `ChatView` 作为每轮独立的顶层第一行渲染（不进 `ChatNodeSeat`，永不折叠）。 */
+export function AgentHeader({ time }: { time?: string }) {
   const agentName = useAgentName()
   return (
-    <div className={css.agentHeader}>
-      <span className={css.agentAvatar} />
-      <span className={css.agentWho}>{agentName ?? 'Corum Agent'}</span>
+    <div className={css.agentHeader} data-agent-turn-head="true">
+      <span className={css.agentAvatar} aria-hidden>
+        <Bot size={15} strokeWidth={2} />
+      </span>
+      <span className={css.agentWho}>{agentName ?? 'Celer Agent'}</span>
+      <span className={css.agentTag}>本轮</span>
+      <span className={css.agentSpacer} />
       <span className={css.agentDur}>{time ?? ''}</span>
     </div>
   )
@@ -39,8 +46,6 @@ export interface AssistantMarkdownProps {
   revealProcess?: (() => void) | undefined
   /** Resolved prose file mentions for this Assistant's closing turn. */
   mentions?: MarkdownFileMentions | undefined
-  /** 设计稿 x1mv8q head：是否显示 Agent 头（只在 turn 的第一个 step 显示）。 */
-  showAgentHeader?: boolean
   /** The owning view's locale seat, passed down as a plain prop. */
   t: ChatViewSlotProps['t']
 }
@@ -48,7 +53,7 @@ export interface AssistantMarkdownProps {
 /** Reasoning block as the Think variant summary row (figma 39:28304). */
 export const AssistantMarkdown = memo(function AssistantMarkdown({
   blocks, streaming, interrupted, renderMessageImages, openFile,
-  reasoningHidden = false, revealProcess, mentions, showAgentHeader = false, t,
+  reasoningHidden = false, revealProcess, mentions, t,
 }: AssistantMarkdownProps) {
   // Stable per locale revision (t identity changes on switch): a fresh object
   // per render would rebuild MarkdownText's component table every chunk.
@@ -57,9 +62,14 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
   // Tool-call heads render as tool rows in the chat view's grouping pass, so
   // a node that is only those heads (or empty) would paint an empty root
   // between tool groups — skip the shell unless something visible remains.
+  // 纯空白 text / reasoning 同样不画，避免留下空白行。
   const hasVisible = streaming
     || interrupted === true
-    || blocks.some(block => block.kind !== 'tool-call')
+    || blocks.some((block) => {
+      if (block.kind === 'tool-call') return false
+      if (block.kind === 'text' || block.kind === 'reasoning') return block.text.trim() !== ''
+      return true
+    })
   if (!hasVisible) return null
   const rendered: ReactNode[] = []
   for (let i = 0; i < blocks.length; i++) {
@@ -67,6 +77,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
     if (block === undefined) continue
     switch (block.kind) {
       case 'text':
+        if (block.text.trim() === '') break
         rendered.push(
           <AssistantProse
             key={i}
@@ -80,6 +91,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
         )
         break
       case 'reasoning':
+        if (block.text.trim() === '') break
         rendered.push(
           <ProcessReasoning
             key={i}
@@ -131,8 +143,6 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
   return (
     <div className={css.root} data-streaming={streaming || undefined}>
       <div className={css.body}>
-        {/* 设计稿 x1mv8q head：Agent 头只在 turn 的第一个 step 显示 */}
-        {showAgentHeader && <AgentHeader time={new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })} />}
         {rendered}
         {interrupted && <span className={css.stopped}>{t('message.stopped')}</span>}
       </div>

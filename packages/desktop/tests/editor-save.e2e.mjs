@@ -93,8 +93,8 @@ try {
   await evaluate(`(() => {Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='取消').click();return true})()`)
   assert.equal(await dirty(), true, '取消关闭必须保留未保存内容')
   await evaluate(`(() => {document.querySelector('[data-editor-tab="/${name}"] button[title="关闭"]').click();return true})()`)
-  await waitFor(() => evaluate(`Array.from(document.querySelectorAll('button')).some(button=>button.textContent==='仍要关闭')`))
-  await evaluate(`(() => {Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='仍要关闭').click();return true})()`)
+  await waitFor(() => evaluate(`!!document.querySelector('[data-unsaved-close-discard]')`))
+  await evaluate(`(() => {document.querySelector('[data-unsaved-close-discard]').click();return true})()`)
   await waitFor(() => evaluate(`!document.querySelector('[data-editor-tab="/${name}"]')`))
   assert.ok(!(await readFile(file, 'utf8')).includes('discard-C'), '丢弃修改不能写入磁盘')
   assert.deepEqual([...errors], [])
@@ -103,7 +103,7 @@ try {
   try {
     if (paused) await send('Fetch.continueResponse', { requestId: paused }).catch(() => {})
     await send('Fetch.disable').catch(() => {})
-    await evaluate(`(async() => {const tab=document.querySelector('[data-editor-tab="/${name}"]');if(!tab)return;tab.querySelector('button[title="关闭"]')?.click();await new Promise(resolve=>setTimeout(resolve,50));if(document.querySelector('[data-editor-tab="/${name}"]'))Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='仍要关闭')?.click()})()`).catch(() => {})
+    await evaluate(`(async() => {const tab=document.querySelector('[data-editor-tab="/${name}"]');if(!tab)return;tab.querySelector('button[title="关闭"]')?.click();await new Promise(resolve=>setTimeout(resolve,50));document.querySelector('[data-unsaved-close-discard]')?.click()})()`).catch(() => {})
     if (created) await unlink(file)
   } finally {
     ws.close()

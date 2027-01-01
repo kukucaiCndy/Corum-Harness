@@ -112,7 +112,7 @@ describe('渲染：子 Agent 通知不再冒充用户输入', () => {
     const html = renderToStaticMarkup(
       <UserMessageNodeView node={userNode({ kind: 'user', rpcId: 'r1' })} renderMessageImages={noImages} t={t} />,
     )
-    expect(html).toContain('You')
+    expect(html).toContain(zh['message.you'])
     expect(html).not.toContain('data-turn-trigger')
   })
 
@@ -120,7 +120,7 @@ describe('渲染：子 Agent 通知不再冒充用户输入', () => {
     const html = renderToStaticMarkup(
       <UserMessageNodeView node={userNode(undefined)} renderMessageImages={noImages} t={t} />,
     )
-    expect(html).toContain('You')
+    expect(html).toContain(zh['message.you'])
   })
 
   it('卡片默认收起时只露 summary，正文要点开才出（点开是交互，SSR 只验收起态）', () => {

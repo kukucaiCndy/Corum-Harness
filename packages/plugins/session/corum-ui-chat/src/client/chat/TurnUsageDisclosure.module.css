@@ -1,3 +1,5 @@
+/* 「本轮用量」行（设计稿无节点 ⇒ 用户 Q8 定稿：11.5–12px 低调元信息、icon 14、
+   行高 24、容器 r0、间距紧凑）。 */
 .root {
   min-width: 0;
 }
@@ -7,13 +9,20 @@
 }
 
 .root [data-disclosure-row]:focus-visible {
-  border-radius: 6px;
+  border-radius: 0;
   outline: 2px solid var(--dsw-alias-label-tertiary);
   outline-offset: -2px;
 }
 
 .chevron {
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.title {
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  line-height: 24px;
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .separator {
@@ -29,9 +38,9 @@
   min-width: 0;
   overflow: hidden;
   color: var(--dsw-alias-label-tertiary);
-  font-size: var(--dsh-content-font-size-secondary, 13px);
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
   font-variant-numeric: tabular-nums;
-  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  line-height: 24px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -44,10 +53,10 @@
   /* Indent under the title, which starts at leading (16 + delta) + gap 6. */
   width: calc(100% - 22px - var(--dsh-content-font-delta, 0px));
   margin: calc(4px * var(--corum-density-scale, 1)) 0 0 calc(22px + var(--dsh-content-font-delta, 0px));
-  padding: calc(10px * var(--corum-density-scale, 1)) calc(16px * var(--corum-density-scale, 1)) calc(12px * var(--corum-density-scale, 1)) calc(12px * var(--corum-density-scale, 1));
-  /* fork（corum 液态玻璃）：用量明细 glass-2 浅底 + 玻璃光边 + r12。 */
+  padding: calc(8px * var(--corum-density-scale, 1)) calc(12px * var(--corum-density-scale, 1));
+  /* 轻量行展开体：glass-2 浅底 + 玻璃光边，**直角 r0**（用户 Q8）。 */
   border: 1px solid var(--corum-glass-border);
-  border-radius: 12px;
+  border-radius: 0;
   background: var(--corum-glass-2);
   color: var(--dsw-alias-label-tertiary);
   font-size: calc(12px * var(--corum-ui-font-scale, 1));

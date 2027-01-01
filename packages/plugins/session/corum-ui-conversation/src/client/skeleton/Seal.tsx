@@ -155,30 +155,49 @@ export interface SealProps {
   readonly onToggle?: (() => void) | undefined
   /** 展开态：封角旋转 180°（设计稿 `pg00400` p2：「点击角封 → 封角旋转 180°」）。 */
   readonly rotated?: boolean | undefined
+  /**
+   * 纯视觉角封（空态 `vqdIs` 裁决）：只画币 34 + 1/4 徽轨，不画轮步字、
+   * 不可点击（币光标 default、不弹卡 1，title「新会话」）。
+   */
+  readonly bare?: boolean | undefined
 }
 
 /**
  * Chat Input 角封（未展开态）。
  * @returns seal 元素树（绝对定位在输入卡左上角）。
  */
-export function Seal({ percent, rounds, onToggle, rotated = false }: SealProps): ReactElement {
+export function Seal({ percent, rounds, onToggle, rotated = false, bare = false }: SealProps): ReactElement {
   return (
-    <div className={css.seal} data-celer-seal="true" data-rotated={rotated ? 'true' : undefined}>
-      {rounds !== undefined && (
+    <div className={css.seal} data-celer-seal="true" data-seal-anchor="true" data-rotated={rotated ? 'true' : undefined} data-seal-bare={bare ? 'true' : undefined}>
+      {!bare && rounds !== undefined && (
         <span className={css.rounds} data-seal-rounds="true">{`${rounds.turns} 轮 / ${rounds.steps} 步`}</span>
       )}
       <SealRing percent={percent ?? DEFAULT_SEAL_PERCENT} />
-      <button
-        type="button"
-        className={css.coin}
-        aria-label="会话上下文与轮次"
-        title={rounds === undefined ? undefined : `${rounds.turns} 轮 / ${rounds.steps} 步`}
-        onClick={onToggle}
-      >
-        <span className={css.markWrap}>
-          <SealMark />
-        </span>
-      </button>
+      {bare ? (
+        <div
+          className={css.coin}
+          data-seal-coin-bare="true"
+          aria-label="新会话"
+          role="img"
+          title="新会话"
+        >
+          <span className={css.markWrap}>
+            <SealMark />
+          </span>
+        </div>
+      ) : (
+        <button
+          type="button"
+          className={css.coin}
+          aria-label="会话上下文与轮次"
+          title={rounds === undefined ? undefined : `${rounds.turns} 轮 / ${rounds.steps} 步`}
+          onClick={onToggle}
+        >
+          <span className={css.markWrap}>
+            <SealMark />
+          </span>
+        </button>
+      )}
     </div>
   )
 }

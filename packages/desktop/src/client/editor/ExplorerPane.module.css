@@ -1,66 +1,73 @@
-/* ExplorerPane — design.pen ③ 编辑器区合并卡内嵌资源管理器子面板（WJ4dP，210px
-   可调宽，pad[10,8]，卡内透明——玻璃外观由外层编辑器卡承载）。仅用设计 token。
-   结构对应 design frame（2026-09-03 改版）：explorer-titlebar → tree-header → tree-body。 */
+/* ExplorerPane — `编辑器.pen` v1 `GOQTB`（资源管理器 · 280 `$glass-1`）对账（2026-12-28）。
+   头 `R8xnk`：h36 · bottom 1px `$glass-border` · pad[0,12] · gap 8 · 标题 Inter 11.5/600 `$label-tertiary`
+   · 4 个 26×26 钮（gap 8）：git-branch 14 `$label-secondary` + 6×6 `$state-warn` 徽标(x=16,y=4)、
+   refresh-cw / search / ellipsis 14 `$label-tertiary`。
+   树 `fOOhE`：行高 24 · gap 4 · 字号 12 normal · 缩进 0/14/28（行内 paddingLeft = 6 + depth×14，与稿 indent 框 + pad-left 6 等价）
+   · 文件夹图标 `$folder-icon`、文件图标 `soe23` 后缀色 · 选中 `$glass-3` 无边框 · r0。
+   稿面无资源管理器底栏（原 `O1OqBb` 已删）；右键菜单对齐 `cmvPu`。 */
 
 .explorer {
   display: flex;
   flex-direction: column;
   height: 100%;
   min-width: 0;
-  /* padding-top=0 对齐 Editor Tabs（tabs 从卡片顶 Y=0 开始），使展开/折叠两态
-     下 titlebar 按钮与 tabs 行按钮的垂直位置完全一致。左右 8px 保留。 */
-  padding: 0 calc(8px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+  padding: 0;
   box-sizing: border-box;
+  background: var(--corum-glass-1);
+  font-family: 'Inter', system-ui, sans-serif;
 }
 
-.workspaceBinding { display: flex; align-items: center; gap: 5px; padding: 4px; color: var(--dsw-alias-state-business-primary); font-size: calc(11px * var(--corum-ui-font-scale, 1)); }
+.workspaceBinding {
+  display: none;
+}
 
-/* ── kKDmJ explorer-titlebar（标题 13/600 + 2×20×20 钮，pad[2,4,8,4] gap6） ── */
-
+/* ── R8xnk 头 ── */
 .explorerTitlebar {
   flex: none;
   display: flex;
   align-items: center;
-  gap: calc(6px * var(--corum-density-scale, 1));
-  /* 2026-10-26（用户定调）：与 `.tabs` 同步取 **39px**（不是 40px）。
-     原因同 EditorColumn：资源管理器也在 RegionCard 内，卡片 `border:1px` 让内容
-     从 y=1 起；39 + 1 = 40，才与标题栏底边（y=40）和编辑器分割线三者同高。
-     本行原为 48px（对齐 Editor Tabs 的 48px）。两处必须保持同值，否则资源管理器
-     那列的按钮会与编辑器标签栏错位（无编译期守卫，改一处要一起改）。 */
-  height: 39px;
+  gap: 8px;
+  height: 36px;
   box-sizing: border-box;
-  padding: calc(10px * var(--corum-density-scale, 1)) calc(4px * var(--corum-density-scale, 1)) calc(6px * var(--corum-density-scale, 1));
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+  background: transparent;
 }
 .titlebarTitle {
   flex: none;
-  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
   font-weight: 600;
-  color: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-label-tertiary);
   white-space: nowrap;
 }
 .titlebarSpacer {
   flex: 1;
   min-width: 0;
 }
+.titlebarActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
 
-/* ── 工具钮（20×20 r5 透明；icon 17，titlebar 的 toggle 16 / close 17） ── */
-
+/* 26×26 工具钮（r0）。 */
 .tb {
+  position: relative;
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   border: none;
-  border-radius: 5px;
+  border-radius: 0;
   background: transparent;
   cursor: pointer;
-  transition: background 0.12s ease;
 }
 .tb:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
+  background: var(--corum-glass-3);
 }
 .tb:disabled {
   opacity: 0.35;
@@ -73,74 +80,147 @@
   color: var(--dsw-alias-label-tertiary);
 }
 .tb:hover .tbIcon {
-  color: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-label-tertiary);
 }
-/* titlebar 的 toggle 钮：$label-secondary；close 钮：$label-tertiary。 */
 .tbIconToggle {
   color: var(--dsw-alias-label-secondary);
 }
 .tb:hover .tbIconToggle {
-  color: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-label-secondary);
 }
 .tbIconClose {
   color: var(--dsw-alias-label-tertiary);
 }
-.tb:hover .tbIconClose {
-  color: var(--dsw-alias-label-primary);
+
+/* git 徽标：`kwoiK`（6×6 `$state-warn`，稿面 `type: "ellipse"`；按 `X6Timl` 圆点口径豁免，ellipse 一律圆形出图）。 */
+.gitBadgeDot {
+  position: absolute;
+  left: 16px;
+  top: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dsw-alias-state-warn-primary);
+  pointer-events: none;
 }
 
-/* ── WbdhK tree-header（chevron + 根名 + 4×20×20 工具钮，pad[2,4,8,4] gap6） ── */
-
+/* tree-header（根目录行）：保留窄行高 24，仅作根名入口；不再重复 36px 头。 */
 .treeHeader {
   flex: none;
   display: flex;
   align-items: center;
-  gap: calc(6px * var(--corum-density-scale, 1));
-  padding: calc(2px * var(--corum-density-scale, 1)) calc(4px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
+  gap: 4px;
+  height: 24px;
+  padding: 0 12px;
+  box-sizing: border-box;
 }
 .headerChev {
   flex: none;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-tertiary);
 }
 .headerRoot {
   flex: 1;
   min-width: 0;
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
-  font-weight: 600;
-  color: var(--dsw-alias-label-primary);
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-/* ── QdSbb tree-body（gap1） ─────────────────────────────────────────── */
-
+/* ── 树体 `fOOhE` ── */
 .treeBody {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: calc(1px * var(--corum-density-scale, 1));
+  gap: 0;
+  padding: 4px 0;
+  box-sizing: border-box;
 }
 
-/* 树节点（目录/文件行：r7 pad[4,8,4,{indent}] gap6；indent 由 inline paddingLeft 给）。 */
+/* `emUDg` `bnElO`「空态 · 未打开文件夹」：fill_container · 顶对齐 · pad 16 · gap 6。 */
+.emptyFolderState {
+  width: 100%;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 16px;
+  box-sizing: border-box;
+}
+
+.emptyFolderHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.emptyFolderHead svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+
+.emptyFolderTitle {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.emptyFolderDesc {
+  width: 100%;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* `GBfcx` 文字链接：Inter 11 normal `$brand-accent`（纯文字外观，不是带框按钮）。 */
+.emptyFolderLink {
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  line-height: 1.5;
+  color: var(--corum-brand-accent);
+  cursor: pointer;
+}
+
+.emptyFolderLink:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* 树行 `fOOhE`：h24 · pad[0,8,0,6]（inline paddingLeft = 6 + indent）· gap 4 · Inter 12 normal · r0。 */
 .node {
   display: flex;
   align-items: center;
-  gap: calc(6px * var(--corum-density-scale, 1));
+  gap: 4px;
   width: 100%;
-  padding: calc(4px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1)) calc(4px * var(--corum-density-scale, 1)) calc(6px * var(--corum-density-scale, 1));
-  border: 1px solid transparent;
-  border-radius: 7px;
+  height: 24px;
+  min-height: 24px;
+  flex: none;
+  padding: 0 8px 0 6px;
+  border: none;
+  border-radius: 0;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   font: inherit;
-  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
   font-weight: normal;
   text-align: left;
   cursor: pointer;
-  transition: background 0.12s ease, color 0.12s ease;
   box-sizing: border-box;
 }
 .node:hover {
@@ -148,36 +228,78 @@
 }
 .nodeSelected,
 .nodeSelected:hover {
-  background: var(--corum-glass-2);
-  border-color: var(--corum-glass-border);
+  background: var(--corum-glass-3);
+  color: var(--dsw-alias-label-primary);
 }
 
+/* chev 11×11（文件行留 11px 占位 + 4px gap，与稿文件行单图标位置一致）。 */
 .caret {
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
+  width: 11px;
+  height: 11px;
   color: var(--dsw-alias-label-tertiary);
 }
+.caret svg {
+  width: 11px;
+  height: 11px;
+}
 .caretSpacer {
-  flex: none;
-  width: 16px;
+  display: none;
 }
 
 .dirIcon {
   flex: none;
-  color: var(--dsw-alias-label-secondary);
+  width: 11px !important;
+  height: 11px !important;
+  color: var(--corum-folder-icon, #B07A1F);
 }
-/* 文件类型着色图标（design ④：.ts 紫 / .md 绿 / .json 黄 / .yml 粉 / .env 灰）。 */
 .fileIcon {
   flex: none;
+  width: 11px;
+  height: 11px;
 }
-.fileIcon[data-tone="code"] { color: var(--dsw-alias-brand-primary); }
-.fileIcon[data-tone="md"] { color: var(--dsw-alias-state-success-primary); }
-.fileIcon[data-tone="json"] { color: var(--dsw-alias-state-warn-primary); }
-.fileIcon[data-tone="yml"] { color: var(--corum-brand-accent); }
-.fileIcon[data-tone="env"] { color: var(--dsw-alias-label-tertiary); }
+/* 稿面 `soe23` 图标 token：本仓未定义 `--corum-file-*` / `--corum-folder-icon` CSS 变量，
+   故用 var(--corum-*, <稿面 light hex>) + body[data-ds-dark-theme] 覆盖 <稿面 dark hex>，
+   不新增全局 token 名、不改全局 token 表。核心 6 档：$folder-icon / $file-tsx / $file-css / $file-ts / $file-json / $file-md。 */
+.fileIcon[data-tone="folder-icon"], .dirIcon[data-tone="folder-icon"] { color: var(--corum-folder-icon, #B07A1F); }
+.fileIcon[data-tone="file-tsx"] { color: var(--corum-file-tsx, #0E7490); }
+.fileIcon[data-tone="file-css"] { color: var(--corum-file-css, #7C3AED); }
+.fileIcon[data-tone="file-ts"] { color: var(--corum-file-ts, #2B6CB0); }
+.fileIcon[data-tone="file-json"] { color: var(--corum-file-json, #B45309); }
+.fileIcon[data-tone="file-md"] { color: var(--corum-file-md, #2F6F9F); }
+.fileIcon[data-tone="file-js"] { color: var(--corum-file-js, #9A7B0A); }
+.fileIcon[data-tone="file-jsx"] { color: var(--corum-file-jsx, #B84A12); }
+.fileIcon[data-tone="file-img"] { color: var(--corum-file-img, #15803D); }
+.fileIcon[data-tone="file-rust"] { color: var(--corum-file-rust, #A33B0F); }
+.fileIcon[data-tone="file-pink"] { color: var(--corum-file-pink, #BE185D); }
+.fileIcon[data-tone="file-violet"] { color: var(--corum-file-violet, #6D28D9); }
+.fileIcon[data-tone="file-teal"] { color: var(--corum-file-teal, #0F766E); }
+.fileIcon[data-tone="file-red"] { color: var(--corum-file-red, #B3261E); }
+.fileIcon[data-tone="file-slate"] { color: var(--corum-file-slate, #475569); }
+.fileIcon[data-tone="file-pen"] { color: var(--corum-file-pen, #3A3EA8); }
+.fileIcon[data-tone="label-tertiary"] { color: var(--dsw-alias-label-tertiary); }
+
+/* dark 稿面值（对应 `编辑器.pen` variables 的 mode: dark） */
+body[data-ds-dark-theme] .fileIcon[data-tone="folder-icon"],
+body[data-ds-dark-theme] .dirIcon[data-tone="folder-icon"] { color: var(--corum-folder-icon, #E6B85C); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-tsx"] { color: var(--corum-file-tsx, #67D8EE); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-css"] { color: var(--corum-file-css, #C4A5FF); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-ts"] { color: var(--corum-file-ts, #7CB3FF); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-json"] { color: var(--corum-file-json, #F0B25C); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-md"] { color: var(--corum-file-md, #8CC8EE); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-js"] { color: var(--corum-file-js, #F1D45C); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-jsx"] { color: var(--corum-file-jsx, #FF9C7E); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-img"] { color: var(--corum-file-img, #5FD3A6); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-rust"] { color: var(--corum-file-rust, #FFAE8A); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-pink"] { color: var(--corum-file-pink, #FF9BC8); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-violet"] { color: var(--corum-file-violet, #B79CFF); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-teal"] { color: var(--corum-file-teal, #5EEAD4); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-red"] { color: var(--corum-file-red, #FF7B6E); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-slate"] { color: var(--corum-file-slate, #94A3B8); }
+body[data-ds-dark-theme] .fileIcon[data-tone="file-pen"] { color: var(--corum-file-pen, #A9ACFF); }
 
 .name {
   flex: 1;
@@ -186,136 +308,317 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* 选中态文件名加粗 + label-primary（design d-reference）。 */
 .nameSelected {
-  font-weight: 600;
+  font-weight: normal;
   color: var(--dsw-alias-label-primary);
 }
+
+/* git 徽标字母（A `$state-success`、M `$state-warn`），Inter 10.5/600。 */
+.gitStatusBadge {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+}
+.gitStatusAdded { color: var(--dsw-alias-state-success-primary); }
+.gitStatusModified { color: var(--dsw-alias-state-warn-primary); }
 
 .loading {
   flex: none;
   color: var(--dsw-alias-label-tertiary);
-  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
 }
-
 .emptyDir {
-  padding: calc(4px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1)) calc(4px * var(--corum-density-scale, 1)) calc(22px * var(--corum-density-scale, 1));
-  font-size: calc(14px * var(--corum-ui-font-scale, 1));
+  padding: 4px 8px 4px 22px;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
   color: var(--dsw-alias-label-tertiary);
 }
 .error {
-  padding: calc(8px * var(--corum-density-scale, 1));
-  font-size: calc(15px * var(--corum-ui-font-scale, 1));
+  padding: 8px;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
   color: var(--dsw-alias-state-error-primary);
 }
 
-/* ── 右键菜单（自绘玻璃菜单，fixed 定位） ── */
+/* ── 右键菜单 `cmvPu`：w236 固定 · fill `$menu-bg`（light #FFFFFF / dark #1B1B27，不透明）· 1px `$glass-border`
+   · r0 · 外阴影 0 12px 32px #00000080 · pad 6 · gap 2 ── */
 .contextMenu {
   position: fixed;
   z-index: 1000;
-  min-width: 140px;
-  padding: calc(4px * var(--corum-density-scale, 1));
-  border-radius: 10px;
-  background: var(--corum-glass-2);
+  width: 236px;
+  box-sizing: border-box;
+  padding: 6px;
+  border-radius: 0;
+  background: #FFFFFF;
   border: 1px solid var(--corum-glass-border);
-  backdrop-filter: blur(20px) saturate(140%);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  box-shadow: 0 12px 32px #00000080;
   display: flex;
   flex-direction: column;
-  gap: calc(1px * var(--corum-density-scale, 1));
+  gap: 2px;
+}
+body[data-ds-dark-theme] .contextMenu {
+  background: #1B1B27;
+}
+/* `RP6iG` 头部标题：被右键的文件/目录名 · Inter 11 / 600 · `$label-tertiary`。 */
+.contextMenuHeader {
+  flex: none;
+  padding: 0 10px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .contextMenuItem {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   width: 100%;
-  padding: calc(6px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+  height: 28px;
+  flex: none;
+  padding: 0 10px;
   border: none;
-  border-radius: 6px;
+  border-radius: 0;
   background: transparent;
   color: var(--dsw-alias-label-primary);
-  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
   text-align: left;
   cursor: pointer;
-  transition: background 0.1s ease;
   box-sizing: border-box;
 }
 .contextMenuItem:hover {
   background: var(--corum-glass-3);
 }
+.contextMenuLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.contextMenuShortcut {
+  flex: none;
+  margin-left: auto;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
 .contextMenuDanger {
   color: var(--dsw-alias-state-error-primary);
 }
+.contextMenuAccent,
+.contextMenuAccent:hover {
+  color: var(--corum-brand-accent);
+}
 .contextMenuDivider {
+  width: 100%;
   height: 1px;
-  margin: calc(3px * var(--corum-density-scale, 1)) calc(6px * var(--corum-density-scale, 1));
+  flex: none;
+  margin: 0;
   background: var(--corum-glass-border);
 }
 
-/* ── 行内重命名（替换节点行的 input） ── */
+/* ── 头部「更多」菜单 `qNfz7`：w220 固定（独立于 cmvPu 的 236）· fill `$menu-bg`（light #FFFFFF / dark #1B1B27）
+   · 1px `$glass-border` · r0 · 外阴影 0 12px 32px #00000080（磁盘 qNfz7.effect 实测有阴影）· pad 6 · gap 2；
+   项 h28 · gap 8（区别于 cmvPu 的 10）· pad[0,10] · Inter 12；快捷键 10.5 `$label-tertiary`；分隔线满宽 margin 0；
+   `n07qv` 的 `$glass-3` 判断为摆拍 hover 态 ⇒ 只画在 :hover，不做默认高亮。 ── */
+.moreMenu {
+  position: fixed;
+  z-index: 1000;
+  width: 220px;
+  box-sizing: border-box;
+  padding: 6px;
+  border-radius: 0;
+  background: #FFFFFF;
+  border: 1px solid var(--corum-glass-border);
+  box-shadow: 0 12px 32px #00000080;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+body[data-ds-dark-theme] .moreMenu {
+  background: #1B1B27;
+}
+.moreMenuItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  height: 28px;
+  flex: none;
+  padding: 0 10px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+.moreMenuItem:hover {
+  background: var(--corum-glass-3);
+}
+.moreMenuItem:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.moreMenuItem:disabled:hover {
+  background: transparent;
+}
+.moreMenuLabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.moreMenuShortcut {
+  flex: none;
+  margin-left: auto;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.moreMenuDivider {
+  width: 100%;
+  height: 1px;
+  flex: none;
+  margin: 0;
+  background: var(--corum-glass-border);
+}
+
+/* ── 行内重命名 / 新建 `zU705`（新建与重命名共用同一套）：
+   h26 · fill `$accent-tint` · 1px `$brand-accent` inner 描边（box-shadow inset 不占布局盒）
+   · gap 6 · pad [0,8,0,34]（paddingLeft 由内联「6 + depth×14」覆盖，根目录 6）
+   · 图标 12×12 · JetBrains Mono 12 · input 去框透明底 + caret accent · 右侧「⏎ 确认」Inter 10。 ── */
 .renameRow {
   display: flex;
   align-items: center;
-  gap: calc(6px * var(--corum-density-scale, 1));
+  gap: 6px;
   width: 100%;
-  padding: calc(4px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1)) calc(4px * var(--corum-density-scale, 1)) calc(6px * var(--corum-density-scale, 1));
+  height: 26px;
+  flex: none;
+  padding: 0 8px 0 34px;
+  border-radius: 0;
+  background: var(--corum-accent-tint);
+  box-shadow: inset 0 0 0 1px var(--corum-brand-accent);
   box-sizing: border-box;
+}
+.renameRow .fileIcon,
+.renameRow .dirIcon {
+  width: 12px !important;
+  height: 12px !important;
 }
 .renameInput {
   flex: 1;
   min-width: 0;
-  padding: calc(2px * var(--corum-density-scale, 1)) calc(6px * var(--corum-density-scale, 1));
-  border: 1px solid var(--dsw-alias-brand-primary);
-  border-radius: 5px;
-  background: var(--corum-glass-1);
+  padding: 0;
+  height: 24px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  caret-color: var(--corum-brand-accent);
   color: var(--dsw-alias-label-primary);
-  font-size: calc(16px * var(--corum-ui-font-scale, 1));
-  font-family: var(--corum-ui-font-family, inherit);
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
   outline: none;
   box-sizing: border-box;
 }
-
-/* ── 拖拽移动目标高亮 ── */
-.nodeDropTarget {
-  background: var(--corum-glass-2) !important;
-  border-color: var(--dsw-alias-brand-primary) !important;
-  box-shadow: inset 0 0 0 1px var(--dsw-alias-brand-primary);
+.renameHint {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--corum-brand-accent);
+  white-space: nowrap;
 }
-/* tree-body 键盘导航 focus 态（去掉 outline，选中态已由 nodeSelected 表达） */
+.inlineError {
+  flex: none;
+  padding: 2px 8px 4px 34px;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  line-height: 1.4;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.nodeDropTarget {
+  background: var(--corum-glass-3) !important;
+  outline: 1px solid var(--corum-brand-accent);
+  outline-offset: -1px;
+}
 .treeBody:focus {
   outline: none;
 }
 .treeBody:focus .nodeSelected {
-  border-color: var(--dsw-alias-brand-primary);
+  outline: 1px solid var(--corum-brand-accent);
+  outline-offset: -1px;
 }
 
-/* ── 树内搜索框（tree-header 下方，VS Code filter 语义） ── */
+/* ── 树过滤条 `W1UU5S`：h30 · fill `$bg-deep`（light #E6E0D0 / dark #08080F）· bottom 1px `$glass-border`
+   · pad [0,10] · gap 6 · 左 sliders-horizontal 11 `$brand-accent` · input JetBrains Mono 11.5 无边框透明底
+   · 右侧「N 项匹配」Inter 10.5 `$label-tertiary`。 ── */
 .filterRow {
   flex: none;
-  padding: 0 calc(4px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--corum-glass-border);
+  background: var(--corum-bg-deep, #E6E0D0);
   box-sizing: border-box;
 }
+body[data-ds-dark-theme] .filterRow {
+  background: var(--corum-bg-deep, #08080F);
+}
+.filterIcon {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  color: var(--corum-brand-accent);
+}
 .filterInput {
-  width: 100%;
-  padding: calc(5px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
-  border: 1px solid var(--corum-glass-border);
-  border-radius: 7px;
-  background: var(--corum-glass-1);
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
   color: var(--dsw-alias-label-primary);
-  font-size: calc(13px * var(--corum-ui-font-scale, 1));
-  font-family: var(--corum-ui-font-family, inherit);
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
   outline: none;
   box-sizing: border-box;
 }
 .filterInput:focus {
-  border-color: var(--dsw-alias-brand-primary);
+  border: none;
+  outline: none;
 }
 .filterInput::placeholder {
   color: var(--dsw-alias-label-tertiary);
 }
-/* 搜索钮激活态（filter 展开时高亮） */
+.filterCount {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
 .tbActive {
-  background: var(--corum-glass-2);
+  background: var(--corum-accent-tint);
 }
 .tbActive .tbIcon {
-  color: var(--dsw-alias-brand-primary);
+  color: var(--corum-brand-accent);
 }

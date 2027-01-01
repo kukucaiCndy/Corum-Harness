@@ -1,42 +1,32 @@
 /**
- * ExplorerPane — the IDE resource manager, embedded as a sub-pane inside the
- * merged ③ 编辑器区 card (design.pen WJ4dP, 2026-09-03 改版：编辑器+资源管理器
- * 合一张玻璃卡，不再是独立区域/槽位). Structure follows the design frame:
+ * ExplorerPane — 资源管理器子面板（`编辑器.pen` v1 `GOQTB` 对账，2026-12-28）。
  *
- *   explorer-titlebar (kKDmJ: 标题「资源管理器」13/600 + spacer +
- *     btn-toggle-explorer 20×20 panel-right-close 16 +
- *     tb-close 20×20 x 17) —— 两个按钮始终显示；
- *   tree-header (WbdhK: chevron-down 17 + 根名 16/700 + file-plus/folder-plus/
- *     rotate-cw/list-collapse 四个 20×20 工具钮；× 已上移到 titlebar)；
- *   tree-body (QdSbb: VS Code 风格树，chevron + folder/file 类型着色图标 +
- *     每级 14px 缩进 + 选中态 glass-2 加粗).
+ * 结构：
+ *   - 头 `R8xnk`（h36、bottom 1px `$glass-border`、pad[0,12]、gap 8）：标题「资源管理器」
+ *     Inter 11.5/600 `$label-tertiary` + 4 个 26×26 钮（git-branch / refresh-cw / search / ellipsis）。
+ *     新建文件/文件夹收进「更多」菜单与右键菜单；「收起资源管理器」为头内最后一位 26×26 钮（w3WL0），「更多」菜单项保留。
+ *   - 树 `fOOhE`（h24、gap 4、缩进 0/14/28、chev 与图标 11×11、名字 Inter 12 normal、选中 `$glass-3`、
+ *     git A/M 徽标 10.5/600、全 r0）。
+ *   - 稿面无资源管理器底栏（原 `O1OqBb` 已删）；右键菜单对齐 `cmvPu`（236 宽、`$menu-bg`、文件名头、28 高项）。
  *
- * Data comes from the host fs RPC (corumFs/list, rooted at the host project
- * cwd) via the official connection.rpc; the tree-header root name rides the
- * connection generation's host facts (host cwd basename, when published).
- *
- * 第十六轮（2026-09-04）：
- * - expandedPaths 受控（EditorColumn 持有 + 持久化）；tab 激活自动展开父级。
- * - activeFilePath → 树选中同步 + scrollIntoView；树选中清空 → 通知 EditorColumn。
- * - refreshGen bump → 局部刷新所有已展开目录（watch/新建/删除/重命名触发）。
- * - 右键菜单（自绘玻璃菜单，design 无稿按 corum 菜单语言）：文件（打开/重命名/
- *   删除）；目录（新建文件/新建文件夹/重命名/删除/刷新）。重命名行内 input；
- *   删除由 EditorColumn confirm。
- * - tree-header 新建文件/文件夹钮接通（在选中目录下创建，未选中在根）。
- *
- * 折叠态（design waRkJ）由 EditorColumn 处理：折叠时不渲染本组件（无 32px
- * 竖条），展开/关闭按钮移入 Editor Tabs 行尾。本组件只负责展开态渲染。
+ * 数据仍走 host fs RPC（corumFs/list）与 gitCore RPC；expandedPaths 受控、watch 局部刷新、
+ * 右键菜单、行内重命名与拖拽移动全部保留。
  * @module corum-desktop/client/editor/ExplorerPane
  */
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { ConnectionGenerationState } from '@deepseek-ai/dsh-client-connection/client'
+import type { LucideIcon } from 'lucide-react'
 import {
-  Braces, ChevronDown, ChevronRight, FileCode, FileCog, FilePlus, FileText,
-  Folder, FolderOpen, FolderPlus, Link, ListCollapse, Lock, PanelRightClose,
-  RotateCw, Search, X,
+  Archive, Atom, Binary, BookOpen, Box, Braces, ChevronDown, ChevronRight, Code, Coffee,
+  Component, Container, Database, Ellipsis, Feather, File, FileCode, FileText, Film, Flame,
+  Folder, FolderOpen, Gem, GitBranch, Globe, Hash, Hexagon, Image, Images, Key, Layers,
+  List, Lock, MessageSquarePlus, Music, Orbit, Package, Palette, PanelRightClose, PenTool, Presentation,
+  RefreshCw, Route, Scroll, Search, Settings, Shapes, SlidersHorizontal, SquareTerminal,
+  Table, Terminal, Type, Wrench,
 } from 'lucide-react'
 import css from './ExplorerPane.module.css'
+import { fetchGitStatusSummary, gitBadgeForTreePath, type GitStatusSummary } from './git-status.ts'
 
 /** One directory entry returned by corumFs/list. */
 export interface FsEntry {
@@ -62,16 +52,20 @@ export interface ExplorerPaneInjected {
   expandedPaths: readonly string[]
   /** 展开态变化（用户 chevron 点击）。 */
   onExpandedChange: (paths: string[]) => void
+  /** 树内手动多选集合（可选受控：由 EditorColumn 持有，资源管理器收起卸载后重展开不丢；未传时退回内部 state）。 */
+  selectionPaths?: readonly string[]
+  /** 多选集合变化回调（与 selectionPaths 配套；单独传入时也会接管选中更新）。 */
+  onSelectionChange?: (paths: string[]) => void
   /** 刷新生成号（watch/新建/删除/重命名 bump → 局部重载已展开目录）。 */
   refreshGen: number
-  /** 新建文件（父目录 + 文件名）。 */
-  onCreateFile: (parentDir: string, name: string) => void
-  /** 新建文件夹（父目录 + 文件夹名）。 */
-  onCreateFolder: (parentDir: string, name: string) => void
+  /** 新建文件（父目录 + 文件名）；返回 Promise<boolean> 时输入行据其成败决定关闭或保留并报错。 */
+  onCreateFile: (parentDir: string, name: string) => void | Promise<boolean | void>
+  /** 新建文件夹（父目录 + 文件夹名）；返回 Promise<boolean> 时输入行据其成败决定关闭或保留并报错。 */
+  onCreateFolder: (parentDir: string, name: string) => void | Promise<boolean | void>
   /** 删除路径（EditorColumn confirm + tab 联动）。 */
   onDeletePath: (path: string, isDir: boolean) => void
-  /** 重命名路径（EditorColumn RPC + tab 路径同步）。 */
-  onRenamePath: (from: string, newName: string) => void
+  /** 重命名路径（EditorColumn RPC + tab 路径同步）；返回 Promise<boolean> 时据其成败关行或留行报错。 */
+  onRenamePath: (from: string, newName: string) => void | Promise<boolean | void>
   /** 移动路径（跨目录拖拽；to = 完整目标路径）。 */
   onMovePath: (from: string, to: string) => void
   /** 复制文件/目录（VS Code「复制」+「粘贴」语义：同目录自动加「 副本」后缀）。 */
@@ -81,12 +75,46 @@ export interface ExplorerPaneInjected {
   /** 在系统文件管理器中显示（macOS Finder -R 揭示）。 */
   revealInFinder: (path: string) => void
   /** 打开 diff 对比 tab（VS Code「与已选项目比较」；original=先选，modified=后选）。 */
-  onCompare: (original: string, modified: string) => void
+  onCompare?: ((original: string, modified: string) => void) | undefined
   /** 把文件加入当前对话上下文（cordis 事件桥；会话插件消费）。 */
   onAddToChat: (path: string) => void
+  /** 编辑器当前项目根（受控）：null = 无根空态（`bnElO`）；缺省回退读 `workspaceRoot.get().root`。 */
+  projectRoot?: string | null | undefined
+  /** 「在右侧打开」：把被右键文件放进编辑器 B 组（未传能力时不渲染该项）。 */
+  onOpenInRight?: ((path: string) => void) | undefined
+  /** 工作区绝对路径（gitCore 状态查询用；缺省时树内 git 徽标降级省略）。 */
+  workspacePath?: string | undefined
+  /** 「源代码管理」入口（EditorColumn 切到对比侧栏视图；未给则回退「更多」菜单）。 */
+  onOpenSourceControl?: () => void
+  /** 外部「+」新建文件触发计数器（每次 +1 触发一次根目录新建输入行）。 */
+  createRequestSignal?: number
+  /** `emUDg` `bnElO`「打开文件夹…」链接回调（与主区 `FHLi4` 共用 pickDirectory → workspace.select 链路）。 */
+  onOpenFolder?: (() => void) | undefined
 }
 
 export type ExplorerPaneProps = ExplorerPaneInjected
+
+/** 头部「更多」菜单 `qNfz7` 宽度（px）与菜单右缘距资源管理器右缘的内距（稿面 52 + 220 = 272，容器宽 280 ⇒ 右距 8）。 */
+export const MORE_MENU_WIDTH = 220
+export const MORE_MENU_RIGHT_INSET = 8
+
+/**
+ * 计算 `qNfz7`「更多」菜单的 fixed 定位（视口坐标，独立于 `cF5Mq` 溢出菜单的 250 宽函数）：
+ * - 垂直：top = 资源管理器头部底边（稿面 y=36 = 头高 36，顶边贴头部底边）；
+ * - 水平：优先「菜单右缘距资源管理器右缘 8px」（left = 容器右缘 − 8 − 220）；
+ * - 视口夹紧：left ≥ 0 且 left + 220 ≤ 视口宽（视口不足 220 时贴 left = 0）。
+ */
+export function computeExplorerMoreMenuPosition(
+  explorerRight: number,
+  headerBottom: number,
+  viewportWidth: number,
+): { x: number; y: number } {
+  const rawLeft = (Number.isFinite(explorerRight) ? explorerRight : 0) - MORE_MENU_RIGHT_INSET - MORE_MENU_WIDTH
+  const maxLeft = Math.max(0, (Number.isFinite(viewportWidth) ? viewportWidth : 0) - MORE_MENU_WIDTH)
+  const x = Math.min(maxLeft, Math.max(0, rawLeft))
+  const y = Number.isFinite(headerBottom) ? headerBottom : 0
+  return { x, y }
+}
 
 /** 写系统剪贴板（降级链：navigator.clipboard → execCommand 兜底）。 */
 async function copyTextToClipboard(text: string): Promise<boolean> {
@@ -110,49 +138,167 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-/** 工作区根名：generation host facts 里 cwd 的 basename，取不到时回退设计默认。 */
-function rootNameFromGeneration(generationState: ConnectionGenerationState): string {
-  const generation = generationState.getSnapshot()
-  const host = generation?.host as { home?: unknown; cwd?: unknown } | undefined
-  const cwd = host?.cwd
-  if (typeof cwd === 'string' && cwd !== '') {
-    const base = cwd.split(/[\\/]/).filter(Boolean).pop()
-    if (base !== undefined && base !== '') return base
-  }
-  return 'dsh'
-}
-
 /** Join a relative path under the root ('/' = root). */
 function joinPath(parent: string, name: string): string {
   return parent === '/' ? `/${name}` : `${parent}/${name}`
 }
 
-/** 文件扩展名 → 类型着色图标（design ④ 文件图标着色规则）。 */
-export function FileTypeIcon({ name }: { name: string }) {
-  const lower = name.toLowerCase()
+/** 行内新建/重命名单个文件名的长度上限（字符数；跨平台常见单段上限 255 以内再留安全余量取 255）。 */
+export const MAX_INLINE_NAME_LENGTH = 255
+
+/**
+ * 行内新建/重命名客户端文件名预检（纯函数，返回错误文案或 null）：
+ * - 空串（trim 后）/ `.` / `..`；
+ * - 含 `/` 或 `\`（防 host `mkdir(dirname(target), {recursive:true})` 顺带创建多级目录）；
+ * - 控制字符 / NUL / 结尾空格或点（Windows 不兼容）；
+ * - 超长名（>255 字符）。
+ * 注意：重名预检另在组件内做（`listDir` 会过滤 `.` 开头的隐藏项，隐藏点文件重名须靠 host `wx` 根治）。
+ */
+export function validateInlineName(rawName: string): string | null {
+  if (typeof rawName !== 'string' || rawName.trim() === '') return '名称不能为空'
+  const name = rawName.trim()
+  if (name === '.' || name === '..') return '名称不能是 . 或 ..'
+  if (name.includes('/') || name.includes('\\')) return '名称不能包含 / 或 \\'
+  if (/[\u0000-\u001f]/.test(name)) return '名称不能包含控制字符'
+  if (name.endsWith(' ') || name.endsWith('.')) return '名称不能以空格或点结尾'
+  if (name.length > MAX_INLINE_NAME_LENGTH) return `名称过长（不能超过 ${MAX_INLINE_NAME_LENGTH} 个字符）`
+  return null
+}
+
+/** `soe23` 图标条目：lucide 组件 + 稿面轮廓名 + 稿面 token 名（`data-tone`）。 */
+interface FileIconEntry {
+  Icon: LucideIcon
+  icon: string
+  tone: string
+}
+
+/**
+ * `编辑器.pen` `soe23`「附录 · 文件后缀图标表」扩展名映射（逐组按稿面图标与 `$file-*` token）。
+ * key 为不带点的扩展名；以点开头的 `.env` / `.gitignore` / `.editorconfig` 为完整文件名后缀键。
+ */
+const FILE_ICON_BY_EXT: Record<string, FileIconEntry> = {
+  ts: { Icon: FileCode, icon: 'file-code', tone: 'file-ts' },
+  tsx: { Icon: Atom, icon: 'atom', tone: 'file-tsx' },
+  js: { Icon: Code, icon: 'code', tone: 'file-js' },
+  jsx: { Icon: Component, icon: 'component', tone: 'file-jsx' },
+  mjs: { Icon: Code, icon: 'code', tone: 'file-js' },
+  cjs: { Icon: Code, icon: 'code', tone: 'file-js' },
+  vue: { Icon: Layers, icon: 'layers', tone: 'file-img' },
+  svelte: { Icon: Flame, icon: 'flame', tone: 'file-rust' },
+  html: { Icon: Globe, icon: 'globe', tone: 'file-jsx' },
+  htm: { Icon: Globe, icon: 'globe', tone: 'file-jsx' },
+  css: { Icon: Palette, icon: 'palette', tone: 'file-css' },
+  scss: { Icon: Palette, icon: 'palette', tone: 'file-pink' },
+  less: { Icon: Palette, icon: 'palette', tone: 'file-violet' },
+  astro: { Icon: Orbit, icon: 'orbit', tone: 'file-rust' },
+  py: { Icon: Terminal, icon: 'terminal', tone: 'file-teal' },
+  rb: { Icon: Gem, icon: 'gem', tone: 'file-red' },
+  php: { Icon: Code, icon: 'code', tone: 'file-violet' },
+  go: { Icon: Route, icon: 'route', tone: 'file-md' },
+  rs: { Icon: Settings, icon: 'settings', tone: 'file-rust' },
+  java: { Icon: Coffee, icon: 'coffee', tone: 'file-json' },
+  c: { Icon: Binary, icon: 'binary', tone: 'file-slate' },
+  cpp: { Icon: Binary, icon: 'binary', tone: 'file-slate' },
+  h: { Icon: Binary, icon: 'binary', tone: 'file-slate' },
+  cs: { Icon: Hash, icon: 'hash', tone: 'file-violet' },
+  swift: { Icon: Feather, icon: 'feather', tone: 'file-jsx' },
+  kt: { Icon: Layers, icon: 'layers', tone: 'file-css' },
+  sh: { Icon: SquareTerminal, icon: 'square-terminal', tone: 'file-slate' },
+  bash: { Icon: SquareTerminal, icon: 'square-terminal', tone: 'file-slate' },
+  zsh: { Icon: SquareTerminal, icon: 'square-terminal', tone: 'file-slate' },
+  ps1: { Icon: SquareTerminal, icon: 'square-terminal', tone: 'file-ts' },
+  json: { Icon: Braces, icon: 'braces', tone: 'file-json' },
+  jsonc: { Icon: Braces, icon: 'braces', tone: 'file-json' },
+  yaml: { Icon: List, icon: 'list', tone: 'file-teal' },
+  yml: { Icon: List, icon: 'list', tone: 'file-teal' },
+  toml: { Icon: SlidersHorizontal, icon: 'sliders-horizontal', tone: 'file-slate' },
+  xml: { Icon: Code, icon: 'code', tone: 'file-md' },
+  sql: { Icon: Database, icon: 'database', tone: 'file-ts' },
+  csv: { Icon: Table, icon: 'table', tone: 'file-img' },
+  '.env': { Icon: Key, icon: 'key', tone: 'file-json' },
+  lock: { Icon: Lock, icon: 'lock', tone: 'file-slate' },
+  ini: { Icon: Settings, icon: 'settings', tone: 'file-slate' },
+  conf: { Icon: Settings, icon: 'settings', tone: 'file-slate' },
+  graphql: { Icon: Hexagon, icon: 'hexagon', tone: 'file-pink' },
+  md: { Icon: BookOpen, icon: 'book-open', tone: 'file-md' },
+  mdx: { Icon: BookOpen, icon: 'book-open', tone: 'file-md' },
+  txt: { Icon: FileText, icon: 'file-text', tone: 'file-slate' },
+  pdf: { Icon: FileText, icon: 'file-text', tone: 'file-red' },
+  doc: { Icon: FileText, icon: 'file-text', tone: 'file-ts' },
+  docx: { Icon: FileText, icon: 'file-text', tone: 'file-ts' },
+  xls: { Icon: Table, icon: 'table', tone: 'file-img' },
+  xlsx: { Icon: Table, icon: 'table', tone: 'file-img' },
+  ppt: { Icon: Presentation, icon: 'presentation', tone: 'file-jsx' },
+  pptx: { Icon: Presentation, icon: 'presentation', tone: 'file-jsx' },
+  pen: { Icon: PenTool, icon: 'pen-tool', tone: 'file-pen' },
+  fig: { Icon: Shapes, icon: 'shapes', tone: 'file-violet' },
+  sketch: { Icon: Shapes, icon: 'shapes', tone: 'file-violet' },
+  psd: { Icon: Layers, icon: 'layers', tone: 'file-ts' },
+  ai: { Icon: Layers, icon: 'layers', tone: 'file-ts' },
+  svg: { Icon: Shapes, icon: 'shapes', tone: 'file-tsx' },
+  ttf: { Icon: Type, icon: 'type', tone: 'file-css' },
+  otf: { Icon: Type, icon: 'type', tone: 'file-css' },
+  woff: { Icon: Type, icon: 'type', tone: 'file-css' },
+  woff2: { Icon: Type, icon: 'type', tone: 'file-css' },
+  png: { Icon: Image, icon: 'image', tone: 'file-img' },
+  jpg: { Icon: Image, icon: 'image', tone: 'file-jsx' },
+  jpeg: { Icon: Image, icon: 'image', tone: 'file-jsx' },
+  gif: { Icon: Images, icon: 'images', tone: 'file-pink' },
+  webp: { Icon: Image, icon: 'image', tone: 'file-teal' },
+  ico: { Icon: Image, icon: 'image', tone: 'file-md' },
+  mp4: { Icon: Film, icon: 'film', tone: 'file-violet' },
+  mov: { Icon: Film, icon: 'film', tone: 'file-violet' },
+  webm: { Icon: Film, icon: 'film', tone: 'file-pen' },
+  mp3: { Icon: Music, icon: 'music', tone: 'file-pink' },
+  wav: { Icon: Music, icon: 'music', tone: 'file-pink' },
+  flac: { Icon: Music, icon: 'music', tone: 'file-pink' },
+  ogg: { Icon: Music, icon: 'music', tone: 'file-pink' },
+  aac: { Icon: Music, icon: 'music', tone: 'file-violet' },
+  m4a: { Icon: Music, icon: 'music', tone: 'file-violet' },
+  zip: { Icon: Archive, icon: 'archive', tone: 'file-json' },
+  tar: { Icon: Archive, icon: 'archive', tone: 'file-teal' },
+  gz: { Icon: Archive, icon: 'archive', tone: 'file-teal' },
+  tgz: { Icon: Archive, icon: 'archive', tone: 'file-teal' },
+  rar: { Icon: Archive, icon: 'archive', tone: 'file-red' },
+  '7z': { Icon: Archive, icon: 'archive', tone: 'file-violet' },
+  wasm: { Icon: Box, icon: 'box', tone: 'file-violet' },
+  exe: { Icon: Package, icon: 'package', tone: 'file-slate' },
+  dll: { Icon: Package, icon: 'package', tone: 'file-slate' },
+  so: { Icon: Package, icon: 'package', tone: 'file-slate' },
+  dylib: { Icon: Package, icon: 'package', tone: 'file-slate' },
+  bin: { Icon: Binary, icon: 'binary', tone: 'file-slate' },
+  dat: { Icon: Binary, icon: 'binary', tone: 'file-slate' },
+  dmg: { Icon: Package, icon: 'package', tone: 'file-md' },
+  pkg: { Icon: Package, icon: 'package', tone: 'file-md' },
+  '.gitignore': { Icon: GitBranch, icon: 'git-branch', tone: 'file-rust' },
+  '.editorconfig': { Icon: Settings, icon: 'settings', tone: 'file-slate' },
+}
+
+/** `soe23` 特殊文件名映射（Dockerfile / Makefile / LICENSE，大小写不敏感）。 */
+const FILE_ICON_BY_FILENAME: Record<string, FileIconEntry> = {
+  dockerfile: { Icon: Container, icon: 'container', tone: 'file-ts' },
+  makefile: { Icon: Wrench, icon: 'wrench', tone: 'file-json' },
+  license: { Icon: Scroll, icon: 'scroll', tone: 'file-slate' },
+}
+
+const FALLBACK_FILE_ICON: FileIconEntry = { Icon: File, icon: 'file', tone: 'label-tertiary' }
+
+/**
+ * 文件扩展名 → Lucide 线性着色图标（`编辑器.pen` `soe23` / 树行 11×11 / tab 12×12 两档）。
+ * `data-tone` 取稿面 token 名（`file-tsx` / `file-css` / `file-ts` / `file-json` / `file-md` 等），
+ * 颜色在 `ExplorerPane.module.css` 按 light/dark 双值绑定（`var(--corum-*, <稿面 hex>)`）；
+ * 尺寸由 `size` 决定（tab 传 12，树与对比列表缺省 11）。未命中回退 `file` + `$label-tertiary`。
+ */
+export function FileTypeIcon({ name, size = 11 }: { name: string; size?: number }) {
+  const lower = (name.split('/').pop() ?? name).toLowerCase()
   const dot = lower.lastIndexOf('.')
-  const base = dot > 0 ? lower.slice(0, dot) : lower
-  const ext = dot >= 0 ? lower.slice(dot) : ''
-  const cls = css.fileIcon
-  if (base === '.env' || ext === '.env' || lower.startsWith('.env')) {
-    return <Lock size={18} strokeWidth={2} className={cls} data-tone="env" />
-  }
-  switch (ext) {
-    case '.ts':
-    case '.tsx':
-    case '.js':
-    case '.jsx':
-      return <FileCode size={18} strokeWidth={2} className={cls} data-tone="code" />
-    case '.md':
-      return <FileText size={18} strokeWidth={2} className={cls} data-tone="md" />
-    case '.json':
-      return <Braces size={18} strokeWidth={2} className={cls} data-tone="json" />
-    case '.yml':
-    case '.yaml':
-      return <FileCog size={18} strokeWidth={2} className={cls} data-tone="yml" />
-    default:
-      return <FileCode size={18} strokeWidth={2} className={cls} data-tone="code" />
-  }
+  const entry = FILE_ICON_BY_FILENAME[lower]
+    ?? (lower === '.env' || lower.startsWith('.env.') ? FILE_ICON_BY_EXT['.env'] : undefined)
+    ?? FILE_ICON_BY_EXT[lower]
+    ?? (dot > 0 ? FILE_ICON_BY_EXT[lower.slice(dot + 1)] : undefined)
+    ?? FALLBACK_FILE_ICON
+  const { Icon } = entry
+  return <Icon size={size} strokeWidth={1.8} className={css.fileIcon} data-icon={entry.icon} data-tone={entry.tone} />
 }
 
 /** 右键菜单状态。blank=true 表示空白区（tree-body）菜单，无 path。 */
@@ -169,10 +315,24 @@ interface ContextMenuState {
 interface RenamingState {
   path: string
   draft: string
+  /** 提交失败/校验未过的内联错误提示（输入行保留）。 */
+  error?: string | null
 }
 
 /** The resource manager sub-pane (see module doc). */
-export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleCollapsed, onOpenFile, activeFilePath, expandedPaths, onExpandedChange, refreshGen, onCreateFile, onCreateFolder, onDeletePath, onRenamePath, onMovePath, onCopyPath, getAbsolutePath, revealInFinder, onCompare, onAddToChat }: ExplorerPaneProps) {
+export function ExplorerPane({ listDir, generation, workspaceRoot, projectRoot, onToggleCollapsed, onOpenFile, activeFilePath, expandedPaths, onExpandedChange, selectionPaths, onSelectionChange, refreshGen, onCreateFile, onCreateFolder, onDeletePath, onRenamePath, onMovePath, onCopyPath, getAbsolutePath, revealInFinder, onCompare, onAddToChat, onOpenInRight, workspacePath, onOpenSourceControl, createRequestSignal, onOpenFolder }: ExplorerPaneProps) {
+  /** git 状态摘要（真实 `gitCore` RPC；取不到 = null，树内徽标与头 git 钮圆点降级省略）。 */
+  const [gitSummary, setGitSummary] = useState<GitStatusSummary | null>(null)
+  /** 「更多」小菜单开关（`qNfz7`：新建文件 / 新建文件夹 / 在终端中显示 / 复制相对路径 / 折叠全部 / 收起资源管理器）。 */
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false)
+  const moreMenuPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 })
+  const explorerRootRef = useRef<HTMLDivElement | null>(null)
+  const explorerHeaderRef = useRef<HTMLDivElement | null>(null)
+  const loadGitSummary = useCallback(() => {
+    if (workspacePath === undefined || workspacePath === '') { setGitSummary(null); return }
+    void fetchGitStatusSummary(workspacePath).then(setGitSummary).catch(() => { setGitSummary(null) })
+  }, [workspacePath])
+  useEffect(() => { loadGitSummary() }, [loadGitSummary, refreshGen])
   const [rootEntries, setRootEntries] = useState<FsEntry[] | null>(null)
   const [rootError, setRootError] = useState<string | null>(null)
   useSyncExternalStore(generation.subscribe, generation.getSnapshot)
@@ -189,8 +349,23 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
   const renameInputRef = useRef<HTMLInputElement | null>(null)
   /** 树容器（scrollIntoView 作用域 + 键盘导航 focus）。 */
   const treeBodyRef = useRef<HTMLDivElement | null>(null)
-  /** 多选集合（⌘Click 切换 / ⇧Click 范围选；键盘导航的「焦点」= 最后选中项）。 */
-  const [selection, setSelection] = useState<Set<string>>(() => new Set())
+  /** 多选集合（⌘Click 切换 / ⇧Click 范围选；键盘导航的「焦点」= 最后选中项）：
+      外部传入 selectionPaths / onSelectionChange 时受控托管在 EditorColumn，否则用内部 state 兜底。 */
+  const [localSelection, setLocalSelection] = useState<Set<string>>(() => new Set())
+  const controlledSelection = useMemo(
+    () => selectionPaths === undefined ? null : new Set(selectionPaths),
+    [selectionPaths],
+  )
+  const selection = controlledSelection ?? localSelection
+  const setSelection = useCallback((updater: React.SetStateAction<Set<string>>) => {
+    if (selectionPaths !== undefined || onSelectionChange !== undefined) {
+      const prev = selectionPaths === undefined ? localSelection : new Set(selectionPaths)
+      const next = typeof updater === 'function' ? updater(prev) : updater
+      onSelectionChange?.(Array.from(next))
+    } else {
+      setLocalSelection(updater)
+    }
+  }, [selectionPaths, onSelectionChange, localSelection])
   /** 范围选锚点（⇧Click 的起点）。 */
   const anchorRef = useRef<string | null>(null)
   /** 拖拽移动中的路径。 */
@@ -201,12 +376,10 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
   /** 「选择以进行比较」的已选文件（VS Code 语义：右键 A 选择以进行比较 →
    *  右键 B 出现「与已选项目比较」）。 */
   const [compareSource, setCompareSource] = useState<string | null>(null)
-  // 由按项目 key 挂载的 EditorColumn 提供，根切换成功后才挂载文件树。
-  const workspaceRootName = workspaceRoot?.get().rootName ?? null
-  const noWorkspace = workspaceRoot?.get().root === null
-
-  /** 树头根名：工作区同步的根名优先，回退 generation host cwd basename。 */
-  const rootName = workspaceRootName ?? rootNameFromGeneration(generation)
+  // 由按项目 key 挂载的 EditorColumn 提供；EditorColumn 传 projectRoot（非 null）时以它为准，
+  // 兼容未把 workspaceRoot 挂根切换状态同步到 explorer 子对象的夹具；两者都没有才视为 noWorkspace。
+  const noWorkspace = projectRoot === null
+    || (projectRoot === undefined && (workspaceRoot === undefined || workspaceRoot.get().root === null))
 
   const loadDir = useCallback((path: string): void => {
     setLoading((prev) => new Set(prev).add(path))
@@ -304,23 +477,70 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
     }
   }, [contextMenu])
 
-  // 重命名 input 自动 focus + 选中主名（不含扩展名）。
+  // 「更多」菜单：全局点击/Escape 关闭（与右键菜单一致的关闭语义）。
   useEffect(() => {
-    if (renaming === null || renameInputRef.current === null) return
+    if (!moreMenuOpen) return
+    const onDown = () => setMoreMenuOpen(false)
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMoreMenuOpen(false) }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('blur', onDown)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('blur', onDown)
+    }
+  }, [moreMenuOpen])
+
+  // 重命名 input 自动 focus + 选中主名（不含扩展名）；仅切换目标路径时重选，避免每次按键改选区。
+  const renamingPath = renaming?.path ?? null
+  useEffect(() => {
+    if (renamingPath === null || renameInputRef.current === null) return
     const input = renameInputRef.current
     input.focus()
-    const dot = renaming.draft.lastIndexOf('.')
-    input.setSelectionRange(0, dot > 0 ? dot : renaming.draft.length)
-  }, [renaming])
+    const dot = input.value.lastIndexOf('.')
+    input.setSelectionRange(0, dot > 0 ? dot : input.value.length)
+  }, [renamingPath])
 
-  const commitRename = useCallback(() => {
+  /** Escape 取消后 input 会随卸载触发 blur——用 ref 标记本次卸载属取消，避免 blur 再触发一次提交。 */
+  const escapeCloseRef = useRef(false)
+
+  /** 在当前目录的可见条目里查重名（dirCache 优先，根目录回退 rootEntries）。 */
+  const siblingNames = useCallback((parentDir: string): string[] | null => {
+    const entries = dirCache[parentDir] ?? (parentDir === '/' ? rootEntries ?? undefined : undefined)
+    return entries === undefined ? null : entries.map(e => e.name)
+  }, [dirCache, rootEntries])
+
+  const commitRename = useCallback(async () => {
     if (renaming === null) return
     const name = renaming.draft.trim()
-    if (name !== '' && name !== renaming.path.split('/').pop()) {
-      onRenamePath(renaming.path, name)
+    const invalid = validateInlineName(name)
+    if (invalid !== null) {
+      setRenaming(prev => prev === null ? null : { ...prev, error: invalid })
+      return
     }
-    setRenaming(null)
-  }, [renaming, onRenamePath])
+    const currentName = renaming.path.split('/').pop() ?? ''
+    if (name === currentName) {
+      setRenaming(null)
+      return
+    }
+    const parentDir = renaming.path.slice(0, renaming.path.lastIndexOf('/')) || '/'
+    const siblings = siblingNames(parentDir)
+    if (siblings !== null && siblings.includes(name)) {
+      setRenaming(prev => prev === null ? null : { ...prev, error: `已存在同名文件/文件夹「${name}」` })
+      return
+    }
+    try {
+      const ok = await onRenamePath(renaming.path, name)
+      if (ok === false) {
+        setRenaming(prev => prev === null ? null : { ...prev, error: prev?.error ?? '重命名失败，请重试' })
+        return
+      }
+      setRenaming(null)
+    } catch (err) {
+      setRenaming(prev => prev === null ? null : { ...prev, error: `重命名失败：${err instanceof Error ? err.message : String(err)}` })
+    }
+  }, [renaming, onRenamePath, siblingNames])
 
   /** tree-header 新建钮：VS Code 语义——优先树选中项（目录→其内；文件→所在
    *  目录），无选中回退激活文件父目录，最后根目录。
@@ -374,28 +594,74 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
 
   // ── 新建行内输入（VS Code 语义：在目标目录下插一个 input 行；window.prompt
   // 在 Electron renderer 被禁用「prompt() is not supported」，不可用）。 ──
-  const [creating, setCreating] = useState<{ parentDir: string; kind: 'file' | 'dir'; draft: string } | null>(null)
+  const [creating, setCreating] = useState<{ parentDir: string; kind: 'file' | 'dir'; draft: string; error?: string | null } | null>(null)
   const createInputRef = useRef<HTMLInputElement | null>(null)
+  const creatingKey = creating === null ? null : `${creating.parentDir}\0${creating.kind}`
   useEffect(() => {
-    if (creating === null || createInputRef.current === null) return
+    if (creatingKey === null || createInputRef.current === null) return
     createInputRef.current.focus()
-  }, [creating])
+  }, [creatingKey])
   const startCreate = useCallback((kind: 'file' | 'dir', parentDir: string) => {
     // 确保父目录展开（新建行要显示在其子级首位）
     if (parentDir !== '/' && !expanded.has(parentDir)) {
       onExpandedChange([...expandedPaths, parentDir])
     }
-    setCreating({ parentDir, kind, draft: '' })
+    setRenaming(null)
+    setCreating({ parentDir, kind, draft: '', error: null })
   }, [expanded, expandedPaths, onExpandedChange])
-  const commitCreate = useCallback(() => {
+  // 外部 tab 条 `btn-add`（`QLOSG`）触发新建：信号 +1 时在根目录插入真实新建输入行。
+  const lastCreateSignalRef = useRef(createRequestSignal ?? 0)
+  useEffect(() => {
+    const sig = createRequestSignal ?? 0
+    if (sig === lastCreateSignalRef.current) return
+    lastCreateSignalRef.current = sig
+    if (!noWorkspace) startCreate('file', '/')
+  }, [createRequestSignal, noWorkspace, startCreate])
+  const commitCreate = useCallback(async () => {
     if (creating === null) return
     const name = creating.draft.trim()
-    if (name !== '') {
-      if (creating.kind === 'file') onCreateFile(creating.parentDir, name)
-      else onCreateFolder(creating.parentDir, name)
+    const invalid = validateInlineName(name)
+    if (invalid !== null) {
+      setCreating(prev => prev === null ? null : { ...prev, error: invalid })
+      return
     }
+    const siblings = siblingNames(creating.parentDir)
+    if (siblings !== null && siblings.includes(name)) {
+      setCreating(prev => prev === null ? null : { ...prev, error: `已存在同名文件/文件夹「${name}」` })
+      return
+    }
+    try {
+      const ok = creating.kind === 'file'
+        ? await onCreateFile(creating.parentDir, name)
+        : await onCreateFolder(creating.parentDir, name)
+      if (ok === false) {
+        setCreating(prev => prev === null ? null : { ...prev, error: prev?.error ?? '新建失败，请重试' })
+        return
+      }
+      setCreating(null)
+    } catch (err) {
+      setCreating(prev => prev === null ? null : { ...prev, error: `${creating.kind === 'file' ? '新建文件' : '新建文件夹'}失败：${err instanceof Error ? err.message : String(err)}` })
+    }
+  }, [creating, onCreateFile, onCreateFolder, siblingNames])
+
+  /** 进入行内重命名（右键菜单 / F2 共用）：清掉未决新建行，聚焦由 renaming.path effect 处理。 */
+  const startRename = useCallback((path: string) => {
     setCreating(null)
-  }, [creating, onCreateFile, onCreateFolder])
+    setRenaming({ path, draft: path.split('/').pop() ?? '', error: null })
+  }, [])
+
+  /** 三个行内 input 共用的键盘处理：首行 stopPropagation 阻断 Backspace/方向键冒泡到 onTreeKeyDown（P0-1）。 */
+  const onInlineInputKeyDown = useCallback((e: React.KeyboardEvent<HTMLInputElement>, onCommit: () => Promise<void>, onCancel: () => void) => {
+    e.stopPropagation()
+    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+      e.preventDefault()
+      void onCommit()
+    } else if (e.key === 'Escape') {
+      e.preventDefault()
+      escapeCloseRef.current = true
+      onCancel()
+    }
+  }, [])
 
   // ── 树内搜索（VS Code filter：tree-header 下方搜索框，匹配名过滤可见节点）。 ──
   const [filterText, setFilterText] = useState('')
@@ -454,6 +720,9 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
   /** 键盘导航（↑↓ 移动 / → 展开或进子 / ← 折叠或回父 / Enter 打开 / F2 重命名 /
    *  Delete 删除 / ⌘C ⌘X ⌘V 复制剪切粘贴——VS Code 树快捷键）。 */
   const onTreeKeyDown = useCallback((e: React.KeyboardEvent) => {
+    // 输入框内按键一律交给输入框自身处理（防 Backspace 冒泡删文件、方向键跳树选中、Enter 误打开）。
+    const target = e.target as HTMLElement | null
+    if (target !== null && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
     // ⌘ 系快捷键（复制/剪切/粘贴）——不依赖可见列表，先处理。
     if (e.metaKey || e.ctrlKey) {
       const key = e.key.toLowerCase()
@@ -529,7 +798,7 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
       }
       case 'F2': {
         e.preventDefault()
-        setRenaming({ path: cur.path, draft: cur.path.split('/').pop() ?? '' })
+        startRename(cur.path)
         break
       }
       case 'Delete':
@@ -539,7 +808,7 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
         break
       }
     }
-  }, [flattenVisible, selection, expanded, toggle, onOpenFile, onDeletePath, clipboard, pasteInto, selectedDirForCreate])
+  }, [flattenVisible, selection, expanded, toggle, onOpenFile, onDeletePath, clipboard, pasteInto, selectedDirForCreate, startRename])
 
   /** 多选点击（⌘ 切换 / ⇧ 范围 / 普通单选）。 */
   const onNodeClick = useCallback((e: React.MouseEvent, path: string, isDir: boolean) => {
@@ -590,6 +859,71 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
     setDragPath(null)
   }, [dragPath, onMovePath])
 
+  /** 过滤态匹配项计数：统计名称自身命中过滤串的节点（不含仅作为祖先被保留显示的目录）。 */
+  const filterMatchCount = useMemo(() => {
+    if (filterText === '') return 0
+    let count = 0
+    const walkFrom = (parentPath: string, entries: FsEntry[]): void => {
+      for (const e of entries) {
+        if (filterMatch(e.name)) count++
+        const childPath = joinPath(parentPath, e.name)
+        if (e.type === 'dir' && dirCache[childPath] !== undefined) {
+          walkFrom(childPath, dirCache[childPath]!)
+        }
+      }
+    }
+    if (rootEntries !== null) walkFrom('/', rootEntries)
+    return count
+  }, [filterText, rootEntries, dirCache, filterMatch])
+
+  /** `zU705` 行内新建/重命名共用行：h26 · `$accent-tint` · accent inner 描边 · 图标 12 · JetBrains Mono 12 · `⏎ 确认`。 */
+  const renderInlineInputRow = (opts: {
+    kind: 'create' | 'rename'
+    isDirIcon: boolean
+    iconName: string
+    draft: string
+    placeholder: string
+    paddingLeft: number
+    error?: string | null | undefined
+    inputRef: { current: HTMLInputElement | null }
+    onChange: (next: string) => void
+    onCommit: () => Promise<void>
+    onCancel: () => void
+  }) => (
+    <Fragment>
+      <div
+        className={css.renameRow}
+        style={{ paddingLeft: opts.paddingLeft }}
+        data-inline-input-row={opts.kind}
+        data-inline-invalid={opts.error ? 'true' : undefined}
+      >
+        {opts.isDirIcon
+          ? <Folder size={12} strokeWidth={1.8} className={css.dirIcon} data-tone="folder-icon" />
+          : <FileTypeIcon name={opts.iconName || 'file.ts'} size={12} />}
+        <input
+          ref={opts.inputRef}
+          className={css.renameInput}
+          placeholder={opts.placeholder}
+          value={opts.draft}
+          onChange={(e) => opts.onChange(e.target.value)}
+          onBlur={() => {
+            if (escapeCloseRef.current) {
+              escapeCloseRef.current = false
+              return
+            }
+            void opts.onCommit()
+          }}
+          onKeyDown={(e) => onInlineInputKeyDown(e, opts.onCommit, opts.onCancel)}
+          onClick={(e) => e.stopPropagation()}
+        />
+        <span className={css.renameHint}>⏎ 确认</span>
+      </div>
+      {opts.error != null && opts.error !== '' && (
+        <div className={css.inlineError} role="alert" data-inline-error={opts.kind}>{opts.error}</div>
+      )}
+    </Fragment>
+  )
+
   const filtered = filteredVisible()
   const renderNode = (path: string, entry: FsEntry, depth: number) => {
     // 过滤态：不在 filtered 集合内的节点不渲染
@@ -602,34 +936,32 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
     const isLoading = loading.has(path)
     const isRenaming = renaming?.path === path
     const isDropTarget = dropTarget === path
+    const gitBadge = gitBadgeForTreePath(gitSummary, path)
     return (
       <div key={path}>
         {isRenaming ? (
-          <div className={css.renameRow} style={{ paddingLeft: 6 + depth * 14 }}>
-            <span className={css.caretSpacer} />
-            {isDir
-              ? <Folder size={18} strokeWidth={2} className={css.dirIcon} />
-              : <FileTypeIcon name={entry.name} />}
-            <input
-              ref={renameInputRef}
-              className={css.renameInput}
-              value={renaming.draft}
-              onChange={(e) => setRenaming({ path: renaming.path, draft: e.target.value })}
-              onBlur={commitRename}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') commitRename()
-                if (e.key === 'Escape') setRenaming(null)
-                // IME composition（中文输入 Enter 确认候选不误提交）
-                if (e.key === 'Enter' && e.nativeEvent.isComposing) return
-              }}
-              onClick={(e) => e.stopPropagation()}
-            />
-          </div>
+          renderInlineInputRow({
+            kind: 'rename',
+            isDirIcon: isDir,
+            iconName: renaming.draft.trim(),
+            draft: renaming.draft,
+            placeholder: '新名称',
+            // 树行缩进基准 10（不是 6）：稿面行 `padding: [0, 8, 0, 6]` 之后第一个子节点是
+            // 占位 `indent` 空框，图标与它之间还要再吃一个 `gap: 4` ⇒ 基准 6 + 4 = 10。
+            // 算式：depth0 目录名 10+11+4+11+4 = 40 / depth1 54 / depth0 文件 10+11+4 = 25 /
+            // depth1 39 / depth2 10+28+11+4 = 53（全部与稿面坐标表一致）。
+            paddingLeft: 10 + depth * 14,
+            error: renaming.error,
+            inputRef: renameInputRef,
+            onChange: (draft) => setRenaming(prev => prev === null ? null : { ...prev, draft, error: null }),
+            onCommit: commitRename,
+            onCancel: () => setRenaming(null),
+          })
         ) : (
           <button
             type="button"
             className={`${css.node}${isSelected ? ` ${css.nodeSelected}` : ''}${isDropTarget ? ` ${css.nodeDropTarget}` : ''}`}
-            style={{ paddingLeft: 6 + depth * 14 }}
+            style={{ paddingLeft: 10 + depth * 14 }}
             data-tree-path={path}
             draggable
             onDragStart={(e) => {
@@ -667,46 +999,39 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
             }}
             title={entry.name}
           >
-            {isDir
-              ? (
-                <span className={css.caret}>
-                  {isExpanded ? <ChevronDown size={16} strokeWidth={2} /> : <ChevronRight size={16} strokeWidth={2} />}
-                </span>
-              )
-              : <span className={css.caretSpacer} />}
+            {isDir && (
+              <span className={css.caret}>
+                {isExpanded ? <ChevronDown size={11} strokeWidth={1.8} /> : <ChevronRight size={11} strokeWidth={1.8} />}
+              </span>
+            )}
             {isDir
               ? (isExpanded
-                ? <FolderOpen size={18} strokeWidth={2} className={css.dirIcon} />
-                : <Folder size={18} strokeWidth={2} className={css.dirIcon} />)
-              : <FileTypeIcon name={entry.name} />}
+                ? <FolderOpen size={11} strokeWidth={1.8} className={css.dirIcon} data-tone="folder-icon" />
+                : <Folder size={11} strokeWidth={1.8} className={css.dirIcon} data-tone="folder-icon" />)
+              : <FileTypeIcon name={entry.name} size={11} />}
             <span className={`${css.name}${isSelected ? ` ${css.nameSelected}` : ''}`}>{entry.name}</span>
+            {gitBadge !== null && !isDir && (
+              <span className={`${css.gitStatusBadge} ${gitBadge === 'A' ? css.gitStatusAdded : css.gitStatusModified}`}>{gitBadge}</span>
+            )}
             {isLoading && <span className={css.loading}>…</span>}
           </button>
         )}
         {isDir && isExpanded && children !== undefined && (
           <div>
             {/* 新建行（在本目录下创建时插入子级首位） */}
-            {creating !== null && creating.parentDir === path && (
-              <div className={css.renameRow} style={{ paddingLeft: 6 + (depth + 1) * 14 }}>
-                <span className={css.caretSpacer} />
-                {creating.kind === 'dir'
-                  ? <Folder size={18} strokeWidth={2} className={css.dirIcon} />
-                  : <FileCode size={18} strokeWidth={2} className={css.fileIcon} data-tone="code" />}
-                <input
-                  ref={createInputRef}
-                  className={css.renameInput}
-                  placeholder={creating.kind === 'dir' ? '文件夹名' : '文件名'}
-                  value={creating.draft}
-                  onChange={(e) => setCreating({ ...creating, draft: e.target.value })}
-                  onBlur={commitCreate}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) commitCreate()
-                    if (e.key === 'Escape') setCreating(null)
-                  }}
-                  onClick={(e) => e.stopPropagation()}
-                />
-              </div>
-            )}
+            {creating !== null && creating.parentDir === path && renderInlineInputRow({
+              kind: 'create',
+              isDirIcon: creating.kind === 'dir',
+              iconName: creating.draft.trim(),
+              draft: creating.draft,
+              placeholder: creating.kind === 'dir' ? '文件夹名' : '文件名',
+              paddingLeft: 10 + (depth + 1) * 14,
+              error: creating.error,
+              inputRef: createInputRef,
+              onChange: (draft) => setCreating(prev => prev === null ? null : { ...prev, draft, error: null }),
+              onCommit: commitCreate,
+              onCancel: () => setCreating(null),
+            })}
             {children.map(child => renderNode(joinPath(path, child.name), child, depth + 1))}
             {children.length === 0 && creating?.parentDir !== path && <div className={css.emptyDir}>空目录</div>}
           </div>
@@ -719,57 +1044,130 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
   }
 
   return (
-    <div className={css.explorer}>
-      {/* kKDmJ — explorer-titlebar（标题 + panel-right-close + ×）。 */}
-      <div className={css.explorerTitlebar}>
+    <div className={css.explorer} ref={explorerRootRef}>
+      {/* R8xnk 头：h36、bottom 1px、pad[0,12]、gap 8；git / refresh / search / ellipsis / 收起 五个 26×26（收起恒在头内末位）。 */}
+      <div className={css.explorerTitlebar} data-explorer-header="" ref={explorerHeaderRef}>
         <span className={css.titlebarTitle}>资源管理器</span>
         <div className={css.titlebarSpacer} />
-        <button
-          type="button"
-          className={css.tb}
-          title="收起资源管理器"
-          onClick={onToggleCollapsed}
+        <div className={css.titlebarActions} data-explorer-actions="">
+          <button
+            type="button"
+            className={css.tb}
+            title="源代码管理（变更列表）"
+            aria-label="源代码管理"
+            onClick={() => { if (onOpenSourceControl) onOpenSourceControl(); else setMoreMenuOpen(v => !v) }}
+          >
+            <GitBranch size={14} strokeWidth={1.8} className={css.tbIconToggle} />
+            {(gitSummary?.changeCount ?? 0) > 0 && <span className={css.gitBadgeDot} />}
+          </button>
+          <button
+            type="button"
+            className={css.tb}
+            title="刷新"
+            aria-label="刷新资源管理器"
+            /* 稿面 `oNhQ0` 五个头钮**都没有 opacity / disabled 视觉态**：无根态下功能仍不可用，
+               但用 `aria-disabled` + onClick no-op 代替 `disabled` 属性 —— 否则 `.tb:disabled`
+               的 `opacity: 0.35` 会把钮置灰，稿面没有这个态。 */
+            aria-disabled={noWorkspace}
+            onClick={() => { if (noWorkspace) return; loadRoot(); loadGitSummary() }}
+          >
+            <RefreshCw size={14} strokeWidth={1.8} className={css.tbIcon} />
+          </button>
+          <button
+            type="button"
+            className={`${css.tb}${showFilter ? ` ${css.tbActive}` : ''}`}
+            title="搜索文件"
+            aria-label="搜索文件"
+            aria-disabled={noWorkspace}
+            onClick={() => { if (noWorkspace) return; setShowFilter(v => !v); if (showFilter) setFilterText('') }}
+          >
+            <Search size={14} strokeWidth={1.8} className={css.tbIcon} />
+          </button>
+          <button
+            type="button"
+            className={`${css.tb}${moreMenuOpen ? ` ${css.tbActive}` : ''}`}
+            title="更多操作"
+            aria-label="更多操作"
+            onClick={(e) => {
+              const btnRect = e.currentTarget.getBoundingClientRect()
+              const explorerRight = explorerRootRef.current?.getBoundingClientRect().right ?? btnRect.right
+              const headerBottom = explorerHeaderRef.current?.getBoundingClientRect().bottom ?? btnRect.bottom
+              moreMenuPosRef.current = computeExplorerMoreMenuPosition(explorerRight, headerBottom, window.innerWidth)
+              setMoreMenuOpen(v => !v)
+            }}
+          >
+            <Ellipsis size={14} strokeWidth={1.8} className={css.tbIcon} />
+          </button>
+          {/* w3WL0：收起钮在资源管理器头内最后一位（26×26 透明底，panel-right-close 14 `$label-secondary`）。 */}
+          <button
+            type="button"
+            className={css.tb}
+            title="收起资源管理器"
+            aria-label="收起资源管理器"
+            data-explorer-collapse=""
+            onClick={() => { setMoreMenuOpen(false); onToggleCollapsed() }}
+          >
+            <PanelRightClose size={14} strokeWidth={1.8} className={css.tbIconToggle} />
+          </button>
+        </div>
+      </div>
+      {/* 头部「更多」菜单 `qNfz7`：独立 220 宽样式（不与 cmvPu 共用 .contextMenu），createPortal 到 body 防 transform 包含块偏移。
+          快捷键文案照稿面画 mac 符号（与 tab 溢出菜单一致）；「复制相对路径」对当前活动文件（方案 A），无活动文件时 disabled + title；
+          「在终端中显示」因 TerminalPanel 仅支持项目根 cwd、无按目录揭示能力且本轮不改 TerminalPanel，如实 disabled + title。
+          稿面外既有项「折叠全部」按纪律保留在 sep 2 之后、「收起资源管理器」之前（同属视图操作）。 */}
+      {moreMenuOpen && createPortal(
+        <div
+          className={css.moreMenu}
+          data-explorer-more-menu=""
+          style={{ left: moreMenuPosRef.current.x, top: moreMenuPosRef.current.y }}
+          onMouseDown={(e) => e.stopPropagation()}
         >
-          <PanelRightClose size={16} strokeWidth={2} className={css.tbIconToggle} />
-        </button>
-      </div>
-      <div className={css.workspaceBinding} title={workspaceRoot?.get().root ?? undefined}><Link size={12} /> 跟随当前对话</div>
-      {/* WbdhK — tree-header（chevron + 根名 + 4 个 20×20 工具钮）。 */}
-      <div className={css.treeHeader}>
-        <ChevronDown size={17} strokeWidth={2} className={css.headerChev} />
-        <span className={css.headerRoot}>{noWorkspace ? '（未打开项目）' : rootName}</span>
-        <button type="button" className={css.tb} title="新建文件" disabled={noWorkspace} onClick={() => startCreate('file', selectedDirForCreate())}>
-          <FilePlus size={17} strokeWidth={2} className={css.tbIcon} />
-        </button>
-        <button type="button" className={css.tb} title="新建文件夹" disabled={noWorkspace} onClick={() => startCreate('dir', selectedDirForCreate())}>
-          <FolderPlus size={17} strokeWidth={2} className={css.tbIcon} />
-        </button>
-        <button type="button" className={`${css.tb}${showFilter ? ` ${css.tbActive}` : ''}`} title="搜索文件" disabled={noWorkspace} onClick={() => { setShowFilter(v => !v); if (showFilter) setFilterText('') }}>
-          <Search size={17} strokeWidth={2} className={css.tbIcon} />
-        </button>
-        <button type="button" className={css.tb} title="刷新" disabled={noWorkspace} onClick={loadRoot}>
-          <RotateCw size={17} strokeWidth={2} className={css.tbIcon} />
-        </button>
-        <button type="button" className={css.tb} title="折叠全部" disabled={noWorkspace} onClick={collapseAll}>
-          <ListCollapse size={17} strokeWidth={2} className={css.tbIcon} />
-        </button>
-      </div>
-      {/* 树内搜索框（VS Code filter：点击搜索钮展开/收起；Escape 清空并收起）。 */}
+          <button type="button" className={css.moreMenuItem} onClick={() => { startCreate('file', selectedDirForCreate()); setMoreMenuOpen(false) }}><span className={css.moreMenuLabel}>新建文件</span><span className={css.moreMenuShortcut}>⇧⌘N</span></button>
+          <button type="button" className={css.moreMenuItem} onClick={() => { startCreate('dir', selectedDirForCreate()); setMoreMenuOpen(false) }}><span className={css.moreMenuLabel}>新建文件夹</span><span className={css.moreMenuShortcut}>⇧⌘O</span></button>
+          <div className={css.moreMenuDivider} role="separator" />
+          <button
+            type="button"
+            className={css.moreMenuItem}
+            disabled
+            title="暂不可用：缺少按目标目录打开终端的能力（当前终端仅支持项目根目录启动）"
+          >
+            <span className={css.moreMenuLabel}>在终端中显示</span>
+          </button>
+          <button
+            type="button"
+            className={css.moreMenuItem}
+            disabled={activeFilePath === null}
+            title={activeFilePath === null ? '当前没有活动文件，无法复制相对路径' : '复制当前活动文件的相对路径'}
+            onClick={() => { if (activeFilePath !== null) copyPathText(activeFilePath, false); setMoreMenuOpen(false) }}
+          >
+            <span className={css.moreMenuLabel}>复制相对路径</span>
+          </button>
+          <div className={css.moreMenuDivider} role="separator" />
+          <button type="button" className={css.moreMenuItem} onClick={() => { collapseAll(); setMoreMenuOpen(false) }}><span className={css.moreMenuLabel}>折叠全部</span></button>
+          <button type="button" className={css.moreMenuItem} onClick={() => { setMoreMenuOpen(false); onToggleCollapsed() }}><span className={css.moreMenuLabel}>收起资源管理器</span><span className={css.moreMenuShortcut}>⌘B</span></button>
+        </div>,
+        document.body,
+      )}
+      {/* 树过滤条 `W1UU5S`：h30 · `$bg-deep` · bottom 1px `$glass-border` · sliders-horizontal 11 `$brand-accent` · JetBrains Mono 11.5 · 「N 项匹配」。 */}
       {showFilter && (
-        <div className={css.filterRow}>
+        <div className={css.filterRow} data-explorer-filter="">
+          <SlidersHorizontal size={11} strokeWidth={1.8} className={css.filterIcon} aria-hidden="true" />
           <input
             ref={filterInputRef}
             className={css.filterInput}
-            placeholder="搜索文件名…"
+            placeholder="过滤文件名…"
             value={filterText}
             onChange={(e) => setFilterText(e.target.value)}
             onKeyDown={(e) => {
+              e.stopPropagation()
               if (e.key === 'Escape') {
+                e.preventDefault()
                 setFilterText('')
                 setShowFilter(false)
               }
             }}
           />
+          {filterText !== '' && <span className={css.filterCount} data-filter-match-count="">{filterMatchCount} 项匹配</span>}
         </div>
       )}
       {/* QdSbb — tree-body。 */}
@@ -779,17 +1177,31 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
         tabIndex={0}
         onKeyDown={onTreeKeyDown}
         data-tree-body=""
+        style={noWorkspace ? { padding: 0 } : undefined}
         onContextMenu={(e) => {
           // 空白区右键（未命中任何节点——节点自身 stopPropagation）：
-          // VS Code 根菜单（新建/粘贴/刷新/折叠全部）。
+          // VS Code 根菜单（新建/粘贴/刷新/折叠全部）；未打开文件夹空态不弹新建菜单。
+          if (noWorkspace) return
           e.preventDefault()
           setContextMenu({ x: e.clientX, y: e.clientY, path: '/', isDir: true, blank: true })
         }}
       >
         {noWorkspace && (
-          <div className={css.emptyDir} style={{ padding: '24px 16px', textAlign: 'center', lineHeight: 1.6 }}>
-            未打开项目<br />
-            <span style={{ fontSize: 12, opacity: 0.7 }}>在侧栏打开项目或开始任务后，这里显示对应工作区的文件</span>
+          <div className={css.emptyFolderState} data-explorer-empty-folder="true">
+            <div className={css.emptyFolderHead}>
+              <Folder size={13} strokeWidth={1.8} />
+              <span className={css.emptyFolderTitle}>未打开文件夹</span>
+            </div>
+            <div className={css.emptyFolderDesc}>打开后在这里浏览项目文件。</div>
+            <button
+              type="button"
+              className={css.emptyFolderLink}
+              disabled={onOpenFolder === undefined}
+              data-explorer-open-folder-link="true"
+              onClick={(e) => { e.stopPropagation(); onOpenFolder?.() }}
+            >
+              打开文件夹…
+            </button>
           </div>
         )}
         {!noWorkspace && rootError !== null && (
@@ -797,93 +1209,94 @@ export function ExplorerPane({ listDir, generation, workspaceRoot, onToggleColla
         )}
         {!noWorkspace && rootEntries === null && rootError === null && <div className={css.emptyDir}>加载中…</div>}
         {/* 根目录新建行（在根下创建时插入首位） */}
-        {creating !== null && creating.parentDir === '/' && (
-          <div className={css.renameRow} style={{ paddingLeft: 6 }}>
-            <span className={css.caretSpacer} />
-            {creating.kind === 'dir'
-              ? <Folder size={18} strokeWidth={2} className={css.dirIcon} />
-              : <FileCode size={18} strokeWidth={2} className={css.fileIcon} data-tone="code" />}
-            <input
-              ref={createInputRef}
-              className={css.renameInput}
-              placeholder={creating.kind === 'dir' ? '文件夹名' : '文件名'}
-              value={creating.draft}
-              onChange={(e) => setCreating({ ...creating, draft: e.target.value })}
-              onBlur={commitCreate}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing) commitCreate()
-                if (e.key === 'Escape') setCreating(null)
-              }}
-              onClick={(e) => e.stopPropagation()}
-            />
-          </div>
-        )}
+        {creating !== null && creating.parentDir === '/' && renderInlineInputRow({
+          kind: 'create',
+          isDirIcon: creating.kind === 'dir',
+          iconName: creating.draft.trim(),
+          draft: creating.draft,
+          placeholder: creating.kind === 'dir' ? '文件夹名' : '文件名',
+          paddingLeft: 10,
+          error: creating.error,
+          inputRef: createInputRef,
+          onChange: (draft) => setCreating(prev => prev === null ? null : { ...prev, draft, error: null }),
+          onCommit: commitCreate,
+          onCancel: () => setCreating(null),
+        })}
         {!noWorkspace && rootEntries?.map(entry => renderNode(joinPath('/', entry.name), entry, 0))}
       </div>
-      {/* 右键菜单（自绘玻璃菜单，fixed 定位，挂在组件根；边缘翻转——
-          靠近右/下边缘时菜单向左/上开，VS Code 语义）。 */}
+      {/* 右键菜单 `cmvPu`（$menu-bg 不透明底，fixed + portal 到 body；边缘翻转）。 */}
       {contextMenu !== null && (
         <ContextMenuView state={contextMenu} onClose={() => setContextMenu(null)}>
           {contextMenu.blank === true ? (
             <>
-              <button type="button" className={css.contextMenuItem} onClick={() => { startCreate('file', '/'); setContextMenu(null) }}>新建文件</button>
-              <button type="button" className={css.contextMenuItem} onClick={() => { startCreate('dir', '/'); setContextMenu(null) }}>新建文件夹</button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { startCreate('file', '/'); setContextMenu(null) }}><span className={css.contextMenuLabel}>新建文件</span></button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { startCreate('dir', '/'); setContextMenu(null) }}><span className={css.contextMenuLabel}>新建文件夹</span></button>
               <div className={css.contextMenuDivider} />
               {clipboard !== null && (
                 <>
-                  <button type="button" className={css.contextMenuItem} onClick={() => { pasteInto('/'); setContextMenu(null) }}>粘贴</button>
+                  <button type="button" className={css.contextMenuItem} onClick={() => { pasteInto('/'); setContextMenu(null) }}><span className={css.contextMenuLabel}>粘贴</span></button>
                   <div className={css.contextMenuDivider} />
                 </>
               )}
-              <button type="button" className={css.contextMenuItem} onClick={() => { loadRoot(); setContextMenu(null) }}>刷新</button>
-              <button type="button" className={css.contextMenuItem} onClick={() => { collapseAll(); setContextMenu(null) }}>折叠全部</button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { loadRoot(); setContextMenu(null) }}><span className={css.contextMenuLabel}>刷新</span></button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { collapseAll(); setContextMenu(null) }}><span className={css.contextMenuLabel}>折叠全部</span></button>
             </>
           ) : contextMenu.isDir ? (
+            /* 目录右键：稿面 `cmvPu` 画的是**文件**菜单，目录菜单没有稿面帧；这里只把与稿面
+               共有的那段子序列对齐（复制路径/相对路径 → 引用到上下文 → 在文件管理器中显示 →
+               SEP → 重命名 → 删除 紧邻），稿面外的新增项（新建/复制/剪切/粘贴/刷新）保持成组、
+               排在稿面序列之后。 */
             <>
-              <button type="button" className={css.contextMenuItem} onClick={() => { startCreate('file', contextMenu.path); setContextMenu(null) }}>新建文件</button>
-              <button type="button" className={css.contextMenuItem} onClick={() => { startCreate('dir', contextMenu.path); setContextMenu(null) }}>新建文件夹</button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { startCreate('file', contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>新建文件</span></button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { startCreate('dir', contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>新建文件夹</span></button>
               <div className={css.contextMenuDivider} />
-              <button type="button" className={css.contextMenuItem} onClick={() => { setClipboard({ path: contextMenu.path, cut: false }); setContextMenu(null) }}>复制</button>
-              <button type="button" className={css.contextMenuItem} onClick={() => { setClipboard({ path: contextMenu.path, cut: true }); setContextMenu(null) }}>剪切</button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { setClipboard({ path: contextMenu.path, cut: false }); setContextMenu(null) }}><span className={css.contextMenuLabel}>复制</span></button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { setClipboard({ path: contextMenu.path, cut: true }); setContextMenu(null) }}><span className={css.contextMenuLabel}>剪切</span></button>
               {clipboard !== null && (
-                <button type="button" className={css.contextMenuItem} onClick={() => { pasteInto(contextMenu.path); setContextMenu(null) }}>粘贴</button>
+                <button type="button" className={css.contextMenuItem} onClick={() => { pasteInto(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>粘贴</span></button>
               )}
               <div className={css.contextMenuDivider} />
-              <button type="button" className={css.contextMenuItem} onClick={() => { copyPathText(contextMenu.path, true); setContextMenu(null) }}>复制路径</button>
-              <button type="button" className={css.contextMenuItem} onClick={() => { copyPathText(contextMenu.path, false); setContextMenu(null) }}>复制相对路径</button>
-              <button type="button" className={css.contextMenuItem} onClick={() => { revealInFinder(contextMenu.path); setContextMenu(null) }}>在 Finder 中显示</button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { copyPathText(contextMenu.path, true); setContextMenu(null) }}><span className={css.contextMenuLabel}>复制路径</span></button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { copyPathText(contextMenu.path, false); setContextMenu(null) }}><span className={css.contextMenuLabel}>复制相对路径</span></button>
+              <button type="button" className={`${css.contextMenuItem} ${css.contextMenuAccent}`} onClick={() => { onAddToChat(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}><MessageSquarePlus size={12} width={12} height={12} style={{ flex: 'none' }} />引用到上下文</span></button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { revealInFinder(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>在文件管理器中显示</span></button>
               <div className={css.contextMenuDivider} />
-              <button type="button" className={css.contextMenuItem} onClick={() => { onAddToChat(contextMenu.path); setContextMenu(null) }}>添加到对话</button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { startRename(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>重命名</span></button>
+              <button type="button" className={`${css.contextMenuItem} ${css.contextMenuDanger}`} onClick={() => { onDeletePath(contextMenu.path, true); setContextMenu(null) }}><span className={css.contextMenuLabel}>删除</span></button>
               <div className={css.contextMenuDivider} />
-              <button type="button" className={css.contextMenuItem} onClick={() => { setRenaming({ path: contextMenu.path, draft: contextMenu.path.split('/').pop() ?? '' }); setContextMenu(null) }}>重命名</button>
-              <button type="button" className={css.contextMenuItem} onClick={() => { loadDir(contextMenu.path); setContextMenu(null) }}>刷新</button>
-              <button type="button" className={`${css.contextMenuItem} ${css.contextMenuDanger}`} onClick={() => { onDeletePath(contextMenu.path, true); setContextMenu(null) }}>删除</button>
+              {/* 超出稿面的既有项（按纪律保留）挪到稿面序列之后 */}
+              <button type="button" className={css.contextMenuItem} onClick={() => { loadDir(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>刷新</span></button>
             </>
           ) : (
+            /* 文件右键 = 稿面 `cmvPu` 原序 9 项：
+               头 → 在编辑器中打开 → 在右侧打开 → 复制路径 → 复制相对路径 → 引用到上下文 →
+               在文件管理器中显示 → SEP → 重命名 → 删除。
+               超出稿面的既有项（固定打开 / 新建文件 / 新建文件夹 / 复制 / 剪切 / 选择以进行比较）
+               按「实现超出稿面不是 bug」保留，但挪到稿面序列**之后**，不再插在中间或把
+               重命名/删除 推走。 */
             <>
-              <button type="button" className={css.contextMenuItem} onClick={() => { onOpenFile(contextMenu.path); setContextMenu(null) }}>打开</button>
-              <button type="button" className={css.contextMenuItem} onClick={() => { onOpenFile(contextMenu.path, { preview: false, pin: true }); setContextMenu(null) }}>固定打开</button>
-              <div className={css.contextMenuDivider} />
-              {/* VS Code 语义：文件右键的新建落在文件所在目录 */}
-              <button type="button" className={css.contextMenuItem} onClick={() => { const dir = contextMenu.path.slice(0, contextMenu.path.lastIndexOf('/')) || '/'; startCreate('file', dir); setContextMenu(null) }}>新建文件</button>
-              <button type="button" className={css.contextMenuItem} onClick={() => { const dir = contextMenu.path.slice(0, contextMenu.path.lastIndexOf('/')) || '/'; startCreate('dir', dir); setContextMenu(null) }}>新建文件夹</button>
-              <div className={css.contextMenuDivider} />
-              <button type="button" className={css.contextMenuItem} onClick={() => { setClipboard({ path: contextMenu.path, cut: false }); setContextMenu(null) }}>复制</button>
-              <button type="button" className={css.contextMenuItem} onClick={() => { setClipboard({ path: contextMenu.path, cut: true }); setContextMenu(null) }}>剪切</button>
-              <div className={css.contextMenuDivider} />
-              <button type="button" className={css.contextMenuItem} onClick={() => { copyPathText(contextMenu.path, true); setContextMenu(null) }}>复制路径</button>
-              <button type="button" className={css.contextMenuItem} onClick={() => { copyPathText(contextMenu.path, false); setContextMenu(null) }}>复制相对路径</button>
-              <button type="button" className={css.contextMenuItem} onClick={() => { revealInFinder(contextMenu.path); setContextMenu(null) }}>在 Finder 中显示</button>
-              <div className={css.contextMenuDivider} />
-              {/* VS Code：选择以进行比较 → 与已选项目比较；添加到对话 */}
-              <button type="button" className={css.contextMenuItem} onClick={() => { setCompareSource(contextMenu.path); setContextMenu(null) }}>选择以进行比较</button>
-              {compareSource !== null && compareSource !== contextMenu.path && (
-                <button type="button" className={css.contextMenuItem} onClick={() => { onCompare(compareSource, contextMenu.path); setCompareSource(null); setContextMenu(null) }}>与已选项目比较</button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { onOpenFile(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>在编辑器中打开</span><span className={css.contextMenuShortcut}>Enter</span></button>
+              {onOpenInRight !== undefined && (
+                <button type="button" className={css.contextMenuItem} onClick={() => { onOpenInRight(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>在右侧打开</span></button>
               )}
-              <button type="button" className={css.contextMenuItem} onClick={() => { onAddToChat(contextMenu.path); setContextMenu(null) }}>添加到对话</button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { copyPathText(contextMenu.path, true); setContextMenu(null) }}><span className={css.contextMenuLabel}>复制路径</span></button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { copyPathText(contextMenu.path, false); setContextMenu(null) }}><span className={css.contextMenuLabel}>复制相对路径</span></button>
+              <button type="button" className={`${css.contextMenuItem} ${css.contextMenuAccent}`} onClick={() => { onAddToChat(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}><MessageSquarePlus size={12} width={12} height={12} style={{ flex: 'none' }} />引用到上下文</span></button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { revealInFinder(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>在文件管理器中显示</span></button>
               <div className={css.contextMenuDivider} />
-              <button type="button" className={css.contextMenuItem} onClick={() => { setRenaming({ path: contextMenu.path, draft: contextMenu.path.split('/').pop() ?? '' }); setContextMenu(null) }}>重命名</button>
-              <button type="button" className={`${css.contextMenuItem} ${css.contextMenuDanger}`} onClick={() => { onDeletePath(contextMenu.path, false); setContextMenu(null) }}>删除</button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { startRename(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>重命名</span></button>
+              <button type="button" className={`${css.contextMenuItem} ${css.contextMenuDanger}`} onClick={() => { onDeletePath(contextMenu.path, false); setContextMenu(null) }}><span className={css.contextMenuLabel}>删除</span></button>
+              <div className={css.contextMenuDivider} />
+              {/* 超出稿面的既有项按「实现超出稿面不是 bug」保留，排在稿面 9 项之后 */}
+              <button type="button" className={css.contextMenuItem} onClick={() => { onOpenFile(contextMenu.path, { preview: false, pin: true }); setContextMenu(null) }}><span className={css.contextMenuLabel}>固定打开</span></button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { const dir = contextMenu.path.slice(0, contextMenu.path.lastIndexOf('/')) || '/'; startCreate('file', dir); setContextMenu(null) }}><span className={css.contextMenuLabel}>新建文件</span></button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { const dir = contextMenu.path.slice(0, contextMenu.path.lastIndexOf('/')) || '/'; startCreate('dir', dir); setContextMenu(null) }}><span className={css.contextMenuLabel}>新建文件夹</span></button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { setClipboard({ path: contextMenu.path, cut: false }); setContextMenu(null) }}><span className={css.contextMenuLabel}>复制</span></button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { setClipboard({ path: contextMenu.path, cut: true }); setContextMenu(null) }}><span className={css.contextMenuLabel}>剪切</span></button>
+              <button type="button" className={css.contextMenuItem} onClick={() => { setCompareSource(contextMenu.path); setContextMenu(null) }}><span className={css.contextMenuLabel}>选择以进行比较</span></button>
+              {compareSource !== null && compareSource !== contextMenu.path && onCompare !== undefined && (
+                <button type="button" className={css.contextMenuItem} onClick={() => { onCompare(compareSource, contextMenu.path); setCompareSource(null); setContextMenu(null) }}><span className={css.contextMenuLabel}>与已选项目比较</span></button>
+              )}
             </>
           )}
         </ContextMenuView>
@@ -922,6 +1335,10 @@ function ContextMenuView({ state, onClose, children }: { state: ContextMenuState
       style={pos !== null ? { left: pos.left, top: pos.top } : { left: state.x, top: state.y, visibility: 'hidden' }}
       onMouseDown={(e) => e.stopPropagation()}
     >
+      {/* `RP6iG` 标题头：节点（文件/目录）右键显示其名称；空白区与「更多」菜单不显示 */}
+      {state.blank !== true && (
+        <div className={css.contextMenuHeader} data-explorer-menu-header="">{state.path.split('/').filter(Boolean).pop() ?? state.path}</div>
+      )}
       {children}
     </div>,
     document.body,

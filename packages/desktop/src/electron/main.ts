@@ -201,6 +201,17 @@ function initialComboId(): string | null {
 const INITIAL_COMBO_ID = initialComboId()
 
 /**
+ * 本次启动是否 celer combo（Q3 用户 2026-12-26 拍板）。
+ *
+ * 判据（查过事实源）：`--combo=celer` 直接进 celer（`INITIAL_COMBO_ID`），
+ * 或 combo 注入的环境变量 `CORUM_DESKTOP_MODE=celer`
+ * （`combos.ts` 的 `BUILTIN_COMBOS` 里 celer 的 `env` 就是它）。
+ * celer 是固定块骨架（264+1+508+1+826=1600），窗口尺寸与最小尺寸必须按设计稿给；
+ * 非 celer（IDE 等）保持原 1280×860 / minWidth 1219 / minHeight 427 完全不变。
+ */
+const CELER_LAUNCH = INITIAL_COMBO_ID === 'celer' || process.env.CORUM_DESKTOP_MODE === 'celer'
+
+/**
  * Dev mode (HMR enabled): forward the renderer console to stderr so hot-swap
  * logs (`corum-desktop-hmr: hot-swapped ...`) and renderer errors stay visible in
  * the terminal that launched the shell. The smoke check always forwards.
@@ -276,6 +287,194 @@ function readAppVersion(): string {
   }
 }
 
+/**
+ * 视口与窗口 content size 一致性校准（用户 2026-12-27 报障：按 CMD+R 刷新后
+ * 窗口右侧出现大片黑色区域——原生标题栏/红绿灯横跨全宽 1728，但渲染内容卡在
+ * 旧的 1280 宽，`window.innerWidth` 保持 1280 而 `window.outerWidth` 为 1728）。
+ *
+ * 根因是 Chromium / Electron 在 reload（或最大化状态切换叠加 reload）后残留了
+ * 旧的视口尺寸 / device emulation override，未随窗口 contentView 重新同步。
+ *
+ * 这里在 `did-finish-load`（延迟 300ms）与窗口 `resize`（防抖 150ms）后做一次
+ * **非破坏性**校准：正常情况下 inner 与 content size 一致，只读不改尺寸；
+ * 只有差值 > 2px 才做视口唤醒。三平台通用（不区分 darwin），不触碰 CELER_LAUNCH
+ * 的 minWidth/minHeight 约束。
+ */
+function ensureViewportMatchesWindow(win: BrowserWindow): void {
+  const timers = new Set<NodeJS.Timeout>()
+  const schedule = (ms: number, fn: () => void): void => {
+    const t = setTimeout(() => {
+      timers.delete(t)
+      fn()
+    }, ms)
+    timers.add(t)
+  }
+
+  const isDrifted = (iw: number, ih: number, cw: number, ch: number): boolean =>
+    Math.abs(iw - cw) > 2 || Math.abs(ih - ch) > 2
+
+  const readInner = async (): Promise<{ iw: number; ih: number } | undefined> => {
+    if (win.isDestroyed() || win.webContents.isDestroyed()) return undefined
+    try {
+      const raw = await win.webContents
+        .executeJavaScript('JSON.stringify({ iw: window.innerWidth, ih: window.innerHeight })')
+        .catch(() => undefined)
+      if (typeof raw !== 'string') return undefined
+      const parsed = JSON.parse(raw) as { iw?: unknown; ih?: unknown }
+      if (typeof parsed.iw !== 'number' || typeof parsed.ih !== 'number') return undefined
+      return { iw: parsed.iw, ih: parsed.ih }
+    } catch {
+      // 导航中断 / frame 已销毁：本次跳过，下次事件再校准。
+      return undefined
+    }
+  }
+
+  /**
+   * 外部 CDP `Emulation.setDeviceMetricsOverride` 残留不会被 `disableDeviceEmulation()`
+   * 清除。仅在外部调试器未 attach 时用内置 debugger 短暂清理；若 DevTools / 外部 CDP
+   * 已 attach，`isAttached()` 为 true 或 attach 抛错 → catch 跳过，绝不抢占调试器。
+   */
+  const clearCdpMetricsOverrideIfSafe = async (): Promise<void> => {
+    if (win.isDestroyed() || win.webContents.isDestroyed()) return
+    const dbg = win.webContents.debugger
+    if (dbg.isAttached()) return
+    let attachedHere = false
+    try {
+      dbg.attach('1.3')
+      attachedHere = true
+      await dbg.sendCommand('Emulation.clearDeviceMetricsOverride').catch(() => undefined)
+    } catch {
+      // attach 失败（外部调试器并发接入等）：放弃 CDP 路径，走原生视口唤醒。
+    } finally {
+      if (attachedHere && !win.isDestroyed()) {
+        try {
+          dbg.detach()
+        } catch {
+          // 忽略 detach 时的竞态。
+        }
+      }
+    }
+  }
+
+  /**
+   * 最大化/全屏下不改状态的视口唤醒：微幅抖动 `win.setBounds`（frame 宽 +1px 后
+   * 60ms 还原），触发系统 contentView 真实 resize 事件。严禁在最大化下用
+   * `setContentSize`（macOS 会退出最大化）。实机验证：单独调 `contentView.setBounds`
+   * 在最大化下无法触发 Chromium 视口重算，而 `setBounds` ±1px 抖动可恢复
+   * innerWidth === outerWidth 且 `win.isMaximized()` 保持 true。
+   */
+  const wakeMaximizedWindowBounds = (): void => {
+    if (win.isDestroyed()) return
+    try {
+      const b = win.getBounds()
+      win.setBounds({ x: b.x, y: b.y, width: b.width + 1, height: b.height }, false)
+      schedule(60, () => {
+        if (win.isDestroyed()) return
+        try {
+          win.setBounds({ x: b.x, y: b.y, width: b.width, height: b.height }, false)
+        } catch {
+          // 忽略窗口已销毁竞态。
+        }
+      })
+    } catch {
+      // 忽略：交给下一次 resize/load 再校准。
+    }
+  }
+
+  const calibrate = (reason: string): void => {
+    if (win.isDestroyed() || win.webContents.isDestroyed()) return
+
+    void (async () => {
+      const first = await readInner()
+      if (!first || win.isDestroyed()) return
+      const [cw, ch] = win.getContentSize()
+      if (!isDrifted(first.iw, first.ih, cw, ch)) return
+
+      process.stderr.write(
+        `[corum-shell] viewport drift detected (${reason}): inner=${first.iw}x${first.ih} content=${cw}x${ch}\n`,
+      )
+      // 禁止调用 webContents.disableDeviceEmulation()：实机实测 Electron 43 在从未
+      // 开启过设备模拟（enableDeviceEmulation）的窗口上调用它会直接触发 native 空
+      // 指针解引用 SIGSEGV（0x0+0xf8），JS try/catch 完全无法捕获，主进程直接闪退；
+      // 而普通 resize / reload 视口抖动在从未开过设备模拟时也会满足 drift 条件。
+      // 视口残留 override 已由 clearCdpMetricsOverrideIfSafe()（CDP
+      // Emulation.clearDeviceMetricsOverride，仅在没有外部 debugger attach 时执行）
+      // 清除，配合下方原生 setBounds / setContentSize ±1px 视口唤醒覆盖即可恢复
+      // （均已实机验证足够），无需也不允许再调用 disableDeviceEmulation()。
+      await clearCdpMetricsOverrideIfSafe()
+
+      // 先尝试一次轻量焦点/重排触发（窗口未显示时跳过）。
+      if (win.isVisible()) {
+        try {
+          win.webContents.focus()
+        } catch {
+          // ignore
+        }
+      }
+
+      schedule(80, () => {
+        if (win.isDestroyed()) return
+        void (async () => {
+          const second = await readInner()
+          if (!second || win.isDestroyed()) return
+          const [sw, sh] = win.getContentSize()
+          if (!isDrifted(second.iw, second.ih, sw, sh)) return
+
+          if (win.isMaximized() || win.isFullScreen()) {
+            wakeMaximizedWindowBounds()
+          } else {
+            try {
+              win.setContentSize(sw + 1, sh, false)
+              schedule(16, () => {
+                if (win.isDestroyed()) return
+                try {
+                  win.setContentSize(sw, sh, false)
+                } catch {
+                  // ignore
+                }
+              })
+            } catch {
+              // setContentSize 失败（如窗口尺寸约束边界）：回退到 bounds 微幅唤醒。
+              wakeMaximizedWindowBounds()
+            }
+          }
+
+          schedule(120, () => {
+            if (win.isDestroyed()) return
+            void readInner().then((after) => {
+              if (!after || win.isDestroyed()) return
+              const [fw, fh] = win.getContentSize()
+              process.stderr.write(
+                `[corum-shell] viewport calibrate result (${reason}): inner=${after.iw}x${after.ih} content=${fw}x${fh} maximized=${String(win.isMaximized())}\n`,
+              )
+            })
+          })
+        })()
+      })
+    })()
+  }
+
+  win.webContents.on('did-finish-load', () => {
+    schedule(300, () => { calibrate('did-finish-load') })
+  })
+  let resizeDebounce: ReturnType<typeof setTimeout> | undefined
+  win.on('resize', () => {
+    if (resizeDebounce !== undefined) clearTimeout(resizeDebounce)
+    resizeDebounce = setTimeout(() => {
+      resizeDebounce = undefined
+      calibrate('resize')
+    }, 150)
+  })
+  win.once('closed', () => {
+    if (resizeDebounce !== undefined) {
+      clearTimeout(resizeDebounce)
+      resizeDebounce = undefined
+    }
+    for (const t of timers) clearTimeout(t)
+    timers.clear()
+  })
+}
+
 function createWindow(): void {
   // 窗口最小尺寸（2026-08-27 用户定调 + col-nav 调整 + 主窗口边距改 0 后重算）：
   // 以 IDE 布局声明的区域最小几何为硬下限，保证左侧导航栏 / 中间对话区 / 顶部
@@ -286,10 +485,14 @@ function createWindow(): void {
   //   高 = max(left-col 需 标题栏40+内容200=240, right-col 需 row-top 200 + 终端227
   //        = 427) = 427（titlebar-row 在 left-col 全高内不额外占窗口高，右侧是瓶颈）
   mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 860,
-    minWidth: 1219,
-    minHeight: 427,
+    // celer combo（Q3 用户 2026-12-26 拍板）：整窗基准 1600×1000（设计稿
+    // `design.lib.pen` ⑩ 空间账 264+1+508+1+826=1600 / 40+960=1000），
+    // 硬下限 minWidth 1600（固定块硬下限，与 `corum-celer-ui/geometry.ts`
+    // 的 WINDOW_MIN_WIDTH 一致）+ minHeight 960（保证 body ≥920 不被压塌）。
+    // 非 celer 保持原 1280×860 / 1219×427 不变（见上方推导注释）。
+    ...(CELER_LAUNCH
+      ? { width: 1600, height: 1000, minWidth: 1600, minHeight: 960 }
+      : { width: 1280, height: 860, minWidth: 1219, minHeight: 427 }),
     // 窗口标题（2026-08-28 改名）：中文「矩道」、英文「Corum」，按系统语言选。
     // 这里设的是**初始值**；页面加载后由 pinWindowTitle() 钉住（基座 <title> 会覆盖它）。
     title: corumWindowTitle(),
@@ -311,6 +514,7 @@ function createWindow(): void {
   // 钉住窗口标题：基座前端页面的 <title> 是「DeepSeek Harness」，Electron 默认会拿它
   // 覆盖上面设的品牌名（page-title-updated）。详见 window-title.ts。
   pinWindowTitle(mainWindow)
+  ensureViewportMatchesWindow(mainWindow)
   // registerIpc 在建窗之前执行；窗口状态事件必须在窗口建立后绑定。
   const chromeWindow = mainWindow
   const publishMaximize = (maximized: boolean): void => {

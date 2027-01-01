@@ -24,6 +24,12 @@
   border-bottom: 1px solid var(--corum-glass-border, rgba(255, 255, 255, 0.08));
 }
 
+/* 窄窗单栏（D5 G 板）：副栏自身的 44 栏头让位给壳的 44 面包屑顶栏（返回钮 +
+   父›子面包屑 + 轨迹钮）⇒ 这里隐藏，只留只读说明行 + 子会话流。 */
+.root[data-narrow='true'] .head {
+  display: none;
+}
+
 .dot {
   flex: none;
   width: 6px;

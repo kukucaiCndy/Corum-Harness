@@ -17,8 +17,8 @@
  *     无需重建编辑器（区别于 diff 布局等布局类选项）。
  *   - 持久化单键 JSON（用户裁定）：`corum.fontPrefs`，逐字段校验回退缺省。
  *
- * 默认值**严格对齐现状硬编码**（上线即不改变用户观感，PRD §6.1 不伪造状态）：
- *   编辑器 fontSize 13 / fontFamily 'JetBrains Mono' 栈 / lineHeight 20；
+ * 默认值对齐 `编辑器.pen` v1 代码区 `tUcdz`（2026-12-28 视觉对账，原 PRD §4.23 硬编码 13/20 被覆盖）：
+ *   编辑器 fontSize 12.5 / fontFamily 'JetBrains Mono' 栈 / lineHeight 21；
  *   终端   fontSize 13 / fontFamily 'JetBrains Mono' 栈。
  * @module corum-desktop/client/editor/font-prefs
  */
@@ -42,11 +42,11 @@ export interface FontPrefs {
   terminal: TerminalFontPrefs
 }
 
-/** 现状硬编码缺省值（Monaco `MonacoEditor.tsx:234-236` 原值）。 */
-const DEFAULT_EDITOR: EditorFontPrefs = {
-  fontSize: 13,
+/** 编辑器缺省字面（`编辑器.pen` v1 `tUcdz`：JetBrains Mono 12.5 / 行高 21）。 */
+export const DEFAULT_EDITOR: EditorFontPrefs = {
+  fontSize: 12.5,
   fontFamily: "'JetBrains Mono', 'SFMono-Regular', Menlo, monospace",
-  lineHeight: 20,
+  lineHeight: 21,
 }
 
 /** 现状硬编码缺省值（xterm `BottomPanel.tsx:76-77` 原值）。 */

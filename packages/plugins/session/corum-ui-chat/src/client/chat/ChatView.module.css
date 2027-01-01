@@ -36,6 +36,8 @@
    centered on the same axis as the input box (which caps at chat + 16px); the
    scroller itself stays full-bleed. */
 .column {
+  /* 2026-12-28 `LnRWd`：`ai-col` 内各过程元素之间 gap 6px（原 12px）。 */
+  --dsh-chat-flow-gap: 6px;
   max-width: var(--dsh-chat-content-width);
   width: 100%;
   margin: 0 auto;
@@ -48,7 +50,29 @@
    hidden and empty Seats do not contribute spacing. */
 .column > :not([hidden]):not(.flowItem:empty)
   ~ :not([hidden]):not(.flowItem:empty) {
-  margin-top: var(--dsh-chat-flow-gap, 16px);
+  margin-top: var(--dsh-chat-flow-gap, 6px);
+}
+
+/* 2026-12-28 `LnRWd`：`ai-turn` 轮与轮之间 gap 10px —— Agent 头前 / 用户气泡前后
+   属于轮边界，读 10px；轮内（Agent 头 → 折叠组/思考行 → 工具行 → 正文）保持 6px。 */
+.flowItem[data-agent-turn-head-item],
+.flowItem[data-chat-flow-kind='user'],
+.flowItem[data-chat-flow-kind='steering'],
+.flowItem[data-chat-flow-kind='turn-trigger'] {
+  --dsh-chat-flow-gap: 10px;
+}
+
+/* 顶层连续工具行组：相邻工具行按 `ai-col` 节奏 gap 6 成组（2026-12-28 `LnRWd`）。
+ * 组与上下非工具正文的间距仍由上面 .column 的流间距提供，不额外加 margin。
+ * 注意 `hidden="until-found"` 保留 0 高度盒子，:not(:empty) 恒真，故组内兄弟间距
+ * 一律用 `gap`（隐藏子项不进组，见 tool-run-groups.ts）。 */
+.toolRun {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
 }
 
 /* Settled-flow identity boundary. It is neutral until it becomes the natural
@@ -78,9 +102,9 @@
 }
 
 /* A closed process reads as one summary immediately followed by its answer.
-   Expanded process rows return to the ordinary 16px rhythm. */
+   2026-12-28 `LnRWd`：回复内部各过程行之间统一 6px。 */
 .flowItem[data-turn-process-answer] {
-  --dsh-chat-flow-gap: calc(8px * var(--corum-density-scale, 1));
+  --dsh-chat-flow-gap: 6px;
 }
 
 
@@ -244,33 +268,38 @@
   min-width: 72px;
 }
 
-/* ── 切密度「只影响后续轮次」的提示条（`T6gd1` D1=A）──────────────────────
-   设计稿只给规则、未画图：密度切了但历史还停在旧档时，在流转区顶部给一行提示
-   + 一个「应用到全部 N 轮」入口；点了走二次确认才重排历史（不自动跳位）。
-   配色全部取既有变量，不写死色值。 */
+/* ── D10 密度切档提示条（设计稿 `C6Dcu` `jnhol`「hint · sticky」定稿）─────────
+   高 32 · pad [0,18] · 底 #A9ACFF14 · **仅下边** 1px $glass-border · 直角 r0 ·
+   不可关闭 · sticky 吸顶；左 layers 13 `$brand-accent` + 文案 11.5 `$label-secondary`，
+   右链接 11.5/600 `$brand-accent`。 */
 .densityHint {
-  /* 吸顶：密度 seg 在顶栏，用户刚点完就切档，提示条必须留在视野内
-     （放流转区顶部时滚到底就看不见 —— 实测）。 */
   position: sticky;
   top: 0;
   z-index: 2;
   display: flex;
   align-items: center;
-  gap: calc(8px * var(--corum-density-scale, 1));
+  gap: 10px;
+  box-sizing: border-box;
+  height: 32px;
   min-width: 0;
-  padding: calc(4px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
-  border: 1px solid var(--corum-glass-border);
-  border-radius: 8px;
-  /* 吸顶条必须是**实底**：`--corum-glass-2` 是半透明玻璃，吸顶后下面的正文会
-     透出来（实测）。用设计稿 bg-base（`#0E0E1C` 暗 / `#F2EFE5` 亮）打底。 */
-  background: var(--dsw-alias-bg-base);
+  padding: 0 18px;
+  border: none;
+  border-bottom: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: #A9ACFF14;
+}
+
+.densityHintIcon {
+  flex: none;
+  color: var(--corum-brand-accent, #A9ACFF);
 }
 
 .densityHintText {
   min-width: 0;
   overflow: hidden;
-  font-size: calc(11px * var(--corum-ui-font-scale, 1));
-  color: var(--dsw-alias-label-tertiary);
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  color: var(--dsw-alias-label-secondary);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -281,9 +310,9 @@
   padding: 0;
   border: none;
   background: transparent;
-  color: var(--corum-brand-accent, var(--dsw-alias-brand-accent));
+  color: var(--corum-brand-accent, #A9ACFF);
   font: inherit;
-  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
@@ -291,4 +320,80 @@
 
 .densityHintAction:hover {
   text-decoration: underline;
+}
+
+/* ── D10 二次确认弹窗（设计稿 `C6Dcu` `v4b1NO`「dialog」定稿）───────────────
+   380 宽 · pad 20 · gap 14 · #1E1E2B · 1px #F2EFE52E · 阴影 0 18 46 #00000080 ·
+   直角 r0；标题 13/600；正文 11.5 / line-height 1.7 `$label-secondary`；
+   动作右对齐 gap 8：取消 描边幽灵 pad[6,12] / 应用 品牌实底 pad[6,14]。 */
+.densityDialogOverlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: #00000099;
+}
+
+.densityDialog {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: min(380px, 100%);
+  padding: 20px;
+  border: 1px solid #F2EFE52E;
+  border-radius: 0;
+  background: #1E1E2B;
+  box-shadow: 0 18px 46px #00000080;
+  color: var(--dsw-alias-label-primary);
+}
+
+.densityDialogTitle {
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--dsw-alias-label-primary);
+}
+
+.densityDialogBody {
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  line-height: 1.7;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.densityDialogActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.densityDialogCancel {
+  padding: 6px 12px;
+  border: 1px solid #F2EFE552;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.densityDialogApply {
+  padding: 6px 14px;
+  border: none;
+  border-radius: 0;
+  background: var(--dsw-alias-brand-primary);
+  color: var(--corum-label-on-brand, #0E0E1CB3);
+  font: inherit;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
 }

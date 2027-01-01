@@ -32,8 +32,8 @@ import { SettingsCenter } from './SettingsCenter.tsx'
 import { assembleSessionsFace, assembleSettingsFace } from './settings-face-assemble.ts'
 import { createSidebarSessionsFace } from './sidebar-sessions.ts'
 import type {
-  NavigationServiceFace, SessionOps, SessionsServiceFace, SidebarSessionsFace, UiSessionServiceFace,
-  WorkspaceOrderBridge, WorkspacesServiceFace,
+  NavigationServiceFace, NotificationsServiceFace, SessionOps, SessionsServiceFace, SidebarSessionsFace,
+  UiSessionServiceFace, WorkspaceOrderBridge, WorkspacesServiceFace,
 } from './sidebar-sessions.ts'
 import type { SidebarActions } from './CelerSidebar.tsx'
 import type { SortMode, SortTarget } from './sidebar-sessions.ts'
@@ -43,7 +43,6 @@ import { createCelerLayout } from './celer-layout.ts'
 import { createSplitPaneStore } from './split-pane.ts'
 import { createDistillArchiveStore } from './distill-archive.ts'
 import { TrajectoryButton } from './TrajectoryButton.tsx'
-import { useDeveloperMode } from './developer-mode.ts'
 import { applyAppearanceVars, loadAppearancePrefs } from './appearance-prefs.ts'
 import type { DrawerPlatform } from './sidebar-drawer.ts'
 import type { ArchivedRow, SessionsFace } from './settings-pages-d.tsx'
@@ -93,6 +92,14 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
      * `slots.inject('corum.distill')`）。kind/scope 与旧壳 `corum-ide-ui` 逐字一致。
      */
     'corum.distill': { kind: 'single'; scope: 'root' }
+    /**
+     * 编辑器区域槽。kind/scope 与旧壳 `corum-ide-ui` 逐字一致
+     * （`corum-ide-ui/src/client/index.tsx:200,654`）；occupant 由
+     * `@corum/corum-desktop` 经 `slots.inject('corum.editor', …)` 零改动挂载
+     * （`desktop/src/client/index.ts:329`）。celer 下 `ide-shell` 已被
+     * `cordis.celer.patch.yml` 禁用，不存在同名槽双壳声明冲突。
+     */
+    'corum.editor': { kind: 'single'; scope: 'root' }
     /**
      * 会话顶栏右侧工具位（list 槽）。声明权归 `@corum/corum-ui-conversation`
      * 的 `corum.titlebar.session` 条目（`apply.ts:790`）；这里补一条**逐字一致**
@@ -155,7 +162,7 @@ export interface CelerSlotRenderShare {
    * 会话顶栏段）。官方 `renderSlot` 按 SlotMap 静态收窄到本条目声明的 children。
    */
   readonly renderSlot: (
-    key: 'conversation' | 'corum.titlebar.session' | 'corum.trajectory' | 'corum.distill',
+    key: 'conversation' | 'corum.titlebar.session' | 'corum.trajectory' | 'corum.distill' | 'corum.editor',
     owner: Record<string, never>,
   ) => ReactNode
   /**
@@ -215,8 +222,8 @@ function createWorkspaceOrderBridge(): WorkspaceOrderBridge | undefined {
     corumDesktop?: {
       getWorkspaceManualOrders?: () => Promise<Record<string, string[]>>
       setWorkspaceManualOrder?: (workspaceId: string, order: string[]) => Promise<void>
-      getWorkspaceListPrefs?: () => Promise<{ sortMode: 'recency' | 'manual'; manualOrder: string[]; pinned: string[] }>
-      setWorkspaceListPrefs?: (prefs: Partial<{ sortMode: 'recency' | 'manual'; manualOrder: string[]; pinned: string[] }>) => Promise<unknown>
+      getWorkspaceListPrefs?: () => Promise<{ sortMode: 'recency' | 'manual'; manualOrder: string[]; pinned: string[]; pinnedSessions: string[] }>
+      setWorkspaceListPrefs?: (prefs: Partial<{ sortMode: 'recency' | 'manual'; manualOrder: string[]; pinned: string[]; pinnedSessions: string[] }>) => Promise<unknown>
     }
   }).corumDesktop
   if (b === undefined) return undefined
@@ -306,9 +313,12 @@ function createSessionOps(ctx: ClientContext): SessionOps {
 }
 
 /** 内置面板清单（设计稿 ⑦ 面板清单表）。 */
-const BUILTIN_PANELS: readonly PanelDescriptor[] = [
+export const BUILTIN_PANELS: readonly PanelDescriptor[] = [
   // ⑦-⑥：只有工作区不是满高 —— 它 = 上部 fill + 1px + 底部面板 150。
   { id: WORKSPACE_PANEL_ID, title: '工作区', kind: 'builtin', order: 10, fullHeight: false },
+  // 编辑器面板：id 'editor' 是面板 tab 标识，渲染的槽是 'corum.editor'
+  // （映射见 renderPanelContent 的 case 'editor'；与 trajectory 同款）。
+  { id: 'editor', title: '编辑器', kind: 'builtin', order: 12 },
   // 设计稿 ⑦ 面板清单表：设置 = 内建面板（用户菜单「设置」/ Cmd+, → 打开为右区 tab）。
   { id: 'settings', title: '设置', kind: 'builtin', order: 15 },
   { id: 'messages', title: '消息中心', kind: 'builtin', order: 20 },
@@ -333,12 +343,23 @@ function renderPanelContent(
   sessionsFace: SessionsFace | undefined,
   settingsNav: SettingsNavState,
   trajectorySlot: ReactNode,
+  editorSlot: ReactNode,
 ): ReactNode {
   switch (id) {
     case WORKSPACE_PANEL_ID:
       return <WorkspacePanel />
     case 'messages':
       return <MessagesPanel />
+    // 编辑器面板：面板 id 为 'editor'，内容 = `corum.editor` 槽（desktop occupant 零改动）。
+    case 'editor':
+      return (
+        <div
+          style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}
+          data-celer-editor-panel="true"
+        >
+          {editorSlot}
+        </div>
+      )
     // 轨迹面板（设计源 AI 会话.pen → vfglL「形态 = 壳网格右列区域 corum.trajectory」）：
     // celer 无网格 ⇒ 落在右区 TAB 面板的 `trajectory` 面板，面板内容 = `corum.trajectory` 槽。
     case 'trajectory':
@@ -454,8 +475,8 @@ function CelerFrameSubscribed({
   updateApi: UpdateApi
   /** 会话域绑定源（`uiSession.adapter.current`）：决定 strict `session` 槽能否渲染。 */
   sessionBand?: SessionBandSource | undefined
-  /** 面板内容渲染（注入面提供：`(id, trajectorySlot) => ReactNode`）。 */
-  renderPanelBase: (id: string, trajectorySlot: ReactNode) => ReactNode
+  /** 面板内容渲染（注入面提供：`(id, trajectorySlot, editorSlot) => ReactNode`）。 */
+  renderPanelBase: (id: string, trajectorySlot: ReactNode, editorSlot: ReactNode) => ReactNode
   /** 官方机制：子槽渲染面由注册表按声明的 children 传下来（`PropsRenderSlots`）。 */
   renderSlot: CelerSlotRenderShare['renderSlot']
 }): ReactElement {
@@ -527,6 +548,9 @@ function CelerFrameSubscribed({
   )
   // 侧栏工作区动作面（从 sidebarSessions face 构造，传给 CelerFrame → CelerSidebar）。
   const sidebarActions: SidebarActions | undefined = sidebarSessions === undefined ? undefined : {
+    // 导航选中态（2026-12-26 Q4）：选中页由 sidebarSessions face 唯一持有，
+    // 集成中心子项展开 / 任务高亮都由它派生（不写死、不再本地展开 state）。
+    onSelectNav: (id: string) => { sidebarSessions.selectNav(id) },
     onToggleWorkspace: (id: string) => { sidebarSessions.toggleWorkspace(id) },
     onCreateWorkspace: () => { void sidebarSessions.createWorkspace() },
     onRenameWorkspace: (workspaceId: string, title: string) => { void sidebarSessions.renameWorkspace(workspaceId, title) },
@@ -536,10 +560,12 @@ function CelerFrameSubscribed({
       // 实际打开行为由父 Agent 在实机验收时决定是否接 window.corumDesktop 的文件系统桥）。
     },
     onCreateSessionInWorkspace: (workspaceId: string) => { void sidebarSessions.createSession(workspaceId) },
+    onSetWorkspaceFocus: (workspaceId: string | undefined) => { sidebarSessions.setFocusedWorkspaceId(workspaceId) },
     onSetSortMode: (mode: SortMode, target: SortTarget) => { sidebarSessions.setSortMode(mode, target) },
     onSaveManualOrder: (workspaceId: string, order: string[]) => { sidebarSessions.saveManualOrder(workspaceId, order) },
     onSaveWorkspaceListOrder: (order: string[]) => { sidebarSessions.saveWorkspaceListOrder(order) },
     onTogglePinWorkspace: (workspaceId: string) => { sidebarSessions.togglePinnedWorkspace(workspaceId) },
+    onTogglePinSession: (sessionId: string) => { sidebarSessions.togglePinnedSession(sessionId) },
     // 会话行右键菜单（2026-12-23）：能力位来自 face.capabilities2，缺席即菜单项不渲染。
     onRenameSession: (sessionId: string, title: string) => sidebarSessions.renameSession(sessionId, title),
     onArchiveSession: (sessionId: string) => sidebarSessions.archiveSession(sessionId),
@@ -570,13 +596,15 @@ function CelerFrameSubscribed({
   return (
     <CelerFrame
       {...rest}
-      renderPanel={id => renderPanelBase(id, renderSlot('corum.trajectory', {}))}
+      renderPanel={id => renderPanelBase(id, renderSlot('corum.trajectory', {}), renderSlot('corum.editor', {}))}
       distillArchive={renderSlot('corum.distill', {})}
       currentSessionId={currentSessionId}
       panels={panels}
       onOpenPanel={id => { registry.open(id) }}
       onClosePanel={id => { registry.close(id) }}
       sidebarData={sidebarData}
+      /* 未读数与侧栏 footer 的铃铛角标同源（notifications store 的真实未读；0 = 不显示）。 */
+      unread={sidebarData?.foot.unread ?? 0}
       onNewSession={sidebarSessions === undefined ? undefined : () => { void sidebarSessions.createSession() }}
       onSelectSession={sidebarSessions === undefined ? undefined : (id: string) => { void sidebarSessions.selectSession(id) }}
       sidebarActions={sidebarActions}
@@ -639,11 +667,14 @@ export function apply(ctx: ClientContext): void {
     const workspaces = ctx.get('workspaces', false) as WorkspacesServiceFace | undefined
     const navigation = ctx.get('corumNavigation', false) as NavigationServiceFace | undefined
     const uiSession = ctx.get('uiSession', false) as UiSessionServiceFace | undefined
+    // 未读消息角标的真实数据源（`notifications` store，由 corum-desktop 的 client 半
+    // provide；cordis 服务，红线 1 合规）。可选口径 + `false` 兜底 ⇒ 缺席时未读 0。
+    const notifications = ctx.get('notifications', false) as NotificationsServiceFace | undefined
     const orderBridge = createWorkspaceOrderBridge()
     if (sessions !== undefined) {
       sidebarSessions = createSidebarSessionsFace(
         sessions, workspaces, navigation, uiSession, orderBridge, Date.now(),
-        createSessionOps(ctx),
+        createSessionOps(ctx), notifications,
       )
     }
   } catch (error) {
@@ -771,10 +802,20 @@ export function apply(ctx: ClientContext): void {
         }
         // color-scheme（原生 UA chrome）+ 正文字号轴（`--dsh-content-font-size`）：
         // 同 ThemePresenter 的活；celer 下无人写，补上（会话区 CSS 消费它）。
+        // 阶段 3（Q8 用户拍板）：会话区正文基线改为设计稿 15px（`uPedP` / 气泡 `v7hJIp`），
+        // 缩放仍跟随 celer「界面字号」偏好 `--corum-ui-font-scale`（默认 1 ⇒ 15px）。
+        // 原先这里把 ui-theme 的 `fontSizes.text`（:9333 profile 里是 17px）直接写进来，
+        // 会话正文被固定顶到 17；改为「15px * 界面字号比例」，用户调字号时按比例缩放。
         if (typeof document !== 'undefined') {
           document.documentElement.style.colorScheme = scheme ?? ''
-          const textPx = snapshot?.fontSizes?.text
-          if (textPx !== undefined) body?.style.setProperty('--dsh-content-font-size', `${textPx}px`)
+          body?.style.setProperty('--dsh-content-font-size', 'calc(15px * var(--corum-ui-font-scale, 1))')
+          // Q8：设计稿正文 15px / line-height 1.6（24px）。ui-theme 在 body 上把
+          // `--dsh-content-font-delta` 声明为 `size - 14px`（15 时 = 1px，行高会被
+          // 顶成 25px）；这里同一元素内联覆写为 `size * 1.6 - 24px`（默认 0px），
+          // body 上派生的 `--dsw-font-markdown-*` 行高 token 随之回到 24px，缩放时
+          // 仍按 1.6 比例跟随（18px → 28.8px）。必须在 body 上写：markdown token 在
+          // body 处求值，写在后代无效。
+          body?.style.setProperty('--dsh-content-font-delta', 'calc(15px * var(--corum-ui-font-scale, 1) * 1.6 - 24px)')
         }
         // 官方组件（`--dsw-*` 盘）读 body[data-ds-dark-theme]；celer 禁了 ide-shell，
         // 那个 ThemePresenter 没人挂 ⇒ 自己按同一语义维护它（存在=深色，值是空串）。
@@ -814,7 +855,20 @@ export function apply(ctx: ClientContext): void {
     const splitPane = createSplitPaneStore()
     // 记忆归档（取片台）的打开信号源（P8：distill 卡 / corum-memory 经 layout 面共用）。
     const distillArchive = createDistillArchiveStore()
-    const disposeLayout = ctx.reflect.provide('layout', createCelerLayout(splitPane, distillArchive))
+    const disposeLayout = ctx.reflect.provide('layout', createCelerLayout(splitPane, distillArchive, registry))
+
+    // `sidebarWorkspaceFocus`：跨 bundle 共享的侧栏工作区焦点面（红线 1，供 corum-ui-conversation
+    // 空态工作区胶囊读焦点与订阅变更）。与 layout 同处根同步 apply 体内 provide（兄弟 bundle 可见）。
+    const disposeWorkspaceFocus = ctx.reflect.provide('sidebarWorkspaceFocus', {
+      getFocusedWorkspaceId: () => sidebarSessions?.expandedWorkspace(),
+      subscribe: (listener: () => void): (() => void) => {
+        if (sidebarSessions === undefined) return () => {}
+        return sidebarSessions.subscribe(listener)
+      },
+      setFocusedWorkspaceId: (id: string | undefined): void => {
+        sidebarSessions?.setFocusedWorkspaceId(id)
+      },
+    })
 
     /**
      * 副栏切换器（设计源 `AI 会话.pen` → `Ey88X` C 板「最多两栏，并行靠换人不加栏」）
@@ -893,6 +947,9 @@ export function apply(ctx: ClientContext): void {
           // 常驻零尺寸容器里 —— LightTable 自己是 `position: fixed` 的 portal，
           // 只要 occupant 挂载即可显示（不占布局）。
           'corum.distill': { kind: 'single', scope: 'root' },
+          // 编辑器区域：occupant 由 corum-desktop（desktop/src/client/index.ts:329）
+          // 注册；celer 无网格 ⇒ 渲染在右区 TAB 面板的 `editor` 面板里。
+          'corum.editor': { kind: 'single', scope: 'root' },
         },
         inject: () => ({
           platform,
@@ -906,7 +963,7 @@ export function apply(ctx: ClientContext): void {
           readSubagentPeers,
           subscribeSessionList,
           scopedSlots: (ctx.get('uiRenderer') as { SessionScopeOverride?: unknown; SlotView?: unknown } | undefined),
-          renderPanelBase: (id: string, trajectorySlot: ReactNode) => renderPanelContent(id, settingsFace, sessionsFace, settingsNav, trajectorySlot),
+          renderPanelBase: (id: string, trajectorySlot: ReactNode, editorSlot: ReactNode) => renderPanelContent(id, settingsFace, sessionsFace, settingsNav, trajectorySlot, editorSlot),
         }),
       },
       CelerFrameSubscribed,
@@ -921,16 +978,8 @@ export function apply(ctx: ClientContext): void {
         useCallback((listener: () => void) => registry.subscribe(() => { listener() }), [registry]),
         () => registry.getState(),
       )
-      // 门禁关闭 ⇒ 已展开的轨迹区域**自动收起**（设计稿 vfglL「门禁」原文：
-      // 「关闭时按钮消失，已展开的区域同时自动收起」）。本 effect 挂在 occupant 上
-      // （它在会话顶栏常驻）—— 开发者模式一关就先收面板，再让 TrajectoryButton
-      // 自己 render null（按钮消失）。
-      const developerMode = useDeveloperMode()
-      useEffect(() => {
-        if (!developerMode && registry.getState().open.includes('trajectory')) {
-          registry.close('trajectory')
-        }
-      }, [developerMode])
+      // Q2 用户 2026-12-26 拍板：顶栏只放**恒显**轨迹钮（开发者模式门禁取消 ⇒
+      // 原先「门禁关闭自动收起轨迹区域」的 effect 一并移除）。
       const active = state.active === 'trajectory' && state.open.includes('trajectory')
       return (
         <TrajectoryButton
@@ -958,6 +1007,7 @@ export function apply(ctx: ClientContext): void {
       offTheme()
       disposeTokens()
       void disposeLayout()
+      void disposeWorkspaceFocus()
       void disposeRegistry()
     }
   }, 'celer-shell: tokens + panel registry + root frame')

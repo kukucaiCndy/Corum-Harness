@@ -40,9 +40,15 @@
   flex-direction: column;
   gap: 10px;
   padding: 12px;
-  border-radius: 14px;
+  border-radius: 0;
   border: 1px solid var(--corum-glass-border, var(--dsw-alias-border-l1));
   background: var(--corum-glass-1, var(--dsw-alias-bg-layer-1));
+  /* 玻璃模糊：设计稿 `iZwQb`（review-card，fill=$glass-1）落在 `e9pERp` 面板容器
+     （fill=$glass-1 + background_blur 20）上。卡片半透明且无 blur ⇒ 滚动正文
+     从卡背后清晰穿透（实机表现像两张卡叠在字上）。 */
+  /* 不写 -webkit- 别名：Chromium 150 已移除该别名（见 TurnNavigator.module.css 实测），
+     且 tsdown 的 CSS minifier 见到成对声明会只保留 -webkit- ⇒ blur 直接失效。 */
+  backdrop-filter: blur(20px) saturate(140%);
   box-sizing: border-box;
 }
 
@@ -104,7 +110,7 @@
   justify-content: center;
   gap: 4px;
   padding: 8px 12px;
-  border-radius: 8px;
+  border-radius: 0;
   border: 0;
   background: var(--dsw-alias-brand-primary, var(--corum-state-running));
   color: var(--corum-label-on-brand, #fff);
@@ -141,7 +147,7 @@
   height: 22px;
   padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: 0;
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
@@ -166,7 +172,7 @@
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
-  border-radius: 10px;
+  border-radius: 0;
   border: 1px solid var(--corum-glass-border, var(--dsw-alias-border-l1));
   background: var(--corum-glass-1, var(--dsw-alias-bg-layer-1));
   box-sizing: border-box;
@@ -215,7 +221,7 @@
   gap: 2px;
   border: 0;
   padding: 2px 6px;
-  border-radius: 6px;
+  border-radius: 0;
   background: transparent;
   color: var(--corum-brand-accent, var(--dsw-alias-brand-primary));
   font-size: calc(12px * var(--corum-ui-font-scale, 1));

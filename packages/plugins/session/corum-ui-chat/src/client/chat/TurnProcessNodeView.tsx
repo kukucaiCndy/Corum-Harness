@@ -1,17 +1,17 @@
 /**
- * 折叠组行（设计源 `AI 会话.pen` → `LnRWd`「collapsed-group」+ `ndYun` 策略表；
- * 交叉评审 `T6gd1` 的 R1 / R3 / R10 规则落点）。
+ * 折叠组行（设计源 `AI 会话.pen` 2026-12-28 09:18 新稿 → `LnRWd` / `HTYbz`
+ * 「collapsed-group」+ `ndYun` 策略表；交叉评审 `T6gd1` 的 R1 / R3 / R10 规则落点）。
  *
- * ## 设计稿实测几何（`LnRWd` A/B 板 `collapsed-group`）
+ * ## 设计稿实测几何（2026-12-28 `HTYbz` / `LnRWd` `f4rJ9` 无壳细行）
  *
  * | 项 | 值 |
  * |---|---|
- * | 高度 | `32`（B 板「另有 7 个步骤已折叠」同款） |
- * | 内边距 / gap | `pad: [0, 10]` / `gap: 6` |
- * | 图标 | 12×12，`$label-tertiary` |
- * | 文案 | `fs 11`、`fw normal`、`$label-tertiary`，形如「12 个步骤已折叠（思考 4 步 · 读文件 5 步 · 改动 3 步 · 运行 2 步）」 |
- * | 右侧 | `sp`（弹性空隙）+「展开全部」`fs 10.5` / `fw 600` / `$brand-accent` |
- * | 底 / 描边 | 无（`fill: undefined`，继承所在列底色） |
+ * | 高度 | `24`（pad [2,0] + 行高 18，border-box） |
+ * | 内边距 / gap | `pad: [2, 0]` / `gap: 6` |
+ * | 底 / 描边 | 完全透明 `transparent` · 无描边 · r0（hover 不加灰底） |
+ * | 图标 | 收起 `chevrons-down-up` / 展开 `chevrons-up-down`，12×12，`$label-tertiary`（#969188） |
+ * | 文案 | `fs 11`、`fw 400`、`lh 18`、`$label-tertiary`（#969188），形如「12 个步骤已折叠（思考 4 步 · 读文件 5 步 · 改动 3 步 · 运行 2 步）」 |
+ * | 右侧 | 无（按用户 2026-12-28 要求去掉右侧「展开全部/收起」文字，点整行展开/收起，左侧图标指示方向） |
  *
  * ## 交叉评审的三条规则（`T6gd1`）
  *
@@ -25,7 +25,7 @@
  * @module @corum/corum-ui-chat/client/chat/TurnProcessNodeView
  */
 import { memo } from 'react'
-import { IconChevronDownOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives'
+import { ChevronsDownUp, ChevronsUpDown } from 'lucide-react'
 import type { ChatNodeViewProps } from '../contract/slots.ts'
 import css from './TurnProcessNodeView.module.css'
 import type { FoldPart } from './standard-fold.ts'
@@ -47,22 +47,40 @@ export const TurnProcessNodeView = memo(function TurnProcessNodeView({
 }: ChatNodeViewProps<'turn-process'>) {
   if (turnProcess === undefined) throw new Error('turn-process node requires Turn process owner state')
   if (!turnProcess.foldable) return null
+  // 真实可见折叠数为 0（折叠内容全被过滤或只剩空壳）⇒ 不渲染组行，也不隐藏任何成员。
+  const effective = turnProcess.effectiveFold
+  if (effective !== undefined && effective.foldedCount <= 0) return null
   const open = turnProcess.open
+
+  const formatParts = (items: readonly { readonly part: string; readonly count: number }[]): string =>
+    items
+      .map((item) => {
+        const key = PART_LABEL_KEY[item.part as FoldPart]
+        return key === undefined
+          ? t('message.turnProcess.part.tool', { count: item.count })
+          : t(key, { count: item.count })
+      })
+      .join(t('message.turnProcess.separator'))
 
   // 分项计数（设计稿的「思考 X 步 · 读文件 Y 步 · 改动 Z 步 · 运行 W 步」四类，
   // 只列非零项；subagent 单列）。合计 = 折叠组里的步骤总数。
+  // 有 `effectiveFold` 时严格用「实际折进去的可见成员」计数与分项。
   const parts: string[] = []
-  if (node.data.reasoningCount > 0) parts.push(t('message.turnProcess.part.reasoning', { count: node.data.reasoningCount }))
-  if (node.data.readCount > 0) parts.push(t('message.turnProcess.part.read', { count: node.data.readCount }))
-  if (node.data.editCount > 0) parts.push(t('message.turnProcess.part.edit', { count: node.data.editCount }))
-  if (node.data.runCount > 0) parts.push(t('message.turnProcess.part.run', { count: node.data.runCount }))
-  if (node.data.subagentCount > 0) parts.push(t('message.turnProcess.part.subagent', { count: node.data.subagentCount }))
-  const otherTools = node.data.toolCallCount - node.data.readCount - node.data.editCount - node.data.runCount
-  if (otherTools > 0) parts.push(t('message.turnProcess.part.tool', { count: otherTools }))
-  const breakdown = parts.join(t('message.turnProcess.separator'))
-  // 合计 = 官方三路计数（工具调用 + 子 Agent + 消息）：每条被折掉的步骤恰好落进
-  // 其中一路，不与分项重复计数（分项是「这批步骤里各类各有多少」的补充信息）。
-  const foldedTotal = node.data.toolCallCount + node.data.subagentCount + node.data.messageCount
+  let foldedTotal: number
+  if (effective !== undefined) {
+    foldedTotal = effective.foldedCount
+  } else {
+    if (node.data.reasoningCount > 0) parts.push(t('message.turnProcess.part.reasoning', { count: node.data.reasoningCount }))
+    if (node.data.readCount > 0) parts.push(t('message.turnProcess.part.read', { count: node.data.readCount }))
+    if (node.data.editCount > 0) parts.push(t('message.turnProcess.part.edit', { count: node.data.editCount }))
+    if (node.data.runCount > 0) parts.push(t('message.turnProcess.part.run', { count: node.data.runCount }))
+    if (node.data.subagentCount > 0) parts.push(t('message.turnProcess.part.subagent', { count: node.data.subagentCount }))
+    const otherTools = node.data.toolCallCount - node.data.readCount - node.data.editCount - node.data.runCount
+    if (otherTools > 0) parts.push(t('message.turnProcess.part.tool', { count: otherTools }))
+    foldedTotal = node.data.toolCallCount + node.data.subagentCount + node.data.messageCount
+  }
+  const effectiveBreakdown = effective === undefined ? '' : formatParts(effective.parts)
+  const breakdown = effective !== undefined ? effectiveBreakdown : parts.join(t('message.turnProcess.separator'))
   const label = foldedTotal === 0
     ? t('message.turnProcess.thoughtForAWhile')
     : breakdown === ''
@@ -73,30 +91,29 @@ export const TurnProcessNodeView = memo(function TurnProcessNodeView({
   const partial = turnProcess.partial
   const partialParts = partial === undefined
     ? ''
-    : partial.parts
-      .map((item) => {
-        const key = PART_LABEL_KEY[item.part as FoldPart]
-        return key === undefined
-          ? t('message.turnProcess.part.tool', { count: item.count })
-          : t(key, { count: item.count })
-      })
-      .join(t('message.turnProcess.separator'))
+    : effective !== undefined
+      ? effectiveBreakdown
+      : formatParts(partial.parts)
   const partialLabel = partial === undefined
     ? undefined
     : partialParts === ''
-      ? t('message.turnProcess.moreCollapsed', { count: partial.foldedCount })
-      : t('message.turnProcess.moreCollapsedWithParts', { count: partial.foldedCount, parts: partialParts })
+      ? t('message.turnProcess.moreCollapsed', { count: effective?.foldedCount ?? partial.foldedCount })
+      : t('message.turnProcess.moreCollapsedWithParts', {
+        count: effective?.foldedCount ?? partial.foldedCount,
+        parts: partialParts,
+      })
   const shownLabel = partialLabel ?? label
 
-  // R1 角标：紧凑档 = 整轮（全部折进去了）；标准档 = **折叠组内**的失败数
-  // （失败步骤在标准档下是可见的，不该在组行上再报它）。
-  const failed = partial === undefined ? node.data.failedCount : partial.foldedFailed
+  // R1 角标：紧凑档 = 折叠组内失败数；标准档 = **折叠组内**的失败数。
+  const failed = effective?.failedCount
+    ?? (partial === undefined ? node.data.failedCount : partial.foldedFailed)
   return (
     <button
       type="button"
       className={css.root}
       data-open={open || undefined}
       data-turn-process={node.data.turn}
+      data-turn-process-folded={foldedTotal}
       data-turn-process-messages={node.data.messageCount}
       data-turn-process-tool-calls={node.data.toolCallCount}
       data-turn-process-subagents={node.data.subagentCount}
@@ -108,7 +125,7 @@ export const TurnProcessNodeView = memo(function TurnProcessNodeView({
         turnProcess.setOpen(!open)
       }}
     >
-      <IconChevronDownOutlineMedium className={css.chevron} />
+      {open ? <ChevronsUpDown className={css.icon} size={12} strokeWidth={2} aria-hidden /> : <ChevronsDownUp className={css.icon} size={12} strokeWidth={2} aria-hidden />}
       <span className={css.label}>{shownLabel}</span>
       {failed > 0 && (
         <span className={css.failBadge} data-turn-process-fail-badge="true">
@@ -116,8 +133,7 @@ export const TurnProcessNodeView = memo(function TurnProcessNodeView({
           {t('message.turnProcess.failed', { count: failed })}
         </span>
       )}
-      <span className={css.spacer} />
-      <span className={css.action}>{open ? t('message.turnProcess.collapse') : t('message.turnProcess.expandAll')}</span>
+      {/* 按用户 2026-12-28 要求去掉右侧「展开全部/收起」文字，点整行展开/收起，左侧图标指示方向 */}
     </button>
   )
 })

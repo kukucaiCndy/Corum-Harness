@@ -1,7 +1,7 @@
 // An enclosing `[data-conversation-scroll]` owns scrolling when present;
 // otherwise this view owns it. Each row subscribes to one stable node key.
 
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type MouseEvent as ReactMouseEvent } from 'react'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type MouseEvent as ReactMouseEvent } from 'react'
 import type {
   ConversationTimelineSnapshot, RenderMessageImages,
 } from '@corum/corum-ui-conversation/client'
@@ -14,6 +14,7 @@ interface InboxState {
   readonly 'next-step': readonly { readonly id: MessageId; readonly content: readonly { readonly type: string; readonly text?: string }[]; readonly source?: { readonly kind?: unknown; readonly rpcId?: unknown } }[]
 }
 import { Button, IconChevronDownOutlineMedium, MarkdownDelegateProvider, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Layers } from 'lucide-react'
 import type { ChatViewSlotProps } from '../contract/slots.ts'
 import type { ChatSnapshot, ChatNodeStore } from '../contract/snapshot.ts'
 import { chatRuntimeRef, type RevealSubagentCardResult } from '../chat-runtime.ts'
@@ -28,7 +29,20 @@ import { anchorHrefForExternalOpen } from '../open-external.ts'
 import { imageSlotOf } from './image-slot.ts'
 import type { DensityTier } from '../../chat-settings.ts'
 import { effectiveTierOf } from '../density.ts'
-import { buildStandardFolds, type StandardFold } from './standard-fold-build.ts'
+import { buildStandardFolds, foldPartOfNode, type StandardFold } from './standard-fold-build.ts'
+import { groupToolRuns, type ToolRunSegment } from './tool-run-groups.ts'
+import { mergeReadToolRuns, type ToolMergeEntry, type ToolMergeGroup } from './tool-run-merge.ts'
+import { ToolRunMergeRow } from './ToolRunMergeRow.tsx'
+import { toolFailed } from './turn-fold-summary.ts'
+import { basenameOf } from '@corum/corum-ui-base/client'
+import { filePathFromArgs } from '../toolviews/file-tool-card.ts'
+import {
+  filterChatStreamOrder, formatMessageTime, hasRenderableAssistantBlocks, isRenderableStreamNode,
+} from './stream-visibility.ts'
+import { AgentHeader } from './AssistantMarkdown.tsx'
+import { computeTurnFoldPlan, type TurnFoldPlan } from './live-fold.ts'
+import { isSubagentDelegationTool } from '../contract/turn-process.ts'
+import { foldProcessForDensity } from '../density.ts'
 
 const FOLLOW_THRESHOLD = 24
 /** 定位子卡时最多向前翻几页（超出就如实报 not-loaded，由调用方退化处理）。 */
@@ -109,7 +123,7 @@ function pagingAnchor(list: HTMLElement, scrollport: HTMLElement): HTMLElement |
     }
   }
   const rows = list.querySelectorAll<HTMLElement>(
-    '[data-chat-flow] > [data-chat-flow-key]:not(:empty):not([hidden])',
+    '[data-chat-flow] [data-chat-flow-key]:not(:empty):not([hidden])',
   )
   let low = 0
   let high = rows.length
@@ -219,16 +233,273 @@ function TurnStatus({ startTime, t }: {
   )
 }
 
-type ChatNodeListProps = Omit<ComponentProps<typeof ChatNodeSeat>, 'nodeKey' | 'commitMembers'> & {
+type ChatNodeListProps = Omit<ComponentProps<typeof ChatNodeSeat>, 'nodeKey' | 'commitMembers' | 'foldPlan'> & {
   readonly order: readonly string[]
   readonly nodeStore: ChatNodeStore
+  /** 节点内容/状态版本信号（每次 Chat 快照发布换新引用），驱动折叠方案在运行中实时重算。 */
+  readonly snapshot: ChatSnapshot
 }
 
-const ChatNodeList = memo(function ChatNodeList({ order, nodeStore, ...seatProps }: ChatNodeListProps) {
-  return order.map((nodeKey) => (
-    <ChatNodeSeat key={nodeKey} nodeKey={nodeKey} {...seatProps} />
-  ))
+/**
+ * 顶层工具行分组判定（与 `ChatNodeSeat` 的 processHidden 同源：直接读 `TurnFoldPlan.hiddenKeys`）。
+ */
+interface SeatVisibility {
+  /** 该座位是否被 Turn 过程折叠隐藏（`hidden="until-found"`，computed display:none）。 */
+  readonly processHidden: boolean
+  /** 该节点是否真实渲染 `.flowItem`（与 `ChatNodeSeat` 返回 null 的判据一致）。 */
+  readonly renderable: boolean
+  /** 是否为可进入顶层工具组的工具节点。 */
+  readonly groupableTool: boolean
+}
+
+function seatVisibilityOf(
+  nodeKey: string,
+  nodeStore: ChatNodeStore,
+  plan: TurnFoldPlan | undefined,
+): SeatVisibility {
+  const node = nodeStore.get(nodeKey)
+  if (node === undefined || !isRenderableStreamNode(node)) {
+    return { processHidden: false, renderable: false, groupableTool: false }
+  }
+  const processHidden = plan?.hiddenKeys.has(nodeKey) ?? false
+  let groupableTool = node.kind === 'tool-call'
+  if (groupableTool) {
+    const data = node.data as { root?: { name?: unknown; call?: { name?: unknown } } } | undefined
+    const toolName = typeof data?.root?.call?.name === 'string'
+      ? data.root.call.name
+      : typeof data?.root?.name === 'string' ? data.root.name : ''
+    if (isSubagentDelegationTool(toolName)) groupableTool = false
+  }
+  return { processHidden, renderable: true, groupableTool: groupableTool && !processHidden }
+}
+
+/** 一轮的 Agent 头信息（消息时间、插入位置 key、排在座位前还是控制节点前）。 */
+interface AgentTurnHead {
+  readonly turn: number
+  readonly timeText: string
+  /** 插在该 key **之前**。 */
+  readonly beforeKey: string
+  /** `turn-process` = 插在该轮组行之前（最稳落点）；`seat` = 插在该轮第一个可见回复座位之前。 */
+  readonly anchor: 'turn-process' | 'seat'
+}
+
+function computeAgentTurnHeads(
+  order: readonly string[],
+  nodeStore: ChatNodeStore,
+): Map<string, AgentTurnHead> {
+  interface TurnInfo {
+    turn: number
+    firstAssistantTime?: number
+    answerTime?: number
+    processKey?: string
+    firstRenderableStepKey?: string
+  }
+  const turns = new Map<number, TurnInfo>()
+  for (const key of order) {
+    const node = nodeStore.get(key)
+    if (node === undefined || !isRenderableStreamNode(node)) continue
+    const location = node.location
+    const turn = location.kind === 'turn' || location.kind === 'step' ? location.turn.turn : undefined
+    if (turn === undefined) continue
+    let info = turns.get(turn)
+    if (info === undefined) {
+      info = { turn }
+      turns.set(turn, info)
+    }
+    if (node.kind === 'turn-process') {
+      if (info.processKey === undefined) info.processKey = key
+    } else if (node.kind === 'assistant-step') {
+      const data = (node as import('../contract/chat-nodes.ts').ChatNode<'assistant-step'>).data
+      info.firstAssistantTime ??= data.time
+      const visible = hasRenderableAssistantBlocks(
+        data.blocks,
+        data.status === 'running',
+        data.status === 'interrupted',
+      )
+      if (visible) {
+        info.firstRenderableStepKey ??= key
+      }
+      if (data.step !== undefined && (data.blocks.some(b => b.kind === 'text' && b.text.trim() !== '') || data.status === 'interrupted')) {
+        info.answerTime ??= data.time
+      }
+    }
+  }
+  const out = new Map<string, AgentTurnHead>()
+  for (const info of turns.values()) {
+    // 若该轮还没有任何 assistant 活动（既无思考也无可见回复），不挂空 Agent 头。
+    if (info.firstAssistantTime === undefined) continue
+    const time = info.answerTime ?? info.firstAssistantTime
+    const timeText = formatMessageTime(time)
+    const head: Omit<AgentTurnHead, 'beforeKey'> = { turn: info.turn, timeText, anchor: 'seat' }
+    // 优先插在该轮 `turn-process` 组行节点之前（在折叠之上、DOM 顺序在 `[data-turn-process]` 前）。
+    // 若该轮组行节点因「无可见折叠内容」不渲染，则改插在第一个可见 assistant-step 之前。
+    // 判断组行是否会出现：标准档/紧凑档都依赖闭窗，这里用更稳的判定 —— 只要组行座位会挂载
+    // 可见按钮即可；为做到「100% 不出现孤悬在后的 Agent 头」，插入逻辑放到渲染阶段判断。
+    if (info.processKey !== undefined) {
+      out.set(info.processKey, { ...head, beforeKey: info.processKey, anchor: 'turn-process' })
+    } else if (info.firstRenderableStepKey !== undefined) {
+      out.set(info.firstRenderableStepKey, { ...head, beforeKey: info.firstRenderableStepKey, anchor: 'seat' })
+    }
+  }
+  return out
+}
+
+const ChatNodeList = memo(function ChatNodeList({
+  order, nodeStore, snapshot, historyIncomplete, tierOfTurn, standardFold, useStore, cwd, t, ...seatProps
+}: ChatNodeListProps) {
+  const turnProcesses = useStore(s => s.turnProcesses)
+  // 闭轮标准档判决：`snapshot` 入依赖确保运行中每步状态变化（tool-call → tool-result）都会刷新。
+  const effectiveStandardFold = useMemo(
+    () => buildStandardFolds(order, nodeStore),
+    [order, nodeStore, snapshot],
+  )
+  const foldPlans = useMemo(
+    () => computeTurnFoldPlan(order, nodeStore, historyIncomplete, tierOfTurn, effectiveStandardFold, turnProcesses),
+    [order, nodeStore, snapshot, historyIncomplete, tierOfTurn, effectiveStandardFold, turnProcesses],
+  )
+  const visibility = useMemo<ReadonlyMap<string, SeatVisibility>>(() => {
+    const map = new Map<string, SeatVisibility>()
+    for (const key of order) {
+      const node = nodeStore.get(key)
+      const loc = node?.location
+      const turn = loc !== undefined && (loc.kind === 'turn' || loc.kind === 'step') ? loc.turn.turn : undefined
+      map.set(key, seatVisibilityOf(key, nodeStore, turn === undefined ? undefined : foldPlans.get(turn)))
+    }
+    return map
+  }, [order, nodeStore, foldPlans])
+
+  const segments = useMemo<readonly ToolRunSegment[]>(() => {
+    return groupToolRuns(
+      order,
+      key => visibility.get(key)?.groupableTool ?? false,
+      // 已被折叠隐藏（display:none）或根本不渲染的非工具座位对 flex 布局完全透明，不打断连续工具段。
+      key => visibility.get(key)?.processHidden || visibility.get(key)?.renderable === false,
+    )
+  }, [order, visibility])
+
+  const agentHeads = useMemo(
+    () => computeAgentTurnHeads(order, nodeStore),
+    [order, nodeStore, snapshot],
+  )
+  // 若某轮组行座位最终不显示按钮，把该轮 Agent 头挪到第一个可见座位前（绝不挂在折叠组下面）。
+  const headInsertion = useMemo(() => {
+    const map = new Map<string, { timeText: string; turn: number }>()
+    for (const [anchorKey, head] of agentHeads) {
+      if (head.anchor === 'turn-process') {
+        const vis = visibility.get(anchorKey)
+        const plan = foldPlans.get(head.turn)
+        if (plan !== undefined && plan.groupRow && vis !== undefined) {
+          map.set(anchorKey, { timeText: head.timeText, turn: head.turn })
+          continue
+        }
+        // 组行不会显示 → 插到该轮第一个可见 assistant-step 之前。
+        for (const key of order) {
+          const n = nodeStore.get(key)
+          if (n === undefined || n.kind !== 'assistant-step') continue
+          const loc = n.location
+          const t = loc.kind === 'turn' || loc.kind === 'step' ? loc.turn.turn : undefined
+          if (t !== head.turn || !visibility.get(key)?.renderable) continue
+          map.set(key, { timeText: head.timeText, turn: head.turn })
+          break
+        }
+      } else {
+        map.set(anchorKey, { timeText: head.timeText, turn: head.turn })
+      }
+    }
+    return map
+  }, [agentHeads, foldPlans, nodeStore, order, visibility])
+
+  const renderSeat = (nodeKey: string) => {
+    const head = headInsertion.get(nodeKey)
+    const node = nodeStore.get(nodeKey)
+    const loc = node?.location
+    const turn = loc !== undefined && (loc.kind === 'turn' || loc.kind === 'step') ? loc.turn.turn : undefined
+    return (
+      <Fragment key={nodeKey}>
+        {head !== undefined && (
+          <div className={css.flowItem} data-chat-turn={head.turn} data-agent-turn-head-item={head.turn}>
+            <AgentHeader time={head.timeText} />
+          </div>
+        )}
+        <ChatNodeSeat
+          nodeKey={nodeKey}
+          historyIncomplete={historyIncomplete}
+          tierOfTurn={tierOfTurn}
+          standardFold={effectiveStandardFold}
+          foldPlan={turn === undefined ? undefined : foldPlans.get(turn)}
+          useStore={useStore}
+          t={t}
+          {...seatProps}
+        />
+      </Fragment>
+    )
+  }
+
+  return segments.map((segment) => {
+    if (segment.type !== 'run') {
+      return segment.keys.map(renderSeat)
+    }
+    const toolCount = segment.keys.filter(key => visibility.get(key)?.groupableTool).length
+    // T3 `KbNB5`：段内连续、都成功的可见 read ≥ 2 合成一行，放在被合并成员的原位置；
+    // 透明节点仍按原位渲染（自身 `hidden="until-found"` 不占高度，并保住 find-in-page 揭示）。
+    const isTransparentInSegment = (key: string): boolean => {
+      const vis = visibility.get(key)
+      return vis?.processHidden === true || vis?.renderable === false
+    }
+    const entryOf = (key: string): ToolMergeEntry | undefined => {
+      const node = nodeStore.get(key)
+      if (node === undefined || node.kind !== 'tool-call') return undefined
+      const root = (node.data as { root?: { name?: unknown; argsRaw?: unknown; call?: { name?: unknown; argsRaw?: string } } } | undefined)?.root
+      const argsRaw = root === undefined || root === null
+        ? ''
+        : 'kind' in root && root.kind === 'tool-result'
+          ? (root.call?.argsRaw ?? '')
+          : (typeof root.argsRaw === 'string' ? root.argsRaw : '')
+      const filePath = filePathFromArgs(argsRaw)
+      return {
+        key,
+        part: foldPartOfNode('tool-call', node.data),
+        isTool: true,
+        failed: toolFailed(node.data),
+        // 副文案用纯 basename（对齐设计稿 O1XavJ 的 `INDEX.md · Header.tsx · AGENTS.md`），
+        // 不用 cwd 相对化 —— cwd 常是会话子目录，外部文件会原样留下完整绝对路径挤爆 ellipsis。
+        fileName: filePath === undefined ? undefined : basenameOf(filePath),
+      }
+    }
+    const merges = mergeReadToolRuns(segment.keys, entryOf, isTransparentInSegment)
+    const mergeAtAnchor = new Map<number, ToolMergeGroup>()
+    const mergedMemberKeys = new Set<string>()
+    for (const group of merges) {
+      mergeAtAnchor.set(group.anchorIndex, group)
+      for (const key of group.memberKeys) mergedMemberKeys.add(key)
+    }
+    const children = []
+    for (let i = 0; i < segment.keys.length; i++) {
+      const merge = mergeAtAnchor.get(i)
+      if (merge !== undefined) {
+        children.push(
+          <ToolRunMergeRow
+            key={merge.key}
+            count={merge.count}
+            fileNames={merge.fileNames}
+            anchorKey={merge.memberKeys[0] ?? merge.key}
+            t={t}
+          />,
+        )
+        continue
+      }
+      const key = segment.keys[i]
+      if (key === undefined || mergedMemberKeys.has(key)) continue
+      children.push(renderSeat(key))
+    }
+    return (
+      <div key={segment.key} className={css.toolRun} data-tool-run={toolCount}>
+        {children}
+      </div>
+    )
+  })
 })
+
 
 /**
  * The chat view slot entry: pure component over the composed props; each
@@ -248,8 +519,17 @@ export function ChatView({
     getAgentName().then((name) => { if (alive) setAgentName(name) }).catch(() => { /* 查询失败回退通用文案 */ })
     return () => { alive = false }
   }, [getAgentName])
-  const order = useChat(s => s.order)
-  const nodeStore = useChat(s => s.nodes)
+  // 订阅整份 Chat 快照：ChatSnapshotBuilder 每次发布都会返回新引用（即使 `order` 与 `nodes` store
+  // 引用不变、只有某个工具从 tool-call 变 tool-result）。用它驱动运行中折叠实时重算，
+  // 否则 `useChat(s => s.nodes)` 引用恒定会让「边跑边收」只在组行数变化时才刷新。
+  const chatSnapshot = useChat(s => s)
+  const snapshotOrder = chatSnapshot.order
+  const nodeStore = chatSnapshot.nodes
+  // 主信息流视图层过滤：context / system-prompt 只从可见列表去掉，不动 snapshot.nodes / order。
+  const order = useMemo(
+    () => filterChatStreamOrder(snapshotOrder, key => nodeStore.get(key)),
+    [snapshotOrder, nodeStore],
+  )
   // The rail's items are accumulated in the Chat snapshot, so this selector is
   // both the data and its change signal: the array identity moves only when a
   // Turn enters, leaves, or changes its preview.
@@ -305,6 +585,24 @@ export function ChatView({
       && timeline.turns.get(pin.turn)?.status === 'closed'),
     [densityPins, density, timeline],
   )
+  /**
+   * D10 定稿（`C6Dcu`）：提示条文案要写**原档名**（「前面 5 轮仍按「标准」档显示」），
+   * 弹窗标题/正文写**当前档名**（「把前面 5 轮也改成「紧凑」？」）。旧档名从
+   * `densityPins` 的 pin.tier 算；多种旧档混杂时取数量最多的那一档。
+   */
+  const densityLabelKey = useCallback((tier: DensityTier): 'density.compact' | 'density.standard' | 'density.full' => (
+    tier === 'compact' ? 'density.compact' : tier === 'full' ? 'density.full' : 'density.standard'
+  ), [])
+  const staleTierLabel = useMemo(() => {
+    let best: DensityTier = 'standard'
+    let bestCount = -1
+    for (const tier of new Set(staleTurns.map(pin => pin.tier))) {
+      const count = staleTurns.filter(pin => pin.tier === tier).length
+      if (count > bestCount) { bestCount = count; best = tier }
+    }
+    return t(densityLabelKey(best))
+  }, [densityLabelKey, staleTurns, t])
+  const currentTierLabel = t(densityLabelKey(density))
 
   /**
    * 标准档（默认档）的**部分折叠**判决：每轮保留哪些步骤、折叠多少（设计源
@@ -980,7 +1278,7 @@ export function ChatView({
     <AgentNameContext.Provider value={agentName}>
     <MarkdownDelegateProvider {...markdownDelegate}>
     <div className={css.root}>
-      <div ref={listRef} className={css.scroll} onClick={onScrollClick}>
+      <div ref={listRef} className={css.scroll} data-chat-scroll="" onClick={onScrollClick}>
         <TurnNavigator
           items={railItems}
           activeTurn={activeTurn}
@@ -1006,8 +1304,9 @@ export function ChatView({
               显式入口 —— 点它走二次确认后才重排（设计稿正文规则，未画图）。 */}
           {staleTurns.length > 0 && (
             <div className={css.densityHint} data-density-stale={staleTurns.length}>
+              <Layers className={css.densityHintIcon} size={13} strokeWidth={2} aria-hidden />
               <span className={css.densityHintText}>
-                {t('density.staleHistory', { count: staleTurns.length })}
+                {t('density.staleHistory', { count: staleTurns.length, tier: staleTierLabel })}
               </span>
               <button
                 type="button"
@@ -1021,6 +1320,7 @@ export function ChatView({
           <ChatNodeList
             order={order}
             nodeStore={nodeStore}
+            snapshot={chatSnapshot}
             useChatNode={useChatNode}
             useChatNodeProcess={useChatNodeProcess}
             historyIncomplete={hasMore}
@@ -1095,33 +1395,16 @@ export function ChatView({
           宿主类名改名而静默失效；槽注册是同一效果且不依赖 DOM 结构。 */}
       {/* 「应用到全部 N 轮」二次确认（`T6gd1` D1=A）：确认才重排历史。 */}
       {confirmDensityApply && (
-        <Modal
-          open
-          onClose={() => { setConfirmDensityApply(false) }}
-          closeLabel={t('close')}
-          title={t('density.applyAllTitle', { count: staleTurns.length })}
-          description={t('density.applyAllDescription', { count: staleTurns.length })}
-          footer={(
-            <>
-              <Button
-                variant="outline"
-                className={css.modalAction}
-                onClick={() => { setConfirmDensityApply(false) }}
-              >
-                {t('cancel')}
-              </Button>
-              <Button
-                variant="primary"
-                className={css.modalAction}
-                onClick={() => {
-                  actions.clearDensityPins()
-                  setConfirmDensityApply(false)
-                }}
-              >
-                {t('density.applyAllConfirm')}
-              </Button>
-            </>
-          )}
+        <DensityConfirmDialog
+          title={t('density.applyAllTitle', { count: staleTurns.length, tier: currentTierLabel })}
+          body={t('density.applyAllDescription', { count: staleTurns.length, tier: currentTierLabel })}
+          cancelLabel={t('cancel')}
+          applyLabel={t('density.applyAllConfirm')}
+          onCancel={() => { setConfirmDensityApply(false) }}
+          onApply={() => {
+            actions.clearDensityPins()
+            setConfirmDensityApply(false)
+          }}
         />
       )}
       {fileOpenError !== null && (
@@ -1165,5 +1448,45 @@ function FileOpenErrorDialog({
         </>
       )}
     />
+  )
+}
+
+/**
+ * D10 二次确认弹窗（设计稿 `C6Dcu` `v4b1NO`）：380 宽直角弹窗，Esc / 点遮罩 = 取消。
+ * 不复用通用 `Modal`（那是 380 圆角+D24 版面），按 `C6Dcu` 节点样式 1:1 渲染。
+ */
+function DensityConfirmDialog({
+  title, body, cancelLabel, applyLabel, onCancel, onApply,
+}: {
+  title: string
+  body: string
+  cancelLabel: string
+  applyLabel: string
+  onCancel: () => void
+  onApply: () => void
+}) {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      onCancel()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => { window.removeEventListener('keydown', onKey) }
+  }, [onCancel])
+  return (
+    <div
+      className={css.densityDialogOverlay}
+      onMouseDown={(event) => { if (event.target === event.currentTarget) onCancel() }}
+    >
+      <div className={css.densityDialog} role="dialog" aria-modal="true" aria-label={title}>
+        <span className={css.densityDialogTitle}>{title}</span>
+        <span className={css.densityDialogBody}>{body}</span>
+        <div className={css.densityDialogActions}>
+          <button type="button" className={css.densityDialogCancel} onClick={onCancel}>{cancelLabel}</button>
+          <button type="button" className={css.densityDialogApply} onClick={onApply}>{applyLabel}</button>
+        </div>
+      </div>
+    </div>
   )
 }

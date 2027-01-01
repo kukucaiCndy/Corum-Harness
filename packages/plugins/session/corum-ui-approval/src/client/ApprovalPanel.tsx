@@ -1,6 +1,6 @@
 /** 会话流内的一张待审批卡（设计源 `AI 会话.pen` → `pg00400` 定稿 vP9D1）。 */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ShieldAlert } from 'lucide-react'
+import { Terminal } from 'lucide-react'
 import { revealApproval } from './approval-visibility.ts'
 import type { ApprovalComposerProps, PendingApproval } from './contract/slots.ts'
 import css from './ApprovalPanel.module.css'
@@ -66,7 +66,7 @@ function ApprovalFlow({ pending, detail, t }: {
     <div className={css.root} data-approval-key={pending.key}>
       <div className={css.card} ref={cardRef} data-approval-card="true">
         <div className={css.head}>
-          <ShieldAlert size={14} strokeWidth={2} className={css.headIcon} aria-hidden="true" />
+          <Terminal size={14} strokeWidth={2} className={css.headIcon} aria-hidden="true" />
           <span className={css.tool}>{pending.toolName}</span>
           <span className={css.why}>{t('headline.why')}</span>
           <span className={css.spacer} />

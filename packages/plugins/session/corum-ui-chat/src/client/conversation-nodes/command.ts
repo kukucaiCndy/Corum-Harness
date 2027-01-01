@@ -197,7 +197,41 @@ export const commandDefinition: ConversationNodeDefinition<CommandState> = {
   start: (_context, match) => ({ command: commandFromRun(match) }),
   update: (context, match) => {
     if (match.event.type === 'command/done') {
-      return { ...context.state, command: commandFromDone(match, context.state.command) }
+      const done = commandFromDone(match, context.state.command)
+      const prevOutcome = context.state.command.outcome
+      // Keep the specific compaction failure copy when a generic trailing command/done lands after it.
+      if (match.event.data.kind === 'error' && prevOutcome?.kind === 'error'
+        && prevOutcome.text !== undefined
+        && (prevOutcome.text === '没有可压缩的新内容，本次压缩已终止' || prevOutcome.text.startsWith('压缩未完成：'))) {
+        return { ...context.state, command: { ...done, outcome: prevOutcome } }
+      }
+      if (match.event.data.kind === 'error' && context.state.command.name === 'compact') {
+        const o = done.outcome
+        if (o !== null && o.text !== undefined
+          && /could not produce a useful summary|no text summary content/i.test(o.text)) {
+          return {
+            ...context.state,
+            command: { ...done, outcome: { ...o, text: '没有可压缩的新内容，本次压缩已终止' } },
+          }
+        }
+      }
+      return { ...context.state, command: done }
+    }
+    // Some failed compactions emit `compaction/end` with `error` and NO `command/done`.
+    // Settle the command outcome so the card stops showing the running summary forever.
+    if (match.event.type === 'compaction/end'
+      && context.state.command.outcome === null
+      && typeof match.event.data.error === 'string'
+      && match.event.data.error !== '') {
+      const error = match.event.data.error
+      const text = error.includes('no text summary content')
+        ? '没有可压缩的新内容，本次压缩已终止'
+        : `压缩未完成：${error.slice(0, 200)}`
+      const previous = context.state.command
+      return {
+        ...updateCompactionState(context.state, match),
+        command: { ...previous, outcome: { kind: 'error', text } },
+      }
     }
     return updateCompactionState(context.state, match)
   },

@@ -3,8 +3,8 @@
  *
  * - **入口**：会话顶栏右端一颗 · lucide `activity` 18px，按钮 28×28 直角；
  *   普通标题栏、子 Agent 面包屑态、浮窗位置恒定；
- * - **门禁**：**仅在**「设置 → 高级 → 开发者模式」开启时渲染（关闭时按钮消失、
- *   区域自动收起 —— 默认外观回到「只有会话标题」）；
+ * - **门禁**：**恒显**（Q2 用户 2026-12-26 拍板：顶栏右侧只放恒显轨迹钮，
+ *   密度 seg 移出顶栏；开发者模式门禁已取消）；
  * - **动作**：toggle 右侧轨迹区域（开 ⇄ 收）；展开态按钮转激活态
  *   （底 `$brand-accent 20%` = `$brand-bg`、图标转强调色）。
  *
@@ -23,7 +23,6 @@
  */
 import { Activity } from 'lucide-react'
 import type { ReactElement } from 'react'
-import { useDeveloperMode } from './developer-mode.ts'
 import css from './TrajectoryButton.module.css'
 
 /** 轨迹按钮 props（由 occupant 注入：切换开合 + 当前是否展开）。 */
@@ -39,12 +38,9 @@ export interface TrajectoryButtonProps {
 /**
  * 会话顶栏轨迹按钮。
  * @param props - 见 {@link TrajectoryButtonProps}。
- * @returns 按钮，或开发者模式关闭时的 null。
+ * @returns 按钮，或空态（无会话）时的 null。
  */
 export function TrajectoryButton({ onToggle, active, hasSession = true }: TrajectoryButtonProps): ReactElement | null {
-  const developerMode = useDeveloperMode()
-  // 门禁：开发者模式关闭 ⇒ 按钮消失（vfglL「门禁」规则）。
-  if (!developerMode) return null
   // 空态（无会话）：不渲染按钮（设计稿「空态」规则：无当前会话时区域只给一行空态）。
   if (!hasSession) return null
   return (

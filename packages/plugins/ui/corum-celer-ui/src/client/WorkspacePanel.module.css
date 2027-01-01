@@ -1,6 +1,7 @@
-/* WorkspacePanel —— design.lib.pen C 段 ⑦ 面板内容区（编辑器 615 + 资源管理器 210）1:1。
-   规格：文件 tab 条 36（pad [0,8] gap 4）· file-tab r6 pad [0,8] gap 6 · name fs 11.5 ·
-   内容区 772 pad [0,24] gap 6 · 资源管理器 210 $bg-deep pad [0,12]。 */
+/* WorkspacePanel —— 编辑器面板（编辑器列 + 资源管理器列）面板内两处空态。
+   旧 design.lib.pen `F8drI` / `KCmdi` 已移除并迁至 `编辑器.pen` §06：
+   未打开文件 `Kfhv2`（$bg-deep · pad 24 · 居中；empty-col gap 18）·
+   未打开文件夹 `bnElO`（pad 16 · gap 6）。右区整体空态 `vSKbj` 在 PanelContainer。 */
 
 .workspace {
   display: flex;
@@ -82,7 +83,7 @@
   background: transparent;
 }
 
-/* 内容区（编辑器 / 预览）：设计稿 pad [0,24] gap 6 · jc=center ai=center · hint fs12 $label-secondary */
+/* 内容区（编辑器 / 预览）：fill × fill · vertical · gap 6 · jc=center ai=center（VNVGa） */
 .editorContent {
   display: flex;
   flex-direction: column;
@@ -94,10 +95,61 @@
   align-items: center;
   justify-content: center;
 }
-.contentHint {
-  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+
+/* ── ① 空态 · 未打开文件（编辑器.pen `Kfhv2`）── */
+
+.emptyFileState {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  padding: 24px;
+  box-sizing: border-box;
+  align-items: center;
+  justify-content: center;
+  background: var(--celer-bg-deep);
+  border-radius: 0;
+}
+.emptyCol {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+}
+.watermark {
+  width: 64px;
+  height: 64px;
+  opacity: 0.16;
+}
+.shortcuts {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.shortcut {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.shortcutKey {
+  width: 44px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10.5px;
+  font-weight: 400;
+  text-align: right;
+  color: var(--celer-label-tertiary);
+}
+.shortcutLabel {
+  width: 60px;
+  font-family: 'Inter', -apple-system, 'PingFang SC', sans-serif;
+  font-size: 12px;
+  font-weight: 400;
   color: var(--celer-label-secondary);
-  text-align: center;
+}
+.emptyTip {
+  font-family: 'Inter', -apple-system, 'PingFang SC', sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  color: var(--celer-label-tertiary);
 }
 
 /* ── slot · 资源管理器（工作区常驻列 210）：$bg-deep · pad [0,12] ── */
@@ -137,10 +189,59 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.explorerHint {
-  margin-top: auto;
-  padding: calc(10px * var(--corum-density-scale, 1)) 0;
-  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+
+/* ── ② 空态 · 未打开文件夹（编辑器.pen `bnElO`：fill × fill · pad 16 · gap 6）── */
+
+.explorerEmpty {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  gap: 6px;
+  padding: 16px;
+  box-sizing: border-box;
+  border-radius: 0;
+}
+.explorerEmptyHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.explorerEmptyTitle {
+  font-family: 'Inter', -apple-system, 'PingFang SC', sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--celer-label-secondary);
+}
+.explorerEmptyDesc {
+  width: 100%;
+  font-family: 'Inter', -apple-system, 'PingFang SC', sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  line-height: 1.5;
   color: var(--celer-label-tertiary);
-  text-align: center;
+}
+.explorerLink {
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  font-family: 'Inter', -apple-system, 'PingFang SC', sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  color: var(--celer-brand-accent);
+  cursor: pointer;
+  text-align: left;
+}
+.explorerLink:disabled {
+  cursor: default;
+}
+.explorerLink:disabled:not([data-open-folder='true']) {
+  opacity: 0.6;
+}
+.explorerError {
+  font-size: 10.5px;
+  color: var(--celer-brand-accent);
 }

@@ -1,0 +1,100 @@
+/* `编辑器.pen` 行 15：`Kfhv2` / `Xz3qe` 主区空态（逐值按全字段 dump）。 */
+
+.emptyState {
+  width: 100%;
+  height: 100%;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  padding: 24px;
+  box-sizing: border-box;
+  background: var(--corum-bg-deep);
+  border-radius: 0;
+}
+
+.emptyCol {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+}
+
+.watermark {
+  width: 64px;
+  height: 64px;
+  opacity: 0.16;
+  flex: none;
+}
+
+.shortcuts {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+/* 稿面 shortcut 行：gap 12、alignItems center、纯文本（无 kbd 背景/边框/圆角）。 */
+.shortcut {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+}
+
+.shortcutKey {
+  width: 44px;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  text-align: right;
+  color: var(--dsw-alias-label-tertiary);
+  background: transparent;
+}
+
+.shortcutLabel {
+  width: 60px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.emptyTip {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* `FHLi4`「打开文件夹…」：fill `$accent-tint` + stroke `$brand-accent` 1px（inner）+ r0 + pad[6,14] + gap 6。
+   box-sizing border-box 使 1px inner 描边不占外尺寸，与 pen strokeAlignment:inner 一致。 */
+.openFolderBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 14px;
+  box-sizing: border-box;
+  background: var(--corum-accent-tint);
+  border: 1px solid var(--corum-brand-accent);
+  border-radius: 0;
+  color: var(--corum-brand-accent);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.openFolderBtn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.openFolderBtn svg {
+  color: var(--corum-brand-accent);
+  flex: none;
+}

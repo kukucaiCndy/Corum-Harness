@@ -27,11 +27,13 @@ import type { EditorApiRef, EditorColumnInjected, ProjectEditorState } from './e
 import { createBuiltinBrowserPanelBus } from './editor/builtin-browser-signal.ts'
 import { isFloatingWindow } from './window-role.ts'
 import { createCorumEditor, createEditorReadySource, type CorumEditorService } from './editor/corum-editor.ts'
+import { createCorumReviewSync, type CorumReviewSyncService } from './editor/review-sync.ts'
 import { createFontPrefs, setFontPrefsInstance, type FontPrefsStore } from './editor/font-prefs.ts'
 import { createDisplayPrefs, setDisplayPrefsInstance, type DisplayPrefsStore } from './editor/display-prefs.ts'
 import { createCorumFsClient, type CorumFsClient } from './editor/corum-fs-client.ts'
+import { createCorumTerminalClient } from './editor/corum-terminal-client.ts'
 import type { FsEntry } from './editor/ExplorerPane.tsx'
-import { createWorkspaceSource } from './editor/project-workspace.ts'
+import { createManualWorkspaceSource } from './editor/project-workspace.ts'
 import { workspaceRelativePath } from '../shared/preview-path.ts'
 import { resolveProjectRoot } from '../shared/project-root.ts'
 
@@ -58,6 +60,14 @@ declare module '@deepseek-ai/cordis' {
      * （dev-conventions §2.4 红线 2/3）。
      */
     corumEditor: CorumEditorService
+    /**
+     * S22 第三阶段「AI 修改审查 · 与左侧 Review 卡双向同步」（cordis 服务，跨 bundle
+     * 单例）：编辑器侧发布「文件 → 待审 / 总块数」，Review 卡（corum-ui-chat）经收窄
+     * 能力接口只读 + 触发（acceptFile / rejectFile / acceptAll / rejectAll）。
+     * 状态归属在编辑器侧（只有它有 pre-image 与块切分能力）；实现见
+     * editor/review-sync.ts（红线 1：跨 bundle 共享状态必须是 cordis 服务）。
+     */
+    corumReviewSync: CorumReviewSyncService
     /**
      * fork（corum）P2-8：corumFs 的 11 个 RPC 封装服务（原散在 apply 闭包的注入面）。
      * 本包 provide；消费方经 inject 取（同 bundle 的 EditorColumn 仍走注入面，行为不变）。
@@ -175,12 +185,15 @@ export function apply(ctx: Context): void {
     // 供任意 bundle inject；本 bundle 的 EditorColumn 注入面经同一实例转调。
     const corumFs = createCorumFsClient(connection)
     editorCtx.provide('corumFsClient', corumFs)
+    // S7 底部终端：host corumTerminal RPC + 'corum/terminal/output'·'corum/terminal/exit' 推送。
+    const corumTerminal = createCorumTerminalClient(connection, editorCtx.remote)
 
     // ── 资源管理器根目录跟随当前工作区/会话（2026-09-04 用户定调：空态不该
     // 默认打开 host cwd——树/编辑器必须关联当前项目/任务
     // 的工作区）。优先级：**当前选中会话的 cwd** > 该会话所属工作区的 path；
-    // **都没有（未打开项目/无会话）→ 广播空态**（资源管理器显示「未打开项目」
-    // 提示，不开 host cwd）。
+    // **都没有（未打开项目/无会话）→ 广播空态**（资源管理器显示「未打开文件夹」
+    // 空态，不开 host cwd）。用户在空态里手动「打开文件夹…」后进入手动覆盖态，
+    // 不再随会话事件被冲回会话 cwd。
     //
     // 「当前选中会话」的读法（2026-11 修）：rc3 的 `ISessions.list` 快照**只有**
     // `{ ids, byId, phase, projectionsBySession }`，**没有 `current` 字段**（官方把
@@ -207,7 +220,7 @@ export function apply(ctx: Context): void {
     const mainSelection = (editorCtx.get('corumNavigation') as {
       selection: { subscribe: (fn: () => void) => () => void; getSnapshot: () => { sessionId?: string } }
     } | undefined)?.selection
-    const workspaceRootSnapshot = createWorkspaceSource(async root => {
+    const workspaceRootSnapshot = createManualWorkspaceSource(async root => {
       const result = await corumFs.setRoot(root)
       return result
     })
@@ -217,13 +230,13 @@ export function apply(ctx: Context): void {
      *
      * 判据收在纯函数 `resolveProjectRoot`（`../shared/project-root.ts`）：会话行带
      * cwd 就用它；不带时按工作区注册表的 `sessionIds` 反查；**没有当前会话 → 空态**。
-     * 此前的实现读 `sessions.list.getSnapshot().current`（rc3 快照没有该字段，恒
-     * undefined）⇒ 每次回落 `workspaces.items[0]`，而它是**按创建时间倒序**的第一条
-     * ⇒ 编辑器永远停在最新创建的工作区，与当前对话无关（用户报障的现象）。
+     * 手动「打开文件夹…」覆盖优先（用户裁决 2026-12-30）：`manualOverride` 为真时
+     * `syncSessionRoot` 返回手动根不跟随会话；清除覆盖（`clearManualOverride()`）后
+     * 立即重跑 syncRoot 恢复跟随会话。
      */
     const syncRoot = (): void => {
       const sessionId = mainSelection?.getSnapshot().sessionId
-      workspaceRootSnapshot.select(resolveProjectRoot({
+      workspaceRootSnapshot.syncSessionRoot(resolveProjectRoot({
         sessionId,
         sessionsById: sessionsSvc?.list.getSnapshot().byId ?? {},
         workspaces: workspacesSvc?.list.getSnapshot().items ?? [],
@@ -234,8 +247,8 @@ export function apply(ctx: Context): void {
     const unsubWorkspaces = workspacesSvc?.list.subscribe(syncRoot)
     const unsubSelection = mainSelection?.subscribe(syncRoot)
     const unsubGeneration = connection.generation.subscribe(() => {
-      const root = workspaceRootSnapshot.get().root
-      if (root !== null) workspaceRootSnapshot.select(root, true)
+      // 重连补 setRoot 走会话根同步通道（不把当前根误标成手动覆盖）。
+      workspaceRootSnapshot.syncSessionRoot(workspaceRootSnapshot.get().root, true)
     })
     editorCtx.effect(() => () => {
       unsubSessions?.()
@@ -315,6 +328,14 @@ export function apply(ctx: Context): void {
     // dispose 时自动撤销注册。
     editorCtx.provide('corumEditor', corumEditor)
 
+    // ── S22 第三阶段：AI 修改审查 ↔ 左侧 Review 卡双向同步（corumReviewSync 服务）──
+    // 状态归属在编辑器侧（EditorColumn 经 inject 面拿到本服务：发布待审块数 + 登记
+    // 接受/拒绝执行面）；Review 卡（corum-ui-chat）inject 本服务，经收窄能力接口只读 +
+    // 触发。红线 1：跨 bundle 共享状态只能走 cordis 服务（root reflect.store 单例），
+    // 不能用 window 全局 / 模块级单例。
+    const corumReviewSync = createCorumReviewSync()
+    editorCtx.provide('corumReviewSync', corumReviewSync)
+
     // ── 「请求在编辑器区显示内置浏览器面板」总线（见 builtin-browser-signal.ts）──
     // 监听装在**插件 apply**（每窗常驻），不是 EditorColumn —— 编辑器区默认隐藏，
     // 请求到达时 EditorColumn 往往还没挂载，装在组件里的监听会丢信号。
@@ -333,7 +354,11 @@ export function apply(ctx: Context): void {
           closeRegion: () => { editorCtx.layout.closeRegion('corum.editor') },
           showEditor: () => { editorCtx.layout.setRegionHidden('corum.editor', false) },
           editorApi: editorApiRef,
+          // S22 第三阶段：编辑器 ↔ Review 卡双向同步服务（编辑器发布待审块数、接收接受/拒绝）。
+          reviewSync: corumReviewSync,
           workspace: workspaceRootSnapshot,
+          // 清除手动选目录覆盖后立刻重算一次会话根，恢复随会话跟随。
+          clearManualWorkspaceOverride: () => { workspaceRootSnapshot.clearManualOverride(); syncRoot() },
           projectStates,
           // 「浏览器自动化」设置面板的「打开内置浏览器」：订阅即认领 pending，收到即
           // setBrowserOpen(true)（BrowserPanel 挂载后自己 open + 上报 bounds）。
@@ -344,10 +369,86 @@ export function apply(ctx: Context): void {
             listDir: async (path) => await corumFs.list(path),
           },
           readFile: async (path) => await corumFs.read(path),
+          // S20 项目级搜索（host 未重启升级前调用会返回明确 RPC 错误，面板如实展示）。
+          searchProject: async (query, options) => await corumFs.search(query, options),
           readBinary: async (path) => await corumFs.readBinary(path),
           // 视平面资源卫生：外部只读预览的 tab 关掉后撤销 host 侧登记。
           releaseExternalPreview: async (path) => await corumFs.releaseExternalPreview(path),
           writeFile: async (path, content) => await corumFs.write(path, content),
+          // S22 AI 修改审查：取当前会话文件的 Agent 改前 pre-image（host `corumReview/fileBefore`）。
+          // 无当前会话 / RPC 失败 / status 非 content|absent 一律返回 null ⇒ 编辑器侧隐藏审查横幅。
+          fetchReviewFileBefore: async (path) => {
+            const sessionId = mainSelection?.getSnapshot().sessionId
+            if (sessionId === undefined || sessionId === '') return null
+            // 编辑器侧路径带前导 `/`（workspaceRelativePath 产物）；host 的 touched 键是裸 git 相对路径 ⇒ 去掉前导 `/`。
+            const gitPath = path.replace(/^\/+/, '')
+            try {
+              const response = await connection.rpc.call('/api', 'corumReview/fileBefore', {
+                args: { sessionId, path: gitPath },
+              }) as { ok: boolean; value?: { exists: boolean; content: string; created: boolean; status?: 'content' | 'absent' | 'unavailable' | 'missing' }; error?: { message?: string } }
+              if (!response.ok || response.value === undefined) {
+                console.warn('[corum-desktop] corumReview/fileBefore failed:', response.error?.message)
+                return null
+              }
+              const value = response.value
+              return {
+                exists: value.exists,
+                content: value.content,
+                created: value.created,
+                status: value.status ?? (value.exists ? 'content' : 'missing'),
+              }
+            } catch (error) {
+              console.warn('[corum-desktop] corumReview/fileBefore threw:', error)
+              return null
+            }
+          },
+          // S22 拒绝可撤销（写盘前记撤销点；host `corumReview/recordReject`）。记录失败返回 null ⇒ 调用方不写盘。
+          recordReviewReject: async (input) => {
+            const sessionId = mainSelection?.getSnapshot().sessionId
+            if (sessionId === undefined || sessionId === '') return null
+            const gitPath = input.path.replace(/^\/+/, '')
+            try {
+              const response = await connection.rpc.call('/api', 'corumReview/recordReject', {
+                args: { sessionId, path: gitPath, afterContent: input.afterContent, rejectedContent: input.rejectedContent, hunkIds: [...input.hunkIds] },
+              }) as { ok: boolean; value?: { ok: boolean; recoveryId?: string; message?: string }; error?: { message?: string } }
+              if (!response.ok || response.value === undefined || !response.value.ok || typeof response.value.recoveryId !== 'string') {
+                console.warn('[corum-desktop] corumReview/recordReject failed:', response.error?.message ?? response.value?.message)
+                return null
+              }
+              return { recoveryId: response.value.recoveryId }
+            } catch (error) {
+              console.warn('[corum-desktop] corumReview/recordReject threw:', error)
+              return null
+            }
+          },
+          // S22 拒绝可撤销（按记录 id 把被拒块改回 Agent 改后的样子；host `corumReview/undoReject`）。
+          undoReviewReject: async (recoveryId) => {
+            try {
+              const response = await connection.rpc.call('/api', 'corumReview/undoReject', {
+                args: { recoveryId },
+              }) as { ok: boolean; value?: { ok: boolean; path?: string; content?: string; message?: string }; error?: { message?: string } }
+              if (!response.ok || response.value === undefined) {
+                console.warn('[corum-desktop] corumReview/undoReject failed:', response.error?.message)
+                return null
+              }
+              return { ok: response.value.ok, ...response.value.path !== undefined ? { path: response.value.path } : {}, ...response.value.content !== undefined ? { content: response.value.content } : {}, ...response.value.message !== undefined ? { message: response.value.message } : {} }
+            } catch (error) {
+              console.warn('[corum-desktop] corumReview/undoReject threw:', error)
+              return null
+            }
+          },
+          // 原生保存对话框走 window.corumDesktop 桥（红线 1 合法只读挂载；宿主未重启升级前该面缺席 ⇒ 返回明确 error）。
+          saveFileDialog: async (options) => {
+            const bridge = (window as unknown as { corumDesktop?: { saveFileDialog?: (opts?: { title?: string; defaultPath?: string; filters?: Array<{ name: string; extensions: string[] }> }) => Promise<{ path: string | null; cancelled?: boolean; error?: string }> } }).corumDesktop
+            if (typeof bridge?.saveFileDialog !== 'function') return { path: null, error: '保存对话框桥不可用（请重启应用）' }
+            try {
+              return await bridge.saveFileDialog(options)
+            } catch (err) {
+              // 常见根因是主进程未重启加载 corum:save-file-dialog handler：裸 IPC 错误只进 console 供排查，给用户看人话。
+              console.error('[corum-desktop] 保存对话框桥调用异常', err)
+              return { path: null, error: '保存对话框不可用：主进程未加载该功能，请重启应用' }
+            }
+          },
           mkdirp: async (path) => await corumFs.mkdir(path),
           deletePath: async (path) => await corumFs.delete(path),
           renamePath: async (from, to) => await corumFs.rename(from, to),
@@ -358,6 +459,7 @@ export function apply(ctx: Context): void {
           // corumFs 在 watcher 去抖回调里 emit 批量 changes；真实推送——三期已删
           // 2s pollChanges 兜底 + host 端点）。$on 返回的 dispose 由组件 unmount 时调用。
           onFileChanged: (listener) => editorCtx.remote.$on('corum/file/changed', listener),
+          terminal: corumTerminal,
           addSelectionToConversation: async (path, selection) => {
             const sessions = editorCtx.get('sessions') as unknown as {
               scope(id: string): Context

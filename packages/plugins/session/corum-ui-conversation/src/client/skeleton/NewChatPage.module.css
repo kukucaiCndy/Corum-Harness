@@ -1,63 +1,213 @@
 /**
- * 新建对话页（两个空态共用）的自有样式。
+ * 新建对话页（两个空态共用）的自有样式 —— 1:1 对齐 `AI 会话.pen` `vqdIs`。
  *
- * ⚠️ 核心约束（沿用原 NewSessionHero）：**不得**出现任何取自「会话宽度轴」的变量
- * （`--dsh-chat-user-width` / `--dsh-chat-content-width` / `--dsh-composer-card-max-width`）。
- * 那套轴的消费者只应是会话正文列 + composer 输入框；空态没有正文列，一旦引用，
- * 用户拖拽会话宽度就会把空态一起拖窄。
+ * ⚠️ 核心约束：**不得**引用会话宽度轴变量（`--dsh-chat-user-width` / `--dsh-chat-content-width`
+ * / `--dsh-composer-card-max-width`），空态宽度不随用户拖宽手柄变化。
  */
 
 .page {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+  background: transparent;
+}
+
+/* ambient 三光斑（`OA5Mk`）：参考系 1428×974（设计 `vqdIs`），用百分比定位保证在
+   1335×960 会话块里相对位置一致。色标直接读 tokens.ts 写好的 `--celer-glow-*`（含深浅主题）。 */
+.ambient {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 0;
+}
+
+.glow {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.glowTr {
+  width: 53.2213%; /* 760 / 1428 */
+  height: 57.4949%; /* 560 / 974 */
+  left: 57.4229%; /* 820 / 1428 */
+  top: -18.4805%; /* -180 / 974 */
+  background: radial-gradient(closest-side, var(--celer-glow-hi-2, rgba(78, 84, 103, 0.6)), var(--celer-glow-lo-2, rgba(78, 84, 103, 0)));
+}
+
+.glowBl {
+  width: 50.4202%; /* 720 / 1428 */
+  height: 57.4949%; /* 560 / 974 */
+  left: -15.4062%; /* -220 / 1428 */
+  top: 57.4949%; /* 560 / 974 */
+  background: radial-gradient(closest-side, var(--celer-glow-hi-1, rgba(242, 239, 229, 0.5)), var(--celer-glow-lo-1, rgba(242, 239, 229, 0)));
+}
+
+.glowC {
+  width: 47.619%; /* 680 / 1428 */
+  height: 53.3881%; /* 520 / 974 */
+  left: 26.6106%; /* 380 / 1428 */
+  top: 18.4805%; /* 180 / 974 */
+  background: radial-gradient(closest-side, var(--celer-glow-hi-3, rgba(242, 239, 229, 0.25)), var(--celer-glow-lo-3, rgba(242, 239, 229, 0)));
+}
+
+.stage {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 14px;
   width: 100%;
-  min-height: 100%;
+  height: 100%;
   box-sizing: border-box;
-  /* 左右只留 24px：composer 卡要能撑到 720（120px 内边距会把它挤到 613）。 */
-  padding: 24px;
-  /* ⚠️ 不能在页面根上写 text-align: center —— 会继承进真 composer 的编辑区，
-     把输入文字和占位符一起居中（2026-12-14 实测）。居中只由下面的 flex 做。 */
-  /* 工具栏面板向上展开、chip 面板向下展开 ⇒ 这里不能裁剪。 */
-  overflow: visible;
+  padding: 40px;
+  gap: 30px;
 }
 
-.title {
-  margin: 0;
-  text-align: center;
-  font-size: 26px;
-  font-weight: 600;
-  line-height: 1.2;
-  color: var(--dsw-alias-label-primary);
-}
-
-.subRow {
+/* 大铭牌（`ImNVI` 245.5×96）：mark 74 + wordmark margin-left -4.5 + eler 96/800 -1.92。 */
+.brand {
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 8px;
-  min-height: 27px;
+  height: 96px;
+  width: 246px;
+  justify-content: flex-start;
+  flex: none;
+}
+.brand > :first-child {
+  flex: none;
+}
+.wordmark {
+  margin-left: -4.5px;
+  font-family: 'Inter', var(--dsw-font-family, sans-serif);
+  font-size: 96px;
+  font-weight: 800;
+  line-height: 96px;
+  letter-spacing: -1.92px;
+  color: var(--dsw-alias-label-primary, #F2EFE5);
 }
 
-.wsText,
-.subText {
-  color: var(--dsw-alias-label-secondary);
-  font-size: calc(13px * var(--corum-ui-font-scale, 1));
-  line-height: 1.6;
+.heroText {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  flex: none;
+}
+
+.slogan {
+  margin: 0;
+  font-family: 'Inter', var(--dsw-font-family, sans-serif);
+  font-size: 34px;
+  font-weight: 700;
+  line-height: 41px;
+  color: var(--dsw-alias-label-primary, #F2EFE5);
+  text-align: center;
   white-space: nowrap;
+}
+
+.sub {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 400;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary, #A7A299);
+  text-align: center;
+  white-space: nowrap;
+}
+
+/* 快捷卡组（`bpfPC`）：688 宽、gap 14、单卡 220×99、r0。 */
+.shortcuts {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 688px;
+  max-width: 100%;
+  flex: none;
+}
+
+.shortcutCard {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 10px;
+  width: 220px;
+  height: 99px;
+  box-sizing: border-box;
+  padding: 18px;
+  border: 1px solid var(--corum-glass-border, rgba(242, 239, 229, 0.18));
+  border-radius: 0;
+  background: var(--corum-glass-1, rgba(25, 25, 36, 0.62));
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  color: var(--dsw-alias-label-primary, #F2EFE5);
+}
+.shortcutCard:hover {
+  border-color: var(--corum-glass-border-active, rgba(242, 239, 229, 0.4));
+  background: var(--corum-glass-2, rgba(33, 33, 49, 0.62));
+}
+.shortcutCard:focus-visible {
+  outline: 1px solid var(--dsw-alias-label-primary, #F2EFE5);
+  outline-offset: 2px;
+}
+
+.shortcutHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 17px;
+  min-width: 0;
+}
+.shortcutIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--dsw-alias-brand-text, #F2EFE5);
+}
+.shortcutIcon svg {
+  width: 16px;
+  height: 16px;
+}
+.shortcutTitle {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 17px;
+  color: var(--dsw-alias-label-primary, #F2EFE5);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.shortcutDesc {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary, #A7A299);
 }
 
 .composerSlot {
   display: flex;
   flex-direction: column;
   align-items: center;
-  width: 100%;
+  width: 720px;
+  max-width: 100%;
+  flex: none;
 }
-/* 真 composer 的座位（flex: none）在这个居中槽里会收缩到内容宽，把输入卡挤到 613；
-   显式撑满，卡片自己按 --dsh-composer-card-max-width 居中。草稿 composer（无会话）
-   不带这个属性，保持 720 定宽居中。 */
-.composerSlot > [data-composer-seat] {
-  width: 100%;
+
+/* 窄屏兜底（窄于 720 卡宽时）：快捷卡组允许收缩，不溢出。 */
+@media (max-width: 780px) {
+  .stage { padding: 24px; gap: 24px; }
+  .shortcutCard { flex: 1 1 0; width: auto; }
+  .slogan { white-space: normal; }
+  .sub { white-space: normal; }
 }

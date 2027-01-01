@@ -25,6 +25,17 @@ export interface CorumMonacoInstance {
    * 对应 monaco revealLineInCenter + setPosition + focus；实例无活动模型时 no-op。
    */
   revealLine?: (line: number) => void
+  /**
+   * 滚动定位到指定行 + 列并选中（F8 高亮 HUD / 项目搜索命中跳转，保持词起始列落在光标处）。
+   * 默认聚焦编辑器；`opts.focus === false` 不主动抢焦点，`opts.afterReveal` 在定位完成后回调（项目搜索 F3 步进收回焦点用）。
+   * 实例未实现时调用方可回落 `revealLine`。
+   */
+  revealWordOccurrence?: (line: number, column: number, opts?: { focus?: boolean; afterReveal?: () => void }) => void
+  /**
+   * 项目搜索（S20）当前查询的代码区命中高亮（Monaco decoration，className 走 `$accent-tint`）。
+   * 传 null 或空 query 清除；与 F8 词高亮分属不同装饰集合，互不覆盖。
+   */
+  setSearchHighlight?: (query: string | null, options?: { matchCase?: boolean; wholeWord?: boolean; regex?: boolean }) => void
 }
 
 let corumMonacoInstance: CorumMonacoInstance | undefined

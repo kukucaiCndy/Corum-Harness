@@ -37,6 +37,33 @@ interface EffortChoice {
 }
 
 /**
+ * D7 定稿（设计源 `AI 会话.pen` → `hVsk1`）：520 精简档的模型**短名**。
+ *
+ * 设计稿写死短名「V4-Flash」（DeepSeek-V4-Flash 场景），但组件不能把任意模型
+ * 都硬编码成它：
+ * - 模型名或 id 命中 Flash 系（`deepseek-flash` / `deepseek-v4-flash` 等）⇒ `V4-Flash`；
+ * - 其它模型退化：去括号 → 去厂商前缀（`/` 前）→ 取首段；
+ * 520 档**禁止** `max-width: 6ch` 省略号截断（完整名由 trigger 的 `title` tooltip 兜底）。
+ *
+ * @param name - 完整模型显示名（`model.name` 或回落字符串）。
+ * @param id - 模型 id（`state.current.model`，可选）。
+ * @returns 短名。
+ */
+export function shortModelLabel(name: string, id?: string): string {
+  const norm = name.trim()
+  if (norm === '') return norm
+  const probe = `${norm} ${id ?? ''}`.toLowerCase()
+  if (probe.includes('flash')) return 'V4-Flash'
+  const base = norm
+    .replace(/\([^)]*\)/g, '')
+    .replace(/（[^）]*）/g, '')
+    .trim()
+  const noVendor = (base.includes('/') ? base.slice(base.lastIndexOf('/') + 1) : base).trim()
+  const first = noVendor.split(/\s+/)[0] ?? ''
+  return first !== '' ? first : norm
+}
+
+/**
  * Render the composer model seat.
  * @param props - owner share (locked) + injected face (shared directory
  * store/verbs) + the standard locale seat.
@@ -243,6 +270,8 @@ export function ModelSelect(
       ?? (state.current === null ? t('trigger.fallback') : `${state.current.provider}/${state.current.model}`)
   // 设计稿 htxWi：模型选择按钮显示模型名称 + 推理等级（「· 深度思考」）
   const triggerLabel = effortLabel === undefined ? modelLabel : `${modelLabel} · ${effortLabel}`
+  // D7 定稿：520 档用短名（不再 6ch 截断）；非 520 档由 CSS 隐藏这一份。
+  const shortLabel = waiting ? modelLabel : shortModelLabel(modelLabel, state.current?.model)
   const triggerAria = waiting
     ? t('trigger.loading')
     : state.current === null
@@ -278,6 +307,8 @@ export function ModelSelect(
         }}
       >
         <span className={css.triggerLabel}>{modelLabel}</span>
+        {/* D7 定稿：520 档换短名（「V4-Flash」）—— 完整名在 trigger 的 title tooltip。 */}
+        <span className={css.triggerLabelShort} aria-hidden="true">{shortLabel}</span>
         {effortLabel !== undefined && <span className={css.triggerEffort}>· {effortLabel}</span>}
         <IconChevronDownOutlineMedium className={clsx(css.chevron, open && css.chevronOpen)} />
       </button>

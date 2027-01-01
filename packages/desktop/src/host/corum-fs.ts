@@ -23,6 +23,7 @@ import { watch, type FSWatcher } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { basename, dirname, extname, isAbsolute, resolve, sep } from 'node:path'
 import { EXTERNAL_PREVIEW_PREFIX, isExternalPreviewPath } from '../shared/preview-path.ts'
+import { searchProjectFiles, type ProjectSearchOptions, type ProjectSearchResult } from './corum-search.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { TypertRemoteService, Remote } from '@deepseek-ai/dsh-typert-protocol'
 import { getPlatformModule } from '../electron/platform/index.ts'
@@ -307,6 +308,19 @@ export class CorumFsService extends TypertRemoteService {
       if (error instanceof Error && error.message.startsWith('file too large')) throw error
       throw new Error(`cannot read file ${requested}: ${String(error)}`)
     }
+  }
+
+  /**
+   * 项目级文本搜索（S20 Source Insight 搜索面板数据源，`corumFs/search`）。
+   *
+   * 与 `read` / `list` 共用当前项目根 `root`（随 `setRoot` 跟随工作区切换）与 realpath
+   * 边界（root 不存在/非目录直接 throw，由 Typert 包成 `ok:false` 明确错误，不静默空结果）。
+   * 纯 Node fs 遍历 + Worker 正则超时保护，三平台一致、不 spawn 外部命令。
+   * 本端点为只读新增，不影响 `read` / `readBinary` / `watch` / `list` 的既有行为。
+   */
+  @Remote('search')
+  async search(query: string, options?: ProjectSearchOptions): Promise<ProjectSearchResult> {
+    return await searchProjectFiles(this.rootPath(), query, options ?? {})
   }
 
   /**

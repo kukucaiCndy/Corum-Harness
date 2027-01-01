@@ -87,7 +87,7 @@ describe('PendingSteeringBubble — source 路由', () => {
   it('★ 负向控制：用户自己的插话逐字保持原样（"You" + 撤回按钮 + pending 标记）', () => {
     const html = render({ kind: 'user', rpcId: 'r1' })
     expect(html).toContain('data-pending-steering="true"')
-    expect(html).toContain('You')
+    expect(html).toContain(zh['message.you'])
     expect(html).toContain(zh['message.revertToQueue'])
     expect(html).not.toContain('data-turn-trigger')
   })
@@ -95,7 +95,7 @@ describe('PendingSteeringBubble — source 路由', () => {
   it('无 source 的旧形态同样保持用户气泡（向后兼容）', () => {
     const html = render(undefined)
     expect(html).toContain('data-pending-steering="true"')
-    expect(html).toContain('You')
+    expect(html).toContain(zh['message.you'])
     expect(html).not.toContain('data-turn-trigger')
   })
 

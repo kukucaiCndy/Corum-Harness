@@ -1,15 +1,29 @@
-/* EditorColumn — design.pen ③ 编辑器区合并卡（cZcBX，2026-09-03 改版：编辑器 +
-   资源管理器合一张玻璃卡）。仅用设计 token。
-   结构对应 design frame：editor-main（Editor Tabs → crumb → Code → Editor Status）
-   → 卡内 sash → divider（1px $glass-border）→ 资源管理器子面板（210px 可调宽）。 */
+/* EditorColumn — 视觉按 `doc/UXDesign/编辑器.pen` v1 对账（2026-12-28）。
+   宽度分配：编辑器列 545（在 826 面板内由 flex:1 吸收剩余，面板宽时填满 545，窄面板不挤压）｜
+   1px `$glass-border` 分隔（sash 悬浮命中区，非可视 gutter）｜资源管理器 280（可拖 160–360）。
+   底部状态栏（HcE1P）横贯整列底部 22px（与稿内 HcE1P 位于 row 之外一致）。
+   圆角裁决（`X6Timl` 圆点口径）：ellipse / dot / dirty / indicator 一律圆形，容器 / 按钮 / tab / 菜单仍 r0。 */
 
 .column {
+  position: relative;
   display: flex;
-  flex-direction: row;
+  flex-direction: column;
   height: 100%;
   min-width: 0;
   overflow: hidden;
-  /* 玻璃卡外观由 RegionCard 基座统一承载，本根卡透明（避免双层叠加）。 */
+  background: var(--corum-glass-1);
+  font-family: var(--corum-ui-font-family, 'Inter', system-ui, sans-serif);
+}
+
+/* 上方横向行：编辑器列 + 分隔 + 资源管理器。 */
+.mainRow {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: row;
+  overflow: hidden;
 }
 
 .addSelection {
@@ -20,30 +34,44 @@
   gap: 6px;
   padding: 7px 10px;
   border: 1px solid var(--corum-glass-border);
-  border-radius: 6px;
+  border-radius: 0;
   background: var(--corum-glass-1);
   backdrop-filter: blur(20px);
-  color: var(--dsw-alias-state-business-primary);
+  color: var(--corum-brand-accent);
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
   box-shadow: 0 3px 12px #00000018;
   cursor: pointer;
 }
 .addSelection span { opacity: .7; }
 
-/* ljiCn — editor-main（flex:1 吸收剩余，内部纵向）。 */
+/* 编辑器列 `Qnlnq` / `k0RYG8`：稿宽 545（父面板为 826 时 = 545，弹性吸收面板剩余宽度）。 */
 .editorMain {
-  flex: 1;
+  position: relative;
+  flex: 1 1 545px;
   min-width: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 
-/* 卡内 sash（资源管理器子面板调宽；命中区 8px 压在 divider 左缘）。 */
+/* 无根空态保留「打开内置浏览器」钮：浮在 tab 条右端之上（tab-actions 内边距区），不撑高 tab 条也不挤压 `+`。 */
+.emptyBrowserEntryBtn {
+  position: absolute;
+  top: 6px;
+  /* 无根态 tab 条右端被 `.editorActions`（padding 0 6px + gap 2px + 2~3 个 24px 钮）占据；
+     Globe 钮放 right: 8px 会 24px 全宽压在最右一个钮上（z-index:3 盖住）。
+     挪到 84px：N=2 时 tabActions 盒宽 62px（84 = 62 + 22px 余量），即便收起资源管理器 N=3
+     最左钮也起于 right 82px 处，84px 仍留 2px 间隙不压任何钮。 */
+  right: 84px;
+  z-index: 3;
+  background: var(--corum-glass-1);
+}
+
+/* 分隔 + 拖拽命中区（合层：1px 视觉分隔居中，8px 透明拖拽命中区，不额外占 9px 横向空间）。 */
 .sash {
   flex: none;
-  width: 8px;
-  margin-right: -4px;
+  width: 1px;
+  background: var(--corum-glass-border);
   cursor: col-resize;
   z-index: 5;
   touch-action: none;
@@ -54,242 +82,834 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 50%;
-  width: 3px;
-  margin-left: -1.5px;
-  background: var(--corum-glass-border-active, var(--dsw-alias-brand-primary));
-  opacity: 0;
-  transition: opacity 120ms ease;
-  border-radius: 2px;
+  left: -4px;
+  right: -4px;
 }
-.sash:hover::after {
-  opacity: 1;
+.sash:hover {
+  background: var(--corum-brand-accent);
 }
 
-/* f87vQ — divider（1px $glass-border 竖线）。 */
-.divider {
-  flex: none;
-  width: 1px;
-  background: var(--corum-glass-border);
-}
-
-/* WJ4dP — 资源管理器子面板容器（宽度由 inline style 给：210 默认/调宽，折叠 32）。 */
+/* 右列 `R6GGA`「右列 · 280（资源管理器 + 参考引用折叠区）」：`fill_container` 纵向 flex 容器，clip true。 */
 .explorerPane {
   flex: none;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
   min-width: 0;
+  overflow: hidden;
+  background: var(--corum-glass-1);
+}
+/* 上区资源管理器 `mJAfJ`：`height: fill_container`（CSS flex: 1 1 auto 吸收手风琴之外的全部剩余高度）。
+   拖分界线后由 inline style 写入像素覆盖高度（`flex: none`），双击分界复位回 fill。 */
+.explorerFull {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
 }
 
-/* ── nT1EK Editor Tabs（gap6 pad[10,10,6,10]） ─────────────────────── */
+/* 手风琴外层：默认折叠 28px（`ckJ3N`）；展开态内容撑高并带上限（max-height 65%），上区 `mJAfJ` 吃剩余。
+   两者之间无独立可视 sash 节点，分隔线由手风琴容器 top 1px `$glass-border` 承担（`WmQHA` / `ckJ3N`）。 */
+.refAccordionShell {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: 0;
+  max-height: 65%;
+  box-sizing: border-box;
+  background: var(--corum-glass-1);
+  border-top: 1px solid var(--corum-glass-border);
+  overflow: hidden;
+}
 
-.tabs {
+/* 手风琴顶边透明拖拽命中区（0 高不占布局；::after 提供 8px 热区覆盖顶边 1px 分隔线）。 */
+.refResizeHandle {
+  flex: none;
+  height: 0;
+  position: relative;
+  z-index: 2;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+}
+.refResizeHandle::after {
+  content: '';
+  position: absolute;
+  top: -4px;
+  left: 0;
+  right: 0;
+  height: 8px;
+}
+
+/* 折叠态手风琴头 `ckJ3N`：h28 · `$glass-1` · pad[0,10] · gap 6 · chevron-right 12 + 标题 11.5/600 secondary + spacer + F5 Mono 10 dimmed。 */
+.refCollapsedBar {
   flex: none;
   display: flex;
   align-items: center;
-  gap: calc(6px * var(--corum-density-scale, 1));
-  padding: calc(10px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1)) calc(6px * var(--corum-density-scale, 1));
-  min-width: 0;
-  /* 2026-10-26（用户定调，第三轮）：**以标题栏高度 40px 为基准**，让编辑器
-     标签栏底边那条 1px 分割线与左侧会话栏顶部那条分割线落在同一条水平线上。
-     
-     左侧那条线 = 标题栏带子（.titlebarMount height:40px）的 bottom ⇒ **y=40**。
-     
-     这里取 39px 而非 40px，是**实测**出来的（CDP 量 rect）：
-       编辑器卡片（RegionCard）自带 `border: 1px`，内容区因此从 **y=1** 起。
-       tabs 从 1 起、高 40 ⇒ 底边落在 y=41，比左侧低 1px（肉眼可见的错位）。
-       改成 39 ⇒ 底边 y=1+39=40，与左侧**逐像素同高**。
-     若日后要去掉卡片那条 1px 边框，本值需回到 40（无编译期守卫，靠肉眼/实测）。
-     
-     此前是 48px（原为对齐 ExplorerPane titlebar 的 53px 而设），比标题栏高
-     8px ⇒ 编辑器分割线比左侧低 8px，这是用户报障的直接原因。 */
-  height: 39px;
+  gap: 6px;
+  width: 100%;
+  height: 28px;
   box-sizing: border-box;
+  padding: 0 10px;
+  background: var(--corum-glass-1);
+  border-top: none;
+  border-radius: 0;
+  cursor: pointer;
+  overflow: hidden;
+  user-select: none;
+  font-family: 'Inter', system-ui, sans-serif;
+}
+.refCollapsedTitle {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+.refCollapsedCount {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+.refCollapsedShortcut {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-dimmed);
+  white-space: nowrap;
+}
+.refCollapsedIcon {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+.refCollapsedSpacer {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ── jg7WK 文件 tab 条（36 · $glass-1 · bottom 1px $glass-border · gap 1） ──
+   说明：旧版曾取 39px 对齐 RegionCard 1px 边框；celer 下无 RegionCard（DOM 从 y=40 起），
+   现按新稿 `jg7WK` 统一取 36px。 */
+.tabs {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  gap: 1px;
+  padding: 0;
+  min-width: 0;
+  height: 36px;
+  box-sizing: border-box;
+  background: var(--corum-glass-1);
   border-bottom: 1px solid var(--corum-glass-border);
 }
 .tabList {
   display: flex;
   align-items: center;
-  gap: calc(4px * var(--corum-density-scale, 1));
+  gap: 1px;
   flex: 1;
   min-width: 0;
-  overflow-x: auto;
+  height: 36px;
+  overflow: hidden;
+}
+
+/* 稿面「不要横向滚动把 tab 压扁」：溢出收进 K6zeB「⋯」折叠组。 */
+.tabOverflowChip {
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  flex: none;
+  gap: 2px;
+  padding: 0 5px;
+  box-sizing: border-box;
+  border: none;
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  cursor: pointer;
+}
+.tabOverflowDots {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  line-height: 1;
+  color: var(--dsw-alias-label-secondary);
+}
+.tabOverflowCount {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  line-height: 1;
+  color: #000000;
+}
+/* $menu-bg（稿面变量 light #FFFFFF / dark #1B1B27）：下方 .tabOverflowMenu 与 .tabContextMenu、
+   .editorContextMenu 三处共用。本仓无对应 CSS 变量（--corum-popup-bg 暗色为 #212131 不可用），保留稿面字面值。 */
+.tabOverflowMenu {
+  position: fixed;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 250px;
+  padding: 6px;
+  box-sizing: border-box;
+  border-radius: 0;
+  background: #FFFFFF;
+  border: 1px solid var(--corum-glass-border);
+  box-shadow: 0 12px 32px #00000080;
+  /* 折叠 tab 很多时限制在视口内可滚（预留顶部 tab 条 36 + 间隙 4 + 底部余量 40 = 80px）；3 项 100px 远小于上限，稿面外观不变。 */
+  max-height: calc(100vh - 80px);
+  overflow-y: auto;
+  /* 细滚动条贴合本仓窄分隔线风格，不引入带 gutter 的粗滚动条；Electron 43（Chromium 142+）原生支持。 */
   scrollbar-width: thin;
 }
+.tabOverflowItem {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 28px;
+  flex: none;
+  gap: 8px;
+  padding: 0 10px;
+  box-sizing: border-box;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+.tabOverflowItem:hover { background: var(--corum-glass-3); }
+.tabOverflowItemIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+.tabOverflowItemIcon svg {
+  width: 12px;
+  height: 12px;
+}
+.tabOverflowItemText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+}
+
+/* S6 `HwW7a` 双栏 tab 条（h36）与 `IDlOi` 双栏编辑区：两条 A/B tab 条 + 中间 1px sash（`Nu3PI` / `TYIU8`）。 */
+.tabBarsRow {
+  position: relative;
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  width: 100%;
+  height: 36px;
+  flex: none;
+}
+.tabBarsRow > .tabs {
+  flex: 1 1 0;
+  min-width: 0;
+}
+/* S6 分栏两条 1px sash（`Nu3PI` / `TYIU8`）：可视宽严格 1px `$glass-border`，透明 ::after 向左右各扩 4px 提供 9px 命中热区（不额外占宽）。
+   ::after 的 containing block 是 sash 自身（position: relative），left/right: -4px 只向 sash 两侧各扩 4px（总命中宽 9px），
+   不铺满整行；早前版本未给 sash 加 position: relative 导致 ::after 相对父容器解析、横向铺满整行、吃掉 B 栏点击。 */
+.tabBarSash {
+  position: relative;
+  width: 1px;
+  flex: none;
+  align-self: stretch;
+  background: var(--corum-glass-border);
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  z-index: 5;
+}
+.tabBarSash::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  right: -4px;
+  /* 热区：sash 两侧各扩 4px（总命中宽 1+4+4 = 9px），高度贴合 sash 自身（36 / 923） */
+}
+.tabBarSash:hover {
+  background: var(--corum-brand-accent);
+}
+.editorSplitRow {
+  position: relative;
+  display: flex;
+  flex-direction: row;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+/* 分栏时由 JS 写入 A/B 栏 flexGrow 份额（A = ratio / B = 1 - ratio，两栏之和恒 1；扣掉 1px sash 后默认 A=413 / B=412 等宽）。 */
+.editorPane {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--corum-bg-deep);
+}
+
+/* u8oIUD tab-actions：h36 · gap 2 · pad[0,6]；三个 24×24 动作钮。 */
 .editorActions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  height: 36px;
+  gap: 2px;
+  padding: 0 6px;
   flex: none;
 }
 .editorAction {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   flex: none;
   padding: 0;
-  border: 1px solid transparent;
-  border-radius: 7px;
+  border: none;
+  border-radius: 0;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
 }
+.editorAction svg {
+  width: 15px;
+  height: 15px;
+}
 .editorAction:hover:not(:disabled) {
-  background: var(--corum-glass-2);
+  background: var(--corum-glass-3);
   color: var(--dsw-alias-label-primary);
 }
 .editorAction:disabled {
   opacity: 0.4;
   cursor: default;
 }
-.editorAction:focus-visible,
-.tabCloseBtn:focus-visible,
-.tabViewModeBtn:focus-visible {
-  outline: 2px solid var(--dsw-alias-brand-primary);
-  outline-offset: 2px;
+/* 唤出资源管理器 `JZbkt`（仅收起态渲染）：24×24 · `$glass-3` 底 · 图标 15×15 `$label-primary`。 */
+.btnOpenExplorer,
+.btnOpenExplorer:not(:disabled) {
+  background: var(--corum-glass-3);
+  color: var(--dsw-alias-label-primary);
 }
+.btnOpenExplorer svg {
+  width: 15px;
+  height: 15px;
+}
+/* S6 `ipkgA`（B 组 tab-actions 第 3 钮「唤出资源管理器」）：26×26 · 图标 panel-right-open 13×13 `$label-secondary` · 无 `$glass-3` 底。
+   放在单栏 `.btnOpenExplorer` 规则之后以覆盖其 24/15 与 `$glass-3` 底色（单栏规则不受影响）。 */
+.editorActions > .btnOpenExplorerSplit,
+.editorActions > .btnOpenExplorerSplit:not(:disabled) {
+  width: 26px;
+  height: 26px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+}
+.editorActions > .btnOpenExplorerSplit svg {
+  width: 13px;
+  height: 13px;
+}
+/* S6 分栏 tab 动作组 `I8QIW`：height 36 · gap 2 · padding [0, 6]（经父级 `.tabBarsRow` 限定，单栏 tab 动作组不变）。 */
+.tabBarsRow .editorActions {
+  padding: 0 6px;
+}
+
+/* Wd09p「tooltip · 唤出」：height 26 · 1px $glass-border · fill $menu-bg（light #FFFFFF / dark #1B1B27）
+   · gap 8 · padding [0,9] · alignItems center · r0 · 无阴影；fixed 由 JS 相对第 3 钮右对齐悬于其下方。
+   pointer-events: none 保证浮层不挡点击；不在 title 中重复文案，避免原生 tooltip 双显。 */
+.explorerOpenTooltip {
+  position: fixed;
+  z-index: 1100;
+  display: flex;
+  align-items: center;
+  height: 26px;
+  gap: 8px;
+  padding: 0 9px;
+  box-sizing: border-box;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: #FFFFFF;
+  box-shadow: none;
+  pointer-events: none;
+  white-space: nowrap;
+}
+body[data-ds-dark-theme] .explorerOpenTooltip {
+  background: #1B1B27;
+}
+.explorerOpenTooltipLabel {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+}
+.explorerOpenTooltipKey {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.editorAction:focus-visible,
+.tabCloseBtn:focus-visible {
+  outline: 1px solid var(--corum-brand-accent);
+  outline-offset: -1px;
+}
+
+/* btn-add（`QLOSG` 28×36 + 13×13 `plus`；稿面全库 23 处 `btn-add` 一律 28×36）。 */
+.btnAdd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 36px;
+  flex: none;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.btnAdd svg {
+  width: 13px;
+  height: 13px;
+}
+.btnAdd:hover:not(:disabled) {
+  background: var(--corum-glass-3);
+  color: var(--dsw-alias-label-primary);
+}
+
+/* tab 图标颜色随选中态（稿面 `jg7WK`：选中 `$label-primary`、非选中 `$label-tertiary`）。 */
 .tabFileIcon {
   display: inline-flex;
   flex: none;
+  align-items: center;
+  justify-content: center;
+  color: var(--dsw-alias-label-tertiary);
 }
 .tabFileIcon svg {
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
 }
-/* tab-file（s9GKh5：r12 pad[9,10,9,12] gap8）。 */
+/* Markdown tab 图标 `$file-md`：与 ExplorerPane 同写法（全局未定义 `--corum-file-md`，用 light fallback + dark 覆盖）。 */
+.tabFileIcon .tabFileIconMd,
+.tabActive .tabFileIcon .tabFileIconMd {
+  color: var(--corum-file-md, #2F6F9F);
+}
+body[data-ds-dark-theme] .tabFileIcon .tabFileIconMd {
+  color: var(--corum-file-md, #8CC8EE);
+}
+
+/* 选中 tab `rAFW0`：h36 · fill `$bg-deep` · bottom 2px `$brand-accent` · pad[0,5] · gap 2 · r0。 */
 .tab {
   flex: none;
   display: flex;
   align-items: center;
-  gap: calc(6px * var(--corum-density-scale, 1));
-  padding: calc(7px * var(--corum-density-scale, 1)) calc(9px * var(--corum-density-scale, 1));
-  border: 1px solid transparent;
-  border-radius: 8px;
+  gap: 2px;
+  padding: 0 5px;
+  height: 36px;
+  box-sizing: border-box;
+  border: none;
+  border-bottom: 1px solid var(--corum-glass-border);
+  border-radius: 0;
   background: transparent;
+  font-family: 'Inter', system-ui, sans-serif;
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  line-height: 1;
   color: var(--dsw-alias-label-secondary);
   white-space: nowrap;
   max-width: 200px;
   overflow: hidden;
   cursor: pointer;
 }
+/* 底部 2px 用 box-shadow inset 画，不占额外高度（保持 tab 总高精确 36）。 */
 .tabActive {
-  background: var(--corum-glass-2);
-  border-color: var(--corum-glass-border);
+  background: var(--corum-bg-deep);
+  border-bottom-color: transparent;
+  box-shadow: inset 0 -2px 0 var(--corum-brand-accent);
   color: var(--dsw-alias-label-primary);
 }
+.tabActive .tabFileIcon {
+  color: var(--dsw-alias-label-primary);
+}
+/* S6 非焦点栏 tab 视觉（`Q61elJ` / `f4FoyY`「当前 tab 用 glass-2、无 accent 下划、代码同底色」「不要用整栏描边抢焦点」）：
+   下缘过渡面取 `$glass-2`（与稿面非焦点栏 active tab fill 同 token），tab 本身铺代码同底色 `$bg-deep`，
+   且 `box-shadow: none` 去掉 accent 下划；纯背景分层，绝不加任何整栏 border / outline。 */
+.tabsUnfocused .tabActive {
+  background: linear-gradient(to top, var(--corum-glass-2) 0%, var(--corum-glass-2) 2px, var(--corum-bg-deep) 2px);
+  box-shadow: none;
+  color: var(--dsw-alias-label-primary);
+}
+
+/* dirty 点 `bP99F`：稿面 `dirty` 6×6 `$brand-accent`（`cornerRadius: 999`）——圆点按 `X6Timl` 口径保留圆形。 */
 .tabDirty {
   flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--dsw-alias-state-warn-primary);
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--corum-brand-accent);
 }
 .tabTitle {
   overflow: hidden;
   text-overflow: ellipsis;
+  font-weight: normal;
 }
 .tabClose {
   flex: none;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-tertiary);
 }
-/* tab close button (clickable, positioned inside the tab). */
 .tabCloseBtn {
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 11px;
+  height: 11px;
   padding: 0;
   border: none;
+  border-radius: 0;
   background: transparent;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
-  opacity: 0.6;
-  transition: opacity 0.12s ease, color 0.12s ease;
+  opacity: 1;
+}
+.tabCloseBtn svg {
+  width: 11px;
+  height: 11px;
 }
 .tabCloseBtn:hover {
-  opacity: 1;
   color: var(--dsw-alias-label-primary);
 }
+
 .spacer {
   flex: 1;
   min-width: 0;
 }
-/* 折叠态 Editor Tabs 行尾两钮（design waRkJ：btn-expand-explorer + btn-close-explorer）。
-   20×20 r5 透明底，同 ExplorerPane 的 .tb 规格；icon label-secondary / label-tertiary。 */
-.tbExpandExplorer {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  cursor: pointer;
-  transition: background 0.12s ease;
-}
-.tbExpandExplorer:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-primary);
-}
-.tbCloseExplorer {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--dsw-alias-label-tertiary);
-  cursor: pointer;
-  transition: background 0.12s ease;
-}
-.tbCloseExplorer:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-primary);
-}
 
-/* ── Ji9cT crumb（pad[0,14,8,14] gap6） ─────────────────────────────── */
-
+/* ── AwxGU 面包屑（高 24 · `$glass-1` · bottom 1px · pad[0,12] · gap 6） ── */
 .crumb {
   flex: none;
-  padding: calc(7px * var(--corum-density-scale, 1)) calc(14px * var(--corum-density-scale, 1));
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  font-family: 'Inter', system-ui, sans-serif;
   font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
   color: var(--dsw-alias-label-tertiary);
-  font-family: 'JetBrains Mono', 'SFMono-Regular', 'Menlo', monospace;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  background: var(--corum-glass-1);
   border-bottom: 1px solid var(--corum-glass-border);
 }
+.crumbSeg {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: none;
+}
+/* 窄栏（`nav-history（窄）` 形态）：允许前面的文字段收缩省略，把右侧两枚箭头完整保住（不被 overflow:hidden 裁掉）。 */
+.crumb[data-narrow='true'] .crumbDir,
+.crumb[data-narrow='true'] .crumbCurrent,
+.crumb[data-narrow='true'] .crumbSymbol,
+.crumb[data-narrow='true'] .crumbSymbolLink,
+.crumb[data-narrow='true'] .crumbLine {
+  min-width: 0;
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 0 1 auto;
+}
+.crumb[data-narrow='true'] .crumbSep,
+.crumb[data-narrow='true'] > .crumbIcon {
+  flex: none;
+}
+.crumbIcon {
+  display: inline-flex;
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+.crumbIcon svg {
+  width: 11px;
+  height: 11px;
+}
+.crumbDir {
+  color: var(--dsw-alias-label-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 120px;
+}
+.crumbFile {
+  color: var(--dsw-alias-label-secondary);
+}
+/* 符号 `WQr0c`：JetBrains Mono 11 `$brand-accent`。 */
+.crumbSymbol,
+.crumbSymbolLink {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', 'Menlo', monospace;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  color: var(--corum-brand-accent);
+}
+.crumbSymbolLink {
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+}
+/* 行 `mPt0y`：JetBrains Mono 10.5 `$label-dimmed`。 */
+.crumbLine {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', 'Menlo', monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-dimmed);
+}
+/* 回溯 `GyP7B`：gap 4。作为 `.crumb` 最后一个子节点且 flex:none + margin-left:auto，恒贴最右缘。 */
+.crumbNav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  min-width: max-content;
+  margin-left: auto;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+.navBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+}
+.navBtn svg {
+  width: 12px;
+  height: 12px;
+}
+/* 可用态两枚图标统一 `$label-primary`（上条保留 `$glass-3` 底、下条透明底）；disabled 两枚统一透明底 + `$label-dimmed`。 */
+.navBtnBack {
+  background: var(--corum-glass-3);
+  color: var(--dsw-alias-label-primary);
+}
+.navBtn:disabled,
+.navBtnBack:disabled {
+  background: transparent;
+  color: var(--dsw-alias-label-dimmed);
+  opacity: 1;
+  cursor: default;
+}
+.crumbCount {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', 'Menlo', monospace;
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+.crumbRef {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+/* S2 稿面 `f1ez7`：Inter 10.5 `$label-tertiary`，位于 sp 之后、nav-history 之前（diff tab 时替代处引用段）。 */
+.crumbDiffCount {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+/* 外部改动段 `eWP61`：Inter 10.5 / normal `$label-tertiary`（同 `.crumbDiffCount` 规格，作可点再唤出入口）。 */
+.crumbExternal {
+  flex: none;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.crumbSep {
+  display: inline-flex;
+  color: var(--dsw-alias-label-tertiary);
+}
+.crumbSep svg {
+  width: 11px;
+  height: 11px;
+}
+.crumbCurrent {
+  color: var(--dsw-alias-label-secondary);
+}
 
-/* ── NIgux Code（Monaco，flex:1 pad[0,14,14,14]） ──────────────────── */
-
+/* ── tUcdz 代码区（fill `$bg-deep`；内边距由 Monaco 行内 padding 承担，外层不垫白边） ── */
 .code {
-  background: var(--corum-code-surface, transparent);
+  background: var(--corum-bg-deep);
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  padding: calc(10px * var(--corum-density-scale, 1)) calc(12px * var(--corum-density-scale, 1));
+  padding: 0;
   container-type: inline-size;
 }
+/* 行高 21 下行号字体 11.5（`ZV8Pv` JetBrains Mono 11.5 `$label-dimmed`）。 */
+.code :global(.monaco-editor .margin-view-overlays .line-numbers) {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: 11.5px;
+}
 
+/* S10 `LBP2u` Markdown 工具条：h36 · pad[0,12] · gap 8 · alignItems center · bottom 1px `$glass-border`。 */
 .previewToolbar {
   display: flex;
+  flex: none;
+  align-items: center;
   justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 6px 12px;
+  box-sizing: border-box;
+  height: 36px;
+  gap: 8px;
+  padding: 0 12px;
   border-bottom: 1px solid var(--corum-glass-border);
+  background: var(--corum-glass-1);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.mdToolbarLeft {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.mdToolbarBookIcon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--corum-file-md, #2F6F9F);
+}
+body[data-ds-dark-theme] .mdToolbarBookIcon {
+  color: var(--corum-file-md, #8CC8EE);
+}
+.mdToolbarFileName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+.mdToolbarStatus {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+/* S23「分栏」第三键：按裁决 3 保留原行为，放在 `YUpaK` seg 外框之外。 */
+.mdSplitBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: transparent;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+.mdSplitBtn[aria-pressed='true'] {
+  background: var(--corum-accent-tint);
+  color: var(--dsw-alias-label-primary);
+  font-weight: 600;
+}
+/* S10 `YUpaK` seg 外框：h24 · `$bg-deep` · 1px `$glass-border` · padding 2 · gap 2。 */
+.mdViewSeg {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: 24px;
+  box-sizing: border-box;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-bg-deep);
+}
+/* 段：高 18 · pad[0,8] · 图标 11×11 + 文字 Inter 11。 */
+.mdSegBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 18px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+.mdSegBtn .mdSegIcon {
+  width: 11px;
+  height: 11px;
+  color: var(--dsw-alias-label-tertiary);
+}
+/* 选中段 `XSGBQ`：`$accent-tint` 底 + 无外描边 + accent 图标 + `$label-primary` 600 文字。 */
+.mdSegBtnActive {
+  background: var(--corum-accent-tint);
+  color: var(--dsw-alias-label-primary);
+  font-weight: 600;
+}
+.mdSegBtnActive .mdSegIcon {
+  color: var(--corum-brand-accent);
+}
+/* `BLBpD`：`⌘⇧V` JetBrains Mono 10 `$label-tertiary`。 */
+.mdShortcutHint {
+  flex: none;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 10px;
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
 }
 .markdownLayout {
   display: grid;
@@ -297,183 +917,275 @@
   height: 100%;
   min-height: 0;
 }
+/* S23 `G2u9q`：`B8WI25`（fill_container）+ `Ei87I`（1px `$glass-border` 独立 sash）+ `iZ8XS`（fill_container）。
+   1px sash 作为独立 grid track 居中，两侧各 `(列宽 − 1) / 2`（826 独占时 = 412.5px 严格 1:1）。
+   不加拖拽手柄（稿面未画热区与比例值）。 */
 .markdownLayout[data-markdown-mode='split'] {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) 1px minmax(0, 1fr);
+}
+.markdownSash {
+  display: none;
+}
+.markdownLayout[data-markdown-mode='split'] .markdownSash {
+  display: block;
+  width: 1px;
+  height: 100%;
+  background: var(--corum-glass-border);
 }
 .markdownSource,
 .markdownRendered {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  background: var(--corum-bg-deep);
 }
-.markdownLayout[data-markdown-mode='split'] .markdownRendered {
-  border-left: 1px solid var(--corum-glass-border);
-  padding-left: 12px;
-}
+/* `@container (max-width: 560px)` 的基准容器是 `.code`（`:777` `container-type: inline-size`）。
+   Markdown 双栏在窄窗口/窄工作区下仍可上下堆叠，但两栏仍 1:1 等宽、无左右 padding 与额外内垫。 */
 @container (max-width: 560px) {
   .markdownLayout[data-markdown-mode='split'] {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) 1px minmax(0, 1fr);
   }
-  .markdownLayout[data-markdown-mode='split'] .markdownRendered {
-    border-left: 0;
-    border-top: 1px solid var(--corum-glass-border);
-    padding-left: 0;
-    padding-top: 12px;
+  .markdownLayout[data-markdown-mode='split'] .markdownSash {
+    width: 100%;
+    height: 1px;
   }
 }
 
-/* Review 卡 diff tab 的「重建不完整」提示横幅（见 EditorColumn 的 openContentDiff）。
-   是如实告知，不是错误 —— 用玻璃卡弱化底，不抢 diff 的注意力。 */
 .diffNote {
   flex: none;
-  margin-bottom: calc(8px * var(--corum-density-scale, 1));
-  padding: calc(6px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+  margin-bottom: 8px;
+  padding: 6px 10px;
   border: 1px solid var(--corum-glass-border);
-  border-radius: 8px;
+  border-radius: 0;
   background: var(--corum-glass-2);
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
   line-height: 18px;
   color: var(--dsw-alias-label-secondary);
 }
 
-/* diff 工具条：目前只有布局切换（并排/内联）。右对齐，不抢 diff 的视觉。 */
-.diffBar {
-  display: flex;
-  flex: none;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: calc(6px * var(--corum-density-scale, 1));
-  padding-bottom: calc(6px * var(--corum-density-scale, 1));
-}
-
+/* ── rGMLq Diff ── */
 .diffView {
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
   min-width: 0;
+  background: var(--corum-bg-deep);
+}
+/* mT30l diff-head：h36 · bottom 1px `$glass-border` · pad[0,12] · gap 10。 */
+.diffBar {
+  display: flex;
+  flex: none;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+  background: var(--corum-bg-deep);
+}
+.diffTitle {
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 45%;
 }
 .diffSummary {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
   color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
 }
 .diffAdded { color: var(--dsw-alias-state-success-primary); }
 .diffRemoved { color: var(--dsw-alias-state-error-primary); }
-.diffCanvas { flex: 1; min-height: 0; min-width: 0; }
-.diffHeadings {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 8px;
-  padding: 8px 4px;
-  border-block: 1px solid var(--corum-glass-border);
-  color: var(--dsw-alias-label-secondary);
-  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+.diffActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
 }
-.diffHeadings > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.diffHeadings span span { color: var(--dsw-alias-label-tertiary); }
-.diffHeadings[data-side-by-side='false'] { display: flex; flex-wrap: wrap; }
+.diffCanvas { flex: 1; min-height: 0; min-width: 0; }
+
+/* JKLvT：28×28 · `$accent-tint` 底 · 1px `$brand-border-30` · r0 · 15×15 `rows-2` `$brand-accent`。 */
+.diffToggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--corum-brand-border-30);
+  border-radius: 0;
+  background: var(--corum-accent-tint);
+  color: var(--corum-brand-accent);
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  cursor: pointer;
+}
+.diffToggle svg {
+  width: 15px;
+  height: 15px;
+}
+.diffToggle:hover {
+  background: var(--corum-glass-3);
+}
+
+/* S2 `d3fo6j` btn · 暂存此块（文案「暂存变更」）：h24 · r0 · 1px `$brand-border-30` inner · `$accent-tint` · pad[0,8] · 文案 Inter 11/500 `$brand-accent`。
+   仓内尚无 git 暂存 RPC，按钮 disabled 降级，`opacity: 1` 保证稿面配色如实呈现。 */
+.diffStageBtn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--corum-brand-border-30);
+  border-radius: 0;
+  background: var(--corum-accent-tint);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 500;
+  color: var(--corum-brand-accent);
+  opacity: 1;
+  cursor: default;
+  box-sizing: border-box;
+}
+.diffStageBtnLabel {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 500;
+  color: var(--corum-brand-accent);
+}
+
+/* S2 `UzFYH` btn · 引用到上下文：h24 · r0 · 1px `$glass-border` inner · `$glass-2` · gap 5 · pad[0,8]。 */
+.diffReferenceBtn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  box-sizing: border-box;
+}
+.diffReferenceBtn svg {
+  width: 11px;
+  height: 11px;
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+}
+.diffReferenceBtnLabel {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+
 .comparisonSidebar { height: 100%; padding: 0 8px 10px; overflow-y: auto; }
 .comparisonHeader {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 48px;
+  height: 36px;
   gap: 4px;
-  color: var(--dsw-alias-label-primary);
-  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
 }
 .comparisonCount { color: var(--dsw-alias-label-tertiary); }
 .comparisonFile {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   width: 100%;
-  padding: 10px 8px;
-  border: 1px solid transparent;
-  border-radius: 8px;
+  padding: 8px;
+  border: none;
+  border-radius: 0;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   text-align: left;
   cursor: pointer;
 }
 .comparisonFile:hover { background: var(--corum-glass-3); }
-.comparisonFile[aria-pressed='true'] { background: var(--corum-glass-2); border-color: var(--corum-glass-border); color: var(--dsw-alias-label-primary); }
+.comparisonFile[aria-pressed='true'] { background: var(--corum-glass-3); color: var(--dsw-alias-label-primary); }
 .comparisonFile > span { display: flex; align-items: center; gap: 6px; width: 100%; overflow-wrap: anywhere; font-size: calc(12px * var(--corum-ui-font-scale, 1)); }
-.comparisonFile svg { width: 14px; height: 14px; flex: none; }
+.comparisonFile svg { width: 11px; height: 11px; flex: none; color: var(--dsw-alias-label-tertiary); }
+.comparisonFile[aria-pressed='true'] svg { color: var(--dsw-alias-label-primary); }
 .comparisonFile small { font-size: calc(11px * var(--corum-ui-font-scale, 1)); color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
 
-.diffToggle {
-  padding: calc(2px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
-  border: 1px solid var(--corum-glass-border);
-  border-radius: 6px;
-  background: var(--corum-glass-2);
-  font-size: calc(12px * var(--corum-ui-font-scale, 1));
-  line-height: 18px;
-  color: var(--dsw-alias-label-secondary);
-  cursor: pointer;
-}
-
-.diffToggle:hover {
-  color: var(--dsw-alias-label-primary);
-  background: var(--corum-glass-3);
-}
-
-.diffToggle[aria-pressed='true'] {
-  border-color: transparent;
-  background: var(--dsw-alias-brand-primary);
-  color: var(--corum-label-on-brand);
-}
-
-/* ── wsYCi Editor Status（pad[6,14,8,14] gap10） ───────────────────── */
-
-.status {
+/* ── HcE1P 状态栏：h22 · `$glass-1` · top 1px `$glass-border` · pad[0,12] · Inter 11 `$label-tertiary` ──
+   横贯资源管理器列（稿内 HcE1P 是 row 之外的兄弟节点；本实现放主行之后整列横贯）。 */
+.statusBar {
   flex: none;
   display: flex;
   align-items: center;
-  gap: calc(10px * var(--corum-density-scale, 1));
-  padding: calc(6px * var(--corum-density-scale, 1)) calc(14px * var(--corum-density-scale, 1)) calc(8px * var(--corum-density-scale, 1));
-  font-size: calc(11px * var(--corum-ui-font-scale, 1));
-  color: var(--dsw-alias-label-secondary);
-  font-family: 'JetBrains Mono', 'SFMono-Regular', 'Menlo', monospace;
-  flex-wrap: wrap;
+  justify-content: space-between;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  background: var(--corum-glass-1);
   border-top: 1px solid var(--corum-glass-border);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
 }
-.statusSpacer {
-  flex: 1;
+.statusLeft,
+.statusRight {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
 }
-.dirtyDot {
+.statusLeft { gap: 6px; }
+.statusRight { gap: 9px; }
+.statusIcon {
+  display: inline-flex;
+  align-items: center;
   flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--dsw-alias-state-warn-primary);
-}
-.dirtyText {
-  font-family: var(--corum-ui-font-family, 'Inter', system-ui, sans-serif);
-  color: var(--dsw-alias-state-warn-primary);
-}
-/* 保存反馈（状态栏右侧）：保存中/已保存/失败。 */
-.savingText {
-  font-family: var(--corum-ui-font-family, 'Inter', system-ui, sans-serif);
   color: var(--dsw-alias-label-tertiary);
 }
-.savedText {
-  font-family: var(--corum-ui-font-family, 'Inter', system-ui, sans-serif);
-  color: var(--dsw-alias-state-success-primary);
+.statusIcon svg {
+  width: 11px;
+  height: 11px;
 }
-.saveFailedText {
-  font-family: var(--corum-ui-font-family, 'Inter', system-ui, sans-serif);
+.statusAlert {
   color: var(--dsw-alias-state-error-primary);
-  max-width: 240px;
-  white-space: nowrap;
+  max-width: 180px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.statusMuted {
+  color: var(--dsw-alias-state-success-primary);
+}
+.statusDirty {
+  color: var(--dsw-alias-state-warn-primary);
+}
+/* 以下类名保留兼容（保存反馈小圆点名为 dirtyDot，按 X6Timl 圆点口径保持圆形）。 */
+.status { font-family: 'Inter', system-ui, sans-serif; font-size: calc(11px * var(--corum-ui-font-scale, 1)); color: var(--dsw-alias-label-tertiary); }
+.statusSpacer { flex: 1; }
+.dirtyDot { display: none; border-radius: 999px; }
+.dirtyText { font-family: inherit; color: var(--dsw-alias-state-warn-primary); }
+.savingText { font-family: inherit; color: var(--dsw-alias-label-tertiary); }
+.savedText { font-family: inherit; color: var(--dsw-alias-state-success-primary); }
+.saveFailedText { font-family: inherit; color: var(--dsw-alias-state-error-primary); max-width: 200px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.externalChangedText { color: var(--dsw-alias-state-warn-primary); font-size: calc(10.5px * var(--corum-ui-font-scale, 1)); }
 
 /* 空态（无打开文件时的 Code 区域占位）。 */
 .emptyCode {
@@ -483,77 +1195,581 @@
   height: 100%;
   font-size: calc(14px * var(--corum-ui-font-scale, 1));
   color: var(--dsw-alias-label-tertiary);
+  background: var(--corum-bg-deep);
 }
 
 /* 加载失败提示条。 */
 .loadError {
   flex: none;
-  padding: calc(6px * var(--corum-density-scale, 1)) calc(14px * var(--corum-density-scale, 1));
+  padding: 6px 14px;
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
   color: var(--dsw-alias-state-error-primary);
 }
 
-/* ── 文件预览（HANDOFF §七.6，2026-09-05） ── */
-
-/* tab 条上的「源码 ⟷ 预览」切换钮（md/svg tab；与 tabCloseBtn 同规格）。 */
-.tabViewModeBtn {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  cursor: pointer;
-  opacity: 0.6;
-  transition: opacity 0.12s ease, color 0.12s ease;
-}
-.tabViewModeBtn:hover {
-  opacity: 1;
-  color: var(--dsw-alias-brand-primary);
-}
-
-/* Markdown 预览容器（Code 区域内滚动；排版交给 MarkdownText 原语）。 */
+/* ── 文件预览：S11 `A6Oau` Markdown 预览（仅本作用域覆盖，不污染会话区官方 MarkdownText） ── */
 .previewMarkdown {
   height: 100%;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: calc(8px * var(--corum-density-scale, 1)) calc(4px * var(--corum-density-scale, 1)) calc(24px * var(--corum-density-scale, 1));
-  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  box-sizing: border-box;
+  padding: 18px 28px;
+  background: var(--corum-bg-deep);
+  /* 官方 --dsw-font-markdown-* 局部覆盖（稿面 13px / lineHeight 1.7） */
+  --dsw-font-markdown-base: 13px/1.7 var(--dsw-font-family);
+  --dsw-font-markdown-base-font-size: 13px;
+  --dsw-font-markdown-base-line-height: 1.7;
+  --dsw-font-markdown-base-strong: 600 13px/1.7 var(--dsw-font-family);
+  --dsw-font-markdown-h1: 700 26px/34px var(--dsw-font-family);
+  --dsw-font-markdown-h1-font-size: 26px;
+  --dsw-font-markdown-h1-font-weight: 700;
+  --dsw-font-markdown-h2: 700 18px/26px var(--dsw-font-family);
+  --dsw-font-markdown-h2-font-size: 18px;
+  --dsw-font-markdown-h2-font-weight: 700;
+  --dsw-font-markdown-h3: 700 15px/22px var(--dsw-font-family);
+  --dsw-font-markdown-h3-font-size: 15px;
+  --dsw-font-markdown-h3-font-weight: 700;
+  --dsw-font-markdown-table: 400 12px/32px var(--dsw-font-family);
+  --dsw-font-markdown-table-head: 600 12px/32px var(--dsw-font-family);
+  --dsw-font-markdown-code-block: 12.5px/20px 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  --dsw-radius-sm: 0px;
+  --dsw-radius-lg: 0px;
+  --dsw-alias-markdown-code-block: var(--dsw-alias-bg-base);
+  --dsw-alias-markdown-code-block-banner: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-secondary);
+  font-family: 'Inter', var(--dsw-font-family);
+  font-size: 13px;
   line-height: 1.7;
-  color: var(--dsw-alias-label-primary);
 }
-/* MarkdownText 内部结构对齐会话区正文：块间距与代码块玻璃化。 */
-.previewMarkdown > *:first-child {
-  margin-top: 0;
-}
-.previewMarkdown img {
-  max-width: 100%;
-}
+
+/* 块间距清零：用相邻兄弟 margin-top 统一给 12px（不碰官方首末 `!important` 清零规则，间距严格 12 无叠加歧义）。
+   ⚠️ 那条 `* + *` 规则**已移到文件末尾**（S11 块间距）—— 放在这里会被后面的 p / h1-h3 / blockquote /
+   .md-code-block / tableScroll / ul / ol / hr 的 `margin-top: 0` / `margin: 0` 冲掉。 */
+.previewMarkdown.previewMarkdown > div > * { margin-top: 0; margin-bottom: 0; }
+
+.previewMarkdown img { max-width: 100%; }
 .previewMarkdown pre,
 .previewMarkdown code {
   font-family: 'JetBrains Mono', 'SFMono-Regular', 'Menlo', monospace;
 }
+.previewMarkdown.previewMarkdown p {
+  margin-top: 0;
+  margin-bottom: 0;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-markdown-base);
+  /* `font:` shorthand 会把 font-family 解析成 `--dsw-font-family`（-apple-system…），冲掉根节点继承的
+     Inter —— 稿面这些块都是 Inter，故必须在 shorthand 之后重申字族。 */
+  font-family: 'Inter', var(--dsw-font-family);
+}
+.previewMarkdown.previewMarkdown h1,
+.previewMarkdown.previewMarkdown h2,
+.previewMarkdown.previewMarkdown h3 {
+  margin-top: 0;
+  margin-bottom: 0;
+  color: var(--dsw-alias-label-primary);
+}
+/* 同上：`font:` shorthand 会重置 font-family，故逐条重申 Inter。 */
+.previewMarkdown.previewMarkdown h1 {
+  font: var(--dsw-font-markdown-h1);
+  font-family: 'Inter', var(--dsw-font-family);
+}
+.previewMarkdown.previewMarkdown h2 {
+  font: var(--dsw-font-markdown-h2);
+  font-family: 'Inter', var(--dsw-font-family);
+}
+.previewMarkdown.previewMarkdown h3 {
+  font: var(--dsw-font-markdown-h3);
+  font-family: 'Inter', var(--dsw-font-family);
+}
 
-/* 媒体预览容器（图片/SVG/视频共用：居中 + 棋盘格背板）。 */
+/* 引用块：2px $brand-accent 左边框 + $glass-2 底 + padding [8, 12]（稿面 `lSMCt`） */
+.previewMarkdown.previewMarkdown blockquote {
+  border-left: 2px solid var(--corum-brand-accent);
+  background: var(--corum-glass-2);
+  padding: 8px 12px;
+  margin: 0;
+  border-radius: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12.5px;
+  /* 稿面 `drHJV` / `KCM21` 均 fontStyle: italic */
+  font-style: italic;
+}
+/* 稿面 `drHJV` 12.5px italic：blockquote 内的 `<p>` 会被上面 `p { font: ... }` 的
+   shorthand 重置 font-style，故必须显式给 `blockquote > p` 设 italic 与 12.5px。 */
+.previewMarkdown.previewMarkdown blockquote > p {
+  margin: 0;
+  font-size: 12.5px;
+  font-style: italic;
+}
+
+/* 链接：无前置图标 / 字重 600 / 无透明 border / $brand-accent（本地链接官方渲染为 button.fileLink，一并覆盖） */
+.previewMarkdown.previewMarkdown a,
+.previewMarkdown.previewMarkdown button {
+  color: var(--corum-brand-accent);
+  font-weight: 600;
+  border: none;
+  border-radius: 0;
+  margin-left: 0;
+  margin-right: 0;
+  background: transparent;
+}
+.previewMarkdown.previewMarkdown a:hover,
+.previewMarkdown.previewMarkdown a:focus {
+  text-decoration-color: var(--corum-brand-accent);
+}
+.previewMarkdown.previewMarkdown a svg,
+.previewMarkdown.previewMarkdown button svg {
+  display: none;
+}
+
+/* 行内 code：全直角 r0，去掉 0.5px border */
+.previewMarkdown.previewMarkdown :not(pre) > code {
+  border-radius: 0;
+  border: none;
+  background-color: var(--corum-glass-1);
+  padding: 0 4px;
+}
+
+/* 代码块 chrome（用户裁决 2）：官方 CodeBlock 的 Shiki `<pre>` 原样保留着色，官方 banner 隐藏，header 由 `useMarkdownCodeChrome` 自绘 */
+.previewMarkdown.previewMarkdown :global(.md-code-block) {
+  --dsl-code-block-border-radius: 0px;
+  --dsl-code-block-background: var(--dsw-alias-bg-base);
+  border-radius: 0;
+  border: 1px solid var(--corum-glass-border);
+  background: var(--dsw-alias-bg-base);
+  padding: 12px;
+  margin-top: 0;
+  margin-bottom: 0;
+}
+.previewMarkdown.previewMarkdown > div > :global(.md-code-block) + * { margin-top: 12px; }
+.previewMarkdown.previewMarkdown :global(.md-code-block) > :has(> [data-code-block-banner]) {
+  display: none;
+}
+.previewMarkdown.previewMarkdown :global(.md-code-block) :where(pre) {
+  padding: 0;
+  margin: 0 !important;
+  background: var(--dsw-alias-bg-base) !important;
+  border-radius: 0;
+  font: var(--dsw-font-markdown-code-block);
+}
+.mdCodeHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.mdCodeLang {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: 10.5px;
+  line-height: 14px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.mdCodeCopyBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.mdCodeCopyBtn:hover {
+  color: var(--dsw-alias-label-primary);
+}
+.mdCodeCopyBtn svg {
+  width: 11px;
+  height: 11px;
+}
+
+/* 表格：1px 外框 / 表头 $glass-1 底 / padding 0 12px / 行高 32 / 边框 1px / 12px（稿面 `bbj1o`）
+ * 外框画在 tableScroll 容器上（官方 `.tableScroll` 类选择器特异性高于标签选择器，表格自身的 width:100% 不会撑破外框） */
+.previewMarkdown.previewMarkdown :global([class*='tableScroll']) {
+  margin: 0;
+  border: 1px solid var(--corum-glass-border);
+}
+.previewMarkdown.previewMarkdown table {
+  border-collapse: collapse;
+  width: 100%;
+  max-width: 100%;
+  border: none;
+  margin: 0;
+}
+.previewMarkdown.previewMarkdown table thead {
+  background: var(--corum-glass-1);
+}
+.previewMarkdown.previewMarkdown table tr {
+  height: 32px;
+}
+.previewMarkdown.previewMarkdown table th {
+  padding: 0 12px;
+  height: 32px;
+  border: none;
+  border-bottom: 1px solid var(--corum-glass-border);
+  font: var(--dsw-font-markdown-table-head);
+  font-family: 'Inter', var(--dsw-font-family);
+  font-weight: 600;
+  color: var(--dsw-alias-label-secondary);
+  background: var(--corum-glass-1);
+}
+.previewMarkdown.previewMarkdown table td {
+  padding: 0 12px;
+  height: 32px;
+  border: none;
+  border-bottom: 1px solid var(--corum-glass-border);
+  font: var(--dsw-font-markdown-table);
+  font-family: 'Inter', var(--dsw-font-family);
+  font-weight: 400;
+  color: var(--dsw-alias-label-primary);
+}
+.previewMarkdown.previewMarkdown table th:first-child,
+.previewMarkdown.previewMarkdown table td:first-child {
+  padding-left: 12px;
+}
+.previewMarkdown.previewMarkdown table th:last-child,
+.previewMarkdown.previewMarkdown table td:last-child {
+  padding-right: 12px;
+}
+.previewMarkdown.previewMarkdown table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+/* 列表：marker `$brand-accent` 12.5px；有序列表 marker JetBrains Mono；ul 项距 8 / ol 项距 6（稿面 `dMsgE` / `cb3Io`） */
+.previewMarkdown.previewMarkdown ul,
+.previewMarkdown.previewMarkdown ol {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+.previewMarkdown.previewMarkdown ul > li + li { margin-top: 8px; }
+.previewMarkdown.previewMarkdown ol > li + li { margin-top: 6px; }
+.previewMarkdown.previewMarkdown li > p { margin: 0; }
+.previewMarkdown.previewMarkdown li::marker {
+  color: var(--corum-brand-accent);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+.previewMarkdown.previewMarkdown ol > li::marker {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: 12.5px;
+  font-weight: 400;
+}
+
+/* 分隔线：1px $glass-border（稿面 `VH7OW`） */
+.previewMarkdown.previewMarkdown hr {
+  height: 1px;
+  border: none;
+  margin: 0;
+  background: var(--corum-glass-border);
+}
+
+/* ── S23 `iZ8XS` 双栏预览窄栏密度分档（只在 split 态生效，S11 `.previewMarkdown` 原值一字不动） ── */
+.markdownLayout[data-markdown-mode='split'] .previewMarkdown {
+  padding: 20px 24px;
+  gap: 12px;
+  --corum-orch-code: #F1EDE2;
+  --dsw-font-markdown-base: 13px/1.6 var(--dsw-font-family);
+  --dsw-font-markdown-base-line-height: 1.6;
+  --dsw-font-markdown-base-strong: 600 13px/1.6 var(--dsw-font-family);
+  --dsw-font-markdown-h1: 700 22px/30px var(--dsw-font-family);
+  --dsw-font-markdown-h1-font-size: 22px;
+  --dsw-font-markdown-h1-font-weight: 700;
+  --dsw-font-markdown-h2: 600 16px/24px var(--dsw-font-family);
+  --dsw-font-markdown-h2-font-size: 16px;
+  --dsw-font-markdown-h2-font-weight: 600;
+  line-height: 1.6;
+}
+/* 段落 lineHeight 1.6、H1 22/700、H2 16/600（h3 稿面未画，沿用 `--dsw-font-markdown-h3` 15/700）。 */
+.markdownLayout[data-markdown-mode='split'] .previewMarkdown.previewMarkdown p {
+  font: var(--dsw-font-markdown-base);
+  font-family: 'Inter', var(--dsw-font-family);
+  line-height: 1.6;
+}
+.markdownLayout[data-markdown-mode='split'] .previewMarkdown.previewMarkdown h1 {
+  font: 700 22px/30px var(--dsw-font-family);
+  font-weight: 700;
+}
+.markdownLayout[data-markdown-mode='split'] .previewMarkdown.previewMarkdown h2 {
+  font: 600 16px/24px var(--dsw-font-family);
+  font-weight: 600;
+}
+/* 引用文字 `KCM21`：12px italic `$label-secondary`（S11 为 12.5px）。 */
+.markdownLayout[data-markdown-mode='split'] .previewMarkdown.previewMarkdown blockquote p,
+.markdownLayout[data-markdown-mode='split'] .previewMarkdown.previewMarkdown blockquote {
+  font-size: 12px;
+  font-style: italic;
+  line-height: 1.6;
+}
+/* 代码块 `OoeXc`：padding [10,12]、内部 gap 4、fill `$orch-code`（light #F1EDE2 / dark #101018，与 TerminalPanel 同源显式声明）、1px inner 边框。
+   代码行字 12px；自绘 header 按 brief 保留（S23 只画了 6 个样本块，header 判为未画差异）。 */
+:global(body[data-ds-dark-theme]) .markdownLayout[data-markdown-mode='split'] .previewMarkdown {
+  --corum-orch-code: #101018;
+}
+.markdownLayout[data-markdown-mode='split'] .previewMarkdown.previewMarkdown :global(.md-code-block) {
+  --dsl-code-block-background: var(--corum-orch-code);
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid var(--corum-glass-border);
+  background: var(--corum-orch-code);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.markdownLayout[data-markdown-mode='split'] .previewMarkdown.previewMarkdown :global(.md-code-block) :where(pre) {
+  background: var(--corum-orch-code) !important;
+  font-size: 12px;
+  line-height: 18px;
+}
+/* header 与内容间距改由父级 `gap: 4px` 承担（S11 是 margin-bottom: 6px）。 */
+.markdownLayout[data-markdown-mode='split'] .mdCodeHeader {
+  margin-bottom: 0;
+}
+/* S23 `iyCYE` 同步滚动提示：11px `$label-dimmed`、文档流内（非 absolute）、无卡片底/边框/图标/按钮。 */
+.mdSyncHint {
+  margin-top: 12px;
+  font-family: 'Inter', var(--dsw-font-family);
+  font-size: 11px;
+  font-weight: normal;
+  line-height: 16px;
+  color: var(--dsw-alias-label-dimmed);
+  background: transparent;
+  border: none;
+  position: static;
+}
+
 .previewMedia {
   display: flex;
   align-items: center;
   justify-content: center;
   height: 100%;
   overflow: auto;
-  padding: calc(8px * var(--corum-density-scale, 1));
+  padding: 8px;
 }
+/* 预览媒体本身不是稿面 UI 控件，但按 Q7「未标 cornerRadius 一律 r0」同样清零。 */
 .previewImg {
-  max-width: 100%;
-  max-height: 100%;
+  display: block;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
-  border-radius: 8px;
-  /* 透明 PNG 棋盘格背板（VS Code 图片预览同款）。 */
-  background:
-    repeating-conic-gradient(rgba(127, 127, 127, 0.18) 0% 25%, transparent 0% 50%)
-    50% / 16px 16px;
+  border: 1px solid var(--corum-glass-border);
+  box-sizing: border-box;
+  border-radius: 0;
+  background: transparent;
+  user-select: none;
+}
+
+/* ── S3 素材预览（`qxpxR`）工具条 `dn8VE` / 画布 `a01Xdk` / info 条 `TpcAp` ──
+   与 Markdown 专用的 `.previewToolbar` 完全分开；全直角 r0，字号随 UI 缩放轴。 */
+.assetPreviewRoot {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--corum-bg-deep);
+  border-radius: 0;
+}
+.assetPreviewToolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  background: var(--corum-glass-1);
+  border-bottom: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.assetPreviewFileName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+.assetPreviewDims {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.assetPreviewSpacer {
+  flex: 1 1 0;
+  height: 1px;
+  min-width: 0;
+  background: transparent;
+}
+.assetPreviewBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.assetPreviewBtn:hover {
+  background: var(--corum-glass-2);
+}
+.assetPreviewBtn:focus-visible {
+  outline: 1px solid var(--corum-brand-accent);
+  outline-offset: -1px;
+}
+.assetPreviewIcon {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+}
+.assetPreviewZoom {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+.assetPreviewTextBtn {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+.assetPreviewSep {
+  flex: none;
+  width: 1px;
+  height: 14px;
+  background: var(--corum-glass-border);
+}
+.assetPreviewCheckerBtn {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+.assetPreviewCheckerIcon {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+}
+.assetPreviewCheckerLabel {
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  color: inherit;
+}
+.assetPreviewBtnActive,
+.assetPreviewBtnActive:hover {
+  background: var(--corum-accent-tint);
+}
+.assetPreviewBtnActive .assetPreviewCheckerIcon {
+  color: var(--corum-brand-accent);
+}
+.assetPreviewBtnActive .assetPreviewCheckerLabel {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+.assetPreviewBody {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+/* `a01Xdk` canvas：稿面字面值 fill #0B0B13（dark `$bg-grad-4`；仓内无 `--corum-bg-grad-4` 变量，故用字面值）。 */
+.assetPreviewCanvas {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: #0B0B13;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.assetPreviewCanvasPanning {
+  cursor: grabbing;
+}
+/* 图片与棋盘格共享的变换舞台：以原图像素尺寸布局，居中后施加 translate/rotate/scale。 */
+.assetPreviewStage {
+  position: relative;
+  flex: none;
+  width: 100%;
+  height: 100%;
+  transform-origin: center center;
+}
+/* 独立棋盘格层（`w1ATM`）：铺在图片下方而非画在图片 background 上。
+   底 fill `#FFFFFF08`，交错方块 `#FFFFFF12`（取自稿面 `gg5Fe` 等子块实读值），单格 16px（整块 32px）。 */
+.assetPreviewCheckerboard {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background-color: #FFFFFF08;
+  background-image: conic-gradient(#FFFFFF12 0% 25%, transparent 0% 50%, #FFFFFF12 0% 75%, transparent 0% 100%);
+  background-size: 32px 32px;
+  border-radius: 0;
+  pointer-events: none;
+}
+/* info 条 `TpcAp`：h22 · top 1px `$glass-border` · pad[0,12] · 底色随父级 `$bg-deep` · Inter 11 `$label-tertiary`。 */
+.assetPreviewInfo {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-top: 1px solid var(--corum-glass-border);
+  background: var(--corum-bg-deep);
+  border-radius: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.assetPreviewInfoLeft {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.assetPreviewInfoRight {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
 }
 .previewSvg {
   display: flex;
@@ -561,10 +1777,8 @@
   justify-content: center;
   max-width: 100%;
   max-height: 100%;
-  border-radius: 8px;
-  background:
-    repeating-conic-gradient(rgba(127, 127, 127, 0.18) 0% 25%, transparent 0% 50%)
-    50% / 16px 16px;
+  border-radius: 0;
+  background: repeating-conic-gradient(rgba(127, 127, 127, 0.18) 0% 25%, transparent 0% 50%) 50% / 16px 16px;
 }
 .previewSvg svg {
   max-width: 100%;
@@ -573,90 +1787,263 @@
 .previewVideo {
   max-width: 100%;
   max-height: 100%;
-  border-radius: 8px;
+  border-radius: 0;
   background: #000;
   outline: none;
 }
-
-/* 预览占位（加载中 / 失败）。 */
 .previewPlaceholder {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: calc(8px * var(--corum-density-scale, 1));
+  gap: 8px;
   height: 100%;
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
   color: var(--dsw-alias-label-tertiary);
 }
 
-/* 磁盘外部变更警告（watch 检测到已打开 tab 被外部修改且本地 dirty）。 */
-.externalChangedText {
-  font-family: var(--corum-ui-font-family, 'Inter', system-ui, sans-serif);
-  color: var(--dsw-alias-state-warn-primary);
-  font-size: calc(10px * var(--corum-ui-font-scale, 1));
-}
+.tabPreview .tabTitle { font-style: italic; }
+.tabDragging { opacity: 0.4; }
 
-/* ── tab 预览态（VS Code 斜体临时 tab） ── */
-.tabPreview .tabTitle {
-  font-style: italic;
-}
-/* ── tab 拖拽中 ── */
-.tabDragging {
-  opacity: 0.4;
-}
-/* ── tabs 溢出横向滚动（VS Code tab 条行为） ── */
-.tabs {
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: thin;
-}
-.tabs::-webkit-scrollbar {
-  height: 3px;
-}
-.tabs::-webkit-scrollbar-thumb {
-  background: var(--corum-glass-border);
-  border-radius: 2px;
-}
-/* ── tab 右键菜单 ── */
+/* ── tab 右键菜单（r0） ── */
 .tabContextMenu {
   position: fixed;
   z-index: 1000;
-  min-width: 130px;
-  padding: calc(4px * var(--corum-density-scale, 1));
-  border-radius: 10px;
-  background: var(--corum-glass-2);
-  border: 1px solid var(--corum-glass-border);
-  backdrop-filter: blur(20px) saturate(140%);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
   display: flex;
   flex-direction: column;
-  gap: calc(1px * var(--corum-density-scale, 1));
+  gap: 2px;
+  width: 240px;
+  padding: 6px;
+  border-radius: 0;
+  background: #FFFFFF;
+  border: 1px solid var(--corum-glass-border);
+  /* 稿面 S6 `tyrTp`「menu · tab 右键」外阴影与 `cF5Mq` 一致：#00000080 dy12 blur32。 */
+  box-shadow: 0 12px 32px #00000080;
 }
 .tabMenuItem {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   width: 100%;
-  padding: calc(6px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+  height: 28px;
+  flex: none;
+  padding: 0 12px;
   border: none;
-  border-radius: 6px;
+  border-radius: 0;
   background: transparent;
   color: var(--dsw-alias-label-primary);
-  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
   text-align: left;
   cursor: pointer;
-  transition: background 0.1s ease;
   box-sizing: border-box;
 }
-.tabMenuItem:hover {
-  background: var(--corum-glass-3);
+.tabMenuItem:disabled {
+  color: var(--dsw-alias-label-dimmed);
+  cursor: default;
+}
+.tabMenuItem:hover:not(:disabled) { background: var(--corum-glass-3); }
+.tabMenuShortcut {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+body[data-ds-dark-theme] .tabContextMenu,
+body[data-ds-dark-theme] .tabOverflowMenu {
+  background: #1B1B27;
 }
 .tabMenuDivider {
+  width: 100%;
   height: 1px;
-  margin: calc(3px * var(--corum-density-scale, 1)) calc(6px * var(--corum-density-scale, 1));
+  flex: none;
+  margin: 0;
   background: var(--corum-glass-border);
 }
-/* ── 面包屑可点击段 ── */
+
+/* ── 代码区右键菜单 `X1Djho`（200 宽 · item 26 · gap 8 · pad 6 · 容器 gap 2；与 tab 菜单 tyrTp 分开） ── */
+.editorContextMenu {
+  position: fixed;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 200px;
+  padding: 6px;
+  box-sizing: border-box;
+  border-radius: 0;
+  background: #FFFFFF;
+  border: 1px solid var(--corum-glass-border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+body[data-ds-dark-theme] .editorContextMenu {
+  background: #1B1B27;
+}
+.editorContextMenuItem {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 26px;
+  flex: none;
+  gap: 8px;
+  padding: 0;
+  box-sizing: border-box;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.editorContextMenuItem:hover:not(:disabled) { background: var(--corum-glass-3); }
+.editorContextMenuItem:disabled { cursor: default; }
+.editorContextMenuItem:disabled .editorContextMenuLabel { color: var(--dsw-alias-label-dimmed); }
+.editorContextMenuPad {
+  width: 12px;
+  height: 1px;
+  flex: none;
+}
+.editorContextMenuCheck {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--corum-brand-accent);
+  opacity: 0;
+}
+.editorContextMenuCheck svg {
+  width: 12px;
+  height: 12px;
+}
+.editorContextMenuCheckOn { opacity: 1; }
+.editorContextMenuLabel {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+}
+.editorContextMenuItemHighlight .editorContextMenuLabel {
+  color: var(--corum-brand-accent);
+}
+.editorContextMenuShortcut {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+/* `F8` 快捷键走 Inter（稿面 `utlVl` 的 `k` 字体为 Inter 10.5，与 `⌘F`/`⌘⌥F` 的 Mono 区分）。 */
+.editorContextMenuShortcutInter {
+  font-family: 'Inter', system-ui, sans-serif;
+}
+.editorContextMenuSep {
+  width: 100%;
+  height: 1px;
+  flex: none;
+  margin: 0;
+  background: var(--corum-glass-border);
+}
+
+/* 高亮开关的编辑器内高亮块（颜色沿用 accent-tint，稿面口径冲突待裁决；滚动条标记由装饰 overviewRuler 画在 Right lane）。 */
+:global(.monaco-editor .corum-word-highlight) {
+  background: var(--corum-accent-tint, rgba(58, 62, 168, 0.16));
+  border-radius: 0;
+}
+
+/* S19 F8 导航 HUD `h2WChW`：面包屑与代码区之间的文档流内嵌横幅（非悬浮，将编辑区下推）。
+   高 30 · fill `$menu-bg`（本仓无对应 CSS 变量：light #FFFFFF / dark #1B1B27）· 1px `$glass-border` · pad[0,12] · gap 8 · r0。 */
+.f8Hud {
+  flex: none;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: #FFFFFF;
+  font-family: 'Inter', system-ui, sans-serif;
+}
+body[data-ds-dark-theme] .f8Hud {
+  background: #1B1B27;
+}
+/* highlighter 图标 `qLJ4y`：13×13 `$state-warn`。 */
+.f8HudIcon {
+  flex: none;
+  color: var(--dsw-alias-state-warn-primary);
+}
+/* 文案 `VxmY4`：Inter 11.5 / 600 `$label-primary`。 */
+.f8HudLabel {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+}
+.f8HudSpacer {
+  flex: 1;
+  min-width: 0;
+  height: 1px;
+}
+/* 计数 `Meg4E`：JetBrains Mono 10.5 / normal `$state-warn`。 */
+.f8HudCount {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-state-warn-primary);
+  white-space: nowrap;
+}
+/* 上一个 / 下一个按钮：20×20 · center/center · r0。 */
+.f8HudBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+}
+/* 上一个 `dKVcX`：`$glass-3` 底 + arrow-up 11×11 `$label-primary`。 */
+.f8HudBtnPrev {
+  background: var(--corum-glass-3);
+  color: var(--dsw-alias-label-primary);
+}
+/* 下一个 `BNIva`：透明底 + arrow-down 11×11 `$label-secondary`。 */
+.f8HudBtnNext {
+  color: var(--dsw-alias-label-secondary);
+}
+/* 关闭 `R4bx4`：图标 x 12×12 `$label-tertiary`（按钮框 20×20 对齐相邻按钮）。 */
+.f8HudClose {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
 .crumbLink {
   padding: 0;
   border: none;
@@ -664,63 +2051,572 @@
   color: var(--dsw-alias-label-tertiary);
   font: inherit;
   cursor: pointer;
-  transition: color 0.1s ease;
 }
 .crumbLink:hover {
   color: var(--dsw-alias-label-primary);
-  text-decoration: underline;
 }
-.crumbSep {
-  color: var(--dsw-alias-label-tertiary);
+
+/* S22 `iU2qU`「banner · Agent 修改审查」：文档流内嵌横幅（tab 条 → 面包屑 → 审查横幅 → 编辑区）。
+   规格：h40 · fill `$accent-tint` · bottom 1px `$brand-border-30` · pad[0,12] · gap 8 · r0；
+   标题 Inter 12/600 `$label-primary` · 副文案 11.5 `$label-secondary` ·
+   拒绝全部 h24（1px `$state-error` + `$state-error-tint` 底，禁用态降透明）· 接受全部 h24 `$brand-primary`。 */
+.reviewBanner {
+  flex: none;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 40px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border: none;
+  border-bottom: 1px solid var(--corum-brand-border-30);
+  border-radius: 0;
+  background: var(--corum-accent-tint);
+  font-family: 'Inter', system-ui, sans-serif;
 }
-.crumbCurrent {
+.reviewBannerIcon {
+  flex: none;
+  color: var(--corum-brand-accent);
+}
+.reviewBannerTitle {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+}
+.reviewBannerCount {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+.reviewBannerSpacer {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 1px;
+}
+.reviewBannerReject {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--dsw-alias-state-error-primary);
+  border-radius: 0;
+  background: var(--dsw-alias-code-diff-deleted);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-state-error-primary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.reviewBannerReject:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.reviewBannerAccept {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: none;
+  border-radius: 0;
+  background: var(--dsw-alias-brand-primary);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--corum-label-on-brand);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* S22 拒绝可撤销（撤销拒绝提示条）：文档流内嵌（不绝对定位），h36 · `$glass-2` 底 ·
+   bottom 1px `$glass-border` · pad[0,12] · gap 8 · r0；文案 11.5 `$label-secondary` ·
+   「撤销拒绝」按钮 h24（1px `$brand-border-30` + `$glass-2` 底）· 关闭钮 22×22。 */
+.reviewUndoBar {
+  flex: none;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border: none;
+  border-bottom: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  font-family: 'Inter', system-ui, sans-serif;
+}
+.reviewUndoIcon {
+  flex: none;
+  color: var(--corum-brand-accent);
+}
+.reviewUndoLabel {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+.reviewUndoSpacer {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 1px;
+}
+.reviewUndoBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: 1px solid var(--corum-brand-border-30);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.reviewUndoBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.reviewUndoDismiss {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+/* S22 `QtzXu` / `aSmZB` 逐 hunk 内嵌审查块（Monaco view-zone，文档流内嵌，绝不绝对定位盖代码）：
+   top/bottom 1px `$brand-border-30` · hunk-bar h26 `$glass-2` pad[0,10] gap 8 ·
+   dline h22 pad[0,12] gap 10 · 增行底 `#5FD3A61A` · 删行底 `#FF7B6E1A`。统一 r0。 */
+.reviewHunkZone {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  box-sizing: border-box;
+  border-top: 1px solid var(--corum-brand-border-30);
+  border-bottom: 1px solid var(--corum-brand-border-30);
+  background: var(--corum-bg-deep);
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  overflow: hidden;
+}
+.reviewHunkBar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  background: var(--corum-glass-2);
+  font-family: 'Inter', system-ui, sans-serif;
+}
+.reviewHunkTitle {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+.reviewHunkSpacer {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 1px;
+}
+.reviewHunkBtn {
+  flex: none;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  cursor: pointer;
+  white-space: nowrap;
+}
+.reviewHunkReject {
+  font-weight: normal;
+  color: var(--dsw-alias-state-error-primary);
+}
+.reviewHunkAccept {
+  font-weight: 600;
+  color: var(--dsw-alias-state-success-primary);
+}
+.reviewHunkLine {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  overflow: hidden;
+}
+.reviewHunkLineAdd {
+  background: #5FD3A61A;
+}
+.reviewHunkLineDel {
+  background: #FF7B6E1A;
+}
+.reviewHunkSign {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+}
+.reviewHunkLineAdd .reviewHunkSign {
+  color: #5FD3A6;
+}
+.reviewHunkLineDel .reviewHunkSign {
+  color: #FF7B6E;
+}
+.reviewHunkCode {
+  flex: 1 1 0;
+  min-width: 0;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 编辑器列通用「内嵌横幅挂件」（`a57If` 外部改动冲突 / S3 `MYnDM` 只读大文件）：文档流内嵌（flex:none，非 absolute/fixed），将编辑区下推。
+   fill `$menu-bg`（本仓无对应 CSS 变量：light #FFFFFF / dark #1B1B27）· bottom 1px `$glass-border` · pad [10,14] · gap 10 · r0 · 外阴影 0 12 32 #00000080。 */
+.inlineBanner {
+  flex: none;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 14px;
+  border: none;
+  border-bottom: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: #FFFFFF;
+  box-shadow: 0 12px 32px #00000080;
+  font-family: 'Inter', system-ui, sans-serif;
+}
+body[data-ds-dark-theme] .inlineBanner {
+  background: #1B1B27;
+}
+/* 左侧图标 `obt9F`：14×14 `$state-warn`（S3 只读大文件用 `.inlineBannerIconAccent` = `$brand-accent`）。 */
+.inlineBannerIcon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--dsw-alias-state-warn-primary);
+}
+.inlineBannerIconAccent {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--corum-brand-accent);
+}
+/* 文案列 `zNGsl`：width fill_container · vertical · gap 2。 */
+.inlineBannerCol {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+/* 标题 `Bbvx4`：Inter 12.5 / 600 `$label-primary`。 */
+.inlineBannerTitle {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+/* 说明 `pZ5iC`：Inter 11.5 / normal `$label-secondary`。 */
+.inlineBannerDesc {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
   color: var(--dsw-alias-label-secondary);
 }
-
-/* ── find widget 修复（编辑器列窄时按钮不挤没） ──
-   monaco find widget 默认相对编辑器右缘定位，编辑器列约 420px 时 widget
-   被压到 170px，匹配模式钮与导航钮全挤没。强制最小宽度加向左延伸
-   （覆盖代码区上方，VS Code 窄栏行为）。 */
-:global(.monaco-editor .find-widget) {
-  min-width: 500px !important;
-  /* 让它能向左伸出编辑器右缘（不被 minimap/右缘钳制） */
-  max-width: calc(100vw - 40px) !important;
+/* 按钮 `F2PefX`：高 26 · 1px `$glass-border` · fill `$glass-2` · pad [0,10] · center/center · r0；文字 `stMk8` Inter 12 / 600 `$label-primary`。 */
+.inlineBannerBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+/* 关闭 `W8IouY`：图标 x 13×13 `$label-tertiary`。 */
+.inlineBannerClose {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.inlineBannerClose svg {
+  width: 13px;
+  height: 13px;
 }
 
-/* find widget 内部 input 区撑宽（匹配模式钮 Aa/ab 与正则钮不被挤没） */
-:global(.monaco-editor .find-widget .monaco-inputbox) {
-  min-width: 280px !important;
+/* ── S5 `C7DXv` 自建文档流内嵌查找替换横幅（替代 Monaco 内置悬浮 find widget） ──
+   稿面 `hJVuh` 原则：查找替换采用文档流内嵌横幅（将编辑区下推），不悬浮遮挡代码首行。
+   Monaco find model 需要 `isRevealed: true` 才存活（`findController.js:89, 126-132`），
+   因此内置 `.find-widget` 保持 revealed 供模型/计数/装饰运行，但用 `display: none !important`
+   纯视觉隐藏（不参与布局、不渲染像素），绝不出现悬浮查找框。 */
+:global(.monaco-editor .find-widget),
+:global(.monaco-editor .findOptionsWidget) {
+  display: none !important;
 }
 
-/* find widget 窄栏档覆盖：monaco 按 editorWidth 判 narrow/collapsed 类隐藏
-   匹配模式钮——CSS 强制恢复显示（widget 已被 MutationObserver 撑到 500px，
-   布局空间足够）。 */
-:global(.monaco-editor .find-widget.collapsed-find-widget > .find-part .monaco-findInput .controls),
-:global(.monaco-editor .find-widget.narrow-find-widget > .find-part .monaco-findInput .controls) {
-  display: flex !important;
+/* `C7DXv` 容器：fill `$menu-bg`（本仓无对应 CSS 变量，light #FFFFFF / dark #1B1B27，与 inlineBanner / f8Hud 一致）
+   · stroke `$glass-border`（bottom 1px 与下方编辑区分隔）· pad [8,12] · vertical 布局 · r0 · 文档流内嵌（flex: none，非 absolute/fixed）。 */
+.findBanner {
+  flex: none;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 12px;
+  border: none;
+  border-bottom: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: #FFFFFF;
+  font-family: 'Inter', system-ui, sans-serif;
 }
-:global(.monaco-editor .find-widget.collapsed-find-widget .button.next),
-:global(.monaco-editor .find-widget.collapsed-find-widget .button.replace),
-:global(.monaco-editor .find-widget.collapsed-find-widget .button.replace-all) {
-  display: inline-flex !important;
+body[data-ds-dark-theme] .findBanner {
+  background: #1B1B27;
+}
+/* `c8cKN` row1：fill_container × 34 · pad [0,10] · gap 8 · alignItems center · 无描边。 */
+.findRow1 {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 34px;
+  flex: none;
+  gap: 8px;
+  padding: 0 10px;
+  box-sizing: border-box;
+  border: none;
+}
+/* `y0x7Xr` row2：fill_container × 32 · top 1px `$glass-border` · pad [0,10] · gap 8 · alignItems center。 */
+.findRow2 {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 32px;
+  flex: none;
+  gap: 8px;
+  padding: 0 10px;
+  box-sizing: border-box;
+  border: none;
+  border-top: 1px solid var(--corum-glass-border);
+}
+/* `BTQtI` row3：fill_container × 30 · top 1px `$glass-border` · pad [0,10] · gap 6 · alignItems center。 */
+.findRow3 {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 30px;
+  flex: none;
+  gap: 6px;
+  padding: 0 10px;
+  box-sizing: border-box;
+  border: none;
+  border-top: 1px solid var(--corum-glass-border);
+}
+/* 行首图标 `oFJbV` / `aloXs`：13×13 `$label-tertiary`。 */
+.findRowIcon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--dsw-alias-label-tertiary);
+}
+/* 查找/替换输入框（替代稿面 text `FqiBB` / `RPdJz`）：JetBrains Mono 12.5 / normal，无边框无底。 */
+.findInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  outline: none;
+  background: transparent;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+}
+.findInputPrimary {
+  color: var(--dsw-alias-label-primary);
+}
+.findInputPrimary::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+.findInputSecondary {
+  color: var(--dsw-alias-label-secondary);
+}
+.findInputSecondary::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+/* 计数 `PsPt4`：Inter 11 / normal `$label-tertiary`。 */
+.findCount {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+/* `gew9m` / `thuXD` / `OorpP` sp：fill_container × 1。 */
+.findSpacer {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 1px;
+}
+/* row1 右侧 prev/next/close 图标钮（`S9JSm` / `VTBJu` / `rOcof`）：图标 13×13 `$label-tertiary`，按钮框 22×22。 */
+.findIconBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.findIconBtn svg {
+  width: 13px;
+  height: 13px;
+}
+.findIconBtn:hover {
+  color: var(--dsw-alias-label-primary);
+}
+/* `N8sGlr` / `zbIxw` 按钮：height 22 · fill `$glass-2` · pad [0,8] · center/center；文字 Inter 11.5 / 600 `$label-primary`。 */
+.findActionBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: none;
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+/* `Dybu0` / `H4PPMf` / `n1D5T` toggle：height 22 · pad [0,6] · center/center；文字 Inter 11 / 600。 */
+.findToggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 6px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: transparent;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+/* 激活态（稿面 `Dybu0`）：fill `$brand-primary` · 文字 `$label-on-brand`（本仓变量分别为 `--dsw-alias-brand-primary` 与 `--corum-label-on-brand`）。 */
+.findToggleOn {
+  border-color: transparent;
+  background: var(--dsw-alias-brand-primary);
+  color: var(--corum-label-on-brand);
+}
+/* `QNlxp`「Esc」：Inter 10.5 / normal `$label-tertiary`。 */
+.findEscHint {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+/* 面包屑查找计数 `gMeNc`：Inter 10.5 / normal `$label-tertiary`（同 `.crumbDiffCount` 规格，独立并存于只读段之前）。 */
+.crumbFindCount {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
 }
 
-/* ── Monaco 编辑器右键菜单 corum 玻璃化 ──
-   前提：editor.create() 已传 useShadowDOM: false（0.56 默认 true，会把菜单渲进
-   .shadow-root-host 的 shadow root，document 级 CSS 与 token 覆盖全部失效——
-   见 docs/ide-formal/LESSONS-monaco-context-menu-styling.md）。菜单文本已通过
-   monaco-editor/nls/lang/zh-cn.js 中文化（须先于 monaco 主入口 import）。 */
+/* ── Monaco 右键菜单 corum 化（r0，Q7） ── */
 :global(.monaco-menu .monaco-action-bar.vertical) {
-  /* 背景/blur 上移到 .context-view 容器层（真实绘制背景的元素），这里保持透明，
-     避免在实色背景上做无效 blur。 */
   background: transparent !important;
   border: none !important;
-  border-radius: 10px !important;
+  border-radius: 0 !important;
   box-shadow: none !important;
-  padding: calc(4px * var(--corum-density-scale, 1)) !important;
+  padding: 4px !important;
 }
 :global(.monaco-menu .monaco-action-bar.vertical .action-menu-item) {
-  border-radius: 6px !important;
+  border-radius: 0 !important;
   color: var(--dsw-alias-label-primary) !important;
 }
 :global(.monaco-menu .monaco-action-bar.vertical .action-menu-item:hover),
@@ -737,33 +2633,79 @@
 :global(.monaco-menu .monaco-action-bar.vertical .action-menu-item.disabled .action-label) {
   color: var(--dsw-alias-label-tertiary) !important;
 }
-/* 菜单分隔线 */
 :global(.monaco-menu .monaco-action-bar.vertical .action-menu-item.separator) {
   border-bottom: 1px solid var(--corum-glass-border) !important;
-  margin: calc(3px * var(--corum-density-scale, 1)) calc(6px * var(--corum-density-scale, 1)) !important;
+  margin: 3px 6px !important;
   padding: 0 !important;
   height: 1px !important;
 }
 
-/* 小地图作为独立窄列，正文由 minimap-viewport 裁切，不靠不透明底色遮盖。 */
+/* 代码区 hunk 头（折叠中间未改动代码段的 `diff-hidden-lines`）：h24 `$glass-2` 1px `$glass-border`。 */
+.code :global(.monaco-editor .diff-hidden-lines .center) {
+  background: var(--corum-glass-2) !important;
+  color: var(--dsw-alias-label-tertiary) !important;
+  border-top: 1px solid var(--corum-glass-border);
+  border-bottom: 1px solid var(--corum-glass-border);
+  box-shadow: none !important;
+  font-size: 11.5px;
+  line-height: 24px;
+}
+
+/*
+ * S2 增删行前景色（`$add-text` / `$del-text`）：light `#1F6B4F`/`#B3261E`、dark `#5FD3A6`/`#FF7B6E`。
+ * 为什么用 DiffViewer 的 inlineClassName 装饰而不是普通 `.line-insert` CSS 选择器：
+ * Monaco 0.56 把 `line-insert` / `line-delete` 的 `className` 画在 `.view-overlays` 的 `.cdr` 背景层，
+ * 与文本 `.view-line` 是兄弟而非父子（设 color 到背景盒不会传到兄弟文本）；文本 token 是带 `.mtkN` 的 span。
+ * 官方 `inlineClassName` 会把类直接挂到行内 token span（`.mtkN diff-fg-added`），这里用 !important 压过
+ * `.mtkN { color: … }` 语法色；增删行内 keyword/string/comment 也统一呈增删色（对齐稿面整行 `$add-text`/`$del-text`）。
+ * 注意：本 CSS 只作用于 diff 视图，不改 `monaco-theme.ts` 的三类语法语义色规则。
+ * `--corum-add-text` / `--corum-del-text` 未注册在全局 token 表，按稿面 hex 写双主题值（稿面已知形式例外）。
+ */
+.diffView :global(.monaco-editor .diff-fg-added) {
+  color: #1F6B4F !important;
+}
+.diffView :global(.monaco-editor .diff-fg-removed) {
+  color: #B3261E !important;
+}
+body[data-ds-dark-theme] .diffView :global(.monaco-editor .diff-fg-added) {
+  color: #5FD3A6 !important;
+}
+body[data-ds-dark-theme] .diffView :global(.monaco-editor .diff-fg-removed) {
+  color: #FF7B6E !important;
+}
+/* `+` / `-` 增删指示符号（insert-sign / delete-sign）同色。 */
+.diffView :global(.monaco-editor .margin-view-overlays .insert-sign),
+.diffView :global(.monaco-editor .inline-added-margin-view-zone .insert-sign) {
+  color: #1F6B4F !important;
+}
+.diffView :global(.monaco-editor .margin-view-overlays .delete-sign),
+.diffView :global(.monaco-editor .inline-deleted-margin-view-zone .delete-sign) {
+  color: #B3261E !important;
+}
+body[data-ds-dark-theme] .diffView :global(.monaco-editor .margin-view-overlays .insert-sign),
+body[data-ds-dark-theme] .diffView :global(.monaco-editor .inline-added-margin-view-zone .insert-sign) {
+  color: #5FD3A6 !important;
+}
+body[data-ds-dark-theme] .diffView :global(.monaco-editor .margin-view-overlays .delete-sign),
+body[data-ds-dark-theme] .diffView :global(.monaco-editor .inline-deleted-margin-view-zone .delete-sign) {
+  color: #FF7B6E !important;
+}
+
+/* 小地图：按稿代码区没有独立玻璃侧栏底色，融进 `$bg-deep`。 */
 .column :global(.monaco-editor .minimap) {
   box-sizing: border-box;
   border-left: 1px solid var(--corum-glass-border);
-  background: var(--corum-glass-1);
+  background: var(--corum-bg-deep);
 }
 
-/* ── Monaco 菜单外层容器 corum 化（.context-view.monaco-menu-container） ──
-   容器本身有 box-shadow/border-radius/overflow，背景来自 --vscode-menu-background
-   token（未覆盖时是原生深色）。覆盖容器 + token 为 corum 玻璃语言。 */
 :global(.context-view.monaco-menu-container) {
   background: var(--corum-glass-2) !important;
   border: 1px solid var(--corum-glass-border) !important;
-  border-radius: 10px !important;
+  border-radius: 0 !important;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18) !important;
   backdrop-filter: blur(20px) saturate(140%) !important;
   overflow: hidden;
 }
-/* monaco 菜单 token → corum 玻璃值（容器/菜单项/分隔线/hover 全链） */
 :global(.monaco-menu-container),
 :global(.context-view) {
   --vscode-menu-background: var(--corum-glass-2) !important;
@@ -773,13 +2715,10 @@
   --vscode-menu-selectionForeground: var(--dsw-alias-label-primary) !important;
   --vscode-menu-separatorBackground: var(--corum-glass-border) !important;
   --vscode-shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.18) !important;
-  --vscode-cornerRadius-large: 10px !important;
+  --vscode-cornerRadius-large: 0px !important;
 }
 
-/* ── 内置浏览器面板（BrowserPanel）：工具条 + 占位 div ──────────────────
-   占位 div 不画任何内容 —— 真正的网页由主进程 WebContentsView 覆盖其上
-   （矩形经 ResizeObserver → IPC setBounds 上报）。所以它必须是**透明**的：
-   画了底色反而会与覆盖层错位时露馅。 */
+/* ── 内置浏览器面板（BrowserPanel） ── */
 .browserPanel {
   display: flex;
   flex-direction: column;
@@ -788,40 +2727,35 @@
   min-width: 0;
   overflow: hidden;
 }
-
 .browserToolbar {
   display: flex;
   align-items: center;
   flex: none;
   gap: 4px;
-  padding: calc(6px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+  padding: 6px 10px;
   border-bottom: 1px solid var(--corum-glass-border);
 }
-
 .browserAddress {
   flex: 1;
   min-width: 0;
   height: 28px;
   padding: 0 10px;
   border: 1px solid var(--corum-glass-border);
-  border-radius: 7px;
+  border-radius: 0;
   background: var(--corum-glass-2);
   color: var(--dsw-alias-label-primary);
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
   outline: none;
 }
-
 .browserAddress:focus-visible {
-  border-color: var(--dsw-alias-brand-primary);
+  border-color: var(--corum-brand-accent);
 }
-
 .browserError {
   flex: none;
-  padding: calc(6px * var(--corum-density-scale, 1)) calc(14px * var(--corum-density-scale, 1));
+  padding: 6px 14px;
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
   color: var(--dsw-alias-state-error-primary);
 }
-
 .browserUnavailable {
   display: flex;
   align-items: center;
@@ -831,11 +2765,3382 @@
   font-size: calc(13px * var(--corum-ui-font-scale, 1));
   color: var(--dsw-alias-label-tertiary);
 }
-
-/* 占位：透明、无内容、可被几何监听（ResizeObserver）。 */
 .browserPlaceholder {
   flex: 1;
   min-height: 0;
   min-width: 0;
   background: transparent;
+}
+
+/* ── S11 `s248tP` gap 12：Markdown 块间距统一 12px ──
+   ⚠️ **必须位于所有块规则之后**（上方 S11/S23 那一大段 p / h1-h3 / blockquote /
+   `.md-code-block` / `[class*='tableScroll']` / ul / ol / hr 都声明了 `margin-top: 0` 或
+   shorthand `margin: 0`）：同特异性时源码靠后者赢，特异性更高者无条件赢。放在原位（清零规则旁）
+   时实机 13 处相邻块 gap 全为 0px。 */
+.previewMarkdown.previewMarkdown > div > * + * { margin-top: 12px; }
+/* `.md-code-block` / `[class*='tableScroll']` 自身那两条是 (0,3,0)，**高于**上面 `* + *` 的 (0,2,1)
+   —— 源码顺序救不了特异性，必须再给一条同结构、特异性 (0,3,1) 的规则。 */
+.previewMarkdown.previewMarkdown > div > * + :global(.md-code-block),
+.previewMarkdown.previewMarkdown > div > * + :global([class*='tableScroll']) { margin-top: 12px; }
+
+/* 缺陷 2 的真正源头：官方 `MarkdownText.module.css` 的 `.markdown` **容器**自己就写了
+   `font: var(--dsw-font-markdown-base)` shorthand ⇒ 它把字族重置成 `--dsw-font-family`
+   （-apple-system…）。于是**没有自己 font 声明**的块（`blockquote` / `li` / 以及将来任何新块）
+   继承到的是 -apple-system，而不是根节点 `.previewMarkdown` 的 Inter —— 逐块补 `font-family`
+   治不了这类「靠继承」的块，必须在容器上重申一次让整棵子树继承 Inter。
+   实机验穿：加这条后 blockquote / li / p / th / td 的 computed fontFamily 全部以 Inter 开头，
+   而行内 `code` 与代码块 `pre` 仍是 Mono（它们各有直接声明，继承竞争不过）。 */
+.previewMarkdown.previewMarkdown > div { font-family: 'Inter', var(--dsw-font-family); }
+
+/* ── S21 `SfhTW` / `hJ8wD` 快速打开（⌘P）与命令面板（⇧⌘P）浮层 ─────────────────────────────
+   规格（2026-12-31 逐字段核对 `doc/UXDesign/编辑器.pen`）：
+   - 容器 `hJ8wD`：w520 · 高内容自适应 · `$menu-bg`（light #FFFFFF / dark #1B1B27）·
+     1px `$glass-border-active`（inner）· 阴影 `0 12px 32px #00000080` · r0 · 无 padding/gap · 竖向。
+   - 定位：相对 826 工作区水平居中（x = (826 − 520) / 2 = 153）、y = 52（距工作区顶 52px）。
+     用「left: 50% + margin-left: -260px（−w/2）」相对父容器居中 —— 826 宽时精确落在 x=153
+     （与 `quick-pick.ts` 的 QUICK_PICK_X 同式），面板更宽/更窄时仍居中不跑偏。
+   - 输入行 `NP1Xd` h40/BG `$bg-deep`/bottom 1px `$glass-border`/gap 8/pad [0,12]；
+     列表 `WUK0F` pad [4,0]；item h32/gap 8/pad [0,12]；底栏 `ogIHa` h26/top 1px/gap 12/pad [0,12]。
+   - 所有圆角一律 0（`editor-visual-tokens.test.mjs` 只允许 2 处 999px 圆点）。 */
+
+.qpOverlay {
+  position: absolute;
+  top: 52px;
+  left: 50%;
+  margin-left: -260px;
+  width: 520px;
+  z-index: 900;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  border-radius: 0;
+  background: #FFFFFF;
+  border: 1px solid var(--corum-glass-border-active);
+  box-shadow: 0 12px 32px #00000080;
+}
+body[data-ds-dark-theme] .qpOverlay {
+  background: #1B1B27;
+}
+.qpInputRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  flex: none;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+  background: var(--corum-bg-deep);
+  border-radius: 0;
+}
+.qpSearchIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--corum-brand-accent);
+}
+.qpInput {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  outline: none;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  caret-color: var(--corum-brand-accent);
+}
+.qpHint {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+.qpList {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 4px 0;
+  border-radius: 0;
+  scrollbar-width: thin;
+}
+.qpItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  flex: none;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.qpItemActive {
+  background: var(--corum-accent-tint);
+}
+.qpItemIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: var(--corum-brand-accent);
+}
+.qpItemIcon svg {
+  width: 13px;
+  height: 13px;
+}
+.qpItemLabel {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+}
+.qpItemActive .qpItemLabel {
+  font-weight: 600;
+}
+.qpItemPath {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.qpItemSpacer {
+  flex: 1;
+  min-width: 0;
+  height: 1px;
+}
+.qpItemMeta {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-dimmed);
+  white-space: nowrap;
+}
+.qpItemActive .qpItemMeta {
+  color: var(--corum-brand-accent);
+}
+.qpState {
+  display: flex;
+  align-items: center;
+  height: 32px;
+  flex: none;
+  padding: 0 12px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+.qpFoot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 26px;
+  flex: none;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-top: 1px solid var(--corum-glass-border);
+  background: var(--corum-glass-1);
+  border-radius: 0;
+}
+.qpFootHint {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+.qpFootEsc {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-dimmed);
+  white-space: nowrap;
+}
+
+/* ── S8「源代码管理」只读骨架（`w61It` / `F4y62W`）──────────────────────────────
+   826 全宽独占视图：绝对定位盖在 `.mainRow` 之上（盖住编辑器列 + 资源管理器列），
+   底部状态栏仍在（`HcE1P` 是 `.mainRow` 的兄弟节点）。所有写操作钮 disabled。
+   非零圆角仅分支 chip `999px`（稿面 `MRtpr` 圆点口径）；其余一律 r0。 */
+.scmView {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--corum-glass-1);
+  font-family: var(--corum-ui-font-family, 'Inter', system-ui, sans-serif);
+}
+.scmHead {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+}
+.scmHeadBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+.scmHeadBtn svg { width: 14px; height: 14px; }
+.scmHeadBtn:hover:not(:disabled) { background: var(--corum-glass-3); color: var(--dsw-alias-label-primary); }
+.scmHeadBtn:disabled { opacity: 0.4; cursor: default; }
+.scmHeadTitle {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+}
+.scmBranchChip {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  white-space: nowrap;
+}
+.scmChipIcon { width: 11px; height: 11px; color: var(--dsw-alias-label-tertiary); }
+.scmChipName {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+.scmChipArrow { display: inline-flex; align-items: center; gap: 2px; color: var(--dsw-alias-label-tertiary); font-size: calc(10px * var(--corum-ui-font-scale, 1)); }
+/* 分支 chip 上的同步钮（↑N ↓M）：先拉后推。透明无边框、继承 chip 口径，r0（visual-tokens 守门只允许 2 处 999px）。 */
+.scmChipSync {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  height: 18px;
+  padding: 0 2px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.scmChipSync:hover:not(:disabled) { background: var(--corum-glass-3); }
+.scmChipSync:disabled { opacity: 0.4; cursor: default; }
+.scmChipNum {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.scmGraphBtn {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+.scmGraphBtn:disabled { opacity: 0.4; cursor: default; }
+.scmGraphIcon { width: 12px; height: 12px; color: var(--corum-file-teal, #0F766E); }
+.scmBody {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.scmEmpty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+.scmCommitBox {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  gap: 10px;
+  padding: 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+}
+.scmCommitMsg {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  height: 62px;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-bg-deep);
+}
+.scmCommitPlaceholder {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-dimmed);
+}
+.scmCommitInput {
+  flex: none;
+  width: 100%;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  outline: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+}
+.scmCommitInput::placeholder { color: var(--dsw-alias-label-dimmed); }
+.scmCommitHint {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-dimmed);
+}
+.scmCommitBtns {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+}
+.scmCommitBtn {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border: none;
+  border-radius: 0;
+  background: var(--dsw-alias-brand-primary);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--corum-label-on-brand);
+  cursor: pointer;
+}
+.scmCommitPushBtn {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border: 1px solid var(--corum-brand-border-30);
+  border-radius: 0;
+  background: transparent;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+.scmCommitBtn:disabled,
+.scmCommitPushBtn:disabled { opacity: 0.4; cursor: default; }
+.scmCommitBtnLabel { font-weight: inherit; color: inherit; }
+.scmCommitCount {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+.scmGroup {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: 100%;
+}
+.scmSectionHead {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 12px;
+}
+.scmSectionToggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.scmChevron { width: 11px; height: 11px; color: var(--dsw-alias-label-tertiary); }
+.scmChevronCollapsed { transform: rotate(-90deg); }
+.scmSectionTitle {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-secondary);
+}
+.scmSectionCount {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.scmSectionAction {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.scmSectionAction svg { width: 12px; height: 12px; }
+.scmSectionAction:hover:not(:disabled) { background: var(--corum-glass-3); color: var(--dsw-alias-label-primary); }
+.scmSectionAction:disabled { opacity: 0.4; cursor: default; }
+.scmSectionEmpty {
+  display: flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 12px 0 26px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+.scmFileRow {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  width: 100%;
+  height: 32px;
+  box-sizing: border-box;
+  padding: 0 12px 0 26px;
+  background: transparent;
+}
+.scmFileRow:hover { background: var(--corum-glass-3); }
+.scmFileIcon { width: 12px; height: 12px; flex: none; color: var(--dsw-alias-label-tertiary); }
+.scmFileDir {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.scmFileBase {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.scmRowBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.scmRowBtn svg { width: 12px; height: 12px; }
+.scmRowBtn:disabled { opacity: 0.4; cursor: default; }
+.scmBadge {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+}
+.scmBadgeAdd { color: var(--dsw-alias-state-success-primary); }
+.scmBadgeModify { color: var(--dsw-alias-state-warn-primary); }
+.scmBadgeDelete,
+.scmBadgeConflict { color: var(--dsw-alias-state-error-primary); }
+.scmCommitRow {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  box-sizing: border-box;
+  padding: 0 12px 0 26px;
+}
+.scmCommitRow:hover { background: var(--corum-glass-3); }
+.scmCommitHash {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--corum-brand-accent);
+}
+.scmCommitSubject {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.scmCommitDate {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+
+/* S8 激活时把 `.mainRow` 里的编辑器列 + 资源管理器列隐藏（`.scmView` 是 absolute 覆盖层，
+   但 `$glass-1` 半透明会让底下编辑器文字透出来；直接让底层不渲染 = 真正的「826 全宽独占」）。
+   关掉 S8（`.mainRowScmOpen` 摘掉）后底层立刻恢复，编辑器状态不丢。 */
+.mainRowScmOpen > :not(.scmView) {
+  visibility: hidden;
+}
+/* S14 行级暂存同属「Git 全家族 826 全宽独占」⇒ 它在 `.mainRow` 里也必须是可见的
+   （上面那条规则把除 `.scmView` 外的子项一律 hidden；本规则用同权重后置覆盖回来）。
+   注意：S14 打开时 S8 不在 DOM 里（EditorColumn 用 `lineStage === null` 择一渲染）。 */
+.mainRowScmOpen > .lineStageView {
+  visibility: visible;
+}
+
+/* ── S14「行级暂存」视图（`MG9kv` / `YFGmV`）──────────────────────────────────
+   826 全宽独占：与 `.scmView` 同一套绝对定位覆盖层口径。头/目录前缀/chevron 复用
+   `.scm*` 的通用样式（`.scmHead` / `.scmHeadBtn` / `.scmHeadTitle` / `.scmFileDir` /
+   `.scmChevron`），其余按稿面 `MG9kv` 逐值对齐。全部 r0（visual-tokens 守门只允许
+   全文件 2 处 999px，已用在别处）。 */
+.lineStageView {
+  position: absolute;
+  inset: 0;
+  z-index: 21;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--corum-bg-deep);
+  font-family: var(--corum-ui-font-family, 'Inter', system-ui, sans-serif);
+}
+/* 头内文件 chip `XPr04`：h22 · 1px `$glass-border` · `$glass-2` · gap 5 · pad[0,8]。 */
+.lineStageFileChip {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  white-space: nowrap;
+}
+.lineStageFileChip svg { width: 11px; height: 11px; flex: none; }
+.lineStageChipText {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+/* file-bar `OzmA5`：h44 · bottom 1px `$glass-border` · `$glass-1` · gap 8 · pad[0,12]。 */
+.lineStageFileBar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 44px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+  background: var(--corum-glass-1);
+}
+.lineStageFileBar svg { width: 14px; height: 14px; flex: none; }
+.lineStageFileName {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lineStageStatAdd,
+.lineStageStatDel {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+}
+.lineStageStatAdd { color: var(--dsw-alias-state-success-primary); }
+.lineStageStatDel { color: var(--dsw-alias-state-error-primary); }
+/* 按钮 `Bvkcp`（全部暂存）：h26 · 1px `$brand-border-30` · `$accent-tint` · pad[0,9] ·
+   Inter 11 / 600 `$brand-accent`。 */
+.lineStagePrimaryBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 4px;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 9px;
+  border: 1px solid var(--corum-brand-border-30);
+  border-radius: 0;
+  background: var(--corum-accent-tint);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--corum-brand-accent);
+  cursor: pointer;
+}
+/* 按钮 `i3NaY3`（全部放弃）：h26 · 1px `$glass-border` · `$glass-1` · pad[0,9] ·
+   Inter 11 · `$label-secondary`。 */
+.lineStageGhostBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 4px;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 9px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-1);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+.lineStagePrimaryBtn:disabled,
+.lineStageGhostBtn:disabled { opacity: 0.4; cursor: default; }
+.lineStageBtnLabel { font-weight: inherit; color: inherit; }
+/* stage-body `h94s2Z`：pad 10px 0 · gap 12。 */
+.lineStageBody {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 10px 0;
+}
+/* hunk `ePZyD`：1px `$glass-border` · vertical。 */
+.lineStageHunk {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+}
+/* hunk-head `z1iF6h`：h32 · bottom 1px `$glass-border` · `$glass-2` · gap 8 · pad[0,12]。 */
+.lineStageHunkHead {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 32px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+  background: var(--corum-glass-2);
+}
+.lineStageHunkTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* hunk 内按钮 `aXpbY`（暂存此块 / 暂存其余 N 行）：h22 · 1px `$brand-border-30` ·
+   `$accent-tint` · gap 4 · pad[0,8] · Inter 11 / 600 `$brand-accent`。 */
+.lineStageHunkBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 4px;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-brand-border-30);
+  border-radius: 0;
+  background: var(--corum-accent-tint);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--corum-brand-accent);
+  cursor: pointer;
+}
+/* 「放弃此块」`wknlK`：h22 · gap 4 · pad[0,8] · Inter 11 · `$state-error`（无底无描边）。 */
+.lineStageDiscardHunkBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 4px;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-state-error-primary);
+  cursor: pointer;
+}
+.lineStageHunkBtn:disabled,
+.lineStageDiscardHunkBtn:disabled { opacity: 0.4; cursor: default; }
+/* diff 行（`j8LAJ` / `y07PV` / `s6zFi` …）：h26 · gap 8 · pad[0,12]。 */
+.lineStageLine {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  background: transparent;
+}
+/* 增行底：已选 `#5FD3A624` / 未选 `#5FD3A60F`；删行底 `#FF7B6E14` / `#FF7B6E0F`。 */
+.lineStageLineAdd { background: #5FD3A60F; }
+.lineStageLineAddSelected { background: #5FD3A624; }
+.lineStageLineDel { background: #FF7B6E0F; }
+.lineStageLineDelSelected { background: #FF7B6E14; }
+/* 行首方框：占位 12×12 / 可勾选 12×12（1px `$label-dimmed`）/ 已选实心 `$brand-accent`。 */
+.lineStageCheckboxSlot {
+  flex: none;
+  width: 12px;
+  height: 12px;
+}
+.lineStageCheckbox {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 12px;
+  height: 12px;
+  box-sizing: border-box;
+  padding: 0;
+  border: 1px solid var(--dsw-alias-label-dimmed);
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.lineStageCheckboxChecked {
+  border: 1px solid var(--corum-brand-accent);
+  background: var(--corum-brand-accent);
+  color: var(--corum-label-on-brand);
+}
+.lineStageCheckbox svg { width: 9px; height: 9px; flex: none; }
+/* 行号：宽 22 · 右对齐 JetBrains Mono 10.5 `$label-dimmed`。 */
+.lineStageLn {
+  flex: none;
+  width: 22px;
+  text-align: right;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-dimmed);
+}
+/* 标记列：宽 10 · JetBrains Mono 11（`+` `$state-success` / `−` `$state-error` / 空格 `$label-tertiary`）。 */
+.lineStageSign {
+  flex: none;
+  width: 10px;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.lineStageSignAdd { color: var(--dsw-alias-state-success-primary); }
+.lineStageSignDel { color: var(--dsw-alias-state-error-primary); }
+/* 代码正文：JetBrains Mono 11.5 `$label-primary`。 */
+.lineStageCode {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* stage-hint `c2oGx`：h30 · pad[0,12] · Inter 11 `$label-tertiary`。 */
+.lineStageHint {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-height: 30px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.lineStageError {
+  display: flex;
+  align-items: center;
+  flex: none;
+  padding: 0 12px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+/* ── S13「分支管理」视图（`mVjgJ` / `AeuVr`）─────────────────────────────────
+   826 全宽独占：与 `.scmView` / `.lineStageView` 同一套绝对定位覆盖层口径。
+   头 / 按钮 / 标题复用 `.scm*` 的通用样式，其余按稿面 `mVjgJ` 逐值对齐。
+   全部 r0（visual-tokens 守门只允许全文件 2 处 999px。 */
+.branchView {
+  position: absolute;
+  inset: 0;
+  z-index: 22;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--corum-glass-1);
+  font-family: var(--corum-ui-font-family, 'Inter', system-ui, sans-serif);
+}
+/* 分支统计 chip `ZU3Dh`：h22 · 1px `$glass-border` · `$glass-2` · gap 5 · pad[0,8]。 */
+.branchStatChip {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  white-space: nowrap;
+}
+.branchStatText {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+.branchStatChip svg { width: 11px; height: 11px; flex: none; color: var(--corum-file-img, #15803D); }
+/* toolbar `nnixR`：h46 · gap 8 · pad[8,12]。 */
+.branchToolbar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 46px;
+  box-sizing: border-box;
+  padding: 8px 12px;
+}
+/* search `SsLHi`：h28 · 1px `$glass-border` · `$bg-deep` · gap 6 · pad[0,8]。 */
+.branchSearch {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 6px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-bg-deep);
+}
+.branchSearchIcon { flex: none; width: 12px; height: 12px; color: var(--dsw-alias-label-tertiary); }
+.branchSearchInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  padding: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+}
+.branchSearchInput::placeholder { color: var(--dsw-alias-label-tertiary); }
+/* 新建分支 `Xywkl`：h28 · `$brand-primary` · gap 5 · pad[0,9] · Inter 11/600 `$label-on-brand`。 */
+.branchNewBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 5px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 9px;
+  border: none;
+  border-radius: 0;
+  background: var(--corum-brand-primary, var(--dsw-alias-brand-primary));
+  color: var(--dsw-alias-label-on-brand, #fff);
+  cursor: pointer;
+}
+.branchNewBtn svg { width: 12px; height: 12px; flex: none; }
+.branchNewBtn:disabled { opacity: 0.4; cursor: default; }
+.branchBtnLabel {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: inherit;
+}
+/* body `a0MMc`：pad 12 · gap 18。 */
+.branchBody {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 12px;
+}
+/* 切换失败提示条（`data-branch-switch-error`）：1px error 边 · `$glass-2` 底 · 明确文案。 */
+.branchError {
+  display: flex;
+  align-items: flex-start;
+  flex: none;
+  gap: 8px;
+  box-sizing: border-box;
+  padding: 8px 12px;
+  border: 1px solid var(--dsw-alias-state-error-primary);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+}
+.branchErrorIcon { flex: none; width: 12px; height: 12px; margin-top: 1px; color: var(--dsw-alias-state-error-primary); }
+.branchErrorText {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  line-height: 1.5;
+  color: var(--dsw-alias-state-error-primary);
+  word-break: break-word;
+}
+.branchGroup {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 6px;
+}
+/* section 标题 `F5qcc` / `wtU2z` / `R59M1`：Inter 11/600 `$label-tertiary`。 */
+.branchSectionTitle {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-tertiary);
+}
+/* 当前分支卡片 `iJEZ5`：1px `$glass-border` · `$glass-2` · gap 10 · pad 12。 */
+.branchCurrentCard {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 10px;
+  box-sizing: border-box;
+  padding: 12px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+}
+.branchEmptyCard {
+  display: flex;
+  align-items: center;
+  flex: none;
+  padding: 12px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.branchCol {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+.branchLine { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.branchIconImg { flex: none; width: 16px; height: 16px; color: var(--corum-file-img, #15803D); }
+.branchIconViolet { flex: none; width: 13px; height: 13px; color: var(--corum-file-violet, #6D28D9); }
+.branchIconTertiary { flex: none; width: 13px; height: 13px; color: var(--dsw-alias-label-tertiary); }
+.branchNameStrong {
+  min-width: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-weight: 700;
+  color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 分支名（列表行）：JetBrains Mono 11.5/600 `$label-primary`。 */
+.branchNameMono {
+  min-width: 0;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.branchMeta {
+  min-width: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 「当前」徽标 `zEJ4t`（h18 · pad[0,6]）/ `DaOmG`（h20 · pad[0,7]）统一 h20：`$accent-tint` +
+   Inter 10.5/600 `$brand-accent`。 */
+.branchNowBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 20px;
+  box-sizing: border-box;
+  padding: 0 7px;
+  border-radius: 0;
+  background: var(--corum-accent-tint);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--corum-brand-accent);
+  white-space: nowrap;
+}
+/* 列表容器 `KIdsd` / `Gg73x`：1px `$glass-border` · `$glass-1`。 */
+.branchList {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-1);
+}
+/* 分支行：h48 · bottom 1px `$glass-border` · gap 10 · pad[0,12]。 */
+.branchRow {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 10px;
+  height: 48px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+}
+.branchRow:last-child { border-bottom: none; }
+.branchRow:hover { background: var(--corum-glass-2); }
+.branchListEmpty {
+  display: flex;
+  align-items: center;
+  flex: none;
+  padding: 10px 12px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+/* 行内 / 卡片内 ghost 按钮（切换 / 检出 / 获取 / 拉取 / 推送）：h28 · 1px `$glass-border` ·
+   `$glass-1` · gap 5 · pad[0,9] · Inter 11 `$label-secondary`。 */
+.branchGhostBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 5px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 9px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-1);
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+.branchGhostBtn svg { width: 12px; height: 12px; flex: none; }
+.branchGhostBtn:disabled { opacity: 0.4; cursor: default; }
+/* 推送（有 ahead 时，稿面 `xAv3P`）：1px `$brand-border-30` · `$accent-tint` · 600 `$brand-accent`。 */
+.branchPushBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 5px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 9px;
+  border: 1px solid var(--corum-brand-border-30);
+  border-radius: 0;
+  background: var(--corum-accent-tint);
+  color: var(--corum-brand-accent);
+  cursor: pointer;
+}
+.branchPushBtn .branchBtnLabel { font-weight: 600; color: var(--corum-brand-accent); }
+.branchPushBtn:disabled { opacity: 0.4; cursor: default; }
+/* 底部提示 `BINl6`：h30 · pad[0,12] · Inter 11 `$label-tertiary`。 */
+.branchHint {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-height: 30px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+/* 分支 chip 里的「分支管理」入口按钮（`MRtpr` 的主体，与 `scmChipSync` 并列不嵌套）。 */
+.scmChipBranchBtn {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.scmChipBranchBtn:hover:not(:disabled) { color: var(--dsw-alias-label-primary); }
+.scmChipBranchBtn:disabled { opacity: 0.4; cursor: default; }
+/* S13 打开时同属「Git 全家族 826 全宽独占」⇒ 在 `.mainRow` 里也要可见
+   （`.mainRowScmOpen > :not(.scmView)` 会把其它子项一律 hidden）。 */
+.mainRowScmOpen > .branchView {
+  visibility: visible;
+}
+/* S13 打开时把 S8（`.scmView`，z-index 20）藏掉：S13 是 z-index 22 的覆盖层，
+   但 S8 仍在 DOM 里（保留其状态 ⇒ 返回瞬间恢复）。用 `display:none` 而不是只靠
+   z-index，避免底层 S8 的输入框/可点区被无障碍/键盘访问到。 */
+.mainRowBranchOpen > .scmView {
+  display: none;
+}
+
+/* ── S12「变更图谱」视图（`Wxgy4` / `Frmwy`）──────────────────────────────────
+   826 全宽独占：与 `.scmView` / `.lineStageView` / `.branchView` 同一套绝对定位覆盖层口径。
+   头 / 返回钮 / 标题复用 `.scmHead` / `.scmHeadBtn` / `.scmHeadTitle`，其余按稿面 `Frmwy`
+   逐值对齐。全部 r0（visual-tokens 守门只允许全文件 2 处 999px，已用在别处；稿面
+   chip `wT2OW` 的 r999 圆角口径按指挥要求一律 r0）。 */
+.graphView {
+  position: absolute;
+  inset: 0;
+  z-index: 23;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--corum-glass-1);
+  font-family: var(--corum-ui-font-family, 'Inter', system-ui, sans-serif);
+}
+/* S12 同属「Git 全家族 826 全宽独占」⇒ 在 `.mainRow` 里也要可见
+   （`.mainRowScmOpen > :not(.scmView)` 会把其它子项一律 hidden）。 */
+.mainRowScmOpen > .graphView {
+  visibility: visible;
+}
+/* S12 打开时把 S8（`.scmView`，z-index 20）与 S13（`.branchView`，z-index 22）藏掉：
+   S12 是 z-index 23 的覆盖层，但底层仍在 DOM 里（保留状态 ⇒ 返回瞬间恢复）。
+   用 `display:none` 而不是只靠 z-index，避免底层输入框/可点区被无障碍/键盘访问到。 */
+.mainRowGraphOpen > .scmView {
+  display: none;
+}
+.mainRowGraphOpen > .branchView {
+  display: none;
+}
+/* 头 chip `wT2OW`：h24 · 1px `$glass-border` · `$glass-2` · gap 5 · pad[0,8]。 */
+.graphHeadChip {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  white-space: nowrap;
+}
+.graphHeadChipIcon { flex: none; width: 11px; height: 11px; color: var(--dsw-alias-label-tertiary); }
+.graphHeadChipText {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+/* filter-bar `C1KX9Z`：h32 · bottom 1px `$glass-border` · gap 8 · pad[0,12]。 */
+.graphFilterBar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 32px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+}
+/* 搜索框 `I4QUL`：fill · h24 · 1px `$glass-border` · `$bg-deep` · gap 6 · pad[0,8]。 */
+.graphSearch {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 6px;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-bg-deep);
+}
+.graphSearchIcon { flex: none; width: 11px; height: 11px; color: var(--dsw-alias-label-tertiary); }
+.graphSearchInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+}
+.graphSearchInput::placeholder { color: var(--dsw-alias-label-tertiary); }
+/* 筛选 chip（全部 / 当前分支 / 含标签）：h24 · pad[0,8] · Inter 10.5。 */
+.graphFilterChip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+.graphFilterChipActive {
+  border: none;
+  background: var(--corum-accent-tint);
+  font-weight: 600;
+  color: var(--corum-brand-accent);
+}
+.graphCount {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+/* table-head `KJk9r`：h36 · bottom 1px · `$glass-2` 底 · gap 8 · pad[0,12]。 */
+.graphTableHead {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+  background: var(--corum-glass-2);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+.graphColGraph { flex: none; width: 54px; }
+.graphColSubject { flex: 1 1 auto; min-width: 0; }
+.graphColTime { flex: none; width: 78px; }
+.graphColAuthor { flex: none; width: 78px; }
+.graphColHash { flex: none; width: 54px; }
+.graphColAct { flex: none; width: 22px; }
+/* graph-body：竖向滚动；每行 h40 · gap 8 · pad[0,12] · center（选中行 `$glass-3`）。 */
+.graphBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+.graphBodyEmpty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+.graphRow {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 40px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  cursor: pointer;
+}
+.graphRow:hover { background: var(--corum-glass-3); }
+.graphRowSelected { background: var(--corum-glass-3); }
+/* 图谱列 54px（不是自由画布，是表格第一列）：SVG 54×40 节点 y=20。 */
+.graphGraphCell {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  width: 54px;
+  height: 40px;
+}
+.graphCanvas { display: block; flex: none; width: 54px; height: 40px; overflow: hidden; }
+/* 泳道色：稿面 `$file-img` / `$file-jsx` / `$file-violet`（+ teal / pink 补到 5 档）；
+   全局未定义 `--corum-file-*` 变量 ⇒ light fallback + body[data-ds-dark-theme] 覆盖 dark 值。 */
+.graphLane0 { color: var(--corum-file-img, #15803D); }
+.graphLane1 { color: var(--corum-file-jsx, #B84A12); }
+.graphLane2 { color: var(--corum-file-violet, #6D28D9); }
+.graphLane3 { color: var(--corum-file-teal, #0F766E); }
+.graphLane4 { color: var(--corum-file-pink, #BE185D); }
+.graphLaneHead { color: var(--corum-brand-accent); }
+body[data-ds-dark-theme] .graphLane0 { color: var(--corum-file-img, #5FD3A6); }
+body[data-ds-dark-theme] .graphLane1 { color: var(--corum-file-jsx, #FF9C7E); }
+body[data-ds-dark-theme] .graphLane2 { color: var(--corum-file-violet, #B79CFF); }
+body[data-ds-dark-theme] .graphLane3 { color: var(--corum-file-teal, #5EEAD4); }
+body[data-ds-dark-theme] .graphLane4 { color: var(--corum-file-pink, #FF9BC8); }
+/* msg-cell：chev-slot 12 + 引用 chip + 提交说明（Inter 11.5 `$label-primary`）。 */
+.graphMsgCell {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 6px;
+}
+.graphChevSlot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 12px;
+  height: 12px;
+}
+.graphChev { width: 11px; height: 11px; color: var(--dsw-alias-label-tertiary); }
+.graphMsg {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 引用 chip：h20 · pad[0,6] · JetBrains Mono 10。 */
+.graphRefs { display: inline-flex; align-items: center; flex: none; gap: 4px; }
+.graphRefChip {
+  display: inline-block;
+  box-sizing: border-box;
+  height: 20px;
+  line-height: 20px;
+  padding: 0 6px;
+  border-radius: 0;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+}
+.graphRefTag { background: var(--corum-glass-3); color: var(--dsw-alias-label-tertiary); }
+.graphRefBranch { background: var(--corum-glass-2); color: var(--dsw-alias-label-secondary); }
+.graphRefBranchCurrent { background: var(--corum-accent-tint); color: var(--corum-brand-accent); font-weight: 600; }
+.graphRefRemote { background: var(--corum-glass-3); color: var(--dsw-alias-label-secondary); }
+.graphRefHead { background: var(--corum-accent-tint); color: var(--corum-brand-accent); font-weight: 600; }
+/* 时间 / 作者 / 提交列（宽 78 / 78 / 54）。 */
+.graphTime,
+.graphAuthor {
+  flex: none;
+  width: 78px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.graphHash {
+  flex: none;
+  width: 54px;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.graphAct {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+}
+.graphActBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+}
+.graphActBtn:disabled { opacity: 1; cursor: default; }
+/* detail `OGvwz`：h160 · top 1px `$glass-border` · `$glass-2` 底 · gap 10 · pad 12。 */
+.graphDetail {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  gap: 10px;
+  height: 160px;
+  box-sizing: border-box;
+  padding: 12px;
+  border-top: 1px solid var(--corum-glass-border);
+  background: var(--corum-glass-2);
+  overflow-y: auto;
+}
+.graphDetailEmpty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+.graphDetailHead { display: flex; align-items: center; flex: none; gap: 12px; }
+.graphDetailTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 引用到上下文（`w5XIGb`）：h28 · 1px `$brand-border-30` · `$accent-tint` · gap 6 · pad[0,10]。 */
+.graphQuoteBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 6px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: 1px solid var(--corum-brand-border-30);
+  border-radius: 0;
+  background: var(--corum-accent-tint);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+.graphQuoteBtn svg { width: 13px; height: 13px; flex: none; color: var(--corum-brand-accent); }
+.graphQuoteBtn:disabled { opacity: 0.6; cursor: default; }
+.graphDetailMeta { display: flex; flex: none; gap: 28px; }
+.graphDetailMetaCol { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; gap: 8px; }
+.graphDetailMetaRow { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.graphDetailKey {
+  flex: none;
+  width: 44px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.graphDetailValue {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.graphDetailValueSecondary { color: var(--dsw-alias-label-secondary); }
+.graphDetailValueMono { font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace; font-size: calc(11px * var(--corum-ui-font-scale, 1)); }
+.graphCopyBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.graphCopyBtn svg { width: 12px; height: 12px; }
+/* 文件列表（只读；detail 高度 160 内可滚动）。 */
+.graphDetailFiles {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 20px;
+  overflow-y: auto;
+  gap: 2px;
+}
+/* 文件行：本阶段补上点击入口（点行进 S18 提交 Diff）⇒ 用按钮但保持原视觉，全 r0。 */
+.graphDetailFile {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.graphDetailFile:hover { background: var(--corum-glass-3); }
+.graphDetailFileStatus {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.graphDetailFilePath {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+.graphDetailFileEmpty {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  color: var(--dsw-alias-label-tertiary);
+}
+.graphDetailActions { display: flex; align-items: center; flex: none; gap: 10px; }
+/* 动作钮（`hnX2W` / `CooL0` / `XQt91`）：h24 · 1px `$glass-border` · `$glass-1` · gap 5 · pad[0,8]。 */
+.graphDetailBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 5px;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-1);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+.graphDetailBtn svg { width: 12px; height: 12px; flex: none; }
+.graphDetailBtn:disabled { opacity: 0.6; cursor: default; }
+.graphDetailHint {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+
+/* ── S18「提交 Diff」视图（`Pt1ua` / `LUR7X`）──────────────────────────────────
+   826 全宽独占：与 `.scmView` / `.graphView` 同一套绝对定位覆盖层口径。
+   头 / 返回钮 / 标题复用 `.scmHeadBtn` / `.scmHeadTitle`，其余按稿面 `LUR7X` 逐值对齐。
+   全部 r0（visual-tokens 守门只允许全文件 2 处 999px，已用在别处；稿面提交 chip
+   `btCPA` 的 r999 圆角口径按指挥要求一律 r0）。 */
+.commitDiffView {
+  position: absolute;
+  inset: 0;
+  z-index: 24;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--corum-bg-deep);
+  font-family: var(--corum-ui-font-family, 'Inter', system-ui, sans-serif);
+}
+/* S18 同属「Git 全家族 826 全宽独占」⇒ 在 `.mainRow` 里也要可见
+   （`.mainRowScmOpen > :not(.scmView)` 会把其它子项一律 hidden）。 */
+.mainRowScmOpen > .commitDiffView {
+  visibility: visible;
+}
+/* S18 打开时把 S12（`.graphView`，z-index 23）藏掉：S18 是 z-index 24 的覆盖层，
+   底层仍在 DOM 里（保留状态 ⇒ 返回瞬间恢复）。用 `display:none` 而不是只靠 z-index，
+   避免底层输入框/可点区被无障碍/键盘访问到。 */
+.mainRowCommitDiffOpen > .graphView {
+  display: none;
+}
+/* S16 提交头打开的提交 Diff 不经过 S12（`!graphOpen`）⇒ 由本规则把 S8（`.scmView`）藏掉；
+   图谱路由下 S8 已由 `.mainRowGraphOpen > .scmView` 藏掉，本规则不改变既有行为。 */
+.mainRowCommitDiffOpen > .scmView {
+  display: none;
+}
+/* 头 `p91qOL`：h36 · bottom 1px `$glass-border` · `$glass-1` · gap 8 · pad[0,12]。 */
+.commitDiffHead {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+  background: var(--corum-glass-1);
+}
+/* 提交 chip `btCPA`：h22 · 1px `$glass-border` · `$glass-2` · gap 5 · pad[0,8]。 */
+.commitDiffChip {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  white-space: nowrap;
+}
+.commitDiffChipIcon { flex: none; width: 11px; height: 11px; color: var(--corum-file-teal, #0F766E); }
+.commitDiffChipText {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+/* commit-summary `A1WwQ`：fill · bottom 1px `$glass-border` · `$glass-1` · gap 10 · pad 12。 */
+.commitDiffSummary {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 10px;
+  padding: 12px;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--corum-glass-border);
+  background: var(--corum-glass-1);
+}
+.commitDiffSummaryCol {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 4px;
+}
+.commitDiffTitle {
+  min-width: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.commitDiffMeta {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 10px;
+  min-width: 0;
+}
+.commitDiffAuthor {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+.commitDiffTime {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.commitDiffParent {
+  min-width: 0;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.commitDiffCopyBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.commitDiffCopyBtn svg { width: 11px; height: 11px; flex: none; }
+/* 动作 `acts`（`f9Iz1`）：gap 6，两枚 `btn · Cherry-pick` / `btn · Revert`：
+   h26 · 1px `$glass-border` · `$glass-1` · gap 5 · pad[0,9] · Inter 11 `$label-secondary`。 */
+.commitDiffActs {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+}
+.commitDiffActBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 5px;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 9px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-1);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+.commitDiffActBtn svg { width: 12px; height: 12px; flex: none; }
+.commitDiffActBtn:disabled { opacity: 0.6; cursor: default; }
+/* diff-body `FKk3t`：fill · vertical · gap 12 · padding [10,0]。 */
+.commitDiffBody {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  gap: 12px;
+  padding: 10px 0;
+  box-sizing: border-box;
+}
+/* file-diff：fill · vertical。 */
+.commitDiffFile {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: 100%;
+  box-sizing: border-box;
+}
+/* file-head `oNEwn`：h34 · top/bottom 1px `$glass-border` · `$glass-2` · gap 8 · pad[0,12]。 */
+.commitDiffFileHead {
+  display: flex;
+  align-items: center;
+  flex: none;
+  width: 100%;
+  gap: 8px;
+  height: 34px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border: none;
+  border-top: 1px solid var(--corum-glass-border);
+  border-bottom: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  text-align: left;
+  cursor: pointer;
+}
+.commitDiffFileIcon { display: inline-flex; align-items: center; flex: none; }
+.commitDiffFileIcon svg { width: 13px; height: 13px; flex: none; }
+/* 目录前缀 `ouDmc`：Inter 11 `$label-tertiary`（宽 56）。 */
+.commitDiffFileDir {
+  flex: none;
+  width: 56px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 文件名 `amk5C`：Inter 12 / 600 `$label-primary`。 */
+.commitDiffFileName {
+  min-width: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* stat `RTARM`：JetBrains Mono 10.5 `$label-tertiary`（`+2 −0 · 已修改`）。 */
+.commitDiffStat {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+.commitDiffChevron { flex: none; width: 11px; height: 11px; color: var(--dsw-alias-label-tertiary); }
+.commitDiffChevronCollapsed { transform: rotate(-90deg); }
+.commitDiffFileBody { display: flex; flex-direction: column; flex: none; }
+.commitDiffNotice {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-height: 24px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.commitDiffError {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-height: 24px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-state-error-primary);
+}
+/* hunk-head `L677p`：h28 · `$glass-1` · gap 6 · pad[0,12]。 */
+.commitDiffHunkHead {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  background: var(--corum-glass-1);
+}
+.commitDiffHunkChevron { flex: none; width: 11px; height: 11px; color: var(--dsw-alias-label-tertiary); }
+.commitDiffHunkTitle {
+  min-width: 0;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* diff 行（`q36yMs` / `SM69O` / `A39Oh` …）：h24 · gap 8 · pad[0,12]；
+   增行底 `#5FD3A614`、删行底 `#FF7B6E14`（稿面逐值）。 */
+.commitDiffRow {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  background: transparent;
+}
+.commitDiffRowAdd { background: #5FD3A614; }
+.commitDiffRowDel { background: #FF7B6E14; }
+/* 行号 `old` / `new`：各宽 22 · 右对齐 JetBrains Mono 10.5 `$label-dimmed`。 */
+.commitDiffLn {
+  flex: none;
+  width: 22px;
+  text-align: right;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-dimmed);
+}
+/* 标记列 `sign`：宽 10 · JetBrains Mono 11（`+` `$state-success` / `−` `$state-error` / 空格）。 */
+.commitDiffSign {
+  flex: none;
+  width: 10px;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.commitDiffSignAdd { color: var(--dsw-alias-state-success-primary); }
+.commitDiffSignDel { color: var(--dsw-alias-state-error-primary); }
+/* 代码正文 `code`：JetBrains Mono 11.5 `$label-primary`。 */
+.commitDiffCode {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.commitDiffRowDel .commitDiffCode { color: var(--dsw-alias-label-secondary); }
+/* diff-hint `fbRhD`：h30 · pad[0,12] · Inter 11 `$label-tertiary`。 */
+.commitDiffHint {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-height: 30px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* ── S16 Blame（`编辑器.pen` `q0n0a` → `aL2YC`；2026-12-31 第八阶段）────────────
+   826 全宽独占覆盖层：与 `.scmView` / `.lineStageView` / `.branchView` / `.graphView`
+   / `.commitDiffView` 同一套绝对定位口径。全部 `border-radius: 0`（稿面 chip r999
+   按本项目约定一律 r0）。 */
+
+.blameView {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--corum-bg-deep);
+  font-family: var(--corum-ui-font-family, 'Inter', system-ui, sans-serif);
+}
+/* S16 同属「Git 全家族 826 全宽独占」⇒ 在 `.mainRow` 里也要可见
+   （`.mainRowScmOpen > :not(.scmView)` 会把其它子项一律 hidden）。 */
+.mainRowScmOpen > .blameView {
+  visibility: visible;
+}
+/* S16 打开时把 S8（`.scmView`，z-index 20）藏掉：S16 是 z-index 25 的覆盖层，底层仍在
+   DOM 里（保留状态 ⇒ 返回瞬间恢复）。用 `display:none` 而不是只靠 z-index，避免底层
+   输入框/可点区被无障碍/键盘访问到。 */
+.mainRowBlameOpen > .scmView {
+  display: none;
+}
+/* 头 `ZqeLb`：h36 · bottom 1px `$glass-border` · `$glass-1` · gap 8 · pad[0,12]。 */
+.blameHead {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+  background: var(--corum-glass-1);
+}
+/* 头按钮（返回 / 刷新 / 更多）：26×26 · 图标 14。 */
+.blameHeadBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.blameHeadBtn:disabled { cursor: default; }
+.blameHeadBack { color: var(--dsw-alias-label-secondary); }
+.blameTitle {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+}
+/* 文件 chip `YJRS4`：h22 · 1px `$glass-border` · `$glass-2` · gap 5 · pad[0,8]（稿面 r999 ⇒ 本项目 r0）。 */
+.blameChip {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  white-space: nowrap;
+}
+.blameChipIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 11px;
+  height: 11px;
+}
+.blameChipText {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+/* filebar `svowk`：h36 · bottom 1px `$glass-border` · `$glass-1` · gap 8 · pad[0,12]。 */
+.blameFileBar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+  background: var(--corum-glass-1);
+}
+.blameFileIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+.blameFilePath {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.blameFileName {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+.blameMeta {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+/* blame-body `alaD4`：fill · vertical · gap 10 · padding [10,0] · clip（本实现纵向滚动）。 */
+.blameBody {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 10px;
+  box-sizing: border-box;
+  padding: 10px 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.blameGroup {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  min-width: 0;
+}
+/* commit-head：h32 · top/bottom 1px `$glass-border` · `$glass-2` · gap 8 · pad[0,10]。 */
+.blameCommitHead {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: none;
+  border-top: 1px solid var(--corum-glass-border);
+  border-bottom: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.blameCommitHead:disabled { cursor: default; }
+/* 泳道竖条：2×14（`$file-img` / `$file-jsx` / `$file-violet` 等，按块循环）。 */
+.blameCommitBar { flex: none; width: 2px; height: 14px; }
+/* hash：宽 54 · JetBrains Mono 11/600 `$brand-accent`。 */
+.blameCommitHash {
+  flex: none;
+  width: 54px;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--corum-brand-accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* author：宽 78 · Inter 11 `$label-secondary`。 */
+.blameCommitAuthor {
+  flex: none;
+  width: 78px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* time：宽 58 · Inter 10.5 `$label-tertiary`。 */
+.blameCommitTime {
+  flex: none;
+  width: 58px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* msg：fill · Inter 11 `$label-primary`。 */
+.blameCommitMsg {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.blameCommitChevron { flex: none; width: 11px; height: 11px; color: var(--dsw-alias-label-tertiary); }
+/* 行：h22 · gap 10 · pad[0,10]；行号宽 18 右对齐 10.5 Mono `$label-dimmed`；code 11.5 Mono。 */
+.blameLine {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 10px;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 10px;
+}
+.blameLn {
+  flex: none;
+  width: 18px;
+  text-align: right;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-dimmed);
+}
+.blameCode {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.blameCodeBlank { color: var(--dsw-alias-label-dimmed); }
+/* blame-hint `G6f773`：h28 · pad[0,12] · Inter 11 `$label-tertiary`。 */
+.blameHint {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-height: 28px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+/* 加载态 / 空文件态 / 错误态（稿面未画；给明确文案，不画假行）。 */
+.blameState {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-height: 32px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+.blameError {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-height: 32px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-state-error-primary);
+}
+/* 泳道竖条颜色档（5 档 + 未提交 warn 档）。 */
+.blameBar0 { background: var(--corum-file-img, #15803D); }
+.blameBar1 { background: var(--corum-file-jsx, #B84A12); }
+.blameBar2 { background: var(--corum-file-violet, #6D28D9); }
+.blameBar3 { background: var(--corum-file-teal, #0F766E); }
+.blameBar4 { background: var(--corum-file-pink, #BE185D); }
+.blameBarUncommitted { background: var(--dsw-alias-state-warn-primary); }
+body[data-ds-dark-theme] .blameBar0 { background: var(--corum-file-img, #5FD3A6); }
+body[data-ds-dark-theme] .blameBar1 { background: var(--corum-file-jsx, #FF9C7E); }
+body[data-ds-dark-theme] .blameBar2 { background: var(--corum-file-violet, #B79CFF); }
+body[data-ds-dark-theme] .blameBar3 { background: var(--corum-file-teal, #5EEAD4); }
+body[data-ds-dark-theme] .blameBar4 { background: var(--corum-file-pink, #FF9BC8); }
+
+/* ── S8 头部「更多」菜单（`w66wGx`；第九阶段接上，当前项 = Stash）────────────── */
+.scmMoreWrap {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+.scmMoreMenu {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  margin-top: 4px;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 160px;
+  padding: 6px;
+  box-sizing: border-box;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: #FFFFFF;
+  box-shadow: 0 12px 32px #00000080;
+}
+body[data-ds-dark-theme] .scmMoreMenu {
+  background: #1B1B27;
+}
+.scmMoreItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 28px;
+  flex: none;
+  padding: 0 12px;
+  box-sizing: border-box;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  text-align: left;
+  cursor: pointer;
+}
+.scmMoreItem:hover { background: var(--corum-glass-3); }
+.scmMoreItem svg { width: 12px; height: 12px; flex: none; color: var(--dsw-alias-label-tertiary); }
+
+/* ── S15 Stash（`编辑器.pen` `eQukx` → `iNlwT`；2026-12-31 第九阶段）────────────
+   826 全宽独占覆盖层：与 `.scmView` / `.lineStageView` / `.branchView` / `.graphView`
+   / `.commitDiffView` / `.blameView` 同一套绝对定位口径。全部 `border-radius: 0`
+   （稿面数量 chip r999 按本项目约定一律 r0）。 */
+
+.stashView {
+  position: absolute;
+  inset: 0;
+  z-index: 26;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--corum-glass-1);
+  font-family: var(--corum-ui-font-family, 'Inter', system-ui, sans-serif);
+}
+/* S15 同属「Git 全家族 826 全宽独占」⇒ 在 `.mainRow` 里也要可见
+   （`.mainRowScmOpen > :not(.scmView)` 会把其它子项一律 hidden）。 */
+.mainRowScmOpen > .stashView {
+  visibility: visible;
+}
+/* S15 打开时把 S8（`.scmView`，z-index 20）藏掉：S15 是 z-index 26 的覆盖层，底层仍在
+   DOM 里（保留状态 ⇒ 返回瞬间恢复）。用 `display:none` 而不是只靠 z-index，避免底层
+   输入框/可点区被无障碍/键盘访问到。 */
+.mainRowStashOpen > .scmView {
+  display: none;
+}
+/* 头 `ijWYw`：h36 · bottom 1px `$glass-border` · gap 8 · pad[0,12]。 */
+.stashHead {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+  background: var(--corum-glass-1);
+}
+/* 头按钮（返回 / 刷新 / 更多）：26×26 · 图标 14。 */
+.stashHeadBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.stashHeadBtn:disabled { cursor: default; }
+.stashHeadBack { color: var(--dsw-alias-label-secondary); }
+.stashTitle {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+}
+/* 数量 chip `Taqyd`：h22 · 1px `$glass-border` · `$glass-2` · gap 5 · pad[0,8]（稿面 r999 ⇒ 本项目 r0）。 */
+.stashChip {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  white-space: nowrap;
+}
+.stashChipIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 11px;
+  height: 11px;
+  color: var(--corum-file-json, #B45309);
+}
+.stashChipText {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+/* toolbar `wI2vw`：h46 · gap 10 · pad[8,12] · center。 */
+.stashToolbar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 10px;
+  height: 46px;
+  box-sizing: border-box;
+  padding: 8px 12px;
+}
+.stashToolbarInfo {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 新建 Stash（`s6BH3h`）：h28 · `$brand-primary` · gap 5 · pad[0,10]。 */
+.stashNewBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 5px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: none;
+  border-radius: 0;
+  background: var(--dsw-alias-brand-primary);
+  color: var(--corum-label-on-brand);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+}
+.stashNewBtn svg { width: 12px; height: 12px; flex: none; }
+.stashNewBtn:disabled { opacity: 0.4; cursor: default; }
+/* 新建说明输入行（稿面无展开态；点「新建 Stash」就地展开）。 */
+.stashPushForm {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  padding: 0 12px 8px;
+  box-sizing: border-box;
+}
+.stashPushInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-bg-deep);
+  color: var(--dsw-alias-label-primary);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  outline: none;
+}
+.stashPushInput:focus { border-color: var(--corum-brand-border-30); }
+.stashPushBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 0;
+  background: var(--dsw-alias-brand-primary);
+  color: var(--corum-label-on-brand);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+}
+.stashPushBtn:disabled { opacity: 0.4; cursor: default; }
+.stashPushCancel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  cursor: pointer;
+}
+/* 写失败 / 冲突的明确错误条（文案来自 host；不静默）。 */
+.stashError {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  padding: 6px 12px;
+  box-sizing: border-box;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  line-height: 1.5;
+  color: var(--dsw-alias-state-error-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+/* stash-body `bCdF5`：fill · vertical · gap 12 · pad[6,12] · clip（本实现纵向滚动）。 */
+.stashBody {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 12px;
+  box-sizing: border-box;
+  padding: 6px 12px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+/* stash 卡：1px `$glass-border` · `$glass-1` · vertical · gap 8 · pad 12。 */
+.stashCard {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  gap: 8px;
+  box-sizing: border-box;
+  padding: 12px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-1);
+  min-width: 0;
+}
+.stashCardRow {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+.stashCardIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--corum-file-json, #B45309);
+}
+.stashCardCol {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 2px;
+}
+.stashCardTitle {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.stashCardMeta {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 弹出（`m2Ids`）：h26 · 1px `$brand-border-30` · `$accent-tint` · 11/600 `$brand-accent`。 */
+.stashPopBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 9px;
+  border: 1px solid var(--corum-brand-border-30);
+  border-radius: 0;
+  background: var(--corum-accent-tint);
+  color: var(--corum-brand-accent);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+}
+/* 应用（`i19fV`）：h26 · 1px `$glass-border` · `$glass-1` · 11 `$label-secondary`。 */
+.stashApplyBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 9px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-1);
+  color: var(--dsw-alias-label-secondary);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  cursor: pointer;
+}
+/* 删除（`gfMwM`，危险）：h26 · pad[0,9] · 11 `$state-error`；危险样式 = 错误色文字 +
+   hover 时错误色描边（明确区分于普通动作）。 */
+.stashDangerBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-state-error-primary);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  cursor: pointer;
+}
+.stashPopBtn:disabled,
+.stashApplyBtn:disabled,
+.stashDangerBtn:disabled { opacity: 0.4; cursor: default; }
+.stashPopBtn:hover:not(:disabled) { background: var(--corum-glass-3); }
+.stashApplyBtn:hover:not(:disabled) { background: var(--corum-glass-3); color: var(--dsw-alias-label-primary); }
+.stashDangerBtn:hover:not(:disabled) {
+  border-color: var(--dsw-alias-state-error-primary);
+  background: var(--corum-glass-3);
+}
+/* files：`$bg-deep` · gap 16 · pad[6,8] · center（本实现自动换行，多文件不溢出）。 */
+.stashFiles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  flex: none;
+  gap: 6px 16px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  background: var(--corum-bg-deep);
+  min-width: 0;
+}
+.stashFileRow {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+.stashFileIcon { flex: none; width: 11px; height: 11px; color: var(--dsw-alias-label-tertiary); }
+.stashFileName {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.stashFileStat {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+.stashFileEmpty {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+/* hint `XDAO0`：Inter 11 `$label-tertiary`（父 `.stashBody` 已有横向 12 padding）。 */
+.stashHint {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-height: 28px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-tertiary);
+}
+/* 加载态 / 空态（稿面未画；给明确文案，不画假条目）。 */
+.stashState {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-height: 32px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* ── S17 合并冲突（`编辑器.pen` `ndlfb` → `V9VXkT`；2026-12-31 第十阶段）────────
+   826 全宽独占覆盖层：与 `.scmView` / `.lineStageView` / `.branchView` / `.graphView`
+   / `.commitDiffView` / `.blameView` / `.stashView` 同一套绝对定位口径。全部
+   `border-radius: 0`（稿面芯片 r999 按本项目约定一律 r0）。 */
+
+.mConflictView {
+  position: absolute;
+  inset: 0;
+  z-index: 27;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--corum-bg-deep);
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--corum-ui-font-family, 'Inter', system-ui, sans-serif);
+}
+/* S17 同属「Git 全家族 826 全宽独占」⇒ 在 `.mainRow` 里也要可见
+   （`.mainRowScmOpen > :not(.scmView)` 会把其它子项一律 hidden）。 */
+.mainRowScmOpen > .mConflictView {
+  visibility: visible;
+}
+/* S17 打开时把 S8（`.scmView`，z-index 20）藏掉：S17 是 z-index 27 的覆盖层，底层仍在
+   DOM 里（保留状态 ⇒ 返回瞬间恢复，冲突现场不动）。用 `display:none` 而不是只靠 z-index，
+   避免底层输入框/可点区被无障碍/键盘访问到。 */
+.mainRowConflictOpen > .scmView {
+  display: none;
+}
+/* 头 `YQWAK`：h36 · bottom 1px `$glass-border` · `$glass-1` · gap 8 · pad[0,12]。 */
+.mConflictHead {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+  background: var(--corum-glass-1);
+}
+/* 头按钮（返回 / 刷新 / 更多）：26×26 · 图标 14。 */
+.mConflictHeadBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.mConflictHeadBtn:disabled { cursor: default; }
+.mConflictHeadBack { color: var(--dsw-alias-label-secondary); }
+.mConflictTitle {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+}
+/* 芯片 `VtcQ5`：h22 · 1px `$glass-border` · `$glass-2` · gap 5 · pad[0,8]（稿面 r999 ⇒ r0）。 */
+.mConflictChip {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  white-space: nowrap;
+}
+.mConflictChipIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 11px;
+  height: 11px;
+  color: var(--dsw-alias-state-warn-primary);
+}
+.mConflictChipText {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+/* 横幅 `P45IC`：h44 · bottom 1px `$glass-border` · `#F0B25C1F` · gap 8 · pad[0,12]。 */
+.mConflictBanner {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+  background: rgba(240, 178, 92, 0.1216);
+}
+.mConflictBannerIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--dsw-alias-state-warn-primary);
+}
+.mConflictBannerText {
+  min-width: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 横幅批量钮：h28 · 1px `$glass-border` · `$glass-1` · gap 5 · pad[0,10]（本实现禁用）。 */
+.mConflictBannerBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 5px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-1);
+  color: var(--dsw-alias-label-secondary);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  cursor: pointer;
+}
+.mConflictBannerBtn:disabled { opacity: 0.4; cursor: not-allowed; }
+/* 错误条（写失败 / 完成合并被拒；文案来自 host，不静默）。 */
+.mConflictError {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  padding: 6px 12px;
+  box-sizing: border-box;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  line-height: 1.5;
+  color: var(--dsw-alias-state-error-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+/* 冲突文件列表 `qwXMK`。 */
+.mConflictFiles {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  max-height: 216px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+/* 文件行：h36 · bottom 1px `$glass-border` · gap 8 · pad[0,12]；选中 `$glass-3`。 */
+.mConflictFileRow {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border: none;
+  border-bottom: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+.mConflictFileRowSelected { background: var(--corum-glass-3); }
+.mConflictFileIconReact { flex: none; color: var(--corum-file-tsx, #0E7490); }
+.mConflictFileIconStyle { flex: none; color: var(--corum-file-css, #7C3AED); }
+.mConflictFileIconPlain { flex: none; color: var(--dsw-alias-label-tertiary); }
+.mConflictFileDir {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+.mConflictFileName {
+  min-width: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mConflictFileRowSelected .mConflictFileName { font-weight: 600; color: var(--dsw-alias-label-primary); }
+/* 徽标 `i64fn`：h20 · `#F0B25C1F` · pad[0,7] · Inter 10.5/600 `$state-warn`。 */
+.mConflictFileBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 20px;
+  box-sizing: border-box;
+  padding: 0 7px;
+  border-radius: 0;
+  background: rgba(240, 178, 92, 0.1216);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-state-warn-primary);
+  white-space: nowrap;
+}
+.mConflictFileChev { flex: none; color: var(--dsw-alias-label-tertiary); }
+/* 对比标题 `dzNx1`：h30 · bottom 1px `$glass-border` · `$glass-2` · gap 8 · pad[0,12]。 */
+.mConflictCompareHead {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+  background: var(--corum-glass-2);
+}
+.mConflictCompareTitle {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+}
+.mConflictCompareHint {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+/* 共同祖先开关（稿面无该钮；本实现补在对比标题行，默认关）。 */
+.mConflictBaseToggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-1);
+  color: var(--dsw-alias-label-tertiary);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  cursor: pointer;
+}
+/* 对比区 `KgS7e`：gap 12 · pad[10,12]。 */
+.mConflictCompare {
+  display: flex;
+  align-items: stretch;
+  flex: 1 1 auto;
+  gap: 12px;
+  min-height: 0;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  overflow: hidden;
+}
+/* 单侧栏：fill · 1px `$glass-border` · `$glass-1` · vertical。 */
+.mConflictSide {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-1);
+  overflow: hidden;
+}
+/* side-head h28 · gap 6 · pad[0,8]：当前 `#FF7B6E1F` / 传入 `#5FD3A61F`。 */
+.mConflictSideHead {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 8px;
+}
+.mConflictSideHeadOurs {
+  background: rgba(255, 123, 110, 0.1216);
+  color: var(--dsw-alias-state-error-primary);
+}
+.mConflictSideHeadTheirs {
+  background: rgba(95, 211, 166, 0.1216);
+  color: var(--dsw-alias-state-success-primary);
+}
+.mConflictSideHeadBase { background: var(--corum-glass-2); color: var(--dsw-alias-label-secondary); }
+.mConflictSideIcon { flex: none; }
+.mConflictSideTitle {
+  min-width: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mConflictSideMeta {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+.mConflictSideBody {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 0;
+}
+/* 逐行 h22 · gap 8 · pad[0,8]；差异行 `#FF7B6E1F` 高亮（稿面 `Ndsk9`/`IQ2z4`/`H3Hbp`）。 */
+.mConflictLine {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  min-height: 22px;
+  box-sizing: border-box;
+  padding: 0 8px;
+}
+.mConflictLine[data-conflict-line-diff="true"] { background: rgba(255, 123, 110, 0.1216); }
+.mConflictLineNo {
+  flex: none;
+  width: 18px;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  text-align: right;
+  color: var(--dsw-alias-label-dimmed);
+}
+.mConflictLineCode {
+  min-width: 0;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+  white-space: pre;
+}
+.mConflictLineEmpty {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-height: 22px;
+  padding: 0 8px;
+  box-sizing: border-box;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+/* 手动编辑框（稿面无展开态；点「手动编辑」后就地展开，写该文件的解决结果）。 */
+.mConflictManual {
+  display: flex;
+  flex: none;
+  padding: 0 12px 8px;
+  box-sizing: border-box;
+}
+.mConflictManualInput {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 120px;
+  max-height: 220px;
+  box-sizing: border-box;
+  padding: 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-1);
+  color: var(--dsw-alias-label-primary);
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  outline: none;
+  resize: vertical;
+}
+.mConflictManualInput:focus { border-color: var(--corum-brand-border-30); }
+/* 动作条 `LcLD9`：h48 · top 1px `$glass-border` · `$glass-1` · gap 10 · pad[0,12]。 */
+.mConflictActions {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 10px;
+  height: 48px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-top: 1px solid var(--corum-glass-border);
+  background: var(--corum-glass-1);
+}
+/* 普通钮：h28 · 1px `$glass-border` · `$glass-1` · gap 5 · pad[0,10] · Inter 11。 */
+.mConflictBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 5px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-1);
+  color: var(--dsw-alias-label-secondary);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  cursor: pointer;
+}
+.mConflictBtn svg { width: 12px; height: 12px; flex: none; }
+.mConflictBtn:disabled { opacity: 0.4; cursor: default; }
+/* 采用传入（稿面 `t0WP9`）：1px `$brand-border-30` · `$accent-tint` · 600 `$brand-accent`。 */
+.mConflictBtnAccent {
+  border-color: var(--corum-brand-border-30);
+  background: var(--corum-accent-tint);
+  color: var(--corum-brand-accent);
+  font-weight: 600;
+}
+/* 标记已解决（稿面 `gS97Q`）：`$brand-primary` · `$label-on-brand` · 600。 */
+.mConflictResolveBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 5px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: none;
+  border-radius: 0;
+  background: var(--dsw-alias-brand-primary);
+  color: var(--corum-label-on-brand);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+}
+.mConflictResolveBtn svg { width: 12px; height: 12px; flex: none; }
+.mConflictResolveBtn:disabled { opacity: 0.4; cursor: default; }
+/* 危险钮（放弃合并）：与 S15 删除同口径 —— 危险色文字 + hover 危险底。 */
+.mConflictDangerBtn { color: var(--dsw-alias-state-error-primary); }
+.mConflictDangerBtn:hover:not(:disabled) { background: rgba(255, 123, 110, 0.1216); }
+/* 完成合并（主按钮）：h28 · `$brand-primary` · `$label-on-brand` · 600。 */
+.mConflictFinishBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: none;
+  border-radius: 0;
+  background: var(--dsw-alias-brand-primary);
+  color: var(--corum-label-on-brand);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.mConflictFinishBtn:disabled { opacity: 0.4; cursor: default; }
+/* 提示 `LpJgf`：pad[10,12] · Inter 11 `$label-tertiary` + 合并级两钮。 */
+.mConflictHint {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 10px;
+  box-sizing: border-box;
+  padding: 10px 12px;
+}
+.mConflictHintText {
+  min-width: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 空态 / 加载态（稿面未画；给明确文案，不画假冲突）。 */
+.mConflictEmpty {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-height: 40px;
+  padding: 0 12px;
+  box-sizing: border-box;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* S8 合并冲突入口行（第十阶段 2026-12-31；仅在合并中有未解决冲突时渲染）。
+   口径与 S8 的冲突徽标同源：`$state-warn` 文字 + `#F0B25C1F` 底 + bottom 1px 描边；全 r0。 */
+.scmConflictEntry {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 32px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border: none;
+  border-bottom: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: rgba(240, 178, 92, 0.1216);
+  color: var(--dsw-alias-state-warn-primary);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+.scmConflictEntry:hover { background: var(--corum-glass-3); }
+.scmConflictEntry svg { width: 12px; height: 12px; flex: none; }
+.scmConflictEntryGo {
+  flex: none;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--corum-brand-accent);
 }

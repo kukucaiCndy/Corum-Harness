@@ -3,44 +3,43 @@
    状态色对齐设计稿两态实测：running var(--dsw-alias-state-warn-primary) · done var(--dsw-alias-state-success-primary) · failed var(--dsw-alias-state-error-primary)。 */
 
 .card {
-  --orch-running: var(--dsw-alias-state-warn-primary);
-  --orch-done: var(--dsw-alias-state-success-primary);
-  --orch-failed: var(--dsw-alias-state-error-primary);
-  --orch-aborted: var(--dsw-alias-state-warn-primary);
-  --orch-idle: var(--dsw-alias-label-tertiary);
-  /* 设计稿 design.pen 里编排卡专用的那批 token（$orch-*）。逐个对应：
-     $orch-card          卡片底          $orch-branch      分支卡底
-     $orch-chip          chip 底          $orch-close       收尾卡底
-     $orch-panel         详情/报告面板底   $orch-panel-border 面板描边
-     $orch-code          文件行/代码底     $orch-text        正文
-     $orch-hint          弱提示           $orch-icon        小标题图标
-     $orch-hover         按钮 hover 底     $orch-divider     分隔线 */
-  --orch-card: var(--corum-glass-1);
-  --orch-branch: var(--corum-glass-2);
-  --orch-chip: var(--corum-glass-2);
-  --orch-close: var(--corum-glass-2);
-  --orch-panel: var(--corum-glass-2);
-  --orch-panel-border: var(--corum-glass-border);
-  --orch-code: var(--corum-glass-1);
-  --orch-text: var(--dsw-alias-label-secondary);
-  --orch-hint: var(--dsw-alias-label-tertiary);
+  /* 设计真源 `AI 会话.pen` → `ww6wW`（变量解析后与 celer tokens 同名同值）：
+     `$state-warn` / `$state-success` / `$state-error` / `$brand-accent` / `$state-business`。 */
+  --orch-running: var(--celer-state-warn, var(--dsw-alias-state-warn-primary));
+  --orch-done: var(--celer-state-success, var(--dsw-alias-state-success-primary));
+  --orch-failed: var(--celer-state-error, var(--dsw-alias-state-error-primary));
+  --orch-aborted: var(--celer-state-warn, var(--dsw-alias-state-warn-primary));
+  --orch-idle: var(--celer-state-idle, var(--dsw-alias-label-tertiary));
+  --orch-chip: var(--celer-glass-2, var(--corum-glass-2));
+  --orch-close: var(--celer-orch-close, var(--corum-glass-2));
+  --orch-panel: var(--celer-orch-panel, var(--corum-glass-2));
+  --orch-panel-border: var(--celer-orch-panel-border, var(--corum-glass-border));
+  --orch-code: var(--celer-orch-code, #101018);
+  --orch-text: var(--celer-orch-text, #BDB8AC);
+  --orch-hint: var(--celer-orch-hint, var(--dsw-alias-label-tertiary));
   --orch-icon: var(--dsw-alias-brand-text);
-  --orch-hover: var(--corum-glass-border-active);
-  --orch-divider: var(--corum-glass-border);
-  --orch-row-hover: var(--corum-glass-2);
+  --orch-hover: var(--celer-glass-border-active, var(--corum-glass-border-active));
+  --orch-divider: var(--celer-orch-divider, var(--corum-glass-border));
+  --orch-row-hover: var(--celer-glass-2, var(--corum-glass-2));
+  --orch-brand-border-30: var(--celer-brand-border-30, color-mix(in srgb, var(--dsw-alias-brand-text) 30%, transparent));
+  --orch-brand-accent: var(--celer-brand-accent, var(--corum-brand-accent, #A9ACFF));
+  --orch-mode-bg: var(--celer-mode-bg-bg, rgba(169, 172, 255, 0.14));
+  --orch-mode-text: var(--celer-mode-bg-text, #A9ACFF);
+  --orch-brand-bg: var(--celer-brand-bg, rgba(169, 172, 255, 0.14));
   display: flex;
   flex-direction: column;
-  /* 宽度**占满会话列**（与终端卡 / 普通工具卡一致），不再固定 620。
-     ⚠️ 620 是设计稿并排 mockup 的缩略宽度，不是真实界面的宽度——用户走查指出
-     「卡片实际宽度和会话给的宽度不符」，此处按容器自适应（100%）。 */
   width: 100%;
   max-width: 100%;
+  box-sizing: border-box;
   gap: calc(12px * var(--corum-density-scale, 1));
   padding: calc(14px * var(--corum-density-scale, 1));
-  background: var(--corum-glass-1);
+  background: var(--celer-orch-card, var(--corum-glass-1));
   border: 1px solid var(--corum-glass-border);
-  border-radius: 14px;
+  border-radius: 0;
+  corner-shape: round;
   backdrop-filter: var(--corum-glass-blur, blur(20px) saturate(140%));
+  /* 动效④ 新卡 reveal（1.6s ease-out 一次性 box-shadow 光环扩散，不改变布局）。 */
+  animation: orchestrateReveal 1.6s ease-out;
 }
 
 /* ── head ─────────────────────────────────────────────────────────────── */
@@ -49,9 +48,10 @@
   display: flex;
   align-items: center;
   gap: calc(8px * var(--corum-density-scale, 1));
+  min-height: 24px;
 }
 
-/* 设计稿 avatar（m900F/z3WjUQ/HfKxO/G39Zx）：22×22 · r7 · fill $brand-primary · 图标 layers 13×13。 */
+/* 设计稿 avatar（m900F/z3WjUQ/HfKxO/G39Zx）：22×22 · 无 cornerRadius（Q7→0）· fill $brand-primary · layers 13×13。 */
 .avatar {
   flex: none;
   display: inline-flex;
@@ -59,7 +59,8 @@
   justify-content: center;
   width: 22px;
   height: 22px;
-  border-radius: 7px;
+  border-radius: 0;
+  corner-shape: round;
   background: var(--dsw-alias-brand-primary);
 }
 
@@ -93,14 +94,20 @@
   align-items: center;
   gap: calc(5px * var(--corum-density-scale, 1));
   padding: calc(4px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
-  border-radius: 10px;
+  box-sizing: border-box;
+  height: calc(23px * var(--corum-density-scale, 1));
+  border-radius: 0;
+  corner-shape: round;
   background: var(--orch-chip);
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
   font-weight: 600;
   line-height: calc(15px * var(--corum-ui-font-scale, 1));
+  transition: color 150ms ease, border-color 150ms ease, background-color 150ms ease;
 }
 
-.chip[data-tone='running'] { border: 1px solid var(--orch-running); color: var(--orch-running); gap: calc(6px * var(--corum-density-scale, 1)); }
+/* 设计稿 IVmvO：运行中 stroke $brand-primary、字与图标 $brand-text（loader 旋转）；
+   KcMeD：完成 $state-success；RVmQX：失败 $state-error。 */
+.chip[data-tone='running'] { border: 1px solid var(--dsw-alias-brand-primary); color: var(--dsw-alias-brand-text); gap: calc(6px * var(--corum-density-scale, 1)); }
 .chip[data-tone='done'] { border: 1px solid var(--orch-done); color: var(--orch-done); }
 .chip[data-tone='failed'] { border: 1px solid var(--orch-failed); color: var(--orch-failed); }
 .chip[data-tone='aborted'] { border: 1px solid var(--orch-aborted); color: var(--orch-aborted); }
@@ -122,9 +129,11 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .chipSpin { animation: none; }
-  .branchNode[data-tone='running']::before { animation: none; }
-  .mergeNode[data-state='closing'] { animation: none; }
+  .chipSpin,
+  .spin,
+  .card,
+  .branchNode[data-tone='running']::before,
+  .branchRowWrap[data-expanded] .branchDetail { animation: none; }
 }
 
 /* 设计稿 act-expand（uYCls/GonNI/TgHlt）：24×24 · r7 · fill $glass-2 · stroke $glass-border 1px · 图标 16×16。 */
@@ -137,11 +146,12 @@
   height: 24px;
   padding: 0;
   border: 1px solid var(--corum-glass-border);
-  border-radius: 7px;
+  border-radius: 0;
+  corner-shape: round;
   background: var(--orch-chip);
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
-  transition: color 150ms ease, border-color 150ms ease;
+  transition: color 150ms ease, border-color 150ms ease, background-color 150ms ease;
 }
 
 .actBtn:hover { color: var(--dsw-alias-label-primary); }
@@ -160,7 +170,7 @@
   margin-left: 6px;
   padding: 0;
   border: 1px solid var(--corum-glass-border);
-  border-radius: 7px;
+  border-radius: 0;
   background: var(--orch-chip);
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
@@ -189,7 +199,7 @@
   margin: 0 14px 10px;
   padding: 12px;
   border: 1px solid var(--corum-glass-border);
-  border-radius: 12px;
+  border-radius: 0;
   background: var(--orch-chip);
 }
 
@@ -220,7 +230,7 @@
   flex-direction: column;
   gap: 2px;
   padding: 8px 12px;
-  border-radius: 9px;
+  border-radius: 0;
   border: 1px solid var(--corum-glass-border);
   background: transparent;
   color: var(--dsw-alias-label-primary);
@@ -242,7 +252,7 @@
   align-self: center;
   padding: 6px 10px;
   border: none;
-  border-radius: 8px;
+  border-radius: 0;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
@@ -281,11 +291,12 @@
   flex-direction: column;
   align-items: flex-start;
   width: 64px;
-  padding-top: calc(2px * var(--corum-density-scale, 1));
+  padding-left: 4px;
+  box-sizing: border-box;
 }
 
 /* 设计稿 node-start（C6bO2/i00HBd/w9qpOA）：22×22 · halo2 22×22 stroke 1px $brand-primary
-   · dot 8×8 实心 $brand-primary，落 x=7 y=7。容器 layout:none（绝对定位子元素）。 */
+   · dot 8×8 实心 $brand-primary，落 x=7 y=7。 */
 .startNode {
   flex: none;
   position: relative;
@@ -294,43 +305,50 @@
   justify-content: center;
   width: 22px;
   height: 22px;
-  margin-left: 4px;
   border: 1px solid var(--dsw-alias-brand-primary);
   border-radius: 50%;
+  corner-shape: round;
+  box-sizing: border-box;
 }
 
 .startDot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--dsw-alias-brand-primary);
 }
 
-/* 竖向虚线主干（设计稿 trunk：宽 64 · padding [0,0,0,10] ⇒ 竖线落在 x=10；
-   line 宽 2 · opacity 0.25 · $brand-primary）。承担「N 条并行 → 1 个收尾」的汇聚连接。 */
+/* 主干 trunk：宽 2 · $brand-primary opacity 0.25 · 落在 x=14（rail padding-left 4 + 内偏 10）。
+   有收尾节点时一路延伸到收尾节点上方的 seg，汇聚连接收尾节点；无收尾节点时画满 body 高。 */
 .trunk {
   flex: 1;
   align-self: stretch;
-  width: 64px;
-  box-sizing: border-box;
-  padding-left: calc(10px * var(--corum-density-scale, 1));
-  margin-top: calc(8px * var(--corum-density-scale, 1));
-  margin-bottom: calc(8px * var(--corum-density-scale, 1));
-  min-height: 24px;
-  background: none;
-  position: relative;
-}
-
-.trunk::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: calc(10px * var(--corum-density-scale, 1));
   width: 2px;
+  margin-left: 10px;
+  margin-top: calc(8px * var(--corum-density-scale, 1));
   background: var(--dsw-alias-brand-primary);
   opacity: 0.25;
+  min-height: 16px;
 }
+
+.closeNodeWrap {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: calc(12px * var(--corum-density-scale, 1));
+  padding-bottom: calc(40px * var(--corum-density-scale, 1));
+}
+
+.closeSeg {
+  display: block;
+  width: 2px;
+  height: 0;
+}
+
+/* trunk 直接连进 closeNodeWrap 顶部（由 closeNodeWrap 顶部的 12px 段补齐视觉间隙）。 */
+.rail .trunk { margin-bottom: -12px; }
 
 /* 设计稿 close-node（Z9VZI/yRYSn）：22×22 ring stroke 1px 状态色 + 14×14 实心 dot(x=4,y=4)
    + 8×8 深色 ck/x 图标(x=7,y=7)。与 done/failed 分支节点同构，但带外环。 */
@@ -342,9 +360,11 @@
   justify-content: center;
   width: 22px;
   height: 22px;
-  margin-left: 4px;
+  margin-left: 0;
   border-radius: 50%;
+  corner-shape: round;
   border: 1px solid var(--orch-idle);
+  box-sizing: border-box;
   color: var(--orch-idle);
 }
 
@@ -354,6 +374,7 @@
   width: 14px;
   height: 14px;
   border-radius: 50%;
+  corner-shape: round;
   background: currentColor;
 }
 
@@ -370,15 +391,11 @@
 .mergeNode[data-state='closing'] { color: var(--orch-running); border-color: var(--orch-running); }
 .mergeNode[data-state='pending'] { color: var(--orch-running); border-color: var(--orch-running); }
 
-/* 收尾节点在「收尾中」也要有同样的呼吸感（与分支节点共用 orch-pulse 关键帧）。
-   ⚠️ 与 #97 同一条教训：同一个语义的动效必须挂在**每一处**，漏一处就是
-   「这一块没有动画」——分支节点与收尾节点历史上各漏过一次。 */
-.mergeNode[data-state='closing'] {
+/* 收尾节点在「收尾中」的呼吸感作用在伪元素圆环上，不旋转外框（避免 loader 叠转）。 */
+.mergeNode[data-state='closing']::before {
   animation: orch-pulse 1.8s ease-in-out infinite;
 }
 
-/* 分支列 + 合并汇总阶段共用一列纵向叠放（card-merge x=64 与 brX-card 同列，
-   整行宽度对齐 = 从整个分支列表汇聚过来的一条）。 */
 .flowBody {
   flex: 1;
   min-width: 0;
@@ -394,15 +411,14 @@
   min-width: 0;
 }
 
+/* 设计稿 row：gap 10 · line 22 + node 22（row 内 x=32）+ subagent-card（row 内 x=64，距节点右缘 10）。 */
 .branchRow {
   display: flex;
   align-items: center;
-  gap: calc(8px * var(--corum-density-scale, 1));
+  gap: calc(10px * var(--corum-density-scale, 1));
   min-width: 0;
 }
 
-/* 分支行外层：第一行 = branchRow（横线 + 节点 + 卡），展开时第二行 = 详情区。
-   设计稿 branch(adk1L) 高 64 且 gap 6，但 row 自身即 64 高 ⇒ 展开区与行之间才用 6。 */
 .branchRowWrap {
   display: flex;
   flex-direction: column;
@@ -410,18 +426,19 @@
   min-width: 0;
 }
 
-/* 分支详情区（任务提示词 + 结果 + 改动）。
-   设计稿 detail-indent：padding [0,0,0,30] · 左缩进 30 ⇒ 与 branchCard 左缘对齐
-   （设计稿 branch-card 在 row 内 x=60，减去 line 22 + gap 8 = 30 的偏移）。 */
+/* 分支展开详情 `detail-indent`：左 padding 64（与 subagent-card 左缘对齐，即 row 内 x=64）。
+   它在 branchRowWrap（body 列内）下，body 列本身已在 gutter(64) 右侧，故这里再内缩 64。 */
 .branchDetail {
   display: flex;
   flex-direction: column;
   gap: calc(6px * var(--corum-density-scale, 1));
-  margin-left: 60px;
+  padding-left: calc(64px * var(--corum-density-scale, 1));
+  box-sizing: border-box;
   min-width: 0;
 }
 
-/* 任务详情段（与 SubagentResult / SubagentChanges 的 .section 统一带框）。 */
+/* 展开区各段容器（detail-section / result-section / changes-section）：
+   gap 6 · padding 10 · fill $glass-2 · stroke $glass-border 1px · r0。 */
 .branchDetailSection {
   display: flex;
   flex-direction: column;
@@ -430,11 +447,10 @@
   padding: calc(10px * var(--corum-density-scale, 1));
   background: var(--corum-glass-2);
   border: 1px solid var(--corum-glass-border);
-  border-radius: 10px;
+  border-radius: 0;
+  corner-shape: round;
 }
 
-/* 设计稿 vFj6E（detail-head）：gap 6 · align center · 高 16。
-   yTiiC（i）：13×13 · $orch-icon；a2BAPG（t）：13/500 · $label-primary。 */
 .branchDetailHead {
   display: flex;
   align-items: center;
@@ -443,18 +459,18 @@
 
 .branchDetailIcon {
   flex: none;
-  color: var(--orch-icon);
+  color: var(--dsw-alias-brand-text);
 }
 
 .branchDetailTitle {
   font-size: calc(13px * var(--corum-ui-font-scale, 1));
   font-weight: 500;
-  color: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-brand-text);
 }
 
-/* 设计稿 Jwwbh（detail-body）：12/normal · $orch-text · fill_container。 */
 .branchDetailBody {
   font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
   line-height: 1.5;
   color: var(--orch-text);
   white-space: pre-wrap;
@@ -463,23 +479,24 @@
   overflow: auto;
 }
 
-/* 分支横线（设计稿 brX-line：22px 宽 2px 高的 dash）。 */
+/* 分支横线（设计稿 brX-line：22×2 · dash 3 + gap 3）。 */
 .branchLine {
   flex: none;
   width: 22px;
   height: 2px;
+  margin-top: 0;
   background: repeating-linear-gradient(
     to right,
     var(--orch-running) 0 3px,
-    transparent 3px 5px
+    transparent 3px 6px
   );
 }
 
-.branchLine[data-tone='running'] { background: repeating-linear-gradient(to right, var(--orch-running) 0 3px, transparent 3px 5px); }
-.branchLine[data-tone='done'] { background: repeating-linear-gradient(to right, var(--orch-done) 0 3px, transparent 3px 5px); }
-.branchLine[data-tone='failed'] { background: repeating-linear-gradient(to right, var(--orch-failed) 0 3px, transparent 3px 5px); }
-.branchLine[data-tone='aborted'] { background: repeating-linear-gradient(to right, var(--orch-aborted) 0 3px, transparent 3px 5px); }
-.branchLine[data-tone='idle'] { background: repeating-linear-gradient(to right, var(--orch-idle) 0 3px, transparent 3px 5px); }
+.branchLine[data-tone='running'] { background: repeating-linear-gradient(to right, var(--orch-running) 0 3px, transparent 3px 6px); }
+.branchLine[data-tone='done'] { background: repeating-linear-gradient(to right, var(--orch-done) 0 3px, transparent 3px 6px); }
+.branchLine[data-tone='failed'] { background: repeating-linear-gradient(to right, var(--orch-failed) 0 3px, transparent 3px 6px); }
+.branchLine[data-tone='aborted'] { background: repeating-linear-gradient(to right, var(--orch-aborted) 0 3px, transparent 3px 6px); }
+.branchLine[data-tone='idle'] { background: repeating-linear-gradient(to right, var(--orch-idle) 0 3px, transparent 3px 6px); }
 
 /* 分支节点（设计稿 brX-node 三态结构完全不同，不再统一 22×22 带边框圆）：
    · done (I4Cc3/B9Nax8…)   = 22×22 容器 · 14×14 实心圆(x=4,y=4) + 8×8 深色对勾(x=7,y=7)，无外环
@@ -580,63 +597,126 @@
 }
 
 @keyframes orchestrateReveal {
-  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--corum-brand-accent) 50%, transparent); }
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--orch-brand-accent) 50%, transparent); }
   100% { box-shadow: 0 0 0 12px transparent; }
 }
 
+/* 分支卡复用 `subagent-card`（ref `bSZm5`）：layout vertical · gap 8 · padding 12 ·
+   fill $glass-1 · stroke $glass-border 1px · **cornerRadius 14**（Q7 例外保留）。 */
 .branchCard {
   flex: 1;
   min-width: 0;
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   gap: calc(8px * var(--corum-density-scale, 1));
-  /* 设计稿 oqMcw/qsECj/nYYGc：r9 · padding [9,12] · gap 8 · align center · fill $orch-branch。 */
-  padding: calc(9px * var(--corum-density-scale, 1)) calc(12px * var(--corum-density-scale, 1));
-  border-radius: 9px;
-  background: var(--orch-branch);
+  padding: calc(12px * var(--corum-density-scale, 1));
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 14px;
+  corner-shape: round;
+  background: var(--corum-glass-1);
   transition: background 150ms ease, border-color 150ms ease;
 }
 
-/* 悬停高亮（设计稿 hover-demo NAMnt / hover-notes rI4VX）：
-   背景 → glass-2，描边 → 品牌色。只过渡 background / border-color，不动尺寸。 */
-.branchCard:hover {
-  background: var(--orch-row-hover);
-  border: 1px solid var(--orch-hover);
+.branchHead {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--corum-density-scale, 1));
+  min-width: 0;
 }
 
-/* 合并汇总阶段（设计稿 card-close 通栏 x=0 w=fill——不与 work 项平级）。
-   2026-10-19 用户定调：收尾行是**外层结构**，不内缩到 60（与分支行同列）。
-   mergeStage 是 card 的直接子元素（不是 flow 的子元素），通栏宽。
-   收尾节点（mergeNode）与收尾卡（mergeCard）在同一行垂直居中。 */
+/* `bSZm5` avatar：18×18（无 cornerRadius ⇒ 0）· worker fill $brand-primary + wrench / research fill $state-business + search。 */
+.branchAvatar {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 0;
+  corner-shape: round;
+  background: var(--dsw-alias-brand-primary);
+}
+
+.branchAvatar[data-role='research'] {
+  background: var(--celer-state-business, var(--corum-brand-accent, #A9ACFF));
+}
+
+.branchAvatarIcon {
+  color: var(--corum-label-on-brand);
+}
+
+/* 类型胶囊 `modeChip`：`bSZm5` OmVWX pad [3,9] · 12/600 · 无 cornerRadius ⇒ 0。
+   worker = `$mode-bg-bg` 底 + `$glass-border-active` 边 + `$mode-bg-text` 字；
+   research = `$brand-bg` 底 + `$brand-border-30` 边 + `$brand-text` 字。 */
+.modeChip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: calc(3px * var(--corum-density-scale, 1)) calc(9px * var(--corum-density-scale, 1));
+  border-radius: 0;
+  corner-shape: round;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  line-height: 15px;
+  white-space: nowrap;
+}
+
+.modeChip[data-kind='write'] {
+  background: var(--orch-mode-bg);
+  border: 1px solid var(--corum-glass-border-active);
+  color: var(--orch-mode-text);
+}
+
+.modeChip[data-kind='readonly'] {
+  background: var(--orch-brand-bg);
+  border: 1px solid var(--orch-brand-border-30);
+  color: var(--dsw-alias-brand-text);
+}
+
+/* 悬停高亮（设计稿 Yi0T6 / 动效⑤）：背景 → glass-2，描边 → 品牌色，chevron 与箭头同时高亮。 */
+.branchCard:hover {
+  background: var(--orch-row-hover);
+  border-color: var(--orch-hover);
+}
+
+.branchCard:hover .gotoBtn,
+.branchCard:hover .actionBtn {
+  color: var(--orch-brand-accent);
+  border-color: var(--corum-glass-border-active);
+}
+
+.mergeCard:hover .gotoBtn {
+  color: var(--orch-brand-accent);
+  border-color: var(--corum-glass-border-active);
+}
+
+/* 收尾 close-stage：在 flowBody（gutter 右侧 x=64 起）内，宽 = 分支 line 左缘到 body 右缘，
+   与设计稿 `jkwcf`/`bdo7y`（x=64 相对 flow，宽 588 = 680-14*2-64）一致。 */
 .mergeStage {
   display: flex;
   flex-direction: column;
   gap: calc(6px * var(--corum-density-scale, 1));
-}
-
-/* 收尾行：收尾节点 + 收尾卡水平排列，垂直居中。
-   节点在左侧 x=4（与导轨起始/收尾节点同列），卡占满剩余宽度（通栏）。 */
-.mergeRow {
-  display: flex;
-  align-items: center;
-  gap: calc(6px * var(--corum-density-scale, 1));
   min-width: 0;
+  animation: orch-expand 180ms ease-out;
 }
 
-/* 合并卡整行宽，无横虚线。 */
+/* 合并卡 card-close（Ozvau/zxROP）：pad [7,10] · gap 8 · fill $orch-close
+   · stroke 状态色 1px · 无 cornerRadius ⇒ 0。 */
 .mergeCard {
-  flex: 1;
+  flex: none;
+  width: 100%;
+  box-sizing: border-box;
   min-width: 0;
   display: flex;
   align-items: center;
   gap: calc(8px * var(--corum-density-scale, 1));
-  /* 设计稿 card-close(Ozvau/zxROP)：r8 · padding [7,10] · gap 8 · fill $orch-close
-     · stroke 状态色 1px（done=success / failed=error / queued=brand）。 */
-  padding: calc(7px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
-  border-radius: 8px;
+  padding: calc(7px * var(--corum-density-scale, 1)) calc(12px * var(--corum-density-scale, 1)) calc(7px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
+  border-radius: 0;
+  corner-shape: round;
   background: var(--orch-close);
   border: 1px solid var(--corum-glass-border);
-  transition: border-color 150ms ease;
+  transition: border-color 150ms ease, background-color 150ms ease;
 }
 
 .mergeCard[data-state='done'] {
@@ -667,7 +747,7 @@
      · stroke $orch-panel-border 1px。 */
   gap: calc(6px * var(--corum-density-scale, 1));
   padding: calc(8px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
-  border-radius: 8px;
+  border-radius: 0;
   background: var(--orch-panel);
   border: 1px solid var(--orch-panel-border);
   min-width: 0;
@@ -769,7 +849,8 @@
   align-items: center;
   gap: calc(6px * var(--corum-density-scale, 1));
   padding: calc(8px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
-  border-radius: 6px;
+  border-radius: 0;
+  corner-shape: round;
   background: var(--orch-code);
   min-width: 0;
 }
@@ -777,6 +858,32 @@
 .branchPendingIcon {
   flex: none;
   color: var(--orch-running);
+}
+
+.panelActions {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--corum-density-scale, 1));
+}
+
+.enterChildBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(5px * var(--corum-density-scale, 1));
+  padding: calc(4px * var(--corum-density-scale, 1)) calc(9px * var(--corum-density-scale, 1));
+  border: 1px solid var(--orch-brand-border-30);
+  border-radius: 0;
+  corner-shape: round;
+  background: var(--corum-glass-2);
+  color: var(--dsw-alias-brand-text);
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.enterChildBtn:hover {
+  border-color: var(--corum-glass-border-active);
 }
 
 /* 设计稿 bTqan（t）：12/normal · $label-tertiary。 */
@@ -814,37 +921,60 @@
   gap: calc(1px * var(--corum-density-scale, 1));
 }
 
+/* `bSZm5` AM1ph name：16/600 $label-primary。 */
 .branchLabel {
-  font-size: calc(14px * var(--corum-ui-font-scale, 1)); /* 设计稿 label 14/500 */
-  font-weight: 500;
+  font-size: calc(16px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
   color: var(--dsw-alias-label-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-/* 副行 = 图标 + 文本（2026-10-19 用户定调：不再出现 `worktree` 这个词）。
-   `data-kind` 决定图标语义：branch=隔离写任务 / book=只读调研 / plain=主树直跑。
-   图标按**分支状态**着色（与左侧导轨节点同色），slug 文本仍用 label-tertiary ——
-   颜色负责「是什么状态」，等宽文本负责「是哪个目录」，两者不抢注意力。 */
+.mergeCard .branchLabel[data-close-title] {
+  font-size: calc(14px * var(--corum-ui-font-scale, 1));
+  font-weight: 500;
+}
+
+.mergeCard[data-state='failed'] .branchLabel[data-close-title] {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* `tshcI` stepRow：gap 6 · align center · icon 15×15 · text 15/normal $label-secondary。
+   设计稿 r8cUZ content = `{slug} · 隔离分支`（或只读 `只读 · 不隔离 · 无改动`），
+   `oQlCO` 约定着色只作用在图标上，slug 文本保持 $label-secondary。 */
 .branchSub {
   display: inline-flex;
   align-items: center;
-  gap: calc(4px * var(--corum-density-scale, 1));
-  font-size: calc(12px * var(--corum-ui-font-scale, 1)); /* 设计稿 sub 12 */
-  color: var(--dsw-alias-label-tertiary);
+  gap: calc(6px * var(--corum-density-scale, 1));
+  font-size: calc(15px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  color: var(--dsw-alias-label-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   min-width: 0;
 }
 
+.mergeSub {
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.mergeSub[data-state='done'] { color: var(--orch-done); }
+.mergeSub[data-state='failed'] { color: var(--orch-failed); }
+.mergeSub[data-state='closing'] { color: var(--orch-running); }
+
 .branchSubIcon {
   flex: none;
   color: var(--dsw-alias-label-tertiary);
 }
 
-/* 只有 branch 图标跟随状态色；book 保持中性（它表达的是「没有分支」）。 */
 .branchSub[data-kind='branch'][data-tone='running'] .branchSubIcon { color: var(--orch-running); }
 .branchSub[data-kind='branch'][data-tone='done'] .branchSubIcon { color: var(--orch-done); }
 .branchSub[data-kind='branch'][data-tone='failed'] .branchSubIcon { color: var(--orch-failed); }
@@ -856,21 +986,37 @@
   text-overflow: ellipsis;
 }
 
-/* 模型行（任务级 model 声明 > 子会话 modelSelection 投影）。 */
+/* `MTf11` modelRow：gap 5 · cpu 13×13 $label-tertiary · text 13/normal $label-secondary。 */
 .branchModel {
   display: inline-flex;
   align-items: center;
-  gap: calc(4px * var(--corum-density-scale, 1));
-  margin-top: calc(1px * var(--corum-density-scale, 1));
+  gap: calc(5px * var(--corum-density-scale, 1));
+  min-width: 0;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.branchModelIcon {
+  flex: none;
   color: var(--dsw-alias-label-tertiary);
 }
 
 .branchModelText {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
+  font-weight: 400;
+  color: var(--dsw-alias-label-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.mergeCard .branchModel {
+  gap: calc(4px * var(--corum-density-scale, 1));
+}
+
+.mergeCard .branchModel svg { width: 11px; height: 11px; }
+.mergeCard .branchModelText {
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 500;
 }
 
 /* 集成者节点的三态（2026-09-12）：queued=队列中（品牌蓝，与「运行中」区分——
@@ -882,26 +1028,33 @@
 /* 分支状态 chip（设计稿 GDCh1/Z9494w/CuG7Z：r10 · padding [4,10] · gap 5 · stroke 1px 状态色
    · 图标 12×12 · 文本 12/600）。gap 比卡头 chip 小一号（行内更紧凑）。
    图标继承 currentColor 自动跟随状态色。 */
+/* `bSZm5` chip fy09x：gap 6 · pad [4,10] · 图标 12×12 · 文字 13/600 · fill $glass-2。
+   running override（Qa9P2/fy09x）：stroke $glass-border-active · 图标/字 $brand-text（loader 旋转）。 */
 .branchChip {
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: calc(5px * var(--corum-density-scale, 1));
+  gap: calc(6px * var(--corum-density-scale, 1));
   padding: calc(4px * var(--corum-density-scale, 1)) calc(10px * var(--corum-density-scale, 1));
-  border-radius: 10px;
-  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  box-sizing: border-box;
+  height: calc(23px * var(--corum-density-scale, 1));
+  border-radius: 0;
+  corner-shape: round;
+  font-size: calc(13px * var(--corum-ui-font-scale, 1));
   font-weight: 600;
   white-space: nowrap;
   border: 1px solid currentColor;
   background: var(--orch-chip);
   line-height: calc(15px * var(--corum-ui-font-scale, 1));
+  transition: color 150ms ease, border-color 150ms ease, background-color 150ms ease;
 }
 
-.branchChip[data-tone='running'] { color: var(--orch-running); }
+.branchChip[data-tone='running'] { border-color: var(--corum-glass-border-active); color: var(--dsw-alias-brand-text); }
 .branchChip[data-tone='done'] { color: var(--orch-done); }
 .branchChip[data-tone='failed'] { color: var(--orch-failed); }
 .branchChip[data-tone='aborted'] { color: var(--orch-aborted); }
 .branchChip[data-tone='idle'] { color: var(--orch-idle); }
+.branchChip[data-tone='queued'] { border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-brand-text); }
 
 /* goto 按钮（设计稿 brX goto vKGdi/KORxm/oJJFQ/B1JKK：24×24 · r7 · fill $glass-2
    · stroke $glass-border 1px · 图标 arrow-right 16×16 $brand-text）。
@@ -916,31 +1069,33 @@
   height: 24px;
   padding: 0;
   border: 1px solid var(--corum-glass-border);
-  border-radius: 7px;
-  background: var(--orch-chip);
-  color: var(--dsw-alias-brand-primary);
+  border-radius: 0;
+  corner-shape: round;
+  background: var(--corum-glass-2);
+  color: var(--dsw-alias-brand-text);
   cursor: pointer;
-  transition: border-color 150ms ease, color 150ms ease, background 150ms ease;
+  transition: border-color 150ms ease, color 150ms ease, background-color 150ms ease;
 }
 
-.gotoBtn:hover {
+.actionBtn { color: var(--dsw-alias-label-secondary); }
+
+.gotoBtn:hover:not(:disabled) {
   border-color: var(--corum-glass-border-active);
+  color: var(--orch-brand-accent);
+  background: var(--corum-glass-2);
 }
 
-/* goto 悬停态（设计稿 hover-demo b09hv）：fill → $brand-primary，图标 → $label-on-brand。 */
-.gotoBtn:hover {
-  background: var(--dsw-alias-brand-primary);
-  color: var(--corum-label-on-brand);
+.gotoBtn:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
-/* 集成中：图标旋转（原来是静态 GitMerge，看不出「正在跑」）。
-   与 .chipSpin 同一条 keyframes（orch-spin，上面已定义）。同名 keyframes
-   不重复声明——改一处漏一处就是新的「动画不生效」。
-   ⚠️ 必须挂在每一处 running loader 上（#97 教训）：卡头 chip、分支节点、收尾节点。 */
+/* 分支行三颗按钮（replay 17 / chevron 17 / arrow-right 17）与收尾行两颗（chevron 16 / arrow-right 16）
+   之间按钮间距 8（`bSZm5` head gap=8；card-close gap=8），保证右侧按钮右缘完全对齐（oQlCO t3）。 */
 .spin { animation: orch-spin 1.1s linear infinite; }
 
 @media (prefers-reduced-motion: reduce) {
-  .spin { animation: none; }
+  .mergeStage { animation: none; }
 }
 
 /* 折叠态弱提示（设计稿 J6SbNw 的 collapsed-note Z0FTFz：
@@ -970,4 +1125,12 @@
 
 @media (prefers-reduced-motion: reduce) {
   .branchRowWrap[data-expanded] .branchDetail { animation: none; }
+}
+
+.branchNode svg, .mergeNode svg { corner-shape: round; }
+.branchNode[data-tone='done']::before,
+.branchNode[data-tone='failed']::before,
+.branchNode[data-tone='aborted']::before,
+.branchNodeDot {
+  corner-shape: round;
 }

@@ -24,7 +24,11 @@
  */
 import { useCallback, useMemo, useState } from 'react'
 import type { ReactElement, ReactNode } from 'react'
-import { Search } from 'lucide-react'
+import {
+  Bot, Brain, Code, Cpu, Database, Folder, Globe, History, Keyboard, MonitorPlay, Palette,
+  Search, Shield, ShieldCheck, Sparkles, Stethoscope, Terminal, User, Users, Workflow,
+} from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
 import {
   filterSettingsNav, isNavEmpty,
   type SettingsFace, type SettingsNavItem, type SettingsSectionId,
@@ -37,8 +41,37 @@ import {
 import { BrowserPage, ModelsPage, WebSearchPage } from './settings-pages-c.tsx'
 import { AccountPage, DataPage, PrivacyPage, SessionsPage } from './settings-pages-d.tsx'
 import { MemoryAgentsPage, MemoryProjectPage, MemorySettingsPage } from './settings-pages-f.tsx'
+import { MemorySpacePage, ProjectExperiencePage } from './settings-memory-space.tsx'
 import type { SessionsFace } from './settings-pages-d.tsx'
 import css from './SettingsCenter.module.css'
+
+/** 设计稿 lucide 小写名 → lucide 组件（19 项一一对应，见 `mu8Fo`）。 */
+const NAV_ICONS: Readonly<Record<string, LucideIcon>> = {
+  palette: Palette,
+  code: Code,
+  terminal: Terminal,
+  keyboard: Keyboard,
+  cpu: Cpu,
+  'shield-check': ShieldCheck,
+  workflow: Workflow,
+  sparkles: Sparkles,
+  users: Users,
+  brain: Brain,
+  bot: Bot,
+  folder: Folder,
+  user: User,
+  shield: Shield,
+  database: Database,
+  history: History,
+  globe: Globe,
+  'monitor-play': MonitorPlay,
+  stethoscope: Stethoscope,
+}
+
+/** 记忆二级下钻视（S3 / S5；设置中心 content 区内二级页，不是左 nav 第 20 项）。 */
+export type SettingsDetailView =
+  | { readonly kind: 'memory-space'; readonly agentId: string; readonly agentName: string }
+  | { readonly kind: 'project-experience'; readonly projectName: string }
 
 /** 页面组件入参：数据面 + 归档会话读面 + 壳回填面。 */
 export interface SettingsPageProps {
@@ -47,6 +80,10 @@ export interface SettingsPageProps {
   readonly sessions?: SessionsFace | undefined
   /** 壳回填面：页面用它上报 header 右侧节点与动态计数文案。 */
   readonly shell?: ShellHooks | undefined
+  /** 打开「记忆空间」二级页（S3；由「智能体记忆」页的行点击触发）。 */
+  readonly onOpenMemorySpace?: ((agent: { readonly agentId: string; readonly agentName: string }) => void) | undefined
+  /** 打开「项目经验」二级页（S5；由「项目经验」页的行点击触发）。 */
+  readonly onOpenProjectExperience?: ((project: { readonly projectName: string }) => void) | undefined
 }
 
 /** 页面可用的壳回填面（header 右侧节点 + 动态计数）。 */
@@ -116,6 +153,7 @@ export function SettingsCenter({
   initialSection?: SettingsSectionId | undefined
 }): ReactElement {
   const [section, setSection] = useState<SettingsSectionId>(initialSection)
+  const [detail, setDetail] = useState<SettingsDetailView | null>(null)
   const [query, setQuery] = useState('')
   // 页面可上报 header 右侧动态节点；换页时清空（避免上一页残留）。
   const [headerRight, setHeaderRight] = useState<HeaderRightSlot | null>(null)
@@ -128,14 +166,42 @@ export function SettingsCenter({
   useSettingsSnapshot(face)
 
   const groups = useMemo(() => filterSettingsNav(query), [query])
-  const meta = PAGE_META[section]
+  const meta = detail === null
+    ? PAGE_META[section]
+    : detail.kind === 'memory-space'
+      ? {
+        title: `记忆 · ${detail.agentName} · 记忆空间`,
+        density: 'd' as const,
+        bodyPad: 'default' as const,
+        count: undefined,
+      }
+      : {
+        title: `记忆 · ${detail.projectName} · 项目经验`,
+        density: 'd' as const,
+        bodyPad: 'default' as const,
+        count: undefined,
+      }
+  // 二级空间页期间左 nav 保持来源项高亮（S3 ← 智能体记忆 / S5 ← 项目经验）。
+  const activeId: SettingsSectionId = detail === null
+    ? section
+    : detail.kind === 'memory-space' ? 'memory-agents' : 'memory-project'
 
-  const go = useCallback((id: SettingsSectionId) => {
-    setSection(id)
+  const clearPageHooks = useCallback(() => {
     setHeaderRight(null)
     setCountText(null)
     shell.setHeaderRight(null)
   }, [shell])
+
+  const go = useCallback((id: SettingsSectionId) => {
+    setSection(id)
+    setDetail(null)
+    clearPageHooks()
+  }, [clearPageHooks])
+
+  const openDetail = useCallback((view: SettingsDetailView) => {
+    setDetail(view)
+    clearPageHooks()
+  }, [clearPageHooks])
 
   const count = countText ?? meta.count
 
@@ -145,13 +211,14 @@ export function SettingsCenter({
       data-settings-center="true"
       data-section={section}
       data-density={meta.density}
+      data-detail={detail?.kind}
+      data-memory-space={detail?.kind}
     >
       <nav className={css.nav} aria-label="设置导航">
         <div className={css.search}>
           <Search size={12} strokeWidth={2} color="var(--celer-label-tertiary)" />
           <input
-            className={css.search}
-            style={{ background: 'transparent', padding: 0, height: 20 }}
+            className={css.searchInput}
             type="search"
             value={query}
             placeholder="搜索设置…"
@@ -167,7 +234,7 @@ export function SettingsCenter({
               <NavItem
                 key={item.id}
                 item={item}
-                active={item.id === section}
+                active={item.id === activeId}
                 onSelect={() => { go(item.id) }}
               />
             ))}
@@ -189,22 +256,44 @@ export function SettingsCenter({
         </header>
         <div className={css.headerDivider} />
         <div className={css.body} data-padding={meta.bodyPad === 'default' ? undefined : meta.bodyPad}>
-          <SectionBody
-            section={section}
-            face={face}
-            sessions={sessions}
-            shell={shell}
-          />
+          {detail === null
+            ? (
+              <SectionBody
+                section={section}
+                face={face}
+                sessions={sessions}
+                shell={shell}
+                onOpenMemorySpace={(agent) => { openDetail({ kind: 'memory-space', ...agent }) }}
+                onOpenProjectExperience={(project) => { openDetail({ kind: 'project-experience', ...project }) }}
+              />
+            )
+            : detail.kind === 'memory-space'
+              ? (
+                <MemorySpacePage
+                  face={face}
+                  agentId={detail.agentId}
+                  agentName={detail.agentName}
+                  onBack={() => { setDetail(null) }}
+                />
+              )
+              : (
+                <ProjectExperiencePage
+                  face={face}
+                  projectName={detail.projectName}
+                  onBack={() => { setDetail(null) }}
+                />
+              )}
         </div>
       </section>
     </div>
   )
 }
 
-/** 导航项（`nav-item · <label>`）。 */
+/** 导航项（`nav-item · <icon> <label>`）。 */
 function NavItem({
   item, active, onSelect,
 }: { item: SettingsNavItem; active: boolean; onSelect: () => void }): ReactElement {
+  const Icon = NAV_ICONS[item.icon]
   return (
     <button
       type="button"
@@ -214,6 +303,7 @@ function NavItem({
       aria-current={active ? 'page' : undefined}
       onClick={onSelect}
     >
+      {Icon !== undefined && <Icon className={css.navIcon} size={14} strokeWidth={2} aria-hidden />}
       <span className={css.navItemLabel}>{item.label}</span>
     </button>
   )
@@ -221,14 +311,16 @@ function NavItem({
 
 /** 路由到具体页面组件。 */
 function SectionBody({
-  section, face, sessions, shell,
+  section, face, sessions, shell, onOpenMemorySpace, onOpenProjectExperience,
 }: {
   section: SettingsSectionId
   face: SettingsFace
   sessions?: SessionsFace | undefined
   shell: ShellHooks
+  onOpenMemorySpace?: ((agent: { readonly agentId: string; readonly agentName: string }) => void) | undefined
+  onOpenProjectExperience?: ((project: { readonly projectName: string }) => void) | undefined
 }): ReactElement {
-  const props = { face, sessions, shell }
+  const props = { face, sessions, shell, onOpenMemorySpace, onOpenProjectExperience }
   switch (section) {
     case 'appearance': return <AppearancePage {...props} />
     case 'editor': return <EditorPage {...props} />
