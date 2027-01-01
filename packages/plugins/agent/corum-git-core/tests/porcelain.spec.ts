@@ -35,6 +35,8 @@ function makeRepo(name: string): { repo: string; git: (...args: string[]) => str
   git('config', 'user.email', 'test@localhost')
   git('config', 'user.name', 'test')
   git('config', 'core.quotePath', 'false')
+  git('config', 'core.autocrlf', 'false')
+  git('config', 'core.eol', 'lf')
   return {
     repo,
     git,

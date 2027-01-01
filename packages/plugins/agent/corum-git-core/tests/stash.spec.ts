@@ -70,6 +70,8 @@ function makeRepo(): { repo: string; git: (...args: string[]) => string } {
   // stash 会创建 stash 提交，需要 committer 身份；写进仓库本地配置保证测试自洽（不依赖全局 git 配置）。
   git('config', 'user.email', 'test@localhost')
   git('config', 'user.name', 'test')
+  git('config', 'core.autocrlf', 'false')
+  git('config', 'core.eol', 'lf')
   writeFileSync(join(repo, 'a.txt'), 'line1\nline2\nline3\n')
   writeFileSync(join(repo, 'b.txt'), 'b0\n')
   git('add', '-A')
@@ -84,6 +86,8 @@ function makeEmptyRepo(): string {
   gitIn(repo, 'init', '-q', '-b', 'main')
   gitIn(repo, 'config', 'user.email', 'test@localhost')
   gitIn(repo, 'config', 'user.name', 'test')
+  gitIn(repo, 'config', 'core.autocrlf', 'false')
+  gitIn(repo, 'config', 'core.eol', 'lf')
   return repo
 }
 

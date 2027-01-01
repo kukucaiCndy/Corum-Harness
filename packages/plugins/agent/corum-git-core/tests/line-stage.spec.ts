@@ -38,6 +38,10 @@ function makeRepo(initial?: string): { repo: string; git: (...args: string[]) =>
     execFileSync('git', ['-C', repo, '-c', 'user.email=test@localhost', '-c', 'user.name=test', ...args],
       { stdio: 'pipe', encoding: 'utf8' }).trim()
   git('init', '-q', '-b', 'main')
+  git('config', 'user.email', 'test@localhost')
+  git('config', 'user.name', 'test')
+  git('config', 'core.autocrlf', 'false')
+  git('config', 'core.eol', 'lf')
   writeFileSync(join(repo, 'f.txt'), initial ?? 'l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n')
   git('add', '-A')
   git('commit', '-q', '--no-verify', '-m', 'init')
@@ -52,6 +56,10 @@ function makeEmptyRepo(): { repo: string; git: (...args: string[]) => string } {
     execFileSync('git', ['-C', repo, '-c', 'user.email=test@localhost', '-c', 'user.name=test', ...args],
       { stdio: 'pipe', encoding: 'utf8' }).trim()
   git('init', '-q', '-b', 'main')
+  git('config', 'user.email', 'test@localhost')
+  git('config', 'user.name', 'test')
+  git('config', 'core.autocrlf', 'false')
+  git('config', 'core.eol', 'lf')
   return { repo, git }
 }
 

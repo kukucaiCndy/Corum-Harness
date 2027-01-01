@@ -33,6 +33,10 @@ function makeRepo(name: string): { repo: string; git: (...args: string[]) => str
     execFileSync('git', ['-C', repo, '-c', 'user.email=test@localhost', '-c', 'user.name=test', ...args],
       { stdio: 'pipe', encoding: 'utf8' }).trim()
   git('init', '-q', '-b', 'main')
+  git('config', 'user.email', 'test@localhost')
+  git('config', 'user.name', 'test')
+  git('config', 'core.autocrlf', 'false')
+  git('config', 'core.eol', 'lf')
   return { repo, git }
 }
 

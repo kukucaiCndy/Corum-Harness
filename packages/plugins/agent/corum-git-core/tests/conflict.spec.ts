@@ -96,6 +96,8 @@ function makeConflictRepo(): ConflictRepo {
   git('init', '-q', '-b', 'main')
   git('config', 'user.email', 'test@localhost')
   git('config', 'user.name', 'test')
+  git('config', 'core.autocrlf', 'false')
+  git('config', 'core.eol', 'lf')
   writeFileSync(join(repo, 'shared.txt'), BASE_SHARED)
   writeFileSync(join(repo, 'other.txt'), BASE_OTHER)
   writeFileSync(join(repo, 'keep.txt'), CLEAN_FILE)

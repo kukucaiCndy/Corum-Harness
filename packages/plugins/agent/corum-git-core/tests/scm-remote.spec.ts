@@ -76,6 +76,8 @@ function makeRemoteAndWork(): { remote: string; work: string; svc: GitCoreServic
   gitIn(work, 'init', '-q', '-b', 'main')
   gitIn(work, 'config', 'user.email', 'test@localhost')
   gitIn(work, 'config', 'user.name', 'test')
+  gitIn(work, 'config', 'core.autocrlf', 'false')
+  gitIn(work, 'config', 'core.eol', 'lf')
   writeFileSync(join(work, 'f.txt'), 'l1\nl2\n')
   gitIn(work, 'add', '-A')
   gitIn(work, 'commit', '-q', '--no-verify', '-m', 'init')
@@ -83,9 +85,11 @@ function makeRemoteAndWork(): { remote: string; work: string; svc: GitCoreServic
   gitIn(work, 'push', '-q', '-u', 'origin', 'main')
   // 第二个工作仓库（模拟「别人」）：克隆 remote，用来制造远程新提交 / 冲突。
   const other = join(root, 'other')
-  gitIn(root, 'clone', '-q', remote, other)
+  gitIn(root, '-c', 'core.autocrlf=false', 'clone', '-q', remote, other)
   gitIn(other, 'config', 'user.email', 'test@localhost')
   gitIn(other, 'config', 'user.name', 'test')
+  gitIn(other, 'config', 'core.autocrlf', 'false')
+  gitIn(other, 'config', 'core.eol', 'lf')
   return { remote, work, other, svc: makeService() }
 }
 
@@ -125,6 +129,10 @@ describe('aheadBehind —— ↑N ↓M 计算（对照 git rev-list --left-right
     const repo = join(scratch, `lone-${seq++}`)
     mkdirSync(repo, { recursive: true })
     gitIn(repo, 'init', '-q', '-b', 'main')
+    gitIn(repo, 'config', 'user.email', 'test@localhost')
+    gitIn(repo, 'config', 'user.name', 'test')
+    gitIn(repo, 'config', 'core.autocrlf', 'false')
+    gitIn(repo, 'config', 'core.eol', 'lf')
     writeFileSync(join(repo, 'a.txt'), 'a\n')
     gitIn(repo, 'add', '-A')
     gitIn(repo, 'commit', '-q', '--no-verify', '-m', 'init')
@@ -409,6 +417,10 @@ describe('pull —— 显式 --no-rebase；冲突保留现场（第十阶段行�
     const repo = join(scratch, `empty-${seq++}`)
     mkdirSync(repo, { recursive: true })
     gitIn(repo, 'init', '-q', '-b', 'main')
+    gitIn(repo, 'config', 'user.email', 'test@localhost')
+    gitIn(repo, 'config', 'user.name', 'test')
+    gitIn(repo, 'config', 'core.autocrlf', 'false')
+    gitIn(repo, 'config', 'core.eol', 'lf')
     const svc = makeService()
     const result = await svc.pull(repo)
     expect(result.success).toBe(false)
