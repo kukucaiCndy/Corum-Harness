@@ -10,8 +10,8 @@
  *   - 提交 → `gitCore/commitStaged`（**只提交已暂存内容**，标准 git 语义）
  *   - 放弃改动（**仅已跟踪文件**）→ `gitCore/discardChanges`（二次确认后才写盘）
  * 其余写按钮（提交并推送 / 刷新）已接入；变更图谱入口（头部「变更图谱」钮与最近提交区
- * history 钮，S12 第六阶段）已放出；「更多」/ 行内查看变更仍保持 `disabled` + `title`
- * 说明缺什么能力 —— 它们的接口本阶段不做。
+ * history 钮，S12 第六阶段）已放出；头部「更多」菜单（`w66wGx`，第九阶段接上）当前项
+ * = Stash（进入 S15 `eQukx` 屏）；行内查看变更仍保持 `disabled` + `title` 说明缺什么能力。
  *
  * ## 两个保守默认（需求单待裁决，本阶段按此做）
  *
@@ -37,7 +37,7 @@
  */
 
 import { useState } from 'react'
-import { ArrowLeft, ChevronDown, Ellipsis, Eye, FileCode, FileUser, GitBranch, History, Minus, Plus, RefreshCw, Undo2 } from 'lucide-react'
+import { Archive, ArrowLeft, ChevronDown, Ellipsis, Eye, FileCode, FileUser, GitBranch, History, Minus, Plus, RefreshCw, Undo2 } from 'lucide-react'
 import css from './EditorColumn.module.css'
 import { badgeForCode, splitPathParts, type ScmBadgeTone, type ScmCommitEntry, type ScmPartition } from './source-control-model.ts'
 
@@ -51,7 +51,7 @@ export const SCM_DISABLED_TITLES = {
   discardFile: '放弃改动能力尚未接入（缺 discard 接口）',
   openDiff: 'Git diff 读取能力尚未接入（缺 git blob / diff 接口）',
   refresh: '刷新（抓取远程引用 + 重新读取状态）',
-  more: '更多操作尚未接入（缺 stage / push / stash / blame / 冲突解决接口）',
+  more: '更多操作',
   history: '打开变更图谱',
   branch: '分支管理',
   /** 分支 chip 上的「同步」（↑N ↓M）按钮：先拉后推。 */
@@ -88,6 +88,8 @@ export interface SourceControlActions {
   onOpenGraph: () => void
   /** 进入逐行 Blame（S16 `q0n0a`）：文件行内的 Blame 钮触发（只读）。 */
   onOpenBlame: (file: string) => void
+  /** 进入 Stash（S15 `eQukx`）：头部「更多」菜单里的 Stash 项触发。 */
+  onOpenStash: () => void
 }
 
 export interface SourceControlViewProps {
@@ -347,6 +349,8 @@ export function SourceControlView({
       : SCM_DISABLED_TITLES.commitAndPush
   // 同步钮（分支 chip 的 ↑N ↓M）：无 HEAD（空仓库）或非仓库时无意义 ⇒ 禁用。
   const syncDisabled = busy || isRepo !== true || !headExists
+  // 头部「更多」菜单展开态（S15 第九阶段接上：菜单项目前只有 Stash，后续阶段再补）。
+  const [moreOpen, setMoreOpen] = useState(false)
   return (
     <div className={css.scmView} data-source-control-view="" data-scm-repo={isRepo === null ? 'pending' : isRepo ? 'yes' : 'no'}>
       {/* 头 `v5Qrk4`：h36 · bottom 1px `$glass-border` · pad[0,12] · gap 8。
@@ -406,7 +410,7 @@ export function SourceControlView({
           <GitBranch size={12} strokeWidth={1.8} className={css.scmGraphIcon} />
           <span>变更图谱</span>
         </button>
-        {/* 刷新 `NMd8P`：`fetch` + 重新读状态（fetch 只拉引用不动工作树）；更多 `w66wGx` 仍 disabled */}
+        {/* 刷新 `NMd8P`：`fetch` + 重新读状态（fetch 只拉引用不动工作树） */}
         <button
           type="button"
           className={css.scmHeadBtn}
@@ -418,9 +422,37 @@ export function SourceControlView({
         >
           <RefreshCw size={14} strokeWidth={1.8} />
         </button>
-        <button type="button" className={css.scmHeadBtn} disabled title={SCM_DISABLED_TITLES.more} aria-label="更多操作" data-scm-action="more">
-          <Ellipsis size={14} strokeWidth={1.8} />
-        </button>
+        {/* 更多 `w66wGx`（S15 第九阶段接上）：展开菜单，当前项 = Stash（进入 S15 屏） */}
+        <span className={css.scmMoreWrap} data-scm-more-wrap="">
+          <button
+            type="button"
+            className={css.scmHeadBtn}
+            disabled={busy || isRepo !== true}
+            title={SCM_DISABLED_TITLES.more}
+            aria-label="更多操作"
+            aria-haspopup="menu"
+            aria-expanded={moreOpen}
+            data-scm-action="more"
+            onClick={() => { if (!busy && isRepo === true) setMoreOpen(v => !v) }}
+          >
+            <Ellipsis size={14} strokeWidth={1.8} />
+          </button>
+          {moreOpen && (
+            <div className={css.scmMoreMenu} role="menu" data-scm-more-menu="">
+              <button
+                type="button"
+                role="menuitem"
+                className={css.scmMoreItem}
+                data-scm-more-action="stash"
+                title="Stash 暂存区（列表 / 新建 / 应用 / 弹出 / 删除）"
+                onClick={() => { setMoreOpen(false); actions.onOpenStash() }}
+              >
+                <Archive size={12} strokeWidth={1.8} />
+                <span>Stash…</span>
+              </button>
+            </div>
+          )}
+        </span>
       </div>
 
       {repoMissing ? (

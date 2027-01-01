@@ -5128,3 +5128,459 @@ body[data-ds-dark-theme] .blameBar2 { background: var(--corum-file-violet, #B79C
 body[data-ds-dark-theme] .blameBar3 { background: var(--corum-file-teal, #5EEAD4); }
 body[data-ds-dark-theme] .blameBar4 { background: var(--corum-file-pink, #FF9BC8); }
 
+/* ── S8 头部「更多」菜单（`w66wGx`；第九阶段接上，当前项 = Stash）────────────── */
+.scmMoreWrap {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+.scmMoreMenu {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  margin-top: 4px;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 160px;
+  padding: 6px;
+  box-sizing: border-box;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: #FFFFFF;
+  box-shadow: 0 12px 32px #00000080;
+}
+body[data-ds-dark-theme] .scmMoreMenu {
+  background: #1B1B27;
+}
+.scmMoreItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 28px;
+  flex: none;
+  padding: 0 12px;
+  box-sizing: border-box;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  text-align: left;
+  cursor: pointer;
+}
+.scmMoreItem:hover { background: var(--corum-glass-3); }
+.scmMoreItem svg { width: 12px; height: 12px; flex: none; color: var(--dsw-alias-label-tertiary); }
+
+/* ── S15 Stash（`编辑器.pen` `eQukx` → `iNlwT`；2026-12-31 第九阶段）────────────
+   826 全宽独占覆盖层：与 `.scmView` / `.lineStageView` / `.branchView` / `.graphView`
+   / `.commitDiffView` / `.blameView` 同一套绝对定位口径。全部 `border-radius: 0`
+   （稿面数量 chip r999 按本项目约定一律 r0）。 */
+
+.stashView {
+  position: absolute;
+  inset: 0;
+  z-index: 26;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--corum-glass-1);
+  font-family: var(--corum-ui-font-family, 'Inter', system-ui, sans-serif);
+}
+/* S15 同属「Git 全家族 826 全宽独占」⇒ 在 `.mainRow` 里也要可见
+   （`.mainRowScmOpen > :not(.scmView)` 会把其它子项一律 hidden）。 */
+.mainRowScmOpen > .stashView {
+  visibility: visible;
+}
+/* S15 打开时把 S8（`.scmView`，z-index 20）藏掉：S15 是 z-index 26 的覆盖层，底层仍在
+   DOM 里（保留状态 ⇒ 返回瞬间恢复）。用 `display:none` 而不是只靠 z-index，避免底层
+   输入框/可点区被无障碍/键盘访问到。 */
+.mainRowStashOpen > .scmView {
+  display: none;
+}
+/* 头 `ijWYw`：h36 · bottom 1px `$glass-border` · gap 8 · pad[0,12]。 */
+.stashHead {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+  background: var(--corum-glass-1);
+}
+/* 头按钮（返回 / 刷新 / 更多）：26×26 · 图标 14。 */
+.stashHeadBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.stashHeadBtn:disabled { cursor: default; }
+.stashHeadBack { color: var(--dsw-alias-label-secondary); }
+.stashTitle {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+}
+/* 数量 chip `Taqyd`：h22 · 1px `$glass-border` · `$glass-2` · gap 5 · pad[0,8]（稿面 r999 ⇒ 本项目 r0）。 */
+.stashChip {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  white-space: nowrap;
+}
+.stashChipIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 11px;
+  height: 11px;
+  color: var(--corum-file-json, #B45309);
+}
+.stashChipText {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+/* toolbar `wI2vw`：h46 · gap 10 · pad[8,12] · center。 */
+.stashToolbar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 10px;
+  height: 46px;
+  box-sizing: border-box;
+  padding: 8px 12px;
+}
+.stashToolbarInfo {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 新建 Stash（`s6BH3h`）：h28 · `$brand-primary` · gap 5 · pad[0,10]。 */
+.stashNewBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 5px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: none;
+  border-radius: 0;
+  background: var(--dsw-alias-brand-primary);
+  color: var(--corum-label-on-brand);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+}
+.stashNewBtn svg { width: 12px; height: 12px; flex: none; }
+.stashNewBtn:disabled { opacity: 0.4; cursor: default; }
+/* 新建说明输入行（稿面无展开态；点「新建 Stash」就地展开）。 */
+.stashPushForm {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  padding: 0 12px 8px;
+  box-sizing: border-box;
+}
+.stashPushInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-bg-deep);
+  color: var(--dsw-alias-label-primary);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  outline: none;
+}
+.stashPushInput:focus { border-color: var(--corum-brand-border-30); }
+.stashPushBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 0;
+  background: var(--dsw-alias-brand-primary);
+  color: var(--corum-label-on-brand);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+}
+.stashPushBtn:disabled { opacity: 0.4; cursor: default; }
+.stashPushCancel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  cursor: pointer;
+}
+/* 写失败 / 冲突的明确错误条（文案来自 host；不静默）。 */
+.stashError {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  padding: 6px 12px;
+  box-sizing: border-box;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  line-height: 1.5;
+  color: var(--dsw-alias-state-error-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+/* stash-body `bCdF5`：fill · vertical · gap 12 · pad[6,12] · clip（本实现纵向滚动）。 */
+.stashBody {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 12px;
+  box-sizing: border-box;
+  padding: 6px 12px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+/* stash 卡：1px `$glass-border` · `$glass-1` · vertical · gap 8 · pad 12。 */
+.stashCard {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  gap: 8px;
+  box-sizing: border-box;
+  padding: 12px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-1);
+  min-width: 0;
+}
+.stashCardRow {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+.stashCardIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--corum-file-json, #B45309);
+}
+.stashCardCol {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 2px;
+}
+.stashCardTitle {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.stashCardMeta {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 弹出（`m2Ids`）：h26 · 1px `$brand-border-30` · `$accent-tint` · 11/600 `$brand-accent`。 */
+.stashPopBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 9px;
+  border: 1px solid var(--corum-brand-border-30);
+  border-radius: 0;
+  background: var(--corum-accent-tint);
+  color: var(--corum-brand-accent);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  cursor: pointer;
+}
+/* 应用（`i19fV`）：h26 · 1px `$glass-border` · `$glass-1` · 11 `$label-secondary`。 */
+.stashApplyBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 9px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-1);
+  color: var(--dsw-alias-label-secondary);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  cursor: pointer;
+}
+/* 删除（`gfMwM`，危险）：h26 · pad[0,9] · 11 `$state-error`；危险样式 = 错误色文字 +
+   hover 时错误色描边（明确区分于普通动作）。 */
+.stashDangerBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-state-error-primary);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  cursor: pointer;
+}
+.stashPopBtn:disabled,
+.stashApplyBtn:disabled,
+.stashDangerBtn:disabled { opacity: 0.4; cursor: default; }
+.stashPopBtn:hover:not(:disabled) { background: var(--corum-glass-3); }
+.stashApplyBtn:hover:not(:disabled) { background: var(--corum-glass-3); color: var(--dsw-alias-label-primary); }
+.stashDangerBtn:hover:not(:disabled) {
+  border-color: var(--dsw-alias-state-error-primary);
+  background: var(--corum-glass-3);
+}
+/* files：`$bg-deep` · gap 16 · pad[6,8] · center（本实现自动换行，多文件不溢出）。 */
+.stashFiles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  flex: none;
+  gap: 6px 16px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  background: var(--corum-bg-deep);
+  min-width: 0;
+}
+.stashFileRow {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+.stashFileIcon { flex: none; width: 11px; height: 11px; color: var(--dsw-alias-label-tertiary); }
+.stashFileName {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.stashFileStat {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+.stashFileEmpty {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+/* hint `XDAO0`：Inter 11 `$label-tertiary`（父 `.stashBody` 已有横向 12 padding）。 */
+.stashHint {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-height: 28px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  line-height: 1.5;
+  color: var(--dsw-alias-label-tertiary);
+}
+/* 加载态 / 空态（稿面未画；给明确文案，不画假条目）。 */
+.stashState {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-height: 32px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+

@@ -18,6 +18,12 @@
  *   - `fileBlame(path, file, rev?)` —— Blame（S16）只读 RPC：某文件逐行的提交归因
  *     （`git blame --line-porcelain`；未提交行标 `isUncommitted`；二进制 / 空文件 /
  *     超长文件 / 路径与 rev 护栏）。
+ *   - `stashList(path)` —— Stash（S15）只读 RPC：`git stash list` 结构化条目
+ *     （index / ref / message / 分支 / 时间 / 逐文件增删行数）。
+ *   - `stashPush(path, message?)` / `stashApply(path, ref)` / `stashPop(path, ref)` /
+ *     `stashDrop(path, ref)` —— Stash（S15）写 RPC：默认**不含未跟踪文件**；
+ *     ref 护栏只接受 `stash@{N}`；apply / pop 冲突时保留条目与冲突现场（不自动丢弃）；
+ *     不使用 `git stash clear`、不使用 `--force` / `-f`。
  *   - `switchBranch(path, branch)` / `commitFiles(path, files, message)` ——
  *     Git 面板写操作 RPC（2026-11-26 新增）。
  *   - `stageFiles(path, files)` / `unstageFiles(path, files)` / `commitStaged(path, message)` /
@@ -629,6 +635,227 @@ export class GitCoreService extends TypertRemoteService {
     }
     const lines = parseBlamePorcelain(blame.bytes.toString('utf8'))
     return { success: true, ...base, empty: lines.length === 0, lines }
+  }
+
+  // ── Stash（S15 `eQukx`；2026-12-31 第九阶段新增）────────────────────────
+  //
+  // S15 Stash 屏需要「列出 / 创建 / 应用 / 弹出 / 删除」五件事；前八阶段里
+  // stash 全部无 RPC（需求单需求 3 缺口清单 #10）：
+  //   · `stashList`（只读）：`git stash list --format=...` 结构化每条（index / ref /
+  //     message / 分支 / 时间 / 改动文件与增删行数）；不进写门禁表；
+  //   · `stashPush`（写）：`git stash push --message=<msg>` —— **默认不包含未跟踪
+  //     文件**（不加 `-u` / `-a`）：未跟踪文件被 stash 后用户可能以为文件丢了；
+  //     没有可暂存的已跟踪改动时 git 会 exit 0 但不建条目 ⇒ 用前后条数判出来报错；
+  //   · `stashApply`（写）：`git stash apply <ref>`（应用但**保留**条目）；
+  //   · `stashPop`（写）：`git stash pop <ref>`（应用 + 删除条目）；
+  //   · `stashDrop`（写，危险）：`git stash drop <ref>`（前端二次确认后才发）；
+  //   · 护栏：`ref` 只接受 `stash@{N}` 形式（`isSafeStashRef`，防参数注入）；
+  //     写方法全部过 `workspaceIdle`（Agent 正在该工作区工作时拒绝）；
+  //   · **冲突**：apply / pop 冲突时 git 会把冲突标记留在工作区并**保留** stash 条目
+  //     （实测 `git stash pop` 冲突不删条目）——本接口**不自动** `checkout` / `reset`
+  //     丢弃冲突现场，返回 `conflict:true` + 明确中文错误 + 冲突文件列表；
+  //   · **绝不使用** `git stash clear`（一次删全部），**绝不使用** `--force` / `-f`。
+
+  /**
+   * 列出全部 Stash 条目（S15 只读数据面）。
+   *
+   * 每条：`index`（0 起）/ `ref`（`stash@{N}`）/ `message`（自定义说明；默认 WIP
+   * 保留原文）/ `branch`（从 reflog subject 解析）/ `relativeDate`（中文相对时间，
+   * 与 S16 同口径）/ `timestamp`（epoch 秒）/ `files`（`git stash show --numstat`
+   * 的逐文件增删行数，二进制 `binary:true` 且增删为 0）。
+   * 非仓库 ⇒ `{ success:true, isRepo:false, headExists:false, stashes:[] }`；
+   * 读不到 ⇒ `{ success:false, error, … }`。只读 ⇒ **不入写门禁表**。
+   * @param path - 工作区目录。
+   */
+  @Remote('stashList')
+  async stashList(path: string): Promise<{
+    success: boolean
+    error?: string
+    isRepo: boolean
+    headExists: boolean
+    stashes: StashEntryResult[]
+  }> {
+    if (!await isGitRepo(path)) return { success: true, isRepo: false, headExists: false, stashes: [] }
+    const head = await runGitText(path, ['rev-parse', '--verify', '--quiet', 'HEAD'])
+    const headExists = head.ok && head.text !== ''
+    const raw = await runGitTextRaw(path, ['stash', 'list', '--format=%gd%x1f%gs%x1f%ct'])
+    if (!raw.ok) {
+      const detail = raw.stderr
+      return { success: false, error: detail === '' ? '读取 Stash 列表失败' : `读取 Stash 列表失败：${detail}`, isRepo: true, headExists, stashes: [] }
+    }
+    const listed = parseStashListOutput(raw.raw).slice(0, MAX_STASH_ENTRIES)
+    const stashes: StashEntryResult[] = []
+    for (const entry of listed) {
+      stashes.push({ ...entry, files: await listStashFiles(path, entry.ref) })
+    }
+    return { success: true, isRepo: true, headExists, stashes }
+  }
+
+  /**
+   * 创建一条 Stash（S15 写接口）：`git stash push [--message=<message>]`。
+   *
+   * **默认不包含未跟踪文件**（不加 `-u` / `-a`）：未跟踪文件一旦被 stash 走，用户
+   * 可能以为文件丢了；本阶段不提供「包含未跟踪」选项（与稿面 hint「Stash 只保存
+   * 已跟踪文件的改动」一致）。没有可暂存的已跟踪改动时 git 会 exit 0 但**不建条目**
+   * ⇒ 用前后条数判出来报 `no-changes`（不假装成功）。空仓库（无 HEAD）直接拒绝。
+   * @param path - 工作区目录。
+   * @param message - Stash 说明（空/纯空白 ⇒ 用 git 默认 WIP 说明）。
+   */
+  @Remote('stashPush')
+  async stashPush(path: string, message?: string): Promise<{
+    success: boolean
+    error?: string
+    reason?: string
+    created: boolean
+    ref?: string
+  }> {
+    if (!await isGitRepo(path)) return { success: false, error: '当前工作区不是 git 仓库', reason: 'not-repo', created: false }
+    if (!this.workspaceIdle(path)) return { success: false, error: 'Agent 正在该工作区工作，暂不可创建 Stash', reason: 'busy', created: false }
+    const head = await runGitText(path, ['rev-parse', '--verify', '--quiet', 'HEAD'])
+    if (!head.ok || head.text === '') return { success: false, error: '空仓库（尚无提交），无法创建 Stash', reason: 'no-head', created: false }
+    const text = typeof message === 'string' ? message.trim() : ''
+    if (text.includes('\u0000')) return { success: false, error: 'Stash 说明包含非法字符', reason: 'invalid-message', created: false }
+    const before = await stashCount(path)
+    // ⚠️ 绝不加 `-u` / `-a`（默认只暂存已跟踪文件的改动）。
+    const args = text === '' ? ['stash', 'push'] : ['stash', 'push', `--message=${text}`]
+    const result = await runGitText(path, args)
+    if (!result.ok) {
+      const detail = result.stderr
+      return { success: false, error: detail === '' ? '创建 Stash 失败' : `创建 Stash 失败：${detail}`, reason: 'git-error', created: false }
+    }
+    const after = await stashCount(path)
+    if (after <= before) {
+      return { success: false, error: '没有可暂存的改动（Stash 只保存已跟踪文件的改动，未跟踪文件不会被 Stash）', reason: 'no-changes', created: false }
+    }
+    return { success: true, created: true, ref: 'stash@{0}' }
+  }
+
+  /**
+   * 应用一条 Stash（`git stash apply <ref>`；**应用但不删除条目**）。
+   *
+   * 冲突时 git 把冲突标记留在工作区并保留 stash 条目 —— 本接口**不自动丢弃冲突现场**
+   * （不 `checkout` / 不 `reset`），返回 `conflict:true` + 明确中文错误 + 冲突文件列表。
+   * `ref` 只接受 `stash@{N}`（护栏 `isSafeStashRef`）；无 `--force`。
+   * @param path - 工作区目录。
+   * @param ref - Stash 引用（`stash@{N}`）。
+   */
+  @Remote('stashApply')
+  async stashApply(path: string, ref: string): Promise<StashRestoreResult> {
+    return await this.restoreStash(path, ref, 'apply')
+  }
+
+  /**
+   * 弹出并删除一条 Stash（`git stash pop <ref>`；应用 + 删除条目）。
+   *
+   * 冲突时 git 会把冲突标记留在工作区并**保留** stash 条目（不自动删）—— 本接口同样
+   * 不自动丢弃冲突现场，返回 `conflict:true` + `retained:true` + 明确中文错误。
+   * 成功时 `removed:true`（按「ref 是否仍指向原 stash 提交」判断，不能只看 ref 仍在
+   * 列表里 —— pop 掉 `stash@{0}` 后 `stash@{0}` 会变成原 `stash@{1}`）。
+   * @param path - 工作区目录。
+   * @param ref - Stash 引用（`stash@{N}`）。
+   */
+  @Remote('stashPop')
+  async stashPop(path: string, ref: string): Promise<StashRestoreResult> {
+    return await this.restoreStash(path, ref, 'pop')
+  }
+
+  /**
+   * 删除一条 Stash（`git stash drop <ref>`；**危险**：永久删除，不可恢复）。
+   *
+   * 二次确认由前端弹（`ConfirmDialog` danger），host 只做参数护栏 + idle 门禁 + 删除
+   * + 删后校验（按「ref 是否仍指向原 stash 提交」判定；条目仍在则报 verify-failed）。
+   * **绝不使用** `git stash clear`（一次删全部），**绝不使用** `--force`。
+   * @param path - 工作区目录。
+   * @param ref - Stash 引用（`stash@{N}`）。
+   */
+  @Remote('stashDrop')
+  async stashDrop(path: string, ref: string): Promise<{
+    success: boolean
+    error?: string
+    reason?: string
+    dropped: boolean
+    ref: string
+  }> {
+    if (!isSafeStashRef(ref)) return { success: false, error: 'Stash 引用非法（只接受 stash@{N} 形式）', reason: 'invalid-ref', dropped: false, ref: '' }
+    if (!await isGitRepo(path)) return { success: false, error: '当前工作区不是 git 仓库', reason: 'not-repo', dropped: false, ref }
+    if (!this.workspaceIdle(path)) return { success: false, error: 'Agent 正在该工作区工作，暂不可删除 Stash', reason: 'busy', dropped: false, ref }
+    const before = await runGitText(path, ['rev-parse', '--verify', '--quiet', ref])
+    if (!before.ok || before.text === '') return { success: false, error: `找不到该 Stash 条目：${ref}`, reason: 'not-found', dropped: false, ref }
+    const beforeHash = before.text
+    const result = await runGitText(path, ['stash', 'drop', ref])
+    if (!result.ok) {
+      const detail = result.stderr
+      return { success: false, error: detail === '' ? '删除 Stash 失败' : `删除 Stash 失败：${detail}`, reason: 'git-error', dropped: false, ref }
+    }
+    const after = await runGitText(path, ['rev-parse', '--verify', '--quiet', ref])
+    if (after.ok && after.text === beforeHash) {
+      return { success: false, error: '删除 Stash 条目后校验失败：条目仍在列表中', reason: 'verify-failed', dropped: false, ref }
+    }
+    return { success: true, dropped: true, ref }
+  }
+
+  /**
+   * apply / pop 的共同实现（`git stash apply|pop <ref>`）。
+   *
+   * 冲突判定：`git ls-files --unmerged -z` 有记录 或 stderr 含 `CONFLICT` /
+   * `could not apply` —— 命中即返回 `conflict:true` + 明确中文错误 + 冲突文件列表；
+   * 条目保留与否按「ref 是否仍指向原 stash 提交」判定（不依赖 ref 名存在）。
+   * 绝不自动 checkout / reset 丢弃冲突现场，绝不加 `--force` / `-f`。
+   * @param path - 工作区目录。
+   * @param ref - Stash 引用（`stash@{N}`）。
+   * @param mode - `apply`（应用保留）或 `pop`（应用并删除）。
+   */
+  private async restoreStash(path: string, ref: string, mode: 'apply' | 'pop'): Promise<StashRestoreResult> {
+    const empty = { conflict: false, applied: false, retained: false, removed: false, conflictFiles: [] as string[] }
+    if (!isSafeStashRef(ref)) return { success: false, error: 'Stash 引用非法（只接受 stash@{N} 形式）', reason: 'invalid-ref', ref: '', ...empty }
+    const label = mode === 'pop' ? '弹出' : '应用'
+    if (!await isGitRepo(path)) return { success: false, error: '当前工作区不是 git 仓库', reason: 'not-repo', ref, ...empty }
+    if (!this.workspaceIdle(path)) return { success: false, error: `Agent 正在该工作区工作，暂不可${label} Stash`, reason: 'busy', ref, ...empty }
+    const before = await runGitText(path, ['rev-parse', '--verify', '--quiet', ref])
+    if (!before.ok || before.text === '') return { success: false, error: `找不到该 Stash 条目：${ref}`, reason: 'not-found', ref, ...empty }
+    const beforeHash = before.text
+    const result = await runGitText(path, ['stash', mode, ref])
+    // 只看 git 报错不够稳（冲突文案随版本/语言变化）；以 index 里的 unmerged 记录为准。
+    const unmerged = await listUnmergedFiles(path)
+    const conflict = unmerged.length > 0 || /CONFLICT|could not apply|merge conflict/i.test(result.stderr)
+    const after = await runGitText(path, ['rev-parse', '--verify', '--quiet', ref])
+    const retained = after.ok && after.text === beforeHash
+    if (conflict) {
+      return {
+        success: false,
+        error: `${label} Stash 时发生冲突：冲突现场已留在工作区（含冲突标记），Stash 条目已保留，请手动处理冲突后重试（不会自动丢弃冲突现场）`,
+        reason: 'conflict',
+        conflict: true,
+        applied: false,
+        retained,
+        removed: false,
+        ref,
+        conflictFiles: unmerged,
+      }
+    }
+    if (!result.ok) {
+      const detail = result.stderr
+      return {
+        success: false,
+        error: detail === '' ? `${label} Stash 失败` : `${label} Stash 失败：${detail}`,
+        reason: 'git-error',
+        conflict: false,
+        applied: false,
+        retained,
+        removed: false,
+        ref,
+        conflictFiles: [],
+      }
+    }
+    return {
+      success: true,
+      conflict: false,
+      applied: true,
+      retained,
+      removed: mode === 'pop' ? !retained : false,
+      ref,
+      conflictFiles: [],
+    }
   }
 
   // ── 分支管理（S13 `mVjgJ`；2026-12-31 第五阶段新增）─────────────────────
@@ -1642,6 +1869,149 @@ export function parseBlamePorcelain(
     if (raw.startsWith('summary ')) { subject = raw.slice(8); continue }
   }
   return result
+}
+
+// ── Stash（S15 `eQukx`）辅助（2026-12-31 第九阶段）─────────────────────────
+
+/** Stash 列表条目上限（防超大仓库拖垮 UI；每条还要各跑一次 `git stash show`）。 */
+const MAX_STASH_ENTRIES = 100
+
+/** `stashList` 里某条 Stash 的改动文件（`git stash show --numstat` 一行）。 */
+export interface StashFileStat {
+  path: string
+  added: number
+  deleted: number
+  /** 二进制文件（numstat 的增删为 `-`）⇒ `added` / `deleted` 为 0。 */
+  binary: boolean
+}
+
+/** `stashList` 的单条 Stash（结构化）。 */
+export interface StashEntryResult {
+  index: number
+  ref: string
+  message: string
+  branch: string
+  relativeDate: string
+  timestamp: number
+  files: StashFileStat[]
+}
+
+/** `stashApply` / `stashPop` 的统一返回形状。 */
+export interface StashRestoreResult {
+  success: boolean
+  error?: string
+  reason?: string
+  conflict: boolean
+  applied: boolean
+  retained: boolean
+  removed: boolean
+  ref: string
+  conflictFiles: string[]
+}
+
+/**
+ * Stash 引用护栏：只接受 `stash@{N}` 形式（`N` = 0 或非零开头的 1–6 位数字）。
+ *
+ * 防参数注入（`-f` / `--force` / 带空格的多参数 / shell 元字符一律拒），也在调用任何
+ * git 命令**之前**校验 —— 非法 ref 不会到达 git 进程。
+ * @param ref - 调用方传入的 Stash 引用。
+ */
+export function isSafeStashRef(ref: unknown): ref is string {
+  return typeof ref === 'string' && /^stash@\{(?:0|[1-9]\d{0,5})\}$/.test(ref)
+}
+
+/**
+ * 解析 `git stash list` 的 reflog 主题（`%gs`）成「分支 + 说明」。
+ *
+ * 两种 git 写法：
+ *   · 自定义说明：`On <branch>: <message>` ⇒ `message` 取 `<message>`（干净标题）；
+ *   · 默认 WIP：`WIP on <branch>: <hash> <subject>` ⇒ `message` 保留原文（带 WIP 语义）。
+ * 认不出的形态 ⇒ `branch:''`、`message` 原样返回（不猜）。
+ * @param subject - `%gs` 的原始文本。
+ */
+export function parseStashSubject(subject: string): { branch: string; message: string } {
+  const on = /^On (.+?): (.*)$/.exec(subject)
+  if (on !== null) return { branch: on[1] ?? '', message: on[2] ?? '' }
+  const wip = /^WIP on (.+?): (.*)$/.exec(subject)
+  if (wip !== null) return { branch: wip[1] ?? '', message: subject }
+  return { branch: '', message: subject }
+}
+
+/**
+ * 解析 `git stash list --format='%gd%x1f%gs%x1f%ct'` 的输出成结构化条目。
+ *
+ * 字段以 `\x1f` 分隔（说明里可能有 `:` / 空格，不能用空白或冒号切）；非法 ref 行
+ * 直接跳过（存量脏数据不把整个列表带崩）。
+ * @param raw - stdout 原文。
+ * @param nowSeconds - 当前时间（epoch 秒；可注入，便于单测固定时钟）。
+ */
+export function parseStashListOutput(
+  raw: string,
+  nowSeconds: number = Math.floor(Date.now() / 1000),
+): Array<Omit<StashEntryResult, 'files'>> {
+  const out: Array<Omit<StashEntryResult, 'files'>> = []
+  for (const line of raw.split('\n')) {
+    if (line === '') continue
+    const parts = line.split('\x1f')
+    if (parts.length < 3) continue
+    const ref = (parts[0] ?? '').trim()
+    if (!isSafeStashRef(ref)) continue
+    const subject = parts[1] ?? ''
+    const timestamp = Number(parts[2]) || 0
+    const { branch, message } = parseStashSubject(subject)
+    const index = Number(ref.slice('stash@{'.length, -1))
+    out.push({
+      index: Number.isFinite(index) ? index : 0,
+      ref,
+      message,
+      branch,
+      relativeDate: formatBlameRelativeDate(timestamp, nowSeconds),
+      timestamp,
+    })
+  }
+  return out
+}
+
+/**
+ * 解析 `git stash show --numstat` 的逐文件增删行数。
+ *
+ * 每行 `<added>\t<deleted>\t<path>`（二进制为 `-` ⇒ `binary:true` 且增删记 0）；
+ * 路径里含 tab 时用 `slice(2).join('\t')` 还原（不切丢后半段）。
+ * @param raw - `git stash show --numstat` 的 stdout。
+ */
+export function parseStashNumstat(raw: string): StashFileStat[] {
+  const files: StashFileStat[] = []
+  for (const line of raw.split('\n')) {
+    if (line === '') continue
+    const parts = line.split('\t')
+    if (parts.length < 3) continue
+    const addedRaw = parts[0] ?? ''
+    const deletedRaw = parts[1] ?? ''
+    const path = parts.slice(2).join('\t')
+    if (path === '') continue
+    const binary = addedRaw === '-' || deletedRaw === '-'
+    files.push({
+      path,
+      added: binary ? 0 : (Number(addedRaw) || 0),
+      deleted: binary ? 0 : (Number(deletedRaw) || 0),
+      binary,
+    })
+  }
+  return files
+}
+
+/** 当前仓库的 stash 条目数（`git stash list --format=%gd` 行数；失败 = 0）。 */
+async function stashCount(cwd: string): Promise<number> {
+  const result = await runGitText(cwd, ['stash', 'list', '--format=%gd'])
+  if (!result.ok || result.text === '') return 0
+  return result.text.split('\n').filter(line => line.trim() !== '').length
+}
+
+/** 某条 Stash 的改动文件列表（`git stash show --numstat <ref>`；失败 = 空数组）。 */
+async function listStashFiles(cwd: string, ref: string): Promise<StashFileStat[]> {
+  const result = await runGitTextRaw(cwd, ['stash', 'show', '--numstat', ref])
+  if (!result.ok) return []
+  return parseStashNumstat(result.raw)
 }
 
 /**

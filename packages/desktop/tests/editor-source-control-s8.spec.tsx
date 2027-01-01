@@ -398,12 +398,12 @@ describe('3 · 写操作按钮：本阶段接上的 4 个能力可点，其余�
     expect(view.querySelector<HTMLButtonElement>('[data-scm-action="stage-all"]')!.disabled).toBe(false)
   })
 
-  it('提交并推送 / 行内查看变更 / 头部更多：**仍 disabled** 且 title 说明缺什么能力；变更图谱与 history 已放出（S12 第六阶段）', async () => {
+  it('提交并推送 / 行内查看变更：**仍 disabled**；头部「更多」菜单已接上（S15 第九阶段；变更图谱与 history 第六阶段已放出）', async () => {
     await mount()
     await openSourceControl()
     const view = container.querySelector<HTMLElement>('[data-source-control-view]')!
-    // 仍 disabled 的那批（本阶段不做它们的接口；提交并推送与刷新第四阶段已接上；变更图谱第六阶段已接上）
-    const stillDisabled = ['more']
+    // 仍 disabled 的那批（本阶段不做它们的接口；提交并推送与刷新第四阶段已接上；变更图谱第六阶段已接上；头部「更多」第九阶段已接上）
+    const stillDisabled: string[] = []
     for (const action of stillDisabled) {
       const btn = view.querySelector<HTMLButtonElement>(`[data-scm-action="${action}"]`)!
       expect(btn.disabled, `${action} 必须仍 disabled`).toBe(true)
@@ -423,8 +423,17 @@ describe('3 · 写操作按钮：本阶段接上的 4 个能力可点，其余�
     const openDiff = view.querySelector<HTMLButtonElement>('[data-scm-action="open-diff"]')!
     expect(openDiff.disabled).toBe(true)
     expect(openDiff.getAttribute('title')).toBe(SCM_DISABLED_TITLES.openDiff)
-    // 关键写操作按钮的 title 文案（「缺 xx 接口」）：仍 disabled 的「更多」保持原说明
-    expect(view.querySelector('[data-scm-action="more"]')!.getAttribute('title')).toBe(SCM_DISABLED_TITLES.more)
+    // 头部「更多」（`w66wGx`）：第九阶段接上菜单（当前项 Stash），不再 disabled
+    const more = view.querySelector<HTMLButtonElement>('[data-scm-action="more"]')!
+    expect(more.disabled).toBe(false)
+    expect(more.getAttribute('title')).toBe(SCM_DISABLED_TITLES.more)
+    expect(SCM_DISABLED_TITLES.more).toBe('更多操作')
+    await act(async () => {
+      more.click()
+      await new Promise(r => setTimeout(r, 20))
+    })
+    expect(view.querySelector('[data-scm-more-menu]')).not.toBeNull()
+    expect(view.querySelector('[data-scm-more-action="stash"]')).not.toBeNull()
     // 全部 `[data-scm-action]` 里仍 disabled 的都带 title
     for (const btn of Array.from(view.querySelectorAll<HTMLButtonElement>('[data-scm-action]'))) {
       if (!btn.disabled) continue

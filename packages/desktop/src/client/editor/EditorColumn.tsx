@@ -72,7 +72,8 @@ import type { MarkdownSyncSourceEditor } from './markdown-scroll-sync.ts'
 import type { ProjectSearchOptions, ProjectSearchResult } from './corum-fs-client.ts'
 import { clampExplorerPinnedHeight, deriveWordHighlightHudView, pinReferenceBrowser, referenceItemWorkspacePath, sliceContextAroundLine, stepWordHighlightIndex, uriToWorkspacePath, type PinnedReferenceSnapshot, type ReferenceGroupWithPath } from './symbol-surfaces-state.ts'
 import { SPLIT_PANE_MIN_WIDTH, clampSplitRatio, computeOverflowMenuPosition, computeTabOverflow, estimateTabWidth, formatOverflowTabLabel, mergeTabGroups, shouldAutoCollapseExplorerForSplit, type EditorGroupId, type TabOverflowResult } from './editor-tab-groups.ts'
-import { fetchGitStatusSummary, fetchSourceControlData, stageGitFiles, unstageGitFiles, commitStagedChanges, discardGitChanges, fetchLineDiff, stageGitLines, unstageGitLines, fetchGitRemote, pullGitRemote, pushGitRemote, fetchAheadBehind, fetchBranchOverview, switchGitBranch, fetchCommitGraph, fetchCommitDetail, fetchCommitFileDiff, fetchFileBlame, type GitStatusSummary, type SourceControlData, type LineDiffResult, type LineSelection, type BranchOverview, type CommitFileDiff } from './git-status.ts'
+import { fetchGitStatusSummary, fetchSourceControlData, stageGitFiles, unstageGitFiles, commitStagedChanges, discardGitChanges, fetchLineDiff, stageGitLines, unstageGitLines, fetchGitRemote, pullGitRemote, pushGitRemote, fetchAheadBehind, fetchBranchOverview, switchGitBranch, fetchCommitGraph, fetchCommitDetail, fetchCommitFileDiff, fetchFileBlame, fetchStashList, pushGitStash, applyGitStash, popGitStash, dropGitStash, type GitStatusSummary, type SourceControlData, type LineDiffResult, type LineSelection, type BranchOverview, type CommitFileDiff } from './git-status.ts'
+import type { StashListData } from './stash.ts'
 import { partitionChanges } from './source-control-model.ts'
 import { SourceControlView } from './SourceControlView.tsx'
 import { LineStageView } from './LineStageView.tsx'
@@ -80,6 +81,7 @@ import { BranchView } from './BranchView.tsx'
 import { GraphView } from './GraphView.tsx'
 import { CommitDiffView } from './CommitDiffView.tsx'
 import { BlameView } from './BlameView.tsx'
+import { StashView } from './StashView.tsx'
 import type { FileBlame } from './blame.ts'
 import type { CommitDetail, CommitGraphData } from './commit-graph.ts'
 import { TerminalPanel, TERMINAL_DEFAULT_HEIGHT, clampTerminalHeight } from './TerminalPanel.tsx'
@@ -1213,6 +1215,17 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
   const [blameLoading, setBlameLoading] = useState(false)
   /** S16 只读刷新计数（刷新钮 bump；不触发任何写操作）。 */
   const [blameRefreshGen, setBlameRefreshGen] = useState(0)
+  /**
+   * S15「Stash」826 全宽独占视图开关（`eQukx`；`false` = 未打开，显示 S8）。
+   * 从 S8 头部「更多」菜单的 Stash 项进入，返回时回到源代码管理。
+   */
+  const [stashOpen, setStashOpen] = useState(false)
+  /** S15 Stash 列表（`gitCore/stashList`；`null` = 尚未拉到）。 */
+  const [stashData, setStashData] = useState<StashListData | null>(null)
+  /** S15 写操作的明确错误（含 pop 冲突：条目已保留、请手动处理）；成功 / 刷新后清空。 */
+  const [stashError, setStashError] = useState<string | null>(null)
+  /** S15 只读刷新计数（刷新钮 / 写操作后 bump）。 */
+  const [stashRefreshGen, setStashRefreshGen] = useState(0)
   /** 资源管理器外部触发根目录新建输入行的信号（tab 条 `+` 已改为新建未命名内存 tab，不再触发它，保留给 ExplorerPane 兼容 prop）。 */
   const [createRequestSignal] = useState(0)
   /** Models of closed tabs to dispose (consumed once by MonacoEditor). */
@@ -1900,6 +1913,14 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     })
     return () => { disposed = true }
   }, [blameFile, projectRoot, treeRefreshGen, blameRefreshGen])
+  // S15 Stash：打开时拉列表（`gitCore/stashList`，只读）；`treeRefreshGen` / 本地刷新
+  // 计数变化都重拉（新建 / 应用 / 弹出 / 删除后同一条刷新链）。
+  useEffect(() => {
+    if (!stashOpen || projectRoot === null) return
+    let disposed = false
+    void fetchStashList(projectRoot).then((data) => { if (!disposed) setStashData(data) })
+    return () => { disposed = true }
+  }, [stashOpen, projectRoot, treeRefreshGen, stashRefreshGen])
 
   /**
    * S8 写操作的统一收口：发 RPC → 失败弹 info 告知 → 成功 bump treeRefreshGen 重拉。
@@ -2116,6 +2137,98 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     setGraphOpen(true)
     setGraphSelectedHash(hash)
   }, [])
+  /**
+   * 打开 S15 Stash（从 S8 头部「更多」菜单进入；关掉其它子视图）。
+   * 826 全宽独占覆盖层（与 S8 / S12 / S13 / S14 / S16 / S18 同一套口径），返回时回 S8。
+   */
+  const openStash = useCallback((): void => {
+    setLineStage(null)
+    setBranchOpen(false)
+    setBranchSwitchError(null)
+    setGraphOpen(false)
+    setCommitDiffHash(null)
+    setCommitDiffFocus(null)
+    setBlameFile(null)
+    setScmOpen(true)
+    setStashOpen(true)
+    setStashError(null)
+  }, [])
+  /** 关闭 S15 Stash（头部 `arrow-left` 返回源代码管理）。 */
+  const closeStash = useCallback((): void => { setStashOpen(false); setStashError(null) }, [])
+  /**
+   * S15 Stash 写操作统一收口：失败 ⇒ 明确错误留在屏内（`data-stash-error`，不静默），
+   * 并同步刷新 S8 与 Stash 列表（pop 冲突会把冲突标记留在工作区，S8 分区要如实反映；
+   * **不自动丢弃任何现场**）；成功 ⇒ 清错 + 刷新两处。
+   * @param run - 实际写调用（返回 `{ success, error? }`）。
+   * @param onOk - 成功后的附加动作。
+   */
+  const runStashWrite = useCallback(async (
+    run: () => Promise<{ success: boolean; error?: string }>,
+    onOk?: () => void,
+  ): Promise<void> => {
+    if (scmBusy) return
+    setScmBusy(true)
+    setStashError(null)
+    try {
+      const result = await run()
+      if (!result.success) {
+        setStashError(result.error ?? '操作失败')
+        setTreeRefreshGen(g => g + 1)
+        setStashRefreshGen(g => g + 1)
+        return
+      }
+      onOk?.()
+      setTreeRefreshGen(g => g + 1)
+      setStashRefreshGen(g => g + 1)
+    } finally {
+      setScmBusy(false)
+    }
+  }, [scmBusy])
+  /** 新建 Stash（`gitCore/stashPush`；默认不含未跟踪文件）。 */
+  const stashPush = useCallback((message: string): void => {
+    if (projectRoot === null) return
+    void runStashWrite(() => pushGitStash(projectRoot, message))
+  }, [projectRoot, runStashWrite])
+  /** 应用 Stash（`gitCore/stashApply`；条目保留）。 */
+  const stashApply = useCallback((ref: string): void => {
+    if (projectRoot === null) return
+    void runStashWrite(() => applyGitStash(projectRoot, ref))
+  }, [projectRoot, runStashWrite])
+  /** 弹出 Stash（`gitCore/stashPop`；应用并删除条目；冲突时条目保留 + 错误条）。 */
+  const stashPop = useCallback((ref: string): void => {
+    if (projectRoot === null) return
+    void runStashWrite(() => popGitStash(projectRoot, ref))
+  }, [projectRoot, runStashWrite])
+  /**
+   * 删除 Stash（**危险**）：先弹统一 `ConfirmDialog`（danger + 不可恢复说明），
+   * 取消不发任何请求；确认后才调 `gitCore/stashDrop`。
+   * @param ref - 目标 Stash 引用（`stash@{N}`）。
+   */
+  const stashRequestDrop = useCallback((ref: string): void => {
+    if (projectRoot === null || ref === '') return
+    setDialog({
+      kind: 'confirm',
+      title: `删除 ${ref}？`,
+      message: '该 Stash 条目会被永久删除，无法恢复（不会改动工作区文件）。',
+      warning: '此操作不可恢复。',
+      confirmLabel: '删除 Stash',
+      danger: true,
+      onConfirm: () => { void runStashWrite(() => dropGitStash(projectRoot, ref)) },
+    })
+  }, [projectRoot, runStashWrite])
+  /** S15 只读刷新（头部刷新钮 bump 刷新计数；清掉上一次写错误）。 */
+  const stashRefresh = useCallback((): void => {
+    setStashError(null)
+    setStashRefreshGen(g => g + 1)
+  }, [])
+  /** S15 视图的写操作回调集合（供 `StashView` 注入）。 */
+  const stashActions = useMemo(() => ({
+    onPush: stashPush,
+    onApply: stashApply,
+    onPop: stashPop,
+    onRequestDrop: stashRequestDrop,
+    onRefresh: stashRefresh,
+  }), [stashPush, stashApply, stashPop, stashRequestDrop, stashRefresh])
   /** S8 视图的写操作回调集合（供 `SourceControlView` 注入）。 */
   const scmActions = useMemo(() => ({
     onStage: scmStage,
@@ -2129,7 +2242,8 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     onOpenBranches: (): void => { setBranchSwitchError(null); setBranchOpen(true) },
     onOpenGraph: openGraph,
     onOpenBlame: openBlame,
-  }), [scmStage, scmUnstage, scmCommit, scmCommitAndPush, scmSync, scmRefresh, scmRequestDiscard, openGraph, openBlame])
+    onOpenStash: openStash,
+  }), [scmStage, scmUnstage, scmCommit, scmCommitAndPush, scmSync, scmRefresh, scmRequestDiscard, openGraph, openBlame, openStash])
 
   /**
    * S13 分支切换成功后的**主动刷新**（三处都要，不等文件监听 —— 有未保存修改的
@@ -4704,7 +4818,7 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
       {browserOpen && <BrowserPanel onClose={onBrowserClose} {...(browserUrl === null ? {} : { initialUrl: browserUrl })} />}
       {!browserOpen && (
       <div className={scmOpen
-        ? `${css.mainRow} ${css.mainRowScmOpen}${branchOpen ? ` ${css.mainRowBranchOpen}` : ''}${graphOpen ? ` ${css.mainRowGraphOpen}` : ''}${commitDiffHash !== null ? ` ${css.mainRowCommitDiffOpen}` : ''}${blameFile !== null ? ` ${css.mainRowBlameOpen}` : ''}`
+        ? `${css.mainRow} ${css.mainRowScmOpen}${branchOpen ? ` ${css.mainRowBranchOpen}` : ''}${graphOpen ? ` ${css.mainRowGraphOpen}` : ''}${commitDiffHash !== null ? ` ${css.mainRowCommitDiffOpen}` : ''}${blameFile !== null ? ` ${css.mainRowBlameOpen}` : ''}${stashOpen ? ` ${css.mainRowStashOpen}` : ''}`
         : css.mainRow}>
       {/* S14 行级暂存（`MG9kv` / `YFGmV`）：与 S8 同一套 826 全宽独占覆盖层（`.lineStageView`
           绝对定位盖住 `.mainRow` 整行）。从 S8 文件行进入；返回时回到 S8。
@@ -4818,6 +4932,24 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
           onRefresh={refreshBlame}
           onOpenCommit={openGraphAtCommit}
           onBack={closeBlame}
+        />
+      )}
+      {/* S15 Stash（`eQukx` / `iNlwT`）：与 S8/S12/S13/S14/S16/S18 同一套 826 全宽独占
+          覆盖层（`.stashView` 绝对定位盖住 `.mainRow` 整行）。从 S8 头部「更多」菜单的
+          Stash 项进入；返回时回到源代码管理。渲染条件挂在 S16 之后
+          （`scmOpen && lineStage === null && stashOpen`，不改 S8 的渲染条件 ⇒ 既有
+          S14 / S15 / S16 源码断言不被破坏）；打开时 `.mainRow` 额外挂
+          `.mainRowStashOpen` ⇒ CSS `.mainRowStashOpen > .scmView { display:none }` 把
+          S8 藏掉，S8 的 DOM 状态保留、返回瞬间恢复。 */}
+      {scmOpen && lineStage === null && stashOpen && (
+        <StashView
+          data={stashData}
+          loading={scmBusy}
+          error={stashError}
+          unstagedCount={scmData?.unstagedCount ?? 0}
+          busy={scmBusy}
+          actions={stashActions}
+          onBack={closeStash}
         />
       )}
       <div className={css.editorMain} ref={editorMainRef} data-editor-main="" data-split-editor={splitEditor || undefined}>
@@ -5107,8 +5239,14 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
             )}
             {/* 稿面 `B8Ilk` 状态栏无冲突文字：`externalChanged` 改由 `a57If` 横幅（及收起后的面包屑 `eWP61` 段）呈现，不在状态栏重复显示。 */}
           </div>
-          <div className={css.statusRight} data-preview-status={isAssetPreviewTab ? '' : undefined} data-status-right-empty={activeTab === null && lineStage === null ? 'true' : undefined}>
-            {lineStage !== null ? (
+          <div className={css.statusRight} data-preview-status={isAssetPreviewTab ? '' : undefined} data-status-right-empty={activeTab === null && lineStage === null && !stashOpen ? 'true' : undefined}>
+            {stashOpen ? (
+              /* S15 `eQukx` 状态栏右段：`Stash 列表` + `N 条暂存`（读 stashList 真值）。 */
+              <>
+                <span data-status-stash-title="">Stash 列表</span>
+                <span data-status-stash-count="">{stashData?.stashes.length ?? 0} 条暂存</span>
+              </>
+            ) : lineStage !== null ? (
               /* S14 `MG9kv` 状态栏右段：`行级暂存 · <file>` + `+N −M`（读 lineDiff 真值）。 */
               <>
                 <span data-status-line-stage-file="">行级暂存 · {lineStage.file.split('/').pop() ?? lineStage.file}</span>

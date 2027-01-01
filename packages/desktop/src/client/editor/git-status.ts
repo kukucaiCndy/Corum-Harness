@@ -13,6 +13,7 @@
 
 import type { CommitGraphData, CommitDetail, GraphCommit } from './commit-graph.ts'
 import type { BlameLine, FileBlame } from './blame.ts'
+import { EMPTY_STASH_LIST, type StashEntry, type StashFileStat, type StashListData, type StashWriteResult } from './stash.ts'
 
 export interface GitStatusSummary {
   branch: string | null
@@ -814,5 +815,122 @@ export async function fetchFileBlame(projectRoot: string, file: string, rev?: st
   } catch (error) {
     return { ...EMPTY_FILE_BLAME, file, error: error instanceof Error ? error.message : String(error) }
   }
+}
+
+// ── Stash（S15 `eQukx`）RPC（`gitCore` 的 stashList / stashPush / stashApply / stashPop / stashDrop）──
+//
+// 只读的 `stashList` 与三个写接口同属第九阶段新增；stash ref 只接受 `stash@{N}`
+// （host 侧 `isSafeStashRef` 二次校验，前端不拼任何危险参数）。`stashPop` 冲突时
+// host **保留**条目并把冲突现场留在工作区（不自动丢弃），错误文案原样透传给视图。
+
+/** 把 host 的 Stash 写返回归一化（缺字段的旧宿主 / 桩不会产出 undefined）。 */
+function normalizeStashWrite(value: Partial<StashWriteResult>, ref?: string): StashWriteResult {
+  const strList = (v: unknown): string[] =>
+    Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x !== '') : []
+  return {
+    success: value.success === true,
+    ...(typeof value.error === 'string' && value.error !== '' ? { error: value.error } : {}),
+    ...(typeof value.reason === 'string' && value.reason !== '' ? { reason: value.reason } : {}),
+    created: value.created === true,
+    ref: typeof value.ref === 'string' && value.ref !== '' ? value.ref : (ref ?? ''),
+    dropped: value.dropped === true,
+    conflict: value.conflict === true,
+    applied: value.applied === true,
+    retained: value.retained === true,
+    removed: value.removed === true,
+    conflictFiles: strList(value.conflictFiles),
+  }
+}
+
+/**
+ * 拉取 Stash 列表（S15，只读）。
+ *
+ * 非仓库 / RPC 不可达 ⇒ 空形状（`isRepo:false`、`stashes:[]`，不画假条目）；
+ * 字段逐项归一（旧宿主 / 桩缺字段不会产出 undefined / NaN）。
+ * @param projectRoot - 工作区根。
+ */
+export async function fetchStashList(projectRoot: string): Promise<StashListData> {
+  const value = await callGitCore<Partial<StashListData>>('stashList', { path: projectRoot })
+  if (value === null || typeof value !== 'object') {
+    return { ...EMPTY_STASH_LIST, error: '读取 Stash 列表失败' }
+  }
+  const num = (n: unknown): number => (typeof n === 'number' && Number.isFinite(n) ? n : 0)
+  const stashes: StashEntry[] = Array.isArray(value.stashes)
+    ? value.stashes
+      .filter((s): s is StashEntry => s !== null && typeof s === 'object' && typeof s.ref === 'string' && s.ref !== '')
+      .map(s => ({
+        index: num(s.index),
+        ref: s.ref,
+        message: typeof s.message === 'string' ? s.message : '',
+        branch: typeof s.branch === 'string' ? s.branch : '',
+        relativeDate: typeof s.relativeDate === 'string' ? s.relativeDate : '',
+        timestamp: num(s.timestamp),
+        files: Array.isArray(s.files)
+          ? s.files
+            .filter((f): f is StashFileStat => f !== null && typeof f === 'object' && typeof f.path === 'string' && f.path !== '')
+            .map(f => ({
+              path: f.path,
+              added: num(f.added),
+              deleted: num(f.deleted),
+              binary: f.binary === true,
+            }))
+          : [],
+      }))
+    : []
+  return {
+    success: value.success === true,
+    ...(typeof value.error === 'string' && value.error !== '' ? { error: value.error } : {}),
+    isRepo: value.isRepo === true,
+    headExists: value.headExists === true,
+    stashes,
+  }
+}
+
+/**
+ * 创建 Stash（`git stash push --message=<message>`；**不含未跟踪文件**）。
+ * @param projectRoot - 工作区根。
+ * @param message - 说明（空串 ⇒ host 用 git 默认 WIP 说明）。
+ */
+export async function pushGitStash(projectRoot: string, message: string): Promise<StashWriteResult> {
+  const raw = await callGitCoreWrite<StashWriteResult>(
+    'stashPush',
+    { path: projectRoot, message },
+    undefined,
+    '创建 Stash 失败',
+  )
+  return normalizeStashWrite(raw as Partial<StashWriteResult>)
+}
+
+/** 应用 Stash（`git stash apply <ref>`；**条目保留**）。 */
+export async function applyGitStash(projectRoot: string, ref: string): Promise<StashWriteResult> {
+  const raw = await callGitCoreWrite<StashWriteResult>(
+    'stashApply',
+    { path: projectRoot, ref },
+    { success: false, conflict: false, applied: false, retained: false, removed: false, ref, conflictFiles: [] },
+    '应用 Stash 失败',
+  )
+  return normalizeStashWrite(raw as Partial<StashWriteResult>, ref)
+}
+
+/** 弹出 Stash（`git stash pop <ref>`；应用 + 删除条目；冲突时条目保留）。 */
+export async function popGitStash(projectRoot: string, ref: string): Promise<StashWriteResult> {
+  const raw = await callGitCoreWrite<StashWriteResult>(
+    'stashPop',
+    { path: projectRoot, ref },
+    { success: false, conflict: false, applied: false, retained: false, removed: false, ref, conflictFiles: [] },
+    '弹出 Stash 失败',
+  )
+  return normalizeStashWrite(raw as Partial<StashWriteResult>, ref)
+}
+
+/** 删除 Stash（`git stash drop <ref>`；**仅由 UI 二次确认后调用**，永久删除不可恢复）。 */
+export async function dropGitStash(projectRoot: string, ref: string): Promise<StashWriteResult> {
+  const raw = await callGitCoreWrite<StashWriteResult>(
+    'stashDrop',
+    { path: projectRoot, ref },
+    { success: false, dropped: false, ref },
+    '删除 Stash 失败',
+  )
+  return normalizeStashWrite(raw as Partial<StashWriteResult>, ref)
 }
 
