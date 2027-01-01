@@ -7,7 +7,8 @@
 import { createElement as h } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
 import { describe, expect, it, vi } from 'vitest'
 import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
 
@@ -249,7 +250,7 @@ describe('导出实机探针快照（供 :9333 inline-css 后真实渲染量测�
       + `<div class="${termCss.outActions}" data-corum-terminal-out-actions=""><button type="button" class="${termCss.btn}"><span class="${termCss.btnLabel}">复制输出</span></button></div>`
       + `</div></div>`
 
-    const outPath = '/tmp/celer-spec-audit/toolrun-update/fixture.json'
+    const outPath = join(tmpdir(), 'celer-spec-audit', 'toolrun-update', 'fixture.json')
     mkdirSync(dirname(outPath), { recursive: true })
     writeFileSync(outPath, JSON.stringify({
       css: { file: fileCss, term: termCss },
