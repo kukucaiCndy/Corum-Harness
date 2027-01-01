@@ -30,7 +30,7 @@ function makeRepo(): { repo: string; commitCount: () => number; head: () => stri
   mkdirSync(repo, { recursive: true })
   const git = (...args: string[]): string =>
     execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe', encoding: 'utf8' }).trim()
-  git('init', '-q')
+  git('init', '-q', '-b', 'main')
   git('config', 'user.email', 'test@localhost')
   git('config', 'user.name', 'test')
   writeFileSync(join(repo, 'tracked.txt'), 'one\n')
@@ -191,7 +191,7 @@ describe('★ 独立嵌套 git 仓不进自动提交（2026-09-27）', () => {
     mkdirSync(dir, { recursive: true })
     const git = (...args: string[]): string =>
       execFileSync('git', ['-C', dir, ...args], { stdio: 'pipe', encoding: 'utf8' }).trim()
-    git('init', '-q')
+    git('init', '-q', '-b', 'main')
     git('config', 'user.email', 'nested@localhost')
     git('config', 'user.name', 'nested')
     writeFileSync(join(dir, 'inner.txt'), 'inner\n')

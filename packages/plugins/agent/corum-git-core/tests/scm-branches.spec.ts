@@ -78,7 +78,7 @@ function makeRemoteAndWork(): { remote: string; work: string } {
   const remote = join(root, 'remote.git')
   const work = join(root, 'work')
   mkdirSync(remote, { recursive: true })
-  gitIn(remote, 'init', '-q', '--bare')
+  gitIn(remote, 'init', '-q', '--bare', '-b', 'main')
   mkdirSync(work, { recursive: true })
   gitIn(work, 'init', '-q', '-b', 'main')
   gitIn(work, 'config', 'user.email', 'test@localhost')

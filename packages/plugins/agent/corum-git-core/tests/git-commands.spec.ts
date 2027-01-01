@@ -32,7 +32,7 @@ function makeRepo(name: string): { repo: string; git: (...args: string[]) => str
   const git = (...args: string[]): string =>
     execFileSync('git', ['-C', repo, '-c', 'user.email=test@localhost', '-c', 'user.name=test', ...args],
       { stdio: 'pipe', encoding: 'utf8' }).trim()
-  git('init', '-q')
+  git('init', '-q', '-b', 'main')
   return { repo, git }
 }
 

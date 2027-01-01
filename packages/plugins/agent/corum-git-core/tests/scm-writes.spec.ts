@@ -34,7 +34,7 @@ function makeRepo(): { repo: string; git: (...args: string[]) => string } {
   const git = (...args: string[]): string =>
     execFileSync('git', ['-C', repo, '-c', 'user.email=test@localhost', '-c', 'user.name=test', ...args],
       { stdio: 'pipe', encoding: 'utf8' }).trim()
-  git('init', '-q')
+  git('init', '-q', '-b', 'main')
   writeFileSync(join(repo, 'a.txt'), 'a0\n')
   writeFileSync(join(repo, 'b.txt'), 'b0\n')
   writeFileSync(join(repo, 'del.txt'), 'del0\n')
@@ -50,7 +50,7 @@ function makeEmptyRepo(): { repo: string; git: (...args: string[]) => string } {
   const git = (...args: string[]): string =>
     execFileSync('git', ['-C', repo, '-c', 'user.email=test@localhost', '-c', 'user.name=test', ...args],
       { stdio: 'pipe', encoding: 'utf8' }).trim()
-  git('init', '-q')
+  git('init', '-q', '-b', 'main')
   return { repo, git }
 }
 

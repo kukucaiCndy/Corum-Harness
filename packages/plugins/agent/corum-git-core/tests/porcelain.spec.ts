@@ -31,7 +31,7 @@ function makeRepo(name: string): { repo: string; git: (...args: string[]) => str
   mkdirSync(repo, { recursive: true })
   const git = (...args: string[]): string =>
     execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe', encoding: 'utf8' })
-  git('init', '-q')
+  git('init', '-q', '-b', 'main')
   git('config', 'user.email', 'test@localhost')
   git('config', 'user.name', 'test')
   git('config', 'core.quotePath', 'false')
