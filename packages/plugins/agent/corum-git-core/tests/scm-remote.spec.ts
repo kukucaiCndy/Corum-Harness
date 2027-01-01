@@ -8,8 +8,9 @@
  *   · `pull` 的命令**必须显式 `--no-rebase`**（源码守卫 + 行为断言：用户 git 配置
  *     `pull.rebase=true` 时不静默 rebase）；
  *   · `push` **不得**出现 `--force` / `-f`（源码守卫 + 行为断言：非快进必须失败）；
- *   · `pull` 冲突 ⇒ **立即 `git merge --abort`**，工作树/HEAD/porcelain 回到操作前，
- *     且返回明确错误（「远程有冲突改动，需要手动处理」）；
+ *   · `pull` 冲突 ⇒ **保留冲突现场**（第十阶段 2026-12-31 行为变更：不再自动
+ *     `git merge --abort`）——`MERGE_HEAD` 仍在、工作区带冲突标记、返回 `conflict:true`
+ *     + `conflictFiles` + `mergeInProgress:true` + 明确错误；显式 `abortMerge` 才回到合并前；
  *   · `push` 非快进 / 无远程 / 无上游 / 远程不可达 ⇒ 明确中文错误，且**不改动任何东西**；
  *   · `aheadBehind` 计算正确（↑N ↓M，对照 `git rev-list --left-right --count`）；
  *   · `fetch` 只改 `refs/remotes/*`、不动 HEAD 与工作树；
@@ -271,7 +272,7 @@ describe('push —— 禁用强推；非快进失败且不改动任何东西', (
   })
 })
 
-describe('pull —— 显式 --no-rebase；冲突自动中止并恢复工作树', () => {
+describe('pull —— 显式 --no-rebase；冲突保留现场（第十阶段行为）', () => {
   it('远程有新提交（无冲突）⇒ 快进拉到该提交，ahead/behind 归零', async () => {
     const { work, other, svc } = makeRemoteAndWork()
     const remoteHash = pushFromOther(other, 'remote-only.txt', 'r\n', 'remote: add')
@@ -298,43 +299,70 @@ describe('pull —— 显式 --no-rebase；冲突自动中止并恢复工作树'
     expect(gitIn(work, 'log', '--oneline', '--merges', '-n', '1')).toContain('Merge')
   })
 
-  it('★ 核心：pull 冲突 ⇒ **自动中止合并**，HEAD / porcelain / 文件内容回到操作前，返回「远程有冲突改动，需要手动处理」', async () => {
+  it('★ 核心（第十阶段行为）：pull 冲突 ⇒ **保留冲突现场**（不自动中止），返回 conflict:true + conflictFiles + mergeInProgress + 明确错误', async () => {
     const { work, other, svc } = makeRemoteAndWork()
     // 两边改同一条内容的同一行 ⇒ 冲突
     pushFromOther(other, 'f.txt', 'l1\nTHEIRS\n', 'remote: conflict change')
-    // 本地（未暂存的在制品也放一点，验证 abort 不会把它丢掉）
+    // 本地（未暂存的在制品也放一点，验证保留现场不会把它丢掉）
     writeFileSync(join(work, 'f.txt'), 'l1\nMINE\n')
     commitFile(work, 'wip.txt', 'wip\n', 'local: add wip file')
     writeFileSync(join(work, 'untracked-wip.txt'), 'keep me\n')
     // 再改 f.txt 造冲突（本地提交）
     commitFile(work, 'f.txt', 'l1\nMINE\n', 'local: conflict change')
-    // 操作前快照（未 trim 的 porcelain，保留行首空格）
     const headBefore = gitIn(work, 'rev-parse', 'HEAD')
-    const porcelainBefore = porcelain(work)
-    const fBefore = readFileSync(join(work, 'f.txt'), 'utf8')
     const result = await svc.pull(work)
     expect(result.success).toBe(false)
     expect(result.conflict).toBe(true)
-    expect(result.aborted).toBe(true)
+    // ⚠️ 第十阶段：不再自动中止（aborted 恒 false），冲突现场留给合并冲突屏
+    expect(result.aborted).toBe(false)
+    expect(result.mergeInProgress).toBe(true)
+    expect(result.conflictFiles).toEqual(['f.txt'])
     expect(result.error).toMatch(/远程有冲突改动，需要手动处理/)
-    // 中止后：无 MERGE_HEAD（没留冲突态）、HEAD 未动、porcelain 与操作前一致、文件内容恢复
-    expect(() => gitIn(work, 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD')).toThrow()
+    expect(result.error).toMatch(/保留冲突现场/)
+    // 冲突现场**保留**：MERGE_HEAD 在、HEAD 未动、文件带冲突标记、index 有 unmerged 条目
+    expect(gitIn(work, 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD')).toBeTruthy()
     expect(gitIn(work, 'rev-parse', 'HEAD')).toBe(headBefore)
-    expect(porcelain(work)).toBe(porcelainBefore)
-    expect(readFileSync(join(work, 'f.txt'), 'utf8')).toBe(fBefore)
-    // 未跟踪在制品还在（abort 不会误删）
+    const conflicted = readFileSync(join(work, 'f.txt'), 'utf8')
+    expect(conflicted).toContain('<<<<<<<')
+    expect(conflicted).toContain('MINE')
+    expect(conflicted).toContain('THEIRS')
+    expect(conflicted).toContain('>>>>>>>')
+    expect(porcelain(work)).toContain('UU f.txt')
+    // 未跟踪在制品还在（保留现场不会误删）
     expect(readFileSync(join(work, 'untracked-wip.txt'), 'utf8')).toBe('keep me\n')
-    // 冲突标记没有留在文件里
-    expect(readFileSync(join(work, 'f.txt'), 'utf8')).not.toContain('<<<<<<<')
+    // 合并冲突屏的数据面（conflictStatus）能立刻读到该冲突，三方内容正确
+    const status = await svc.conflictStatus(work)
+    expect(status.mergeInProgress).toBe(true)
+    // 合并来源：pull 自己的上游分支时 `incoming` 用上游名（稿面芯片 `main ← origin/main` 同源）
+    expect(status.incoming).toBe('origin/main')
+    expect(status.upstream).toBe('origin/main')
+    expect(status.files.map(f => f.path)).toEqual(['f.txt'])
+    expect(status.files[0]!.base).toEqual({ exists: true, text: 'l1\nl2\n' })
+    expect(status.files[0]!.ours).toEqual({ exists: true, text: 'l1\nMINE\n' })
+    expect(status.files[0]!.theirs).toEqual({ exists: true, text: 'l1\nTHEIRS\n' })
+    expect(status.files[0]!.conflictCount).toBe(1)
   })
 
-  it('★ 冲突后可以再次 pull：中止干净 ⇒ 解决冲突（本地先撤销改动再拉）能正常拉到远程提交', async () => {
+  it('★ 冲突后：显式 `abortMerge` 是逃生口，回到合并前；之后再拉能拉到远程提交', async () => {
     const { work, other, svc } = makeRemoteAndWork()
     const remoteHash = pushFromOther(other, 'f.txt', 'l1\nTHEIRS\n', 'remote: conflict change')
     commitFile(work, 'f.txt', 'l1\nMINE\n', 'local: conflict change')
+    const headBefore = gitIn(work, 'rev-parse', 'HEAD')
     const conflict = await svc.pull(work)
-    expect(conflict.aborted).toBe(true)
-    // 撤销本地改动 → 再拉，应能快进到远程提交
+    expect(conflict.conflict).toBe(true)
+    expect(conflict.aborted).toBe(false)
+    // 逃生口：放弃合并（前端二次确认后调用；host 做护栏 + `git merge --abort` + 校验）
+    const aborted = await svc.abortMerge(work)
+    expect(aborted.success).toBe(true)
+    expect(aborted.aborted).toBe(true)
+    expect(aborted.restored).toBe(true)
+    expect(aborted.previousHead).toBe(headBefore)
+    expect(aborted.head).toBe(headBefore)
+    expect(gitIn(work, 'rev-parse', 'HEAD')).toBe(headBefore)
+    expect(() => gitIn(work, 'rev-parse', '--verify', '--quiet', 'MERGE_HEAD')).toThrow()
+    expect(gitIn(work, 'ls-files', '--unmerged')).toBe('')
+    expect(readFileSync(join(work, 'f.txt'), 'utf8')).toBe('l1\nMINE\n')
+    // 回到合并前之后再拉：本地先撤销冲突提交 ⇒ 能快进到远程提交
     gitIn(work, 'reset', '-q', '--hard', 'HEAD~1')
     const second = await svc.pull(work)
     expect(second.success).toBe(true)

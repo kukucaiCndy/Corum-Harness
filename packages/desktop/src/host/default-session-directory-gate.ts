@@ -67,12 +67,14 @@ export class DefaultSessionDirectoryGate extends Service {
       // push 写远程）；`switchBranchSafe` 是 2026-12-31 第五阶段新增的分支切换写接口
       // （带未提交改动保护，走 `git switch` / `--track`）；`stashPush` / `stashApply` /
       // `stashPop` / `stashDrop` 是 2026-12-31 第九阶段新增的 Stash 写接口（改工作树 /
-      // index / stash 列表；`stashDrop` 永久删除条目）。`init` 与
+      // index / stash 列表；`stashDrop` 永久删除条目）；`resolveConflictFile` /
+      // `finishMerge` / `abortMerge` 是 2026-12-31 第十阶段新增的合并冲突写接口（写工作树
+      // / index / 合并提交 / 中止合并）。`init` 与
       // `ensureRepoRemote` 最终都走 `init`（实例属性被 guard 包装 ⇒ 内部 this.init
       // 同样受门禁）。只读 RPC（panelStatus / listChanges / lineDiff / recentLog /
-      // listBranches / branchOverview / status / getPendingGitOperations / aheadBehind）
-      // 与内存记账（recordGitOperation）不需要门禁。
-      gitCore: ['init', 'commitFiles', 'switchBranch', 'switchBranchSafe', 'stageFiles', 'unstageFiles', 'commitStaged', 'discardChanges', 'stageLines', 'unstageLines', 'fetch', 'pull', 'push', 'stashPush', 'stashApply', 'stashPop', 'stashDrop'],
+      // listBranches / branchOverview / status / getPendingGitOperations / aheadBehind /
+      // conflictStatus）与内存记账（recordGitOperation）不需要门禁。
+      gitCore: ['init', 'commitFiles', 'switchBranch', 'switchBranchSafe', 'stageFiles', 'unstageFiles', 'commitStaged', 'discardChanges', 'stageLines', 'unstageLines', 'fetch', 'pull', 'push', 'stashPush', 'stashApply', 'stashPop', 'stashDrop', 'resolveConflictFile', 'finishMerge', 'abortMerge'],
       corumReview: ['rollback', 'restoreRollback', 'recordReject', 'undoReject', 'setRetention', 'snapshot', 'ensureRepo', 'settleRound', 'enqueue', 'persistCapture', 'persistFrozen', 'appendJournal', 'compactJournal', 'compactFrozen', 'pruneRepo', 'applyWorktreeChanges'],
       corumSessionArchive: ['importZip', 'deleteSession'],
     }

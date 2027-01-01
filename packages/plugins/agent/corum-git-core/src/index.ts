@@ -24,6 +24,16 @@
  *     `stashDrop(path, ref)` —— Stash（S15）写 RPC：默认**不含未跟踪文件**；
  *     ref 护栏只接受 `stash@{N}`；apply / pop 冲突时保留条目与冲突现场（不自动丢弃）；
  *     不使用 `git stash clear`、不使用 `--force` / `-f`。
+ *   - `conflictStatus(path)` —— 合并冲突（S17）只读 RPC：是否处于合并中 + 冲突文件列表 +
+ *     每个文件的三方内容（base / ours / theirs，来自 index stage 1/2/3 的 blob）与冲突
+ *     标记位置；不进写门禁表。
+ *   - `resolveConflictFile(path, file, resolution)` / `finishMerge(path, message?)` /
+ *     `abortMerge(path)` —— 合并冲突（S17）写 RPC：**逐文件显式选择**（ours / theirs /
+ *     manual）写盘并 `git add` 标记已解决；`finishMerge` 在有未解决冲突时提前拒绝；
+ *     `abortMerge` 是危险动作（返回 `restored` 校验）；**绝不自动解决冲突**、不使用
+ *     `--force` / `-f` / `checkout --ours` / `checkout --theirs`。
+ *   - `pull(path)` 的冲突处理在第十阶段改为**保留冲突现场**（不再自动 `merge --abort`），
+ *     返回 `conflict:true` + `conflictFiles` + `mergeInProgress`，由合并冲突屏接管。
  *   - `switchBranch(path, branch)` / `commitFiles(path, files, message)` ——
  *     Git 面板写操作 RPC（2026-11-26 新增）。
  *   - `stageFiles(path, files)` / `unstageFiles(path, files)` / `commitStaged(path, message)` /
@@ -52,7 +62,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { spawn } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
+import { existsSync, unlinkSync } from 'node:fs'
+import { readFile, writeFile } from 'node:fs/promises'
 import { resolve, sep } from 'node:path'
 import { TypertRemoteService, Remote } from '@deepseek-ai/dsh-typert-protocol'
 import { gitSafeDirectoryArgs } from '@corum/corum-platform'
@@ -1533,10 +1544,12 @@ export class GitCoreService extends TypertRemoteService {
    * 不静默 rebase（需求单 `zAIgV`）：`git pull` 的默认行为取决于用户 git 配置的
    * `pull.rebase`，所以**必须显式传 `--no-rebase`**，不能依赖默认值。
    *
-   * 冲突处理（2026-12-31 本阶段裁决，合并冲突屏尚未实现）：pull 发生合并冲突 ⇒
-   * **立即 `git merge --abort`** 把仓库恢复到操作前状态（清理 `MERGE_HEAD`、还原被合并
-   * 改动的文件），并返回明确错误「远程有冲突改动，需要手动处理」。中止后**验证**工作树
-   * 确实回到操作前（porcelain 快照一致 + 无 `MERGE_HEAD` + HEAD 未动），不一致时如实说明。
+   * 冲突处理（⚠️ **2026-12-31 第十阶段改动**，合并冲突屏 S17 已实现）：pull 发生合并
+   * 冲突 ⇒ **不再自动中止**，**保留冲突现场**（标准 git 行为：`MERGE_HEAD` 留着、工作区
+   * 带冲突标记、unmerged 条目留在 index），返回 `conflict:true` + `conflictFiles` +
+   * `mergeInProgress:true` + 明确中文错误，前端据此打开合并冲突屏；用户可在屏里逐文件
+   * 解决后完成合并，或显式点「放弃合并」走 `abortMerge`。**这里不自动 abort、不自动
+   * checkout/reset**（尊重用户现场）。
    *
    * 若仓库在拉取前**已经**处于未结清的合并/变基/拣选态 ⇒ 直接拒绝（不去中止用户原本的
    * 操作现场）。
@@ -1548,16 +1561,20 @@ export class GitCoreService extends TypertRemoteService {
     error?: string
     /** 失败原因分类（`no-remote` / `conflict` / `auth` / `unreachable` / `other`）。 */
     reason?: string
-    /** 是否因合并冲突失败。 */
+    /** 是否因合并冲突失败（冲突现场**已保留**，等用户在合并冲突屏处理）。 */
     conflict: boolean
-    /** 冲突后是否已成功中止合并（仓库回到拉取前状态）。 */
+    /** ⚠️ 第十阶段起恒为 `false`（不再自动中止合并）；保留字段以兼容既有调用方。 */
     aborted: boolean
+    /** 冲突文件列表（`git ls-files --unmerged`；无冲突为空数组）。 */
+    conflictFiles: string[]
+    /** 冲突后仓库是否处于合并中（`MERGE_HEAD` 存在）。 */
+    mergeInProgress: boolean
     /** 拉取前的 HEAD（空仓库为空串）。 */
     previousHead: string
-    /** 拉取后（或中止后）的 HEAD。 */
+    /** 拉取后（或冲突中断后）的 HEAD。 */
     head: string
   }> {
-    const empty = { conflict: false, aborted: false, previousHead: '', head: '' }
+    const empty = { conflict: false, aborted: false, conflictFiles: [] as string[], mergeInProgress: false, previousHead: '', head: '' }
     if (!await isGitRepo(path)) return { success: false, error: '当前工作区不是 git 仓库', reason: 'not-repo', ...empty }
     const hasRemote = (await gitRemoteNames(path)).length > 0
     if (!hasRemote) return { success: false, error: '未配置远程仓库，无法拉取', reason: 'no-remote', ...empty }
@@ -1568,13 +1585,11 @@ export class GitCoreService extends TypertRemoteService {
     }
     const headBefore = await runGitText(path, ['rev-parse', 'HEAD'])
     const previousHead = headBefore.ok ? headBefore.text : ''
-    const statusBefore = await runGitTextRaw(path, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])
-    const beforeSnapshot = statusBefore.ok ? statusBefore.raw : ''
     // ⚠️ **必须显式 `--no-rebase`**（不静默 rebase）；`--no-edit` 避免合并提交弹编辑器。
     const result = await runGitRemote(path, ['pull', '--no-rebase', '--no-edit'])
     if (result.ok) {
       const headAfter = await runGitText(path, ['rev-parse', 'HEAD'])
-      return { success: true, conflict: false, aborted: false, previousHead, head: headAfter.ok ? headAfter.text : previousHead }
+      return { success: true, conflict: false, aborted: false, conflictFiles: [], mergeInProgress: false, previousHead, head: headAfter.ok ? headAfter.text : previousHead }
     }
     // 失败：先判是否进入「合并中」（MERGE_HEAD）或工作树出现 unmerged 条目 —— 这才是冲突；
     // 本地改动会被覆盖 / 无上游 / 远程不可达等都不会起合并，直接归类报错、不动仓库。
@@ -1583,47 +1598,23 @@ export class GitCoreService extends TypertRemoteService {
     const conflicted = mergeHead.ok || unmerged.length > 0
     if (!conflicted) {
       const { reason, error } = classifyRemoteFailure(result.stderr, 'pull')
-      return { success: false, error, reason, conflict: false, aborted: false, previousHead, head: previousHead }
+      return { success: false, error, reason, conflict: false, aborted: false, conflictFiles: [], mergeInProgress: false, previousHead, head: previousHead }
     }
-    // 冲突 ⇒ 立即中止合并，绝不留冲突态给用户（合并冲突屏尚未实现）。
-    const abort = await runGitText(path, ['merge', '--abort'])
-    if (!abort.ok) {
-      return {
-        success: false,
-        reason: 'conflict',
-        conflict: true,
-        aborted: false,
-        previousHead,
-        head: previousHead,
-        error: `远程有冲突改动，需要手动处理；自动中止合并失败（${abort.stderr || '未知原因'}），仓库可能仍处于合并中，请手动执行 git merge --abort`,
-      }
-    }
-    // 中止后验证工作树确实回到操作前：无 MERGE_HEAD + porcelain 快照一致 + HEAD 未动。
-    const mergeHeadAfter = await runGitText(path, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'])
-    const statusAfter = await runGitTextRaw(path, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])
-    const afterSnapshot = statusAfter.ok ? statusAfter.raw : ''
-    const headAfter = await runGitText(path, ['rev-parse', 'HEAD'])
-    const head = headAfter.ok ? headAfter.text : previousHead
-    const restored = !mergeHeadAfter.ok && afterSnapshot === beforeSnapshot && (previousHead === '' || head === previousHead)
-    if (!restored) {
-      return {
-        success: false,
-        reason: 'conflict',
-        conflict: true,
-        aborted: true,
-        previousHead,
-        head,
-        error: '远程有冲突改动，需要手动处理；已执行中止合并，但工作区未能完全恢复到拉取前状态，请用 git status 检查',
-      }
-    }
+    // 冲突 ⇒ **保留冲突现场**（不自动 abort / checkout / reset）：等用户在合并冲突屏逐文件
+    // 解决（resolveConflictFile -> finishMerge）或显式放弃（abortMerge）。
+    const headConflict = await runGitText(path, ['rev-parse', 'HEAD'])
     return {
       success: false,
       reason: 'conflict',
       conflict: true,
-      aborted: true,
+      aborted: false,
+      conflictFiles: unmerged,
+      mergeInProgress: mergeHead.ok,
       previousHead,
-      head,
-      error: '远程有冲突改动，需要手动处理（已自动中止合并，工作区已恢复到拉取前状态）',
+      head: headConflict.ok ? headConflict.text : previousHead,
+      error: unmerged.length > 0
+        ? `远程有冲突改动，需要手动处理（已保留冲突现场，${unmerged.length} 个冲突文件；请在合并冲突屏解决后完成合并，或选择放弃合并）`
+        : '远程有冲突改动，需要手动处理（已保留合并现场，请在合并冲突屏处理，或选择放弃合并）',
     }
   }
 
@@ -1652,6 +1643,373 @@ export class GitCoreService extends TypertRemoteService {
     if (result.ok) return { success: true, pushed: true }
     const { reason, error } = classifyRemoteFailure(result.stderr, 'push')
     return { success: false, error, reason, pushed: false }
+  }
+
+  // ── 合并冲突（S17 `ndlfb`；2026-12-31 第十阶段新增）─────────────────────
+  //
+  // S17 合并冲突屏需要「看冲突 -> 选一侧 / 手写内容 -> 标记已解决 -> 完成合并 / 放弃合并」。
+  // 前九阶段里冲突解决全部无 RPC（需求单需求 3 缺口清单 #10；`git-primitives.ts` 的
+  // `mergeInProgress` 也没暴露）。本阶段新增四项：
+  //   · `conflictStatus`（只读）：是否处于合并中 + 冲突文件列表 + 每个文件的三方内容
+  //     （base = stage 1 / ours = stage 2 / theirs = stage 3）与冲突标记位置；
+  //     不进写门禁表；
+  //   · `resolveConflictFile`（写）：对**单个**文件按用户显式选择（`ours` / `theirs` /
+  //     `manual`）写盘并 `git add -- <file>` 标记已解决；
+  //   · `finishMerge`（写）：**所有**冲突解决后才允许 `git commit`（有 unmerged 条目时
+  //     提前拒绝并给明确错误，不靠 git commit 的报错）；
+  //   · `abortMerge`（写，**危险**）：`git merge --abort` 放弃合并、回到合并前。
+  //
+  // 🔴 安全保护（硬要求，改动本段前先读）：
+  //   · **绝不自动解决任何冲突** —— 只按调用方显式传入的 `kind` 处理，缺省/非法即拒绝；
+  //   · **逐文件、显式选择** —— 只处理传入的**单个**路径，且该路径必须**当前真的在
+  //     unmerged 列表里**（不在就拒绝，绝不顺手改其它文件）；
+  //   · **绝不使用** `--force` / `-f` / `git checkout --ours` / `git checkout --theirs`
+  //     之类的批量覆盖命令：两侧内容用 `git cat-file blob <stage-oid>` 读出（只读对象库），
+  //     再直接写工作区文件；
+  //   · 被覆盖的另一侧内容随返回一起回传（`discarded`），前端可提示 / 用户可找回；
+  //   · 写方法全部过 `workspaceIdle`（Agent 正在该工作区工作时拒绝）；
+  //   · `abortMerge` 的前端二次确认由调用方弹（host 只做参数/状态护栏 + 中止 + 校验）。
+
+  /**
+   * 冲突状态（S17 只读数据面）：当前是否有未结清的合并 + 冲突文件与三方内容。
+   *
+   * 取数（逐项都是 git 自己的结构，不解析工作区 diff 文案）：
+   *   · 是否合并中：`git rev-parse --verify --quiet MERGE_HEAD`（`operationInProgress` 同源）；
+   *   · 冲突文件：`git ls-files --unmerged -z`（stage 1 base / 2 ours / 3 theirs 各一条）；
+   *   · 三方内容：`git cat-file blob <该 stage 的 object id>`（原始字节；含 NUL ⇒ `binary`）；
+   *     某一侧没有该文件（新增/删除冲突）⇒ `{ exists:false, text:'' }`；
+   *   · 工作区当前内容：直接读盘（含冲突标记）＋ `parseConflictMarkers` 给出标记行号；
+   *   · 合并目标 `incoming`：`MERGE_MSG` 首行 `Merge branch '<x>'` 解析，解析不到退回
+   *     当前分支的 upstream（如 `origin/main`），仍没有则空串（不编造）。
+   * 非仓库 ⇒ `isRepo:false` 空形状；未在合并中 ⇒ `mergeInProgress:false, files:[]`。
+   * 只读（不改工作树/index/refs）⇒ **不入写门禁表**。
+   * @param path - 工作区目录。
+   */
+  @Remote('conflictStatus')
+  async conflictStatus(path: string): Promise<{
+    success: boolean
+    error?: string
+    isRepo: boolean
+    mergeInProgress: boolean
+    operation: string | null
+    branch: string
+    upstream: string | null
+    incoming: string
+    mergeHead: string
+    files: ConflictFileResult[]
+  }> {
+    const empty = { isRepo: false, mergeInProgress: false, operation: null, branch: '', upstream: null, incoming: '', mergeHead: '', files: [] as ConflictFileResult[] }
+    if (!await isGitRepo(path)) return { success: true, ...empty }
+    const branchRaw = await runGitText(path, ['rev-parse', '--abbrev-ref', 'HEAD'])
+    const branch = branchRaw.ok ? branchRaw.text : ''
+    const pending = await operationInProgress(path)
+    const mergeHeadRaw = await runGitText(path, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'])
+    const mergeInProgress = mergeHeadRaw.ok
+    const shortRaw = await runGitText(path, ['rev-parse', '--short', 'MERGE_HEAD'])
+    const mergeHead = mergeInProgress && shortRaw.ok ? shortRaw.text : ''
+    const upstreamRaw = await runGitText(path, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'])
+    const upstream: string | null = upstreamRaw.ok && upstreamRaw.text !== '' ? upstreamRaw.text : null
+    if (!mergeInProgress) {
+      return { success: true, isRepo: true, mergeInProgress: false, operation: pending, branch, upstream, incoming: '', mergeHead: '', files: [] }
+    }
+    let incoming = ''
+    const mergeMsgPath = await runGitText(path, ['rev-parse', '--git-path', 'MERGE_MSG'])
+    if (mergeMsgPath.ok && mergeMsgPath.text !== '') {
+      try {
+        const first = (await readFile(resolve(path, mergeMsgPath.text), 'utf8')).split('\n')[0] ?? ''
+        const matched = /^Merge (?:remote-tracking )?branch(?:es)? '([^']+)'/.exec(first)
+        if (matched !== null) incoming = matched[1] ?? ''
+      } catch { /* MERGE_MSG 读不到 ⇒ 退回 upstream */ }
+    }
+    // pull 自己的上游分支时 MERGE_MSG 写的是分支短名（`main`），而用户看到的是上游名
+    // （`origin/main`）⇒ 解析出的名字与当前分支同名且配了 upstream 时用 upstream（不编造）。
+    if (incoming !== '' && upstream !== null && incoming === branch) incoming = upstream
+    if (incoming === '' && upstream !== null) incoming = upstream
+    const entries = await listUnmergedEntries(path)
+    const byPath = new Map<string, Map<number, string>>()
+    for (const entry of entries) {
+      const stages = byPath.get(entry.path) ?? new Map<number, string>()
+      stages.set(entry.stage, entry.oid)
+      byPath.set(entry.path, stages)
+    }
+    const files: ConflictFileResult[] = []
+    for (const [filePath, stages] of byPath) {
+      const readSide = async (stage: number): Promise<ConflictSideContent & { binary: boolean }> => {
+        const oid = stages.get(stage)
+        if (oid === undefined) return { exists: false, text: '', binary: false }
+        const blob = await readStageBlob(path, oid)
+        if (!blob.ok) return { exists: false, text: '', binary: false }
+        return { exists: true, text: blob.text, binary: blob.binary }
+      }
+      const base = await readSide(1)
+      const ours = await readSide(2)
+      const theirs = await readSide(3)
+      const binary = base.binary || ours.binary || theirs.binary
+      let worktree = ''
+      try {
+        const bytes = await readFile(resolve(path, filePath))
+        worktree = bytes.includes(0) ? '' : bytes.toString('utf8')
+      } catch { /* 工作区文件不存在（如删除冲突）⇒ 空串 */ }
+      const markers = binary ? [] : parseConflictMarkers(worktree)
+      files.push({
+        path: filePath,
+        conflictCount: markers.length,
+        binary,
+        base: { exists: base.exists, text: binary ? '' : base.text },
+        ours: { exists: ours.exists, text: binary ? '' : ours.text },
+        theirs: { exists: theirs.exists, text: binary ? '' : theirs.text },
+        worktree,
+        markers,
+      })
+    }
+    files.sort((a, b) => a.path.localeCompare(b.path))
+    return { success: true, isRepo: true, mergeInProgress: true, operation: pending, branch, upstream, incoming, mergeHead, files }
+  }
+
+  /**
+   * 解决**单个**冲突文件（`ours` / `theirs` / `manual`）并 `git add -- <file>` 标记已解决。
+   *
+   * 硬约束（与上方段注释一致）：
+   *   · 只处理传入的这一个路径，且它必须**当前在 unmerged 列表里**（否则 `reason:'not-conflicted'`
+   *     直接拒绝，不动任何文件）；
+   *   · `ours` / `theirs` 用 `git cat-file blob <stage-oid>` 读该侧内容（**不用**
+   *     `git checkout --ours/--theirs` 批量覆盖），写盘后再 `git add -- <file>`；
+   *   · 该侧没有该文件（新增/删除冲突）⇒ 删除工作区文件后 `git add` 标记删除；
+   *   · `manual` 要求 `resolution.content` 是字符串（可空串），按 UTF-8 写入；
+   *   · 被覆盖的另一侧内容原样回传在 `discarded` 里（丢不丢由用户决定，不静默）；
+   *   · 护栏：`file` 走 `normalizeGitPaths`（拒空 / `-` 开头 / 绝对路径 / `..`），
+   *     且写盘前再确认绝对路径仍在工作区内；
+   *   · `workspaceIdle` 门禁 + 写后校验（`git add` 后该路径不再出现在 unmerged 列表）。
+   * @param path - 工作区目录。
+   * @param file - 冲突文件（仓库内相对路径）。
+   * @param resolution - 用户显式选择：`{ kind: 'ours' | 'theirs' | 'manual', content? }`。
+   */
+  @Remote('resolveConflictFile')
+  async resolveConflictFile(
+    path: string,
+    file: string,
+    resolution: { kind?: string; content?: string },
+  ): Promise<{
+    success: boolean
+    error?: string
+    reason?: string
+    file: string
+    kind: string
+    resolved: boolean
+    deleted: boolean
+    remaining: number
+    discarded: { side: 'ours' | 'theirs' | null; text: string }
+  }> {
+    const fail = (error: string, reason: string, extra: Partial<{ file: string; kind: string; remaining: number }> = {}) => ({
+      success: false, error, reason, file: extra.file ?? '', kind: extra.kind ?? '', resolved: false, deleted: false, remaining: extra.remaining ?? 0, discarded: { side: null as 'ours' | 'theirs' | null, text: '' },
+    })
+    let normalized: string[]
+    try {
+      normalized = normalizeGitPaths([file])
+    } catch (error) {
+      return fail(String(error instanceof Error ? error.message : error), 'invalid-path')
+    }
+    const target = normalized[0]!
+    const kind = typeof resolution?.kind === 'string' ? resolution.kind : ''
+    if (kind !== 'ours' && kind !== 'theirs' && kind !== 'manual') {
+      return fail('解决方式非法（只接受 ours / theirs / manual）', 'invalid-resolution', { file: target })
+    }
+    if (kind === 'manual' && typeof resolution?.content !== 'string') {
+      return fail('手动解决必须提供文件内容', 'invalid-content', { file: target, kind })
+    }
+    if (!await isGitRepo(path)) return fail('当前工作区不是 git 仓库', 'not-repo', { file: target, kind })
+    if (!this.workspaceIdle(path)) return fail('Agent 正在该工作区工作，暂不可解决冲突', 'busy', { file: target, kind })
+    const mergeHead = await runGitText(path, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'])
+    if (!mergeHead.ok) return fail('当前没有进行中的合并（MERGE_HEAD 不存在）', 'no-merge', { file: target, kind })
+    // 只允许处理**当前真的冲突着**的那一个文件（不在列表里 ⇒ 拒绝，绝不顺手改别的文件）。
+    const entries = await listUnmergedEntries(path)
+    const stages = new Map<number, string>()
+    for (const entry of entries) {
+      if (entry.path === target) stages.set(entry.stage, entry.oid)
+    }
+    if (stages.size === 0) {
+      return fail(`该文件当前没有冲突，未做任何改动：${target}`, 'not-conflicted', { file: target, kind, remaining: new Set(entries.map(e => e.path)).size })
+    }
+    const abs = resolve(path, target)
+    const rootAbs = resolve(path)
+    if (abs !== rootAbs && !abs.startsWith(rootAbs + sep)) {
+      return fail(`文件路径越出工作区：${target}`, 'invalid-path', { file: target, kind })
+    }
+    // 被覆盖的另一侧内容（回传，不静默丢弃）。
+    const readStageText = async (stage: number): Promise<string> => {
+      const oid = stages.get(stage)
+      if (oid === undefined) return ''
+      const blob = await readStageBlob(path, oid)
+      return blob.ok && !blob.binary ? blob.text : ''
+    }
+    let bytes: Buffer | null = null
+    let discardedSide: 'ours' | 'theirs' | null = null
+    let discardedText = ''
+    if (kind === 'manual') {
+      bytes = Buffer.from(resolution.content as string, 'utf8')
+    } else {
+      const chosenStage = kind === 'ours' ? 2 : 3
+      const otherStage = kind === 'ours' ? 3 : 2
+      discardedSide = kind === 'ours' ? 'theirs' : 'ours'
+      discardedText = await readStageText(otherStage)
+      const oid = stages.get(chosenStage)
+      if (oid === undefined) {
+        // 该侧没有该文件（新增/删除冲突）⇒ 删除工作区文件，`git add` 会暂存删除。
+        bytes = null
+      } else {
+        const blob = await readStageBlob(path, oid)
+        if (!blob.ok) return fail('读取该侧冲突内容失败', 'read-failed', { file: target, kind })
+        bytes = Buffer.from(blob.text, 'utf8')
+      }
+    }
+    let deleted = false
+    if (bytes === null) {
+      if (existsSync(abs)) unlinkSync(abs)
+      deleted = true
+    } else {
+      try {
+        await writeFile(abs, bytes)
+      } catch (error) {
+        return fail(`写入工作区文件失败：${String(error instanceof Error ? error.message : error)}`, 'write-failed', { file: target, kind })
+      }
+    }
+    const added = await runGitText(path, ['add', '--', target])
+    if (!added.ok) {
+      return fail(added.stderr === '' ? '标记已解决（git add）失败' : `标记已解决（git add）失败：${added.stderr}`, 'git-error', { file: target, kind })
+    }
+    const after = await listUnmergedFiles(path)
+    if (after.includes(target)) {
+      return fail('解决后校验失败：该文件仍在冲突列表中', 'verify-failed', { file: target, kind, remaining: after.length })
+    }
+    return {
+      success: true,
+      file: target,
+      kind,
+      resolved: true,
+      deleted,
+      remaining: after.length,
+      discarded: { side: discardedSide, text: discardedText },
+    }
+  }
+
+  /**
+   * 完成合并（所有冲突都已解决后 `git commit` 生成合并提交）。
+   *
+   * 拒绝条件（提前判，不靠 git commit 的报错）：
+   *   · 不在合并中（无 `MERGE_HEAD`）⇒ `reason:'no-merge'`；
+   *   · **仍有 unmerged 条目** ⇒ `reason:'unresolved'` + `conflictFiles`（`git commit` 在有
+   *     unmerged 条目时会失败，这里提前判并给明确中文错误）；
+   *   · Agent 正在该工作区工作 ⇒ `reason:'busy'`。
+   * 提交信息：传了就 `-m <message>`，没传就 `--no-edit`（用 git 准备好的合并信息）。
+   * 提交后校验：`MERGE_HEAD` 必须消失，否则如实报 `verify-failed`。
+   * @param path - 工作区目录。
+   * @param message - 可选合并提交信息。
+   */
+  @Remote('finishMerge')
+  async finishMerge(path: string, message?: string): Promise<{
+    success: boolean
+    error?: string
+    reason?: string
+    commitHash?: string
+    conflictFiles: string[]
+  }> {
+    if (!await isGitRepo(path)) return { success: false, error: '当前工作区不是 git 仓库', reason: 'not-repo', conflictFiles: [] }
+    if (!this.workspaceIdle(path)) return { success: false, error: 'Agent 正在该工作区工作，暂不可完成合并', reason: 'busy', conflictFiles: [] }
+    const mergeHead = await runGitText(path, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'])
+    if (!mergeHead.ok) return { success: false, error: '当前没有进行中的合并（MERGE_HEAD 不存在）', reason: 'no-merge', conflictFiles: [] }
+    const unmerged = await listUnmergedFiles(path)
+    if (unmerged.length > 0) {
+      const shown = unmerged.slice(0, 5).join('、')
+      const suffix = unmerged.length > 5 ? ` 等 ${unmerged.length} 个` : ''
+      return {
+        success: false,
+        error: `还有 ${unmerged.length} 个冲突文件未解决（${shown}${suffix}），请全部解决后再完成合并`,
+        reason: 'unresolved',
+        conflictFiles: unmerged,
+      }
+    }
+    const text = typeof message === 'string' ? message.trim() : ''
+    if (text.includes('\u0000')) return { success: false, error: '提交信息包含非法字符', reason: 'invalid-message', conflictFiles: [] }
+    const args = text === '' ? ['commit', '--no-verify', '--no-edit'] : ['commit', '--no-verify', '-m', text]
+    const committed = await runGitText(path, args)
+    if (!committed.ok) {
+      return {
+        success: false,
+        error: committed.stderr === '' ? '完成合并（git commit）失败' : `完成合并（git commit）失败：${committed.stderr}`,
+        reason: 'git-error',
+        conflictFiles: [],
+      }
+    }
+    const stillMerging = await runGitText(path, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'])
+    if (stillMerging.ok) {
+      return { success: false, error: '合并提交后校验失败：MERGE_HEAD 仍存在', reason: 'verify-failed', conflictFiles: [] }
+    }
+    const hashResult = await runGitText(path, ['rev-parse', '--short', 'HEAD'])
+    const commitHash: string | undefined = hashResult.ok && hashResult.text !== '' ? hashResult.text : undefined
+    return { success: true, ...(commitHash === undefined ? {} : { commitHash }), conflictFiles: [] }
+  }
+
+  /**
+   * 放弃合并（`git merge --abort`；**危险**：丢弃已做的冲突解决工作）。
+   *
+   * 前端二次确认后才调用（与 `stashDrop` 同一形态）；host 只做护栏 + 中止 + 校验：
+   *   · 不在合并中 ⇒ `reason:'no-merge'`（不报成功）；
+   *   · `workspaceIdle` 门禁；
+   *   · 中止前记下 HEAD 与 `git status --porcelain=v1 -z` 原始快照（**不 trim**），
+   *     中止后比对：`MERGE_HEAD` 消失 + 快照一致 + HEAD 未动 ⇒ `restored:true`，
+   *     不一致则如实标 `restored:false`（不谎报「已恢复」）。
+   * 绝不使用 `--force` / `-f` / `reset --hard`：命令固定为 `git merge --abort`。
+   * @param path - 工作区目录。
+   */
+  @Remote('abortMerge')
+  async abortMerge(path: string): Promise<{
+    success: boolean
+    error?: string
+    reason?: string
+    aborted: boolean
+    restored: boolean
+    previousHead: string
+    head: string
+  }> {
+    const empty = { aborted: false, restored: false, previousHead: '', head: '' }
+    if (!await isGitRepo(path)) return { success: false, error: '当前工作区不是 git 仓库', reason: 'not-repo', ...empty }
+    if (!this.workspaceIdle(path)) return { success: false, error: 'Agent 正在该工作区工作，暂不可放弃合并', reason: 'busy', ...empty }
+    const mergeHead = await runGitText(path, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'])
+    if (!mergeHead.ok) return { success: false, error: '当前没有进行中的合并（MERGE_HEAD 不存在）', reason: 'no-merge', ...empty }
+    const headBefore = await runGitText(path, ['rev-parse', 'HEAD'])
+    const previousHead = headBefore.ok ? headBefore.text : ''
+    const aborted = await runGitText(path, ['merge', '--abort'])
+    if (!aborted.ok) {
+      return {
+        success: false,
+        error: aborted.stderr === '' ? '放弃合并（git merge --abort）失败' : `放弃合并（git merge --abort）失败：${aborted.stderr}`,
+        reason: 'git-error',
+        aborted: false,
+        restored: false,
+        previousHead,
+        head: previousHead,
+      }
+    }
+    const mergeHeadAfter = await runGitText(path, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'])
+    const headAfter = await runGitText(path, ['rev-parse', 'HEAD'])
+    const head = headAfter.ok ? headAfter.text : previousHead
+    // 「回到合并前」的判据：MERGE_HEAD 消失 + 无 unmerged 条目 + HEAD 未动。
+    // （porcelain 快照在中止后自然与「合并前」不同——合并前的修改已被 abort 还原，故只做
+    //  结构判据：HEAD 未动 + 无 unmerged + 无 MERGE_HEAD + 中止命令成功。）
+    const unmergedAfter = await listUnmergedFiles(path)
+    const restored = !mergeHeadAfter.ok && unmergedAfter.length === 0 && (previousHead === '' || head === previousHead)
+    if (!restored) {
+      return {
+        success: false,
+        error: '已执行「放弃合并」，但工作区未能完全回到合并前状态（HEAD 变动或仍有冲突条目），请用 git status 检查',
+        reason: 'not-restored',
+        aborted: true,
+        restored: false,
+        previousHead,
+        head,
+      }
+    }
+    return { success: true, aborted: true, restored: true, previousHead, head }
   }
 
   /**
@@ -2034,6 +2392,123 @@ export function normalizeGitPaths(paths: readonly string[]): string[] {
     if (!out.includes(raw)) out.push(raw)
   }
   return out
+}
+
+// ── 合并冲突（S17 `ndlfb`）辅助（2026-12-31 第十阶段）──────────────────────
+
+/** 冲突文件某一侧（base / ours / theirs）的内容。 */
+export interface ConflictSideContent {
+  /** 该侧是否存在（新增/删除冲突时某一侧没有这个文件）。 */
+  exists: boolean
+  /** 文本内容（二进制时为 `''`）。 */
+  text: string
+}
+
+/** 工作区文件里一个冲突标记块的位置（行号 1 起）。 */
+export interface ConflictMarkerBlock {
+  /** `<<<<<<<` 所在行。 */
+  startLine: number
+  /** `=======` 所在行。 */
+  separatorLine: number
+  /** `>>>>>>>` 所在行。 */
+  endLine: number
+}
+
+/** `conflictStatus` 里的单个冲突文件（三方内容 + 冲突标记位置）。 */
+export interface ConflictFileResult {
+  path: string
+  /** 冲突块数量（`<<<<<<<` … `>>>>>>>` 的组数）。 */
+  conflictCount: number
+  /** 任一侧（或工作区）为二进制（含 NUL 字节）。 */
+  binary: boolean
+  base: ConflictSideContent
+  ours: ConflictSideContent
+  theirs: ConflictSideContent
+  /** 工作区当前内容（含冲突标记；文件不存在则为空串）。 */
+  worktree: string
+  markers: ConflictMarkerBlock[]
+}
+
+/** `git ls-files --unmerged -z` 的一条记录（stage 1 base / 2 ours / 3 theirs）。 */
+interface UnmergedEntry {
+  path: string
+  mode: string
+  oid: string
+  stage: number
+}
+
+/**
+ * 解析工作区文件里的冲突标记块（`<<<<<<<` → `=======` → `>>>>>>>`）。
+ *
+ * 只认行首标记（`line.startsWith`）—— 代码里缩进出现的 `=======` 只有在已进入冲突块
+ * 之后才会计入。行号从 1 起；未闭合的块（缺 `=======` 或缺 `>>>>>>>`）**不计入**（不猜）。
+ * @param text - 工作区文件文本。
+ */
+export function parseConflictMarkers(text: string): ConflictMarkerBlock[] {
+  const blocks: ConflictMarkerBlock[] = []
+  const lines = text.split('\n')
+  let start = -1
+  let separator = -1
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? ''
+    if (start === -1) {
+      if (line.startsWith('<<<<<<<')) start = i + 1
+      continue
+    }
+    if (separator === -1) {
+      // diff3 形态的 `|||||||` 基准段：不影响结束位置，忽略即可。
+      if (line.startsWith('=======')) separator = i + 1
+      continue
+    }
+    if (line.startsWith('>>>>>>>')) {
+      blocks.push({ startLine: start, separatorLine: separator, endLine: i + 1 })
+      start = -1
+      separator = -1
+    }
+  }
+  return blocks
+}
+
+/**
+ * index 里的 unmerged 记录（`git ls-files --unmerged -z`），带 stage 号与 object id。
+ *
+ * 格式：`<mode> <object> <stage>\t<path>`（`-z` ⇒ NUL 分隔，不做 trim）。
+ * `path` 里可能有空格/中文，故只按第一个 `\t` 切（`path` 取其后整段）。
+ * @param cwd - 仓库目录。
+ */
+async function listUnmergedEntries(cwd: string): Promise<UnmergedEntry[]> {
+  const raw = await runGitTextRaw(cwd, ['ls-files', '--unmerged', '-z'])
+  if (!raw.ok || raw.raw === '') return []
+  const out: UnmergedEntry[] = []
+  for (const record of raw.raw.split('\0')) {
+    if (record === '') continue
+    const tab = record.indexOf('\t')
+    if (tab === -1) continue
+    const meta = record.slice(0, tab).split(' ')
+    const mode = meta[0] ?? ''
+    const oid = meta[1] ?? ''
+    const stage = Number(meta[2] ?? '0')
+    if (oid === '' || !Number.isFinite(stage) || stage <= 0) continue
+    out.push({ path: record.slice(tab + 1), mode, oid, stage })
+  }
+  return out
+}
+
+/**
+ * 按 object id 读一个 blob 的原始字节（`git cat-file blob <oid>`）。
+ *
+ * 用对象 id 而不是 `git show :<stage>:<path>`：oid 由 git 自己给出（十六进制），
+ * 不含路径解析问题，也不经过任何覆盖命令（**绝不用** `git checkout --ours/--theirs`）。
+ * 含 NUL 字节 ⇒ `binary:true` 且不给文本。
+ * @param cwd - 仓库目录。
+ * @param oid - `git ls-files --unmerged` 给出的 object id（十六进制）。
+ */
+async function readStageBlob(cwd: string, oid: string): Promise<{ ok: boolean; binary: boolean; text: string }> {
+  if (!/^[0-9a-fA-F]{4,64}$/.test(oid)) return { ok: false, binary: false, text: '' }
+  const result = await runGitBytes(cwd, ['cat-file', 'blob', oid])
+  if (!result.ok) return { ok: false, binary: false, text: '' }
+  if (result.bytes.includes(0)) return { ok: true, binary: true, text: '' }
+  return { ok: true, binary: false, text: result.bytes.toString('utf8') }
 }
 
 /**

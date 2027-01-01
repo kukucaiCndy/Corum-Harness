@@ -72,7 +72,8 @@ import type { MarkdownSyncSourceEditor } from './markdown-scroll-sync.ts'
 import type { ProjectSearchOptions, ProjectSearchResult } from './corum-fs-client.ts'
 import { clampExplorerPinnedHeight, deriveWordHighlightHudView, pinReferenceBrowser, referenceItemWorkspacePath, sliceContextAroundLine, stepWordHighlightIndex, uriToWorkspacePath, type PinnedReferenceSnapshot, type ReferenceGroupWithPath } from './symbol-surfaces-state.ts'
 import { SPLIT_PANE_MIN_WIDTH, clampSplitRatio, computeOverflowMenuPosition, computeTabOverflow, estimateTabWidth, formatOverflowTabLabel, mergeTabGroups, shouldAutoCollapseExplorerForSplit, type EditorGroupId, type TabOverflowResult } from './editor-tab-groups.ts'
-import { fetchGitStatusSummary, fetchSourceControlData, stageGitFiles, unstageGitFiles, commitStagedChanges, discardGitChanges, fetchLineDiff, stageGitLines, unstageGitLines, fetchGitRemote, pullGitRemote, pushGitRemote, fetchAheadBehind, fetchBranchOverview, switchGitBranch, fetchCommitGraph, fetchCommitDetail, fetchCommitFileDiff, fetchFileBlame, fetchStashList, pushGitStash, applyGitStash, popGitStash, dropGitStash, type GitStatusSummary, type SourceControlData, type LineDiffResult, type LineSelection, type BranchOverview, type CommitFileDiff } from './git-status.ts'
+import { fetchGitStatusSummary, fetchSourceControlData, stageGitFiles, unstageGitFiles, commitStagedChanges, discardGitChanges, fetchLineDiff, stageGitLines, unstageGitLines, fetchGitRemote, pullGitRemote, pushGitRemote, fetchAheadBehind, fetchBranchOverview, switchGitBranch, fetchCommitGraph, fetchCommitDetail, fetchCommitFileDiff, fetchFileBlame, fetchStashList, pushGitStash, applyGitStash, popGitStash, dropGitStash, fetchConflictStatus, resolveGitConflict, finishGitMerge, abortGitMerge, type GitStatusSummary, type SourceControlData, type LineDiffResult, type LineSelection, type BranchOverview, type CommitFileDiff } from './git-status.ts'
+import type { ConflictStatusData, ConflictResolveKind } from './merge-conflict.ts'
 import type { StashListData } from './stash.ts'
 import { partitionChanges } from './source-control-model.ts'
 import { SourceControlView } from './SourceControlView.tsx'
@@ -82,6 +83,8 @@ import { GraphView } from './GraphView.tsx'
 import { CommitDiffView } from './CommitDiffView.tsx'
 import { BlameView } from './BlameView.tsx'
 import { StashView } from './StashView.tsx'
+import { MergeConflictView } from './MergeConflictView.tsx'
+import { conflictStatusBarText } from './merge-conflict.ts'
 import type { FileBlame } from './blame.ts'
 import type { CommitDetail, CommitGraphData } from './commit-graph.ts'
 import { TerminalPanel, TERMINAL_DEFAULT_HEIGHT, clampTerminalHeight } from './TerminalPanel.tsx'
@@ -1231,6 +1234,22 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
   const [stashError, setStashError] = useState<string | null>(null)
   /** S15 只读刷新计数（刷新钮 / 写操作后 bump）。 */
   const [stashRefreshGen, setStashRefreshGen] = useState(0)
+  /**
+   * S17「合并冲突」826 全宽独占视图开关（`ndlfb`；`false` = 未打开，显示 S8）。
+   * 触发时机（第十阶段，2026-12-31）：① S8 / S13 的 `pull` 返回 `conflict:true`（冲突现场
+   * 已保留）⇒ 自动打开本屏；② 打开源代码管理时探测到「合并中 + 有冲突文件」⇒ 自动打开
+   * （每次进入只自动开一次）；③ S8 的冲突入口行 / 视图内返回后仍可手动再进。
+   * 返回源代码管理**不丢冲突现场**（不动工作树 / index / MERGE_HEAD）。
+   */
+  const [conflictOpen, setConflictOpen] = useState(false)
+  /** S17 冲突状态（`gitCore/conflictStatus`；`null` = 尚未拉到）。 */
+  const [conflictData, setConflictData] = useState<ConflictStatusData | null>(null)
+  /** S17 写操作的明确错误（解决失败 / 完成合并被拒 / 放弃合并失败）。 */
+  const [conflictError, setConflictError] = useState<string | null>(null)
+  /** S17 只读刷新计数（刷新钮 / 写操作后 bump）。 */
+  const [conflictRefreshGen, setConflictRefreshGen] = useState(0)
+  /** 本次进入源代码管理是否已经做过「自动打开冲突屏」的探测（避免反复弹开）。 */
+  const conflictAutoProbeRef = useRef(false)
   /** 资源管理器外部触发根目录新建输入行的信号（tab 条 `+` 已改为新建未命名内存 tab，不再触发它，保留给 ExplorerPane 兼容 prop）。 */
   const [createRequestSignal] = useState(0)
   /** Models of closed tabs to dispose (consumed once by MonacoEditor). */
@@ -1927,6 +1946,155 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     return () => { disposed = true }
   }, [stashOpen, projectRoot, treeRefreshGen, stashRefreshGen])
 
+  // ── S17 合并冲突（`ndlfb`；2026-12-31 第十阶段）──────────────────────────
+  //
+  // 触发时机（本阶段定）：
+  //   ① S8 / S13 的 `pull` 返回 `conflict:true`（第十阶段起**保留冲突现场**，不自动中止）
+  //      ⇒ 直接打开合并冲突屏；
+  //   ② 进入源代码管理（`scmOpen`）时探测一次 `gitCore/conflictStatus`（只读）：
+  //      「合并中 + 有冲突文件」且当前没有别的子视图打开 ⇒ 自动打开（每次进入只自动开一次，
+  //      用户在屏内点「返回源代码管理」后不会被反复弹开）；
+  //   ③ S8 的冲突入口行（`conflictCount > 0` 才渲染）可手动再进。
+  // 返回 / 关闭**不动工作树 / index / MERGE_HEAD**（冲突现场原样保留）。
+
+  /**
+   * 打开 S17 合并冲突屏（关掉其它子视图；**不丢弃冲突现场**）。
+   */
+  const openMergeConflict = useCallback((): void => {
+    setLineStage(null)
+    setBranchOpen(false)
+    setBranchSwitchError(null)
+    setGraphOpen(false)
+    setCommitDiffHash(null)
+    setCommitDiffFocus(null)
+    setBlameFile(null)
+    setStashOpen(false)
+    setStashError(null)
+    setScmOpen(true)
+    setConflictOpen(true)
+    setConflictError(null)
+    // 打开即重拉一次（`conflictStatus` 只读）：`pull` 冲突刚发生 / 从 S8 入口行进来时，
+    // 这里保证屏内数据是当前现场（不依赖上一次探测的旧值）。
+    setConflictRefreshGen(g => g + 1)
+  }, [])
+  /**
+   * 关闭 S17 合并冲突屏（头部 `arrow-left` 返回源代码管理）：**不丢冲突现场**（不 abort、
+   * 不改工作树）；bump 刷新计数让 S8 的冲突入口行读到最新未解决数量。
+   */
+  const closeMergeConflict = useCallback((): void => {
+    setConflictOpen(false)
+    setConflictError(null)
+    setConflictRefreshGen(g => g + 1)
+  }, [])
+  /**
+   * S17 写操作统一收口：失败 ⇒ 明确错误留在屏内（`data-conflict-error`，不静默）并刷新；
+   * 成功 ⇒ 清错 + 刷新 S8 与冲突状态（解决后 S8 分区 / 冲突入口行要如实反映）。
+   * @param run - 实际写调用（返回 `{ success, error? }`）。
+   * @param onOk - 成功后的附加动作。
+   */
+  const runConflictWrite = useCallback(async (
+    run: () => Promise<{ success: boolean; error?: string }>,
+    onOk?: () => void,
+  ): Promise<void> => {
+    if (scmBusy) return
+    setScmBusy(true)
+    setConflictError(null)
+    try {
+      const result = await run()
+      if (!result.success) {
+        setConflictError(result.error ?? '操作失败')
+        setTreeRefreshGen(g => g + 1)
+        setConflictRefreshGen(g => g + 1)
+        return
+      }
+      onOk?.()
+      setTreeRefreshGen(g => g + 1)
+      setConflictRefreshGen(g => g + 1)
+    } finally {
+      setScmBusy(false)
+    }
+  }, [scmBusy])
+  /**
+   * 请求解决单个冲突文件（**必过二次确认**）：采用当前 / 采用传入会**覆盖另一侧** ⇒ 弹
+   * 统一 `ConfirmDialog`（danger）明确写「将丢弃另一侧的改动」；手动编辑 / 两者保留同样
+   * 二次确认（会丢弃两侧冲突标记）。**取消不发任何请求**。
+   * @param file - 目标冲突文件。
+   * @param kind - `ours` / `theirs` / `manual`。
+   * @param content - `manual` 时写入的内容。
+   */
+  const conflictRequestResolve = useCallback((file: string, kind: ConflictResolveKind, content?: string): void => {
+    if (projectRoot === null || file === '') return
+    const manual = kind === 'manual'
+    setDialog({
+      kind: 'confirm',
+      title: manual ? `写入解决结果并标记已解决：${file}？` : `${kind === 'ours' ? '采用当前版本' : '采用传入版本'}：${file}？`,
+      message: manual
+        ? '将把你写的内容写入该文件并标记为已解决（会丢弃两侧的冲突标记）。只影响这一个文件，其它文件不会被改动。'
+        : `将用${kind === 'ours' ? '当前（HEAD）' : '传入'}版本覆盖该文件，将丢弃另一侧的改动；随后标记为已解决。只影响这一个文件，其它文件不会被改动。`,
+      warning: manual ? '此操作会替换该文件的冲突内容。' : '将丢弃另一侧的改动。',
+      confirmLabel: manual ? '写入并标记已解决' : (kind === 'ours' ? '采用当前' : '采用传入'),
+      danger: true,
+      onConfirm: () => { void runConflictWrite(() => resolveGitConflict(projectRoot, file, kind, content)) },
+    })
+  }, [projectRoot, runConflictWrite])
+  /**
+   * 完成合并（`gitCore/finishMerge`）：仅在**所有冲突已解决**时可用（按钮 disabled +
+   * 未解决完时 host 也会提前拒绝）；成功后回到源代码管理（合并提交已产生）。
+   */
+  const conflictFinish = useCallback((): void => {
+    if (projectRoot === null) return
+    void runConflictWrite(() => finishGitMerge(projectRoot), () => { setConflictOpen(false) })
+  }, [projectRoot, runConflictWrite])
+  /**
+   * 请求放弃合并（**危险**：丢弃已做的冲突解决工作，回到合并前）：先弹统一
+   * `ConfirmDialog`（danger）；**取消不发请求**；确认后才调 `gitCore/abortMerge`。
+   */
+  const conflictRequestAbort = useCallback((): void => {
+    if (projectRoot === null) return
+    setDialog({
+      kind: 'confirm',
+      title: '放弃合并？',
+      message: '将执行「放弃合并」，工作区回到合并前的状态：已做的冲突解决工作会全部丢失，未解决的冲突标记也会消失。',
+      warning: '此操作会丢弃你已做的冲突解决工作。',
+      confirmLabel: '放弃合并',
+      danger: true,
+      onConfirm: () => { void runConflictWrite(() => abortGitMerge(projectRoot), () => { setConflictOpen(false) }) },
+    })
+  }, [projectRoot, runConflictWrite])
+  /** S17 只读刷新（头部刷新钮 bump 刷新计数；清掉上一次写错误）。 */
+  const conflictRefresh = useCallback((): void => {
+    setConflictError(null)
+    setConflictRefreshGen(g => g + 1)
+  }, [])
+  /** S17 视图的回调集合（供 `MergeConflictView` 注入）。 */
+  const conflictActions = useMemo(() => ({
+    onRequestResolve: conflictRequestResolve,
+    onFinish: conflictFinish,
+    onRequestAbort: conflictRequestAbort,
+    onRefresh: conflictRefresh,
+  }), [conflictRequestResolve, conflictFinish, conflictRequestAbort, conflictRefresh])
+  // S17：探测 / 重拉冲突状态（`gitCore/conflictStatus`，只读）。
+  // 「进入源代码管理」时探一次：合并中且有冲突文件、且当前没有别的子视图 ⇒ 自动打开冲突屏；
+  // 每次进入只自动弹一次（`conflictAutoProbeRef`），不抢用户已打开的子视图。
+  useEffect(() => {
+    if (!scmOpen || projectRoot === null) return
+    let disposed = false
+    void fetchConflictStatus(projectRoot).then((data) => {
+      if (disposed) return
+      setConflictData(data)
+      if (!data.mergeInProgress || data.files.length === 0) return
+      if (conflictAutoProbeRef.current) return
+      conflictAutoProbeRef.current = true
+      if (conflictOpen || lineStage !== null || branchOpen || graphOpen || commitDiffHash !== null || blameFile !== null || stashOpen) return
+      setConflictOpen(true)
+    })
+    return () => { disposed = true }
+  }, [scmOpen, projectRoot, treeRefreshGen, conflictRefreshGen])
+  // 离开源代码管理后复位「本次已自动探过」标记（下次进入重新探测）。
+  useEffect(() => {
+    if (!scmOpen) conflictAutoProbeRef.current = false
+  }, [scmOpen])
+
   /**
    * S8 写操作的统一收口：发 RPC → 失败弹 info 告知 → 成功 bump treeRefreshGen 重拉。
    *
@@ -1991,19 +2159,23 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
   /**
    * 同步（分支 chip 的 ↑N ↓M）：**先拉后推**（需求单 `zAIgV`）。
    *
-   * `pull`（host 侧显式 `--no-rebase`，冲突自动中止并报错）失败 ⇒ 直接停下（不推）；
-   * 成功后再 `push`。任一步失败都会把明确文案弹给用户。
+   * `pull`（host 侧显式 `--no-rebase`）失败 ⇒ 直接停下（不推）；**第十阶段起冲突时
+   * host 保留冲突现场**并返回 `conflict:true` ⇒ 这里额外打开合并冲突屏（不自动 abort，
+   * 由用户在屏里逐文件解决 / 或显式点「放弃合并」）。
    */
   const scmSync = useCallback((): void => {
     if (projectRoot === null) return
     void runScmWrite(async () => {
       const pulled = await pullGitRemote(projectRoot)
-      if (!pulled.success) return { success: false, error: pulled.error ?? '拉取失败' }
+      if (!pulled.success) {
+        if (pulled.conflict === true) openMergeConflict()
+        return { success: false, error: pulled.error ?? '拉取失败' }
+      }
       const pushed = await pushGitRemote(projectRoot)
       if (!pushed.success) return { success: false, error: `已拉取，但推送失败：${pushed.error ?? '未知原因'}` }
       return { success: true }
     })
-  }, [projectRoot, runScmWrite])
+  }, [projectRoot, runScmWrite, openMergeConflict])
   /**
    * 刷新：`fetch`（只拉远程引用，不动工作树）+ 重新读取状态。
    *
@@ -2031,11 +2203,18 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     if (projectRoot === null) return
     void runScmWrite(() => fetchGitRemote(projectRoot))
   }, [projectRoot, runScmWrite])
-  /** 分支屏「拉取」（`pull --no-rebase`；冲突由 host 自动中止并报错）。 */
+  /**
+   * 分支屏「拉取」（`pull --no-rebase`）：冲突时 host 保留现场并返回 `conflict:true`
+   * ⇒ 打开合并冲突屏（第十阶段；不再自动中止合并）。
+   */
   const scmPullOnly = useCallback((): void => {
     if (projectRoot === null) return
-    void runScmWrite(() => pullGitRemote(projectRoot))
-  }, [projectRoot, runScmWrite])
+    void runScmWrite(async () => {
+      const pulled = await pullGitRemote(projectRoot)
+      if (!pulled.success && pulled.conflict === true) openMergeConflict()
+      return pulled
+    })
+  }, [projectRoot, runScmWrite, openMergeConflict])
   /** 分支屏「推送」（固定 `git push`，不强推）。 */
   const scmPushOnly = useCallback((): void => {
     if (projectRoot === null) return
@@ -2255,7 +2434,8 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     onOpenGraph: openGraph,
     onOpenBlame: openBlame,
     onOpenStash: openStash,
-  }), [scmStage, scmUnstage, scmCommit, scmCommitAndPush, scmSync, scmRefresh, scmRequestDiscard, openGraph, openBlame, openStash])
+    onOpenConflict: openMergeConflict,
+  }), [scmStage, scmUnstage, scmCommit, scmCommitAndPush, scmSync, scmRefresh, scmRequestDiscard, openGraph, openBlame, openStash, openMergeConflict])
 
   /**
    * S13 分支切换成功后的**主动刷新**（三处都要，不等文件监听 —— 有未保存修改的
@@ -4830,7 +5010,7 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
       {browserOpen && <BrowserPanel onClose={onBrowserClose} {...(browserUrl === null ? {} : { initialUrl: browserUrl })} />}
       {!browserOpen && (
       <div className={scmOpen
-        ? `${css.mainRow} ${css.mainRowScmOpen}${branchOpen ? ` ${css.mainRowBranchOpen}` : ''}${graphOpen ? ` ${css.mainRowGraphOpen}` : ''}${commitDiffHash !== null ? ` ${css.mainRowCommitDiffOpen}` : ''}${blameFile !== null ? ` ${css.mainRowBlameOpen}` : ''}${stashOpen ? ` ${css.mainRowStashOpen}` : ''}`
+        ? `${css.mainRow} ${css.mainRowScmOpen}${branchOpen ? ` ${css.mainRowBranchOpen}` : ''}${graphOpen ? ` ${css.mainRowGraphOpen}` : ''}${commitDiffHash !== null ? ` ${css.mainRowCommitDiffOpen}` : ''}${blameFile !== null ? ` ${css.mainRowBlameOpen}` : ''}${stashOpen ? ` ${css.mainRowStashOpen}` : ''}${conflictOpen ? ` ${css.mainRowConflictOpen}` : ''}`
         : css.mainRow}>
       {/* S14 行级暂存（`MG9kv` / `YFGmV`）：与 S8 同一套 826 全宽独占覆盖层（`.lineStageView`
           绝对定位盖住 `.mainRow` 整行）。从 S8 文件行进入；返回时回到 S8。
@@ -4866,6 +5046,7 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
           onCommitMessageChange={setScmCommitMessage}
           actions={scmActions}
           busy={scmBusy}
+          conflictCount={conflictData !== null && conflictData.mergeInProgress ? conflictData.files.length : 0}
           onBack={() => { setScmOpen(false); setLineStage(null); setBranchOpen(false); setGraphOpen(false) }}
         />
       )}
@@ -4981,6 +5162,23 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
           busy={scmBusy}
           actions={stashActions}
           onBack={closeStash}
+        />
+      )}
+      {/* S17 合并冲突（`ndlfb` / `V9VXkT`）：与 S8/S12–S16/S18 同一套 826 全宽独占覆盖层
+          （`.mConflictView` 绝对定位盖住 `.mainRow` 整行）。自动触发：pull 返回 conflict:true /
+          进入源代码管理探测到「合并中 + 有冲突文件」；手动触发：S8 冲突入口行。渲染条件挂在
+          S15 之后（`scmOpen && lineStage === null && conflictOpen`，不改 S8 的渲染条件 ⇒ 既有
+          S14 / S15 / S16 / S18 源码断言不被破坏）；打开时 `.mainRow` 额外挂
+          `.mainRowConflictOpen` ⇒ CSS `.mainRowConflictOpen > .scmView { display:none }` 把
+          S8 藏掉（DOM 状态保留）；返回只关本屏，**不动冲突现场**。 */}
+      {scmOpen && lineStage === null && conflictOpen && (
+        <MergeConflictView
+          data={conflictData}
+          loading={scmBusy}
+          error={conflictError}
+          busy={scmBusy}
+          actions={conflictActions}
+          onBack={closeMergeConflict}
         />
       )}
       <div className={css.editorMain} ref={editorMainRef} data-editor-main="" data-split-editor={splitEditor || undefined}>
@@ -5270,8 +5468,14 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
             )}
             {/* 稿面 `B8Ilk` 状态栏无冲突文字：`externalChanged` 改由 `a57If` 横幅（及收起后的面包屑 `eWP61` 段）呈现，不在状态栏重复显示。 */}
           </div>
-          <div className={css.statusRight} data-preview-status={isAssetPreviewTab ? '' : undefined} data-status-right-empty={activeTab === null && lineStage === null && !stashOpen ? 'true' : undefined}>
-            {stashOpen ? (
+          <div className={css.statusRight} data-preview-status={isAssetPreviewTab ? '' : undefined} data-status-right-empty={activeTab === null && lineStage === null && !stashOpen && !conflictOpen ? 'true' : undefined}>
+            {conflictOpen ? (
+              /* S17 `ndlfb` 状态栏右段：`合并冲突 · N 处未解决`（读 conflictStatus 真值）。 */
+              <>
+                <span data-status-conflict="title">{conflictStatusBarText(conflictData?.files.length ?? 0)}</span>
+                <span data-status-conflict="file">{conflictData?.files[0]?.path.split('/').pop() ?? ''}</span>
+              </>
+            ) : stashOpen ? (
               /* S15 `eQukx` 状态栏右段：`Stash 列表` + `N 条暂存`（读 stashList 真值）。 */
               <>
                 <span data-status-stash-title="">Stash 列表</span>

@@ -14,6 +14,17 @@
 import type { CommitGraphData, CommitDetail, GraphCommit } from './commit-graph.ts'
 import type { BlameLine, FileBlame } from './blame.ts'
 import { EMPTY_STASH_LIST, type StashEntry, type StashFileStat, type StashListData, type StashWriteResult } from './stash.ts'
+import {
+  EMPTY_CONFLICT_STATUS,
+  type ConflictAbortResult,
+  type ConflictFileEntry,
+  type ConflictFinishResult,
+  type ConflictResolveKind,
+  type ConflictResolveResult,
+  type ConflictSideContent,
+  type ConflictStatusData,
+  type ConflictMarkerBlock,
+} from './merge-conflict.ts'
 
 export interface GitStatusSummary {
   branch: string | null
@@ -344,13 +355,18 @@ export interface FetchResult {
   summary: string
 }
 
-/** `gitCore/pull` 的返回（冲突时 `conflict:true` 且已 `git merge --abort`）。 */
+/** `gitCore/pull` 的返回（冲突时 `conflict:true` + `conflictFiles`，**冲突现场保留**待合并冲突屏处理）。 */
 export interface PullResult {
   success: boolean
   error?: string
   reason?: string
   conflict: boolean
+  /** ⚠️ 第十阶段起恒为 `false`（不再自动中止合并）；保留字段以兼容既有调用方。 */
   aborted: boolean
+  /** 冲突文件列表（`git ls-files --unmerged`）。 */
+  conflictFiles?: string[]
+  /** 冲突后仓库是否处于合并中（`MERGE_HEAD` 存在）。 */
+  mergeInProgress?: boolean
   previousHead: string
   head: string
 }
@@ -408,12 +424,12 @@ export async function fetchGitRemote(projectRoot: string): Promise<FetchResult> 
   ) as FetchResult
 }
 
-/** `git pull --no-rebase`（冲突时 host 侧已自动 `git merge --abort` 并返回错误）。 */
+/** `git pull --no-rebase`（冲突时**保留冲突现场**并返回 `conflict:true` + `conflictFiles`，由合并冲突屏接管）。 */
 export async function pullGitRemote(projectRoot: string): Promise<PullResult> {
   return await callGitCoreWrite<PullResult>(
     'pull',
     { path: projectRoot },
-    { success: false, conflict: false, aborted: false, previousHead: '', head: '' },
+    { success: false, conflict: false, aborted: false, conflictFiles: [], mergeInProgress: false, previousHead: '', head: '' },
     '拉取失败',
   ) as PullResult
 }
@@ -932,5 +948,167 @@ export async function dropGitStash(projectRoot: string, ref: string): Promise<St
     '删除 Stash 失败',
   )
   return normalizeStashWrite(raw as Partial<StashWriteResult>, ref)
+}
+
+// ── 合并冲突（S17 `ndlfb`）RPC（`gitCore` 的 conflictStatus / resolveConflictFile / finishMerge / abortMerge）──
+//
+// 只读的 `conflictStatus` 与三个写接口（resolveConflictFile / finishMerge / abortMerge）
+// 同属第十阶段（2026-12-31）。**前端不自动解决任何冲突**：`ours` / `theirs` / `manual`
+// 三个解决方式都只在用户显式点选并二次确认后才发请求（二次确认在 `EditorColumn` 的
+// 统一 `ConfirmDialog` 里）；`abortMerge` 同理必须二次确认。
+
+/** 归一化冲突文件条目（旧宿主 / 桩缺字段不会产出 undefined）。 */
+function normalizeConflictFile(value: unknown): ConflictFileEntry | null {
+  if (value === null || typeof value !== 'object') return null
+  const raw = value as Record<string, unknown>
+  const path = typeof raw.path === 'string' ? raw.path : ''
+  if (path === '') return null
+  const num = (n: unknown): number => (typeof n === 'number' && Number.isFinite(n) ? n : 0)
+  const side = (s: unknown): ConflictSideContent => {
+    const obj = s !== null && typeof s === 'object' ? s as Record<string, unknown> : {}
+    return { exists: obj.exists === true, text: typeof obj.text === 'string' ? obj.text : '' }
+  }
+  const markers: ConflictMarkerBlock[] = Array.isArray(raw.markers)
+    ? raw.markers
+      .filter((m): m is Record<string, unknown> => m !== null && typeof m === 'object')
+      .map(m => ({ startLine: num(m.startLine), separatorLine: num(m.separatorLine), endLine: num(m.endLine) }))
+    : []
+  return {
+    path,
+    conflictCount: num(raw.conflictCount),
+    binary: raw.binary === true,
+    base: side(raw.base),
+    ours: side(raw.ours),
+    theirs: side(raw.theirs),
+    worktree: typeof raw.worktree === 'string' ? raw.worktree : '',
+    markers,
+  }
+}
+
+/**
+ * 读取合并冲突状态（S17，只读）。
+ *
+ * 非仓库 / RPC 不可达 / 旧宿主缺字段 ⇒ `mergeInProgress:false`、`files:[]` 的降级形状
+ * （绝不因此自动打开冲突屏或画假冲突）；字段逐项归一。
+ * @param projectRoot - 工作区根。
+ */
+export async function fetchConflictStatus(projectRoot: string): Promise<ConflictStatusData> {
+  const value = await callGitCore<Partial<ConflictStatusData>>('conflictStatus', { path: projectRoot })
+  if (value === null || typeof value !== 'object') {
+    return { ...EMPTY_CONFLICT_STATUS, error: '读取冲突状态失败' }
+  }
+  const files = Array.isArray(value.files)
+    ? value.files.map(normalizeConflictFile).filter((f): f is ConflictFileEntry => f !== null)
+    : []
+  return {
+    success: value.success === true,
+    ...(typeof value.error === 'string' && value.error !== '' ? { error: value.error } : {}),
+    isRepo: value.isRepo === true,
+    mergeInProgress: value.mergeInProgress === true,
+    operation: typeof value.operation === 'string' && value.operation !== '' ? value.operation : null,
+    branch: typeof value.branch === 'string' ? value.branch : '',
+    upstream: typeof value.upstream === 'string' && value.upstream !== '' ? value.upstream : null,
+    incoming: typeof value.incoming === 'string' ? value.incoming : '',
+    mergeHead: typeof value.mergeHead === 'string' ? value.mergeHead : '',
+    files,
+  }
+}
+
+/**
+ * 解决**单个**冲突文件（`ours` / `theirs` / `manual`）并 `git add` 标记已解决。
+ *
+ * ⚠️ **必须由 UI 二次确认后调用**（采用当前 / 采用传入会覆盖另一侧；手动编辑会覆盖两侧
+ * 冲突标记）；host 侧逐文件处理、只动该文件，并把被覆盖的另一侧内容回传在 `discarded`。
+ * @param projectRoot - 工作区根。
+ * @param file - 冲突文件（仓库内相对路径）。
+ * @param kind - `ours` / `theirs` / `manual`。
+ * @param content - `manual` 时写入的内容（其余方式不传）。
+ */
+export async function resolveGitConflict(
+  projectRoot: string,
+  file: string,
+  kind: ConflictResolveKind,
+  content?: string,
+): Promise<ConflictResolveResult> {
+  const empty = { success: false, file, kind, resolved: false, deleted: false, remaining: 0, discarded: { side: null, text: '' } }
+  const resolution: { kind: ConflictResolveKind; content?: string } = kind === 'manual' && typeof content === 'string'
+    ? { kind, content }
+    : { kind }
+  const raw = await callGitCoreWrite<ConflictResolveResult>(
+    'resolveConflictFile',
+    { path: projectRoot, file, resolution },
+    empty,
+    '解决冲突失败',
+  )
+  const value = raw as Partial<ConflictResolveResult>
+  return {
+    success: value.success === true,
+    ...(typeof value.error === 'string' && value.error !== '' ? { error: value.error } : {}),
+    ...(typeof value.reason === 'string' && value.reason !== '' ? { reason: value.reason } : {}),
+    file: typeof value.file === 'string' && value.file !== '' ? value.file : file,
+    kind: typeof value.kind === 'string' && value.kind !== '' ? value.kind : kind,
+    resolved: value.resolved === true,
+    deleted: value.deleted === true,
+    remaining: typeof value.remaining === 'number' && Number.isFinite(value.remaining) ? value.remaining : 0,
+    discarded: value.discarded !== undefined && value.discarded !== null && typeof value.discarded === 'object'
+      ? {
+        side: value.discarded.side === 'ours' || value.discarded.side === 'theirs' ? value.discarded.side : null,
+        text: typeof value.discarded.text === 'string' ? value.discarded.text : '',
+      }
+      : { side: null, text: '' },
+  }
+}
+
+/**
+ * 完成合并（所有冲突解决后 `git commit` 生成合并提交）。
+ *
+ * 有未解决的冲突文件时 host 会**提前拒绝**（`reason:'unresolved'` + `conflictFiles`），
+ * 前端据此禁用按钮并给出原因，不靠 git commit 的报错。
+ * @param projectRoot - 工作区根。
+ * @param message - 可选合并提交信息（空 ⇒ 用 git 准备好的合并说明）。
+ */
+export async function finishGitMerge(projectRoot: string, message?: string): Promise<ConflictFinishResult> {
+  const args: Record<string, unknown> = { path: projectRoot }
+  if (typeof message === 'string' && message.trim() !== '') args.message = message.trim()
+  const raw = await callGitCoreWrite<ConflictFinishResult>(
+    'finishMerge',
+    args,
+    { success: false, conflictFiles: [] },
+    '完成合并失败',
+  )
+  const value = raw as Partial<ConflictFinishResult>
+  return {
+    success: value.success === true,
+    ...(typeof value.error === 'string' && value.error !== '' ? { error: value.error } : {}),
+    ...(typeof value.reason === 'string' && value.reason !== '' ? { reason: value.reason } : {}),
+    ...(typeof value.commitHash === 'string' && value.commitHash !== '' ? { commitHash: value.commitHash } : {}),
+    conflictFiles: Array.isArray(value.conflictFiles) ? value.conflictFiles.filter((f): f is string => typeof f === 'string' && f !== '') : [],
+  }
+}
+
+/**
+ * 放弃合并（`git merge --abort`；**危险**：会丢弃已做的冲突解决工作）。
+ *
+ * ⚠️ **必须由 UI 二次确认后调用**（与 `dropGitStash` 同一形态）；host 侧固定
+ * `git merge --abort`（无 `--force` / `-f` / `reset --hard`），并做「回到合并前」校验。
+ * @param projectRoot - 工作区根。
+ */
+export async function abortGitMerge(projectRoot: string): Promise<ConflictAbortResult> {
+  const raw = await callGitCoreWrite<ConflictAbortResult>(
+    'abortMerge',
+    { path: projectRoot },
+    { success: false, aborted: false, restored: false, previousHead: '', head: '' },
+    '放弃合并失败',
+  )
+  const value = raw as Partial<ConflictAbortResult>
+  return {
+    success: value.success === true,
+    ...(typeof value.error === 'string' && value.error !== '' ? { error: value.error } : {}),
+    ...(typeof value.reason === 'string' && value.reason !== '' ? { reason: value.reason } : {}),
+    aborted: value.aborted === true,
+    restored: value.restored === true,
+    previousHead: typeof value.previousHead === 'string' ? value.previousHead : '',
+    head: typeof value.head === 'string' ? value.head : '',
+  }
 }
 

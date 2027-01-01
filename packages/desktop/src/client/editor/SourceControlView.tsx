@@ -37,7 +37,7 @@
  */
 
 import { useState } from 'react'
-import { Archive, ArrowLeft, ChevronDown, Ellipsis, Eye, FileCode, FileUser, GitBranch, History, Minus, Plus, RefreshCw, Undo2 } from 'lucide-react'
+import { Archive, ArrowLeft, ChevronDown, Ellipsis, Eye, FileCode, FileUser, GitBranch, History, Minus, Plus, RefreshCw, TriangleAlert, Undo2 } from 'lucide-react'
 import css from './EditorColumn.module.css'
 import { badgeForCode, splitPathParts, type ScmBadgeTone, type ScmCommitEntry, type ScmPartition } from './source-control-model.ts'
 
@@ -90,6 +90,8 @@ export interface SourceControlActions {
   onOpenBlame: (file: string) => void
   /** 进入 Stash（S15 `eQukx`）：头部「更多」菜单里的 Stash 项触发。 */
   onOpenStash: () => void
+  /** 进入合并冲突（S17 `ndlfb`）：冲突入口行触发（`conflictCount > 0` 才渲染该入口）。 */
+  onOpenConflict: () => void
 }
 
 export interface SourceControlViewProps {
@@ -114,6 +116,8 @@ export interface SourceControlViewProps {
   actions: SourceControlActions
   /** 写操作进行中（防重复点；可选）。 */
   busy?: boolean
+  /** 合并冲突未解决文件数（`conflictStatus`；`> 0` 才渲染冲突入口行，可选）。 */
+  conflictCount?: number
   /** 返回编辑器（头部 `arrow-left`；用户 2026-12-31 裁决用 `arrow-left`，与 S12–S17 统一）。 */
   onBack: () => void
 }
@@ -331,6 +335,7 @@ export function SourceControlView({
   onCommitMessageChange,
   actions,
   busy = false,
+  conflictCount = 0,
   onBack,
 }: SourceControlViewProps): React.ReactElement {
   const repoMissing = projectRoot === null || isRepo === false
@@ -463,6 +468,22 @@ export function SourceControlView({
         <div className={css.scmEmpty} data-scm-empty="pending">正在读取 git 状态…</div>
       ) : (
         <div className={css.scmBody} data-scm-body="">
+          {/* S17 合并冲突入口行（第十阶段 2026-12-31）：合并中有未解决冲突（`conflictCount > 0`）
+              才渲染；点它进入 826 全宽合并冲突屏（返回后本行仍在 ⇒ 仍可再进，冲突现场不动）。 */}
+          {conflictCount > 0 && (
+            <button
+              type="button"
+              className={css.scmConflictEntry}
+              data-scm-conflict-entry=""
+              title="进入合并冲突屏（逐文件解决冲突 / 完成合并 / 放弃合并）"
+              onClick={() => { actions.onOpenConflict() }}
+            >
+              <TriangleAlert size={12} strokeWidth={1.8} />
+              <span>合并冲突 · {conflictCount} 个文件未解决</span>
+              <span className={css.spacer} />
+              <span className={css.scmConflictEntryGo}>解决冲突</span>
+            </button>
+          )}
           {/* 提交区 `NjFVd`：提交信息输入框 + 两个按钮 + 计数。提交 = `commitStaged`（只提交已暂存内容）；
               提交并推送 = `commitStaged` + `push`（同样只提交已暂存内容）。 */}
           <div className={css.scmCommitBox} data-scm-commit="">

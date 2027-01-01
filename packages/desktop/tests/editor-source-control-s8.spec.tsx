@@ -760,8 +760,8 @@ describe('8 · 第四阶段：提交并推送 / 同步（先拉后推）/ 刷新
     expect(chrome.calls[pushIndex]!.args).toEqual({ path: '/proj' })
   })
 
-  it('★ 同步：`gitCore/pull` 因冲突失败（host 已中止合并）⇒ **不再推**，并弹「远程有冲突改动，需要手动处理」', async () => {
-    vi.stubGlobal('fetch', makeFetch({ failWrites: { 'gitCore/pull': '远程有冲突改动，需要手动处理（已自动中止合并，工作区已恢复到拉取前状态）' } }))
+  it('★ 同步：`gitCore/pull` 因冲突失败（第十阶段起**保留冲突现场**，不再自动中止）⇒ **不再推**，并弹「远程有冲突改动，需要手动处理」', async () => {
+    vi.stubGlobal('fetch', makeFetch({ failWrites: { 'gitCore/pull': '远程有冲突改动，需要手动处理（已保留冲突现场，1 个冲突文件；请在合并冲突屏解决后完成合并，或选择放弃合并）' } }))
     chrome.calls.length = 0
     await mount()
     await openSourceControl()
