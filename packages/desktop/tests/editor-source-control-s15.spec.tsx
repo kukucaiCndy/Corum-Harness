@@ -584,8 +584,11 @@ describe('6 · 选中行 + detail h160 + 文件列表', () => {
       'src/feature2.txt',
     ])
     expect(view.querySelector('[data-graph-detail-file-status]')!.textContent).toBe('A')
-    // 详情里的动作钮本阶段都 disabled 且带说明
-    for (const action of ['open-diff', 'cherry-pick', 'revert']) {
+    // 详情里的动作钮：「查看 diff」已接入 S18 提交 Diff（S18 阶段放开）；Cherry-pick / Revert 仍 disabled
+    const openDiff = view.querySelector<HTMLButtonElement>('[data-graph-action="open-diff"]')!
+    expect(openDiff.disabled).toBe(false)
+    expect(openDiff.getAttribute('title')).toBe('查看该提交的 diff')
+    for (const action of ['cherry-pick', 'revert']) {
       const btn = view.querySelector<HTMLButtonElement>(`[data-graph-action="${action}"]`)!
       expect(btn.disabled).toBe(true)
       expect(btn.getAttribute('title')).toBeTruthy()
@@ -723,7 +726,7 @@ describe('9 · 源码守卫（CSS 全 r0 / 写门禁表 / 既有守卫不破）'
     expect(quickPickTs).toContain("id: 'git.open-graph'")
     expect(quickPickTs).toContain('Git：打开变更图谱')
     expect(quickPickTs).toContain("group: '命令 · 源代码管理'")
-    // GraphView 不直接发 RPC、不做完整提交 Diff 屏 / Stash / Blame / 冲突屏
+    // GraphView 不直接发 RPC、不做 Stash / Blame / 冲突屏（提交 Diff 已由 S18 独立组件承载）
     const graphCode = graphTsx.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')
     expect(graphCode).not.toMatch(/fetch\(/)
     expect(graphCode).not.toMatch(/gitCore\//)
@@ -731,7 +734,9 @@ describe('9 · 源码守卫（CSS 全 r0 / 写门禁表 / 既有守卫不破）'
     expect(graphCode).not.toMatch(/blame/i)
     // GraphView 暴露的组件可独立导入（供单测/后续阶段复用）
     expect(typeof GraphView).toBe('function')
-    expect(GRAPH_DISABLED_TITLES.openDiff).toContain('后续阶段')
+    // 「查看 diff」已接入 S18（不再挂在停用钮表里）；其余停用钮仍带说明
+    expect('openDiff' in GRAPH_DISABLED_TITLES).toBe(false)
+    expect(GRAPH_DISABLED_TITLES.cherryPick).toContain('尚未接入')
   })
 
   it('渲染与交互过程零 console 错误', async () => {

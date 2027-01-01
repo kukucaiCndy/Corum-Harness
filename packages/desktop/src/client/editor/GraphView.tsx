@@ -34,7 +34,8 @@
  * ## 本阶段范围
  *
  * - 只读：`gitCore/commitGraph`（拓扑 + 引用）+ `gitCore/commitDetail`（详情 + 文件列表）。
- * - **完整「提交 Diff」屏是后续阶段**（不做）；Cherry-pick / Revert / 引用到上下文本阶段不做 ⇒ disabled。
+ * - 「查看 diff」与文件列表行已接入 S18 提交 Diff 屏（`onOpenCommitDiff` 回调由
+ *   `EditorColumn` 注入）；Cherry-pick / Revert / 引用到上下文仍不做 ⇒ disabled。
  * - 全部 CSS `border-radius: 0`（visual-tokens 守门只允许 2 处 999px，已用在别处）。
  *
  * @module corum-desktop/client/editor/GraphView
@@ -72,7 +73,6 @@ import {
 export const GRAPH_DISABLED_TITLES = {
   more: '更多操作尚未接入（导出 / 布局自定义尚未实现）',
   quote: '引用提交到上下文尚未接入（后续阶段）',
-  openDiff: '提交 Diff 屏为后续阶段（本阶段不做）',
   cherryPick: 'Cherry-pick 尚未接入（后续阶段）',
   revert: 'Revert 尚未接入（后续阶段）',
   rowCite: '引用提交到上下文尚未接入（后续阶段）',
@@ -102,6 +102,8 @@ export interface GraphViewProps {
   /** 刷新进行中（防重复点）。 */
   busy?: boolean
   actions: GraphActions
+  /** 打开 S18 提交 Diff（`file` 给出时聚焦该文件；由 `EditorColumn` 注入）。 */
+  onOpenCommitDiff: (hash: string, file?: string) => void
   /** 返回源代码管理（头部 `arrow-left`）。 */
   onBack: () => void
 }
@@ -331,6 +333,7 @@ export function GraphView({
   detailLoading = false,
   busy = false,
   actions,
+  onOpenCommitDiff,
   onBack,
 }: GraphViewProps): React.ReactElement {
   const [query, setQuery] = useState('')
@@ -596,14 +599,28 @@ export function GraphView({
                     <span className={css.graphDetailFileEmpty} data-graph-detail-files-empty="">（没有文件改动）</span>
                   )}
                   {!detailLoading && selectedDetail !== null && selectedDetail.files.map(file => (
-                    <span key={`${file.status}:${file.path}`} className={css.graphDetailFile} data-graph-detail-file={file.path} title={file.path}>
+                    <button
+                      key={`${file.status}:${file.path}`}
+                      type="button"
+                      className={css.graphDetailFile}
+                      data-graph-detail-file={file.path}
+                      title={`查看 ${file.path} 的 diff`}
+                      onClick={() => { onOpenCommitDiff(selectedFullHash, file.path) }}
+                    >
                       <span className={css.graphDetailFileStatus} data-graph-detail-file-status={file.status}>{file.status}</span>
                       <span className={css.graphDetailFilePath}>{file.path}</span>
-                    </span>
+                    </button>
                   ))}
                 </div>
                 <div className={css.graphDetailActions}>
-                  <button type="button" className={css.graphDetailBtn} disabled title={GRAPH_DISABLED_TITLES.openDiff} data-graph-action="open-diff">
+                  <button
+                    type="button"
+                    className={css.graphDetailBtn}
+                    disabled={selectedFullHash === ''}
+                    title="查看该提交的 diff"
+                    data-graph-action="open-diff"
+                    onClick={() => { onOpenCommitDiff(selectedFullHash) }}
+                  >
                     <FileDiff size={12} strokeWidth={1.8} />
                     <span>查看 diff</span>
                   </button>

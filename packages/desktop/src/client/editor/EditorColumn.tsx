@@ -72,15 +72,19 @@ import type { MarkdownSyncSourceEditor } from './markdown-scroll-sync.ts'
 import type { ProjectSearchOptions, ProjectSearchResult } from './corum-fs-client.ts'
 import { clampExplorerPinnedHeight, deriveWordHighlightHudView, pinReferenceBrowser, referenceItemWorkspacePath, sliceContextAroundLine, stepWordHighlightIndex, uriToWorkspacePath, type PinnedReferenceSnapshot, type ReferenceGroupWithPath } from './symbol-surfaces-state.ts'
 import { SPLIT_PANE_MIN_WIDTH, clampSplitRatio, computeOverflowMenuPosition, computeTabOverflow, estimateTabWidth, formatOverflowTabLabel, mergeTabGroups, shouldAutoCollapseExplorerForSplit, type EditorGroupId, type TabOverflowResult } from './editor-tab-groups.ts'
-import { fetchGitStatusSummary, fetchSourceControlData, stageGitFiles, unstageGitFiles, commitStagedChanges, discardGitChanges, fetchLineDiff, stageGitLines, unstageGitLines, fetchGitRemote, pullGitRemote, pushGitRemote, fetchAheadBehind, fetchBranchOverview, switchGitBranch, fetchCommitGraph, fetchCommitDetail, type GitStatusSummary, type SourceControlData, type LineDiffResult, type LineSelection, type BranchOverview } from './git-status.ts'
+import { fetchGitStatusSummary, fetchSourceControlData, stageGitFiles, unstageGitFiles, commitStagedChanges, discardGitChanges, fetchLineDiff, stageGitLines, unstageGitLines, fetchGitRemote, pullGitRemote, pushGitRemote, fetchAheadBehind, fetchBranchOverview, switchGitBranch, fetchCommitGraph, fetchCommitDetail, fetchCommitFileDiff, type GitStatusSummary, type SourceControlData, type LineDiffResult, type LineSelection, type BranchOverview, type CommitFileDiff } from './git-status.ts'
 import { partitionChanges } from './source-control-model.ts'
 import { SourceControlView } from './SourceControlView.tsx'
 import { LineStageView } from './LineStageView.tsx'
 import { BranchView } from './BranchView.tsx'
 import { GraphView } from './GraphView.tsx'
+import { CommitDiffView } from './CommitDiffView.tsx'
 import type { CommitDetail, CommitGraphData } from './commit-graph.ts'
 import { TerminalPanel, TERMINAL_DEFAULT_HEIGHT, clampTerminalHeight } from './TerminalPanel.tsx'
 import type { TerminalCapability } from './corum-terminal-client.ts'
+
+/** S18 提交 Diff 一次最多拉多少个文件的改前 / 改后内容（防超大提交拖垮 RPC）。 */
+const MAX_COMMIT_DIFF_FILES = 20
 
 /** 文件预览类型（HANDOFF §七.6）：md/svg 双模式可切；图片/视频仅预览。 */
 type PreviewKind = 'markdown' | 'svg' | 'image' | 'video' | null
@@ -1183,6 +1187,19 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
   const [graphDetailLoading, setGraphDetailLoading] = useState(false)
   /** S12 只读刷新计数（刷新钮 bump；不触发任何写操作）。 */
   const [graphRefreshGen, setGraphRefreshGen] = useState(0)
+  /**
+   * S18「提交 Diff」当前查看的提交 hash（`null` = 未打开，仍在变更图谱）。
+   * 从 S12 详情面板「查看 diff」/ 文件列表行进入，返回时回到变更图谱。
+   */
+  const [commitDiffHash, setCommitDiffHash] = useState<string | null>(null)
+  /** S18 从文件行进入时聚焦的文件（`null` = 无）；返回时清空。 */
+  const [commitDiffFocus, setCommitDiffFocus] = useState<string | null>(null)
+  /** S18 提交详情（`gitCore/commitDetail`；`null` = 尚未拉到）。 */
+  const [commitDiffDetail, setCommitDiffDetail] = useState<CommitDetail | null>(null)
+  /** S18 逐文件改前 / 改后内容（`gitCore/commitFileDiff`；`null` = 尚未拉到）。 */
+  const [commitDiffFiles, setCommitDiffFiles] = useState<CommitFileDiff[] | null>(null)
+  /** S18 详情 / 文件 diff 加载中。 */
+  const [commitDiffLoading, setCommitDiffLoading] = useState(false)
   /** 资源管理器外部触发根目录新建输入行的信号（tab 条 `+` 已改为新建未命名内存 tab，不再触发它，保留给 ExplorerPane 兼容 prop）。 */
   const [createRequestSignal] = useState(0)
   /** Models of closed tabs to dispose (consumed once by MonacoEditor). */
@@ -1822,6 +1839,36 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     })
     return () => { disposed = true }
   }, [graphOpen, projectRoot, graphSelectedHash, treeRefreshGen, graphRefreshGen])
+  // S18 提交 Diff：打开时拉该提交详情，再逐个文件拉改前 / 改后内容（`gitCore/commitFileDiff`，只读）。
+  // 只拉前 `MAX_COMMIT_DIFF_FILES` 个文件；`treeRefreshGen` / 本地刷新计数变化都重拉。
+  useEffect(() => {
+    if (commitDiffHash === null || projectRoot === null) {
+      setCommitDiffDetail(null)
+      setCommitDiffFiles(null)
+      setCommitDiffLoading(false)
+      return
+    }
+    let disposed = false
+    setCommitDiffDetail(null)
+    setCommitDiffFiles(null)
+    setCommitDiffLoading(true)
+    void (async () => {
+      const detail = await fetchCommitDetail(projectRoot, commitDiffHash)
+      if (disposed) return
+      setCommitDiffDetail(detail)
+      if (!detail.success) {
+        setCommitDiffFiles([])
+        setCommitDiffLoading(false)
+        return
+      }
+      const targets = detail.files.slice(0, MAX_COMMIT_DIFF_FILES)
+      const results = await Promise.all(targets.map(file => fetchCommitFileDiff(projectRoot, commitDiffHash, file.path)))
+      if (disposed) return
+      setCommitDiffFiles(results)
+      setCommitDiffLoading(false)
+    })()
+    return () => { disposed = true }
+  }, [commitDiffHash, projectRoot, treeRefreshGen, graphRefreshGen])
 
   /**
    * S8 写操作的统一收口：发 RPC → 失败弹 info 告知 → 成功 bump treeRefreshGen 重拉。
@@ -1967,15 +2014,44 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     setBranchOpen(false)
     setBranchSwitchError(null)
     setLineStage(null)
+    // 每次进图谱都从图谱本体开始（S18 提交 Diff 的残留开关不带到下一次）。
+    setCommitDiffHash(null)
+    setCommitDiffFocus(null)
     setScmOpen(true)
     setGraphOpen(true)
   }, [projectRoot])
   /** 关闭变更图谱（头部 `arrow-left` 返回源代码管理）。 */
-  const closeGraph = useCallback((): void => { setGraphOpen(false) }, [])
+  const closeGraph = useCallback((): void => { setGraphOpen(false); setCommitDiffHash(null); setCommitDiffFocus(null) }, [])
   /** S12 视图的刷新回调（只读重拉；bump 本地刷新计数即可让 effect 重跑）。 */
   const graphActions = useMemo(() => ({
     onRefresh: (): void => { setGraphRefreshGen(g => g + 1) },
   }), [])
+  /** 打开 S18 提交 Diff（从 S12 详情面板「查看 diff」/ 文件列表行进入；只读）。 */
+  const openCommitDiff = useCallback((hash: string, file?: string): void => {
+    if (hash === '') return
+    setCommitDiffHash(hash)
+    setCommitDiffFocus(file ?? null)
+  }, [])
+  /** 关闭 S18 提交 Diff（头部 `arrow-left` 返回变更图谱）。 */
+  const closeCommitDiff = useCallback((): void => {
+    setCommitDiffHash(null)
+    setCommitDiffFocus(null)
+  }, [])
+  /** S18 在变更图谱的提交序列里前后跳一条（`delta = -1` 更新 / `+1` 更旧）。 */
+  const commitDiffStep = useCallback((delta: number): void => {
+    const list = graphData?.commits ?? []
+    const index = commitDiffHash === null ? -1 : list.findIndex(c => c.hash === commitDiffHash)
+    if (index === -1) return
+    const target = list[index + delta]
+    if (target === undefined) return
+    setCommitDiffHash(target.hash)
+    setCommitDiffFocus(null)
+  }, [graphData, commitDiffHash])
+  /** S18 上一提交 / 下一提交是否可用（按变更图谱的提交顺序：新 → 旧）。 */
+  const commitDiffList = graphData?.commits ?? []
+  const commitDiffIndex = commitDiffHash === null ? -1 : commitDiffList.findIndex(c => c.hash === commitDiffHash)
+  const commitDiffHasPrev = commitDiffIndex > 0
+  const commitDiffHasNext = commitDiffIndex !== -1 && commitDiffIndex < commitDiffList.length - 1
   /** S8 视图的写操作回调集合（供 `SourceControlView` 注入）。 */
   const scmActions = useMemo(() => ({
     onStage: scmStage,
@@ -4563,7 +4639,7 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
       {browserOpen && <BrowserPanel onClose={onBrowserClose} {...(browserUrl === null ? {} : { initialUrl: browserUrl })} />}
       {!browserOpen && (
       <div className={scmOpen
-        ? `${css.mainRow} ${css.mainRowScmOpen}${branchOpen ? ` ${css.mainRowBranchOpen}` : ''}${graphOpen ? ` ${css.mainRowGraphOpen}` : ''}`
+        ? `${css.mainRow} ${css.mainRowScmOpen}${branchOpen ? ` ${css.mainRowBranchOpen}` : ''}${graphOpen ? ` ${css.mainRowGraphOpen}` : ''}${commitDiffHash !== null ? ` ${css.mainRowCommitDiffOpen}` : ''}`
         : css.mainRow}>
       {/* S14 行级暂存（`MG9kv` / `YFGmV`）：与 S8 同一套 826 全宽独占覆盖层（`.lineStageView`
           绝对定位盖住 `.mainRow` 整行）。从 S8 文件行进入；返回时回到 S8。
@@ -4637,7 +4713,30 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
           detailLoading={graphDetailLoading}
           busy={scmBusy}
           actions={graphActions}
+          onOpenCommitDiff={openCommitDiff}
           onBack={closeGraph}
+        />
+      )}
+      {/* S18 提交 Diff（`Pt1ua` / `LUR7X`）：与 S8/S12/S13/S14 同一套 826 全宽独占覆盖层
+          （`.commitDiffView` 绝对定位盖住 `.mainRow` 整行）。从 S12 详情面板「查看 diff」/
+          文件列表行进入；返回时回到变更图谱。
+          渲染条件挂在 S12 打开条件之后（`scmOpen && lineStage === null && graphOpen &&
+          commitDiffHash !== null`，不改 S12 的渲染条件 ⇒ 既有 S15 源码断言不被破坏）；
+          打开时 `.mainRow` 额外挂 `.mainRowCommitDiffOpen` ⇒ CSS
+          `.mainRowCommitDiffOpen > .graphView { display:none }` 把 S12 藏掉，
+          S12 的 DOM 状态保留、返回时立刻回来。 */}
+      {scmOpen && lineStage === null && graphOpen && commitDiffHash !== null && (
+        <CommitDiffView
+          hash={commitDiffHash}
+          detail={commitDiffDetail}
+          files={commitDiffFiles}
+          loading={commitDiffLoading}
+          focusFile={commitDiffFocus}
+          hasPrev={commitDiffHasPrev}
+          hasNext={commitDiffHasNext}
+          onPrev={() => { commitDiffStep(-1) }}
+          onNext={() => { commitDiffStep(1) }}
+          onBack={closeCommitDiff}
         />
       )}
       <div className={css.editorMain} ref={editorMainRef} data-editor-main="" data-split-editor={splitEditor || undefined}>

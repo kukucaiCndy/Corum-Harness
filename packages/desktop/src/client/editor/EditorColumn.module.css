@@ -4412,7 +4412,22 @@ body[data-ds-dark-theme] .graphLane4 { color: var(--corum-file-pink, #FF9BC8); }
   overflow-y: auto;
   gap: 2px;
 }
-.graphDetailFile { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
+/* 文件行：本阶段补上点击入口（点行进 S18 提交 Diff）⇒ 用按钮但保持原视觉，全 r0。 */
+.graphDetailFile {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.graphDetailFile:hover { background: var(--corum-glass-3); }
 .graphDetailFileStatus {
   flex: none;
   font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
@@ -4462,4 +4477,348 @@ body[data-ds-dark-theme] .graphLane4 { color: var(--corum-file-pink, #FF9BC8); }
   font-weight: normal;
   color: var(--dsw-alias-label-tertiary);
   white-space: nowrap;
+}
+
+/* ── S18「提交 Diff」视图（`Pt1ua` / `LUR7X`）──────────────────────────────────
+   826 全宽独占：与 `.scmView` / `.graphView` 同一套绝对定位覆盖层口径。
+   头 / 返回钮 / 标题复用 `.scmHeadBtn` / `.scmHeadTitle`，其余按稿面 `LUR7X` 逐值对齐。
+   全部 r0（visual-tokens 守门只允许全文件 2 处 999px，已用在别处；稿面提交 chip
+   `btCPA` 的 r999 圆角口径按指挥要求一律 r0）。 */
+.commitDiffView {
+  position: absolute;
+  inset: 0;
+  z-index: 24;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--corum-bg-deep);
+  font-family: var(--corum-ui-font-family, 'Inter', system-ui, sans-serif);
+}
+/* S18 同属「Git 全家族 826 全宽独占」⇒ 在 `.mainRow` 里也要可见
+   （`.mainRowScmOpen > :not(.scmView)` 会把其它子项一律 hidden）。 */
+.mainRowScmOpen > .commitDiffView {
+  visibility: visible;
+}
+/* S18 打开时把 S12（`.graphView`，z-index 23）藏掉：S18 是 z-index 24 的覆盖层，
+   底层仍在 DOM 里（保留状态 ⇒ 返回瞬间恢复）。用 `display:none` 而不是只靠 z-index，
+   避免底层输入框/可点区被无障碍/键盘访问到。 */
+.mainRowCommitDiffOpen > .graphView {
+  display: none;
+}
+/* 头 `p91qOL`：h36 · bottom 1px `$glass-border` · `$glass-1` · gap 8 · pad[0,12]。 */
+.commitDiffHead {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+  background: var(--corum-glass-1);
+}
+/* 提交 chip `btCPA`：h22 · 1px `$glass-border` · `$glass-2` · gap 5 · pad[0,8]。 */
+.commitDiffChip {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  white-space: nowrap;
+}
+.commitDiffChipIcon { flex: none; width: 11px; height: 11px; color: var(--corum-file-teal, #0F766E); }
+.commitDiffChipText {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+/* commit-summary `A1WwQ`：fill · bottom 1px `$glass-border` · `$glass-1` · gap 10 · pad 12。 */
+.commitDiffSummary {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 10px;
+  padding: 12px;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--corum-glass-border);
+  background: var(--corum-glass-1);
+}
+.commitDiffSummaryCol {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 4px;
+}
+.commitDiffTitle {
+  min-width: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.commitDiffMeta {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 10px;
+  min-width: 0;
+}
+.commitDiffAuthor {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+.commitDiffTime {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.commitDiffParent {
+  min-width: 0;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.commitDiffCopyBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.commitDiffCopyBtn svg { width: 11px; height: 11px; flex: none; }
+/* 动作 `acts`（`f9Iz1`）：gap 6，两枚 `btn · Cherry-pick` / `btn · Revert`：
+   h26 · 1px `$glass-border` · `$glass-1` · gap 5 · pad[0,9] · Inter 11 `$label-secondary`。 */
+.commitDiffActs {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+}
+.commitDiffActBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 5px;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 9px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-1);
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+.commitDiffActBtn svg { width: 12px; height: 12px; flex: none; }
+.commitDiffActBtn:disabled { opacity: 0.6; cursor: default; }
+/* diff-body `FKk3t`：fill · vertical · gap 12 · padding [10,0]。 */
+.commitDiffBody {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  gap: 12px;
+  padding: 10px 0;
+  box-sizing: border-box;
+}
+/* file-diff：fill · vertical。 */
+.commitDiffFile {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: 100%;
+  box-sizing: border-box;
+}
+/* file-head `oNEwn`：h34 · top/bottom 1px `$glass-border` · `$glass-2` · gap 8 · pad[0,12]。 */
+.commitDiffFileHead {
+  display: flex;
+  align-items: center;
+  flex: none;
+  width: 100%;
+  gap: 8px;
+  height: 34px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border: none;
+  border-top: 1px solid var(--corum-glass-border);
+  border-bottom: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  text-align: left;
+  cursor: pointer;
+}
+.commitDiffFileIcon { display: inline-flex; align-items: center; flex: none; }
+.commitDiffFileIcon svg { width: 13px; height: 13px; flex: none; }
+/* 目录前缀 `ouDmc`：Inter 11 `$label-tertiary`（宽 56）。 */
+.commitDiffFileDir {
+  flex: none;
+  width: 56px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 文件名 `amk5C`：Inter 12 / 600 `$label-primary`。 */
+.commitDiffFileName {
+  min-width: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* stat `RTARM`：JetBrains Mono 10.5 `$label-tertiary`（`+2 −0 · 已修改`）。 */
+.commitDiffStat {
+  flex: none;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+.commitDiffChevron { flex: none; width: 11px; height: 11px; color: var(--dsw-alias-label-tertiary); }
+.commitDiffChevronCollapsed { transform: rotate(-90deg); }
+.commitDiffFileBody { display: flex; flex-direction: column; flex: none; }
+.commitDiffNotice {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-height: 24px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.commitDiffError {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-height: 24px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-state-error-primary);
+}
+/* hunk-head `L677p`：h28 · `$glass-1` · gap 6 · pad[0,12]。 */
+.commitDiffHunkHead {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  background: var(--corum-glass-1);
+}
+.commitDiffHunkChevron { flex: none; width: 11px; height: 11px; color: var(--dsw-alias-label-tertiary); }
+.commitDiffHunkTitle {
+  min-width: 0;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* diff 行（`q36yMs` / `SM69O` / `A39Oh` …）：h24 · gap 8 · pad[0,12]；
+   增行底 `#5FD3A614`、删行底 `#FF7B6E14`（稿面逐值）。 */
+.commitDiffRow {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  background: transparent;
+}
+.commitDiffRowAdd { background: #5FD3A614; }
+.commitDiffRowDel { background: #FF7B6E14; }
+/* 行号 `old` / `new`：各宽 22 · 右对齐 JetBrains Mono 10.5 `$label-dimmed`。 */
+.commitDiffLn {
+  flex: none;
+  width: 22px;
+  text-align: right;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-dimmed);
+}
+/* 标记列 `sign`：宽 10 · JetBrains Mono 11（`+` `$state-success` / `−` `$state-error` / 空格）。 */
+.commitDiffSign {
+  flex: none;
+  width: 10px;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.commitDiffSignAdd { color: var(--dsw-alias-state-success-primary); }
+.commitDiffSignDel { color: var(--dsw-alias-state-error-primary); }
+/* 代码正文 `code`：JetBrains Mono 11.5 `$label-primary`。 */
+.commitDiffCode {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.commitDiffRowDel .commitDiffCode { color: var(--dsw-alias-label-secondary); }
+/* diff-hint `fbRhD`：h30 · pad[0,12] · Inter 11 `$label-tertiary`。 */
+.commitDiffHint {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-height: 30px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
 }

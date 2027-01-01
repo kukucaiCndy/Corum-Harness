@@ -13,6 +13,8 @@
  *     `recentLog(path)` —— Git 面板只读 RPC（2026-11-26 新增）。
  *   - `commitGraph(path)` / `commitDetail(path, hash)` —— 变更图谱（S12）只读 RPC：
  *     提交拓扑（完整 parents）+ 引用标记（分支 / 远程 / 标签 / HEAD）+ 单提交详情。
+ *   - `commitFileDiff(path, hash, file)` —— 提交 Diff（S18）只读 RPC：某提交某文件的
+ *     改动前后内容（根提交 / 删除 / 合并相对第一父 / 二进制标记）。
  *   - `switchBranch(path, branch)` / `commitFiles(path, files, message)` ——
  *     Git 面板写操作 RPC（2026-11-26 新增）。
  *   - `stageFiles(path, files)` / `unstageFiles(path, files)` / `commitStaged(path, message)` /
@@ -431,6 +433,99 @@ export class GitCoreService extends TypertRemoteService {
       subject: subject ?? '',
       files,
     }
+  }
+
+  // ── 提交 Diff（S18 `Pt1ua` / `LUR7X`；2026-12-31 第七阶段新增，只读）───────
+  //
+  // `commitDetail` 只给文件列表，拿不到**改动前后内容**；本接口补齐提交 Diff 屏
+  // 需要的单个文件改前 / 改后文本（不改 `commitDetail` 已有返回形状）：
+  //   · 改后：`git show <hash>:<path>`；改前：`git show <parents[0]>:<path>`；
+  //   · 边界：根提交（无 parent）⇒ 改前为空；文件在该提交被删除 ⇒ 改后为空；
+  //     合并提交 ⇒ 相对第一父（与 `commitDetail` 同口径）；二进制文件 ⇒ `binary:true`
+  //     且不给文本（`before` / `after` 为空串）；
+  //   · 护栏：`hash` 先过 `/^[0-9a-fA-F]{4,64}$/`（拒 `-` 开头参数注入），
+  //     `file` 走 `normalizeGitPaths`（拒 `..` / 绝对路径 / `-` 开头）。
+  // 只读（不改工作树/index/refs）⇒ **不入写门禁表**（`default-session-directory-gate.ts`）。
+
+  /**
+   * 单文件在某个提交里的改动前后内容（S18 提交 Diff 屏只读数据面）。
+   *
+   * 取数：
+   *   · 元信息 `git show -s --format=%H%x1f%P <hash>`（完整 hash + parents）；
+   *   · 状态 `git diff --name-status -M <p1> <full>`（根提交 `git diff-tree --root`）——
+   *     与 `commitDetail` 同一口径；重命名 / 复制（`R100` / `C100`）取旧路径读改前；
+   *   · 改前 `git show <p1>:<oldPath>`、改后 `git show <full>:<path>`，**原始字节**
+   *     （不 trim，保留缩进 / 尾换行）；命中 NUL 字节 ⇒ 二进制（`binary:true`，不给文本）。
+   *   非仓库 / 非法 hash / 非法路径 / 读不到提交 ⇒ `{ success:false, error }`。
+   * @param path - 工作区目录。
+   * @param hash - 提交 hash（完整或前缀）。
+   * @param file - 仓库内相对路径（该提交改动的文件）。
+   */
+  @Remote('commitFileDiff')
+  async commitFileDiff(path: string, hash: string, file: string): Promise<{
+    success: boolean
+    error?: string
+    hash: string
+    file: string
+    status: string
+    before: string
+    after: string
+    binary: boolean
+  }> {
+    const empty = { hash: '', file: '', status: '', before: '', after: '', binary: false }
+    if (!await isGitRepo(path)) return { success: false, error: '当前工作区不是 git 仓库', ...empty }
+    if (!/^[0-9a-fA-F]{4,64}$/.test(hash)) return { success: false, error: '提交 hash 非法', ...empty }
+    let normalized: string[]
+    try {
+      normalized = normalizeGitPaths([file])
+    } catch (error) {
+      return { success: false, error: String(error instanceof Error ? error.message : error), ...empty }
+    }
+    const target = normalized[0]!
+    const meta = await runGitText(path, ['show', '-s', '--format=%H%x1f%P', hash])
+    if (!meta.ok) return { success: false, error: meta.stderr || '读取提交失败', ...empty }
+    const [fullRaw, parentsRaw] = meta.text.split('\x1f')
+    const full = fullRaw ?? hash
+    const parents = (parentsRaw ?? '').split(' ').filter(p => p !== '')
+    const firstParent = parents[0] ?? null
+    // 相对第一父的文件状态（根提交全量新增）；重命名 / 复制时旧路径用于读改前内容。
+    const statusRaw = firstParent !== null
+      ? await runGitText(path, ['diff', '--name-status', '-M', firstParent, full])
+      : await runGitText(path, ['diff-tree', '--no-commit-id', '--name-status', '-r', '--root', '-M', full])
+    let status = ''
+    let oldPath = target
+    if (statusRaw.ok) {
+      for (const line of statusRaw.text.split('\n')) {
+        if (line === '') continue
+        const parts = line.split('\t')
+        if (parts.length < 2) continue
+        const code = (parts[0] ?? '').trim()
+        const listedPath = parts[parts.length - 1] ?? ''
+        if (listedPath !== target) continue
+        status = code
+        if ((code.startsWith('R') || code.startsWith('C')) && parts.length >= 3) oldPath = parts[1] ?? target
+        break
+      }
+    }
+    // 改前：根提交没有父提交 ⇒ 空串（不读父树）；其余从第一父的旧路径读原始字节。
+    let before = ''
+    let after = ''
+    let binary = false
+    if (firstParent !== null) {
+      const beforeBlob = await gitShowBlob(path, firstParent, oldPath)
+      if (beforeBlob.ok) {
+        binary = binary || beforeBlob.binary
+        before = beforeBlob.binary ? '' : beforeBlob.text
+      }
+    }
+    // 改后：文件在该提交被删除 ⇒ `git show <hash>:<path>` 失败 ⇒ 空串。
+    const afterBlob = await gitShowBlob(path, full, target)
+    if (afterBlob.ok) {
+      binary = binary || afterBlob.binary
+      after = afterBlob.binary ? '' : afterBlob.text
+    }
+    if (binary) return { success: true, hash: full, file: target, status: status === '' ? 'M' : status, before: '', after: '', binary: true }
+    return { success: true, hash: full, file: target, status: status === '' ? 'M' : status, before, after, binary: false }
   }
 
   // ── 分支管理（S13 `mVjgJ`；2026-12-31 第五阶段新增）─────────────────────
@@ -1590,6 +1685,43 @@ function runGitTextRaw(cwd: string, args: string[]): Promise<{ ok: boolean; raw:
     child.on('error', () => resolve({ ok: false, raw: '', stderr: 'spawn failed' }))
     child.on('exit', code => resolve({ ok: code === 0, raw: stdout, stderr: stderr.trim() }))
   })
+}
+
+/**
+ * 跑一个 git 子命令并返回**原始字节**（不 trim、按 Buffer 收集后一次性 UTF-8 解码）。
+ *
+ * 供 `git show <rev>:<path>` 读文件内容（S18 提交 Diff）用：内容里的缩进 / 尾换行 /
+ * 多字节字符必须原样保留，不能走 {@link runGitText} 的 trim 口径，也不能按 chunk
+ * 逐段 `toString`（多字节字符跨 chunk 会被截成替换符）。
+ * @param cwd - 仓库目录。
+ * @param args - git 参数。
+ */
+function runGitBytes(cwd: string, args: string[]): Promise<{ ok: boolean; bytes: Buffer; stderr: string }> {
+  return new Promise(resolvePromise => {
+    const child = spawn('git', [...gitSafeDirectoryArgs(cwd), ...args], { cwd, stdio: ['ignore', 'pipe', 'pipe'], shell: false })
+    const chunks: Buffer[] = []
+    let stderr = ''
+    child.stdout.on('data', (chunk: Buffer) => { chunks.push(chunk) })
+    child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString() })
+    child.on('error', () => resolvePromise({ ok: false, bytes: Buffer.alloc(0), stderr: 'spawn failed' }))
+    child.on('exit', code => resolvePromise({ ok: code === 0, bytes: Buffer.concat(chunks), stderr: stderr.trim() }))
+  })
+}
+
+/**
+ * 读某个提交树里的文件内容（`git show <rev>:<path>`）。
+ *
+ * 二进制判据：原始字节含 NUL（`0x00`）⇒ `binary:true` 且 `text:''`（不给文本）。
+ * 该提交树里没有这个路径（新增文件的改前 / 删除文件的改后）⇒ `ok:false`。
+ * @param cwd - 仓库目录。
+ * @param rev - 提交 hash（完整或前缀）。
+ * @param filePath - 仓库内相对路径。
+ */
+async function gitShowBlob(cwd: string, rev: string, filePath: string): Promise<{ ok: boolean; text: string; binary: boolean }> {
+  const result = await runGitBytes(cwd, ['show', `${rev}:${filePath}`])
+  if (!result.ok) return { ok: false, text: '', binary: false }
+  if (result.bytes.includes(0)) return { ok: true, text: '', binary: true }
+  return { ok: true, text: result.bytes.toString('utf8'), binary: false }
 }
 
 /**

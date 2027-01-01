@@ -669,3 +669,77 @@ export async function fetchCommitDetail(projectRoot: string, hash: string): Prom
   }
 }
 
+// ── 提交 Diff（S18 `Pt1ua` / `LUR7X`）RPC（`gitCore/commitFileDiff`，只读）──
+
+/** `gitCore/commitFileDiff` 的返回：某提交某文件的改动前后内容。 */
+export interface CommitFileDiff {
+  success: boolean
+  error?: string
+  /** 提交完整 hash（host 归一后）。 */
+  hash: string
+  /** 仓库内相对路径（与入参一致）。 */
+  file: string
+  /** git 状态码（`M` / `A` / `D` / `R100` / `C100` …；与 `commitDetail.files[].status` 同口径）。 */
+  status: string
+  /** 改前内容（根提交 / 新增 ⇒ 空串；二进制 ⇒ 空串）。 */
+  before: string
+  /** 改后内容（删除 ⇒ 空串；二进制 ⇒ 空串）。 */
+  after: string
+  /** 二进制文件标记（`true` 时不给文本，前端只显示「二进制文件」）。 */
+  binary: boolean
+}
+
+/** 空提交文件 diff（读失败 / 非法参数时的降级形状）。 */
+const EMPTY_COMMIT_FILE_DIFF: CommitFileDiff = {
+  success: false,
+  hash: '',
+  file: '',
+  status: '',
+  before: '',
+  after: '',
+  binary: false,
+}
+
+/**
+ * 拉某提交某文件的改动前后内容（S18 提交 Diff 屏，只读）。
+ *
+ * 收 `{ success:false, error }` 这一正常返回（同写接口通道），失败带明确错误文案。
+ * `before` / `after` 原样透传，**绝不 trim**（缩进与尾换行是 diff 的语义）。
+ * @param projectRoot - 工作区根。
+ * @param hash - 提交 hash（完整或前缀）。
+ * @param file - 仓库内相对路径。
+ */
+export async function fetchCommitFileDiff(projectRoot: string, hash: string, file: string): Promise<CommitFileDiff> {
+  try {
+    const rpcId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
+    const endpoint = 'gitCore/commitFileDiff'
+    const res = await fetch(`/api/${endpoint}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'client-request', rpcId, method: endpoint, payload: { args: { path: projectRoot, hash, file } } }),
+    })
+    if (!res.ok) return { ...EMPTY_COMMIT_FILE_DIFF, error: `请求失败（HTTP ${res.status}）` }
+    const body = (await res.json()) as { result?: { ok?: boolean; value?: CommitFileDiff; error?: { message?: string } | string } }
+    const result = body.result
+    if (result === undefined) return { ...EMPTY_COMMIT_FILE_DIFF, error: '响应缺少 result' }
+    if (result.ok !== true) {
+      const err = result.error
+      return { ...EMPTY_COMMIT_FILE_DIFF, file, error: typeof err === 'string' ? err : (err?.message ?? '读取提交 diff 失败') }
+    }
+    const value = result.value
+    if (value === undefined) return { ...EMPTY_COMMIT_FILE_DIFF, file, error: '响应缺少 value' }
+    return {
+      success: value.success === true,
+      ...(value.error === undefined ? {} : { error: value.error }),
+      hash: typeof value.hash === 'string' ? value.hash : '',
+      file: typeof value.file === 'string' && value.file !== '' ? value.file : file,
+      status: typeof value.status === 'string' ? value.status : '',
+      before: typeof value.before === 'string' ? value.before : '',
+      after: typeof value.after === 'string' ? value.after : '',
+      binary: value.binary === true,
+    }
+  } catch (error) {
+    return { ...EMPTY_COMMIT_FILE_DIFF, file, error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
