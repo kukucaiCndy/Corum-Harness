@@ -15,6 +15,9 @@
  *     提交拓扑（完整 parents）+ 引用标记（分支 / 远程 / 标签 / HEAD）+ 单提交详情。
  *   - `commitFileDiff(path, hash, file)` —— 提交 Diff（S18）只读 RPC：某提交某文件的
  *     改动前后内容（根提交 / 删除 / 合并相对第一父 / 二进制标记）。
+ *   - `fileBlame(path, file, rev?)` —— Blame（S16）只读 RPC：某文件逐行的提交归因
+ *     （`git blame --line-porcelain`；未提交行标 `isUncommitted`；二进制 / 空文件 /
+ *     超长文件 / 路径与 rev 护栏）。
  *   - `switchBranch(path, branch)` / `commitFiles(path, files, message)` ——
  *     Git 面板写操作 RPC（2026-11-26 新增）。
  *   - `stageFiles(path, files)` / `unstageFiles(path, files)` / `commitStaged(path, message)` /
@@ -43,6 +46,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { spawn } from 'node:child_process'
+import { readFile } from 'node:fs/promises'
 import { resolve, sep } from 'node:path'
 import { TypertRemoteService, Remote } from '@deepseek-ai/dsh-typert-protocol'
 import { gitSafeDirectoryArgs } from '@corum/corum-platform'
@@ -526,6 +530,105 @@ export class GitCoreService extends TypertRemoteService {
     }
     if (binary) return { success: true, hash: full, file: target, status: status === '' ? 'M' : status, before: '', after: '', binary: true }
     return { success: true, hash: full, file: target, status: status === '' ? 'M' : status, before, after, binary: false }
+  }
+
+  // ── Blame（S16 `q0n0a`；2026-12-31 第八阶段新增，只读）──────────────────────
+  //
+  // `git blame --line-porcelain [<rev>] -- <file>` 逐行归因。S16 Blame 屏需要
+  // 「这一行最后是谁、在哪个提交、什么时候改的」—— 现有只读接口（commitGraph /
+  // commitDetail / commitFileDiff）都拿不到**逐行**归属，故新增本接口：
+  //   · 不传 `rev`（默认）⇒ `git blame --line-porcelain -- <file>`：归因**工作区**，
+  //     未提交的改动行 git 会给 40 个 0 的 hash ⇒ 标 `isUncommitted:true`；
+  //   · 传 `rev`（`HEAD` / 4–64 位十六进制）⇒ 只归因该修订树里的内容（不含工作区改动）；
+  //   · 空文件 ⇒ `success:true, empty:true, lines:[]`；
+  //   · 二进制文件（原始字节含 NUL）⇒ `success:false, binary:true, error`；
+  //   · 文件不存在 / 未被跟踪 / 该修订里没有 ⇒ `success:false, error`；
+  //   · 行数超过 `MAX_BLAME_LINES`（20000）⇒ `success:false, error`（不跑 blame、不卡死）；
+  //   · 护栏：`file` 走 `normalizeGitPaths`（拒 `..` / 绝对路径 / `-` 开头 / 空）；
+  //     `rev` 只接受空 / `HEAD` / `/^[0-9a-fA-F]{4,64}$/`（拒参数注入形态）。
+  // 只读（不改工作树/index/refs）⇒ **不入写门禁表**（`default-session-directory-gate.ts`）。
+
+  /**
+   * 某文件逐行 Blame 归因（S16 Blame 屏只读数据面）。
+   *
+   * 取数：`git blame --line-porcelain [<rev>] -- <file>`（结构化输出，按块解析
+   * `hash line-number` + `author` / `author-time` / `summary` + `\t<内容>`）；
+   * 相对时间由 `author-time` 在 TS 侧按稿面中文口径算（`3 分钟前` / `昨天` / `10-21`）。
+   * 二进制 / 行数上限 / 空文件 / 不存在 分别有明确返回（见上方段注释）。
+   * @param path - 工作区目录。
+   * @param file - 仓库内相对路径。
+   * @param rev - 可选修订（空 = 工作区；`HEAD` 或 4–64 位十六进制）。
+   */
+  @Remote('fileBlame')
+  async fileBlame(path: string, file: string, rev?: string): Promise<{
+    success: boolean
+    error?: string
+    file: string
+    rev: string
+    binary: boolean
+    empty: boolean
+    lines: {
+      lineNumber: number
+      hash: string
+      shortHash: string
+      author: string
+      relativeDate: string
+      timestamp: number
+      subject: string
+      content: string
+      isUncommitted: boolean
+    }[]
+  }> {
+    const empty = { file: '', rev: '', binary: false, empty: false, lines: [] as BlameLineResult[] }
+    if (!await isGitRepo(path)) return { success: false, error: '当前工作区不是 git 仓库', ...empty }
+    const revRaw = typeof rev === 'string' ? rev.trim() : ''
+    // rev 护栏：只接受空（工作区）/ `HEAD` / 4–64 位十六进制（拒 `-` 开头等参数注入形态）。
+    if (revRaw !== '' && revRaw !== 'HEAD' && !/^[0-9a-fA-F]{4,64}$/.test(revRaw)) {
+      return { success: false, error: '修订版本非法', ...empty }
+    }
+    let normalized: string[]
+    try {
+      normalized = normalizeGitPaths([file])
+    } catch (error) {
+      return { success: false, error: String(error instanceof Error ? error.message : error), ...empty }
+    }
+    const target = normalized[0]!
+    const base = { file: target, rev: revRaw, binary: false, empty: false, lines: [] as BlameLineResult[] }
+    // 先读「要归因的那份内容」的原始字节：一次拿齐 不存在 / 二进制（NUL）/ 空文件 /
+    // 行数上限 四个判据，避免对超大或二进制文件白跑 blame。
+    let sourceBytes: Buffer
+    if (revRaw === '') {
+      try {
+        sourceBytes = await readFile(resolve(path, target))
+      } catch {
+        return { success: false, error: `文件不存在或无法读取：${target}`, ...base }
+      }
+    } else {
+      const blob = await runGitBytes(path, ['show', `${revRaw}:${target}`])
+      if (!blob.ok) return { success: false, error: `文件在该修订中不存在：${target}`, ...base }
+      sourceBytes = blob.bytes
+    }
+    if (sourceBytes.includes(0)) return { success: false, error: '二进制文件无法逐行 Blame', ...base, binary: true }
+    if (sourceBytes.length === 0) return { success: true, ...base, empty: true, lines: [] }
+    const lineCount = countSourceLines(sourceBytes)
+    if (lineCount > MAX_BLAME_LINES) {
+      return { success: false, error: `文件行数（${lineCount}）超过上限（${MAX_BLAME_LINES} 行），无法显示 Blame`, ...base }
+    }
+    // 取数：不传 rev = 归因工作区（未提交行 git 给 40 个 0 的 hash）。
+    const blameArgs = revRaw === ''
+      ? ['blame', '--line-porcelain', '--', target]
+      : ['blame', '--line-porcelain', revRaw, '--', target]
+    const blame = await runGitBytes(path, blameArgs)
+    if (!blame.ok) {
+      const detail = blame.stderr
+      if (/no such path|does not exist/i.test(detail)) {
+        return { success: false, error: `文件尚未被 git 跟踪，无法显示 Blame：${target}`, ...base }
+      }
+      if (/binary/i.test(detail)) return { success: false, error: '二进制文件无法逐行 Blame', ...base, binary: true }
+      return { success: false, error: detail === '' ? '读取 Blame 失败' : `读取 Blame 失败：${detail}`, ...base }
+    }
+    const lines = parseBlamePorcelain(blame.bytes.toString('utf8'))
+    return { success: true, ...base, empty: lines.length === 0, lines }
   }
 
   // ── 分支管理（S13 `mVjgJ`；2026-12-31 第五阶段新增）─────────────────────
@@ -1427,6 +1530,118 @@ function runGitApplyCached(path: string, patch: string): Promise<{ ok: boolean; 
     child.stdin.on('error', () => { /* 子进程提前退出时忽略 EPIPE；exit 回调给错误文案 */ })
     child.stdin.end(patch)
   })
+}
+
+// ── Blame（S16）辅助（2026-12-31 第八阶段）──────────────────────────────────
+
+/** Blame 行数上限：超过直接返回明确错误，不对超大文件跑 `git blame`。 */
+const MAX_BLAME_LINES = 20000
+
+/** `fileBlame` 返回的单行归因形状。 */
+export interface BlameLineResult {
+  lineNumber: number
+  hash: string
+  shortHash: string
+  author: string
+  relativeDate: string
+  timestamp: number
+  subject: string
+  content: string
+  isUncommitted: boolean
+}
+
+/**
+ * 把 epoch 秒格式化成稿面口径的中文相对时间：`刚刚` / `N 分钟前` / `N 小时前` /
+ * `昨天` / `N 天前` / 当年 `MM-DD` / 跨年 `YYYY-MM-DD`（与 `.pen` 的 `3 分钟前`、
+ * `昨天`、`10-21`、`11-30` 同口径）。
+ * @param timestampSeconds - 提交作者时间（epoch 秒）。
+ * @param nowSeconds - 当前时间（epoch 秒；可注入，便于单测固定时钟）。
+ */
+export function formatBlameRelativeDate(
+  timestampSeconds: number,
+  nowSeconds: number = Math.floor(Date.now() / 1000),
+): string {
+  if (!Number.isFinite(timestampSeconds) || timestampSeconds <= 0) return ''
+  const diff = nowSeconds - timestampSeconds
+  // 未来时间（时钟偏差 / 测试夹具）按「刚刚」处理，不出现负数分钟。
+  if (diff < 60) return '刚刚'
+  const minutes = Math.floor(diff / 60)
+  if (minutes < 60) return `${minutes} 分钟前`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} 小时前`
+  const days = Math.floor(hours / 24)
+  if (days === 1) return '昨天'
+  if (days < 30) return `${days} 天前`
+  const date = new Date(timestampSeconds * 1000)
+  const now = new Date(nowSeconds * 1000)
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  if (date.getFullYear() === now.getFullYear()) return `${month}-${day}`
+  return `${date.getFullYear()}-${month}-${day}`
+}
+
+/**
+ * 源文件字节的行数（按换行切；末行无换行也算一行；空字节 = 0 行）。
+ * @param bytes - 源文件原始字节。
+ */
+function countSourceLines(bytes: Buffer): number {
+  if (bytes.length === 0) return 0
+  const parts = bytes.toString('utf8').split('\n')
+  if (parts[parts.length - 1] === '') parts.pop()
+  return parts.length
+}
+
+/**
+ * 解析 `git blame --line-porcelain` 输出成逐行归因。
+ *
+ * 输出格式（每行一条记录，块首行 `<40hex> <orig> <final> [<count>]`，随后是
+ * `author` / `author-mail` / `author-time` / `summary` / `filename` 等键值行，
+ * 最后是 `\t<该行内容>`；`--line-porcelain` 下**每一行**都带完整块头，不省略）。
+ * 40 个 0 的 hash = 工作区未提交内容 ⇒ `isUncommitted:true`（hash / shortHash 保留
+ * git 原值，另由前端按未提交组展示）。
+ * @param output - `git blame --line-porcelain` 的原始 stdout。
+ * @param nowSeconds - 当前时间（epoch 秒；可注入，便于单测固定时钟）。
+ */
+export function parseBlamePorcelain(
+  output: string,
+  nowSeconds: number = Math.floor(Date.now() / 1000),
+): BlameLineResult[] {
+  const result: BlameLineResult[] = []
+  let header: { hash: string; lineNumber: number } | null = null
+  let author = ''
+  let authorTime = 0
+  let subject = ''
+  for (const raw of output.split('\n')) {
+    // 内容行以 `\t` 开头（文件内容本身以 tab 开头时是 `\t\t...`，slice(1) 后仍保留）。
+    if (raw.startsWith('\t')) {
+      if (header === null) continue
+      const content = raw.slice(1).replace(/\r$/, '')
+      result.push({
+        lineNumber: header.lineNumber,
+        hash: header.hash,
+        shortHash: header.hash.slice(0, 7),
+        author,
+        relativeDate: formatBlameRelativeDate(authorTime, nowSeconds),
+        timestamp: authorTime,
+        subject,
+        content,
+        isUncommitted: /^0{40}$/.test(header.hash),
+      })
+      continue
+    }
+    const headerMatch = /^([0-9a-f]{40}) \d+ (\d+)(?: \d+)?$/.exec(raw)
+    if (headerMatch !== null) {
+      header = { hash: headerMatch[1]!, lineNumber: Number(headerMatch[2]) }
+      author = ''
+      authorTime = 0
+      subject = ''
+      continue
+    }
+    if (raw.startsWith('author ')) { author = raw.slice(7); continue }
+    if (raw.startsWith('author-time ')) { authorTime = Number(raw.slice(12)) || 0; continue }
+    if (raw.startsWith('summary ')) { subject = raw.slice(8); continue }
+  }
+  return result
 }
 
 /**

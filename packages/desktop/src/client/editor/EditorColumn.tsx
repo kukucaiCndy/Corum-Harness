@@ -72,13 +72,15 @@ import type { MarkdownSyncSourceEditor } from './markdown-scroll-sync.ts'
 import type { ProjectSearchOptions, ProjectSearchResult } from './corum-fs-client.ts'
 import { clampExplorerPinnedHeight, deriveWordHighlightHudView, pinReferenceBrowser, referenceItemWorkspacePath, sliceContextAroundLine, stepWordHighlightIndex, uriToWorkspacePath, type PinnedReferenceSnapshot, type ReferenceGroupWithPath } from './symbol-surfaces-state.ts'
 import { SPLIT_PANE_MIN_WIDTH, clampSplitRatio, computeOverflowMenuPosition, computeTabOverflow, estimateTabWidth, formatOverflowTabLabel, mergeTabGroups, shouldAutoCollapseExplorerForSplit, type EditorGroupId, type TabOverflowResult } from './editor-tab-groups.ts'
-import { fetchGitStatusSummary, fetchSourceControlData, stageGitFiles, unstageGitFiles, commitStagedChanges, discardGitChanges, fetchLineDiff, stageGitLines, unstageGitLines, fetchGitRemote, pullGitRemote, pushGitRemote, fetchAheadBehind, fetchBranchOverview, switchGitBranch, fetchCommitGraph, fetchCommitDetail, fetchCommitFileDiff, type GitStatusSummary, type SourceControlData, type LineDiffResult, type LineSelection, type BranchOverview, type CommitFileDiff } from './git-status.ts'
+import { fetchGitStatusSummary, fetchSourceControlData, stageGitFiles, unstageGitFiles, commitStagedChanges, discardGitChanges, fetchLineDiff, stageGitLines, unstageGitLines, fetchGitRemote, pullGitRemote, pushGitRemote, fetchAheadBehind, fetchBranchOverview, switchGitBranch, fetchCommitGraph, fetchCommitDetail, fetchCommitFileDiff, fetchFileBlame, type GitStatusSummary, type SourceControlData, type LineDiffResult, type LineSelection, type BranchOverview, type CommitFileDiff } from './git-status.ts'
 import { partitionChanges } from './source-control-model.ts'
 import { SourceControlView } from './SourceControlView.tsx'
 import { LineStageView } from './LineStageView.tsx'
 import { BranchView } from './BranchView.tsx'
 import { GraphView } from './GraphView.tsx'
 import { CommitDiffView } from './CommitDiffView.tsx'
+import { BlameView } from './BlameView.tsx'
+import type { FileBlame } from './blame.ts'
 import type { CommitDetail, CommitGraphData } from './commit-graph.ts'
 import { TerminalPanel, TERMINAL_DEFAULT_HEIGHT, clampTerminalHeight } from './TerminalPanel.tsx'
 import type { TerminalCapability } from './corum-terminal-client.ts'
@@ -1200,6 +1202,17 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
   const [commitDiffFiles, setCommitDiffFiles] = useState<CommitFileDiff[] | null>(null)
   /** S18 详情 / 文件 diff 加载中。 */
   const [commitDiffLoading, setCommitDiffLoading] = useState(false)
+  /**
+   * S16「Blame」当前归因的文件（仓库内相对路径；`null` = 未打开，显示 S8）。
+   * 从 S8 文件行的 Blame 钮进入，返回时回到源代码管理。
+   */
+  const [blameFile, setBlameFile] = useState<string | null>(null)
+  /** S16 逐行归因（`gitCore/fileBlame`；`null` = 尚未拉到）。 */
+  const [blameData, setBlameData] = useState<FileBlame | null>(null)
+  /** S16 Blame 加载中。 */
+  const [blameLoading, setBlameLoading] = useState(false)
+  /** S16 只读刷新计数（刷新钮 bump；不触发任何写操作）。 */
+  const [blameRefreshGen, setBlameRefreshGen] = useState(0)
   /** 资源管理器外部触发根目录新建输入行的信号（tab 条 `+` 已改为新建未命名内存 tab，不再触发它，保留给 ExplorerPane 兼容 prop）。 */
   const [createRequestSignal] = useState(0)
   /** Models of closed tabs to dispose (consumed once by MonacoEditor). */
@@ -1869,6 +1882,24 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     })()
     return () => { disposed = true }
   }, [commitDiffHash, projectRoot, treeRefreshGen, graphRefreshGen])
+  // S16 Blame：打开时按文件拉逐行归因（`gitCore/fileBlame`，只读；默认归因工作区，
+  // 未提交行由 host 标 `isUncommitted`）；`treeRefreshGen` / 本地刷新计数变化都重拉。
+  useEffect(() => {
+    if (blameFile === null || projectRoot === null) {
+      setBlameData(null)
+      setBlameLoading(false)
+      return
+    }
+    let disposed = false
+    setBlameData(null)
+    setBlameLoading(true)
+    void fetchFileBlame(projectRoot, blameFile).then((data) => {
+      if (disposed) return
+      setBlameData(data)
+      setBlameLoading(false)
+    })
+    return () => { disposed = true }
+  }, [blameFile, projectRoot, treeRefreshGen, blameRefreshGen])
 
   /**
    * S8 写操作的统一收口：发 RPC → 失败弹 info 告知 → 成功 bump treeRefreshGen 重拉。
@@ -2052,6 +2083,39 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
   const commitDiffIndex = commitDiffHash === null ? -1 : commitDiffList.findIndex(c => c.hash === commitDiffHash)
   const commitDiffHasPrev = commitDiffIndex > 0
   const commitDiffHasNext = commitDiffIndex !== -1 && commitDiffIndex < commitDiffList.length - 1
+  /** 打开 S16 Blame（从 S8 文件行的 Blame 钮进入；只读；关掉其它子视图）。 */
+  const openBlame = useCallback((file: string): void => {
+    if (file === '') return
+    setLineStage(null)
+    setBranchOpen(false)
+    setBranchSwitchError(null)
+    setGraphOpen(false)
+    setCommitDiffHash(null)
+    setCommitDiffFocus(null)
+    setScmOpen(true)
+    setBlameFile(file)
+  }, [])
+  /** 关闭 S16 Blame（头部 `arrow-left` 返回源代码管理）。 */
+  const closeBlame = useCallback((): void => { setBlameFile(null) }, [])
+  /** S16 Blame 的刷新回调（只读重拉；bump 本地刷新计数即可让 effect 重跑）。 */
+  const refreshBlame = useCallback((): void => { setBlameRefreshGen(g => g + 1) }, [])
+  /**
+   * 从 Blame 的提交块跳变更图谱并选中该提交：关掉 Blame / 其它子视图，打开 S12 并把
+   * `graphSelectedHash` 预置成目标 hash（S12 数据拉到后「已有选中且仍在列表里则保留」）。
+   */
+  const openGraphAtCommit = useCallback((hash: string): void => {
+    if (hash === '') return
+    setBlameFile(null)
+    setBlameData(null)
+    setLineStage(null)
+    setBranchOpen(false)
+    setBranchSwitchError(null)
+    setCommitDiffHash(null)
+    setCommitDiffFocus(null)
+    setScmOpen(true)
+    setGraphOpen(true)
+    setGraphSelectedHash(hash)
+  }, [])
   /** S8 视图的写操作回调集合（供 `SourceControlView` 注入）。 */
   const scmActions = useMemo(() => ({
     onStage: scmStage,
@@ -2064,7 +2128,8 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
     onOpenLines: (file: string, staged: boolean): void => { setLineStage({ file, staged }) },
     onOpenBranches: (): void => { setBranchSwitchError(null); setBranchOpen(true) },
     onOpenGraph: openGraph,
-  }), [scmStage, scmUnstage, scmCommit, scmCommitAndPush, scmSync, scmRefresh, scmRequestDiscard, openGraph])
+    onOpenBlame: openBlame,
+  }), [scmStage, scmUnstage, scmCommit, scmCommitAndPush, scmSync, scmRefresh, scmRequestDiscard, openGraph, openBlame])
 
   /**
    * S13 分支切换成功后的**主动刷新**（三处都要，不等文件监听 —— 有未保存修改的
@@ -4639,7 +4704,7 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
       {browserOpen && <BrowserPanel onClose={onBrowserClose} {...(browserUrl === null ? {} : { initialUrl: browserUrl })} />}
       {!browserOpen && (
       <div className={scmOpen
-        ? `${css.mainRow} ${css.mainRowScmOpen}${branchOpen ? ` ${css.mainRowBranchOpen}` : ''}${graphOpen ? ` ${css.mainRowGraphOpen}` : ''}${commitDiffHash !== null ? ` ${css.mainRowCommitDiffOpen}` : ''}`
+        ? `${css.mainRow} ${css.mainRowScmOpen}${branchOpen ? ` ${css.mainRowBranchOpen}` : ''}${graphOpen ? ` ${css.mainRowGraphOpen}` : ''}${commitDiffHash !== null ? ` ${css.mainRowCommitDiffOpen}` : ''}${blameFile !== null ? ` ${css.mainRowBlameOpen}` : ''}`
         : css.mainRow}>
       {/* S14 行级暂存（`MG9kv` / `YFGmV`）：与 S8 同一套 826 全宽独占覆盖层（`.lineStageView`
           绝对定位盖住 `.mainRow` 整行）。从 S8 文件行进入；返回时回到 S8。
@@ -4737,6 +4802,22 @@ function ProjectEditorColumn({ projectRoot, workspaceStatus, workspace: workspac
           onPrev={() => { commitDiffStep(-1) }}
           onNext={() => { commitDiffStep(1) }}
           onBack={closeCommitDiff}
+        />
+      )}
+      {/* S16 Blame（`q0n0a` / `aL2YC`）：与 S8/S12/S13/S14/S18 同一套 826 全宽独占覆盖层
+          （`.blameView` 绝对定位盖住 `.mainRow` 整行）。从 S8 文件行的 Blame 钮进入；返回时
+          回到源代码管理。渲染条件挂在 S8 之后（`scmOpen && lineStage === null && blameFile !== null`，
+          不改 S8 的渲染条件 ⇒ 既有 S14 / S15 源码断言不被破坏）；打开时 `.mainRow` 额外挂
+          `.mainRowBlameOpen` ⇒ CSS `.mainRowBlameOpen > .scmView { display:none }` 把 S8 藏掉，
+          S8 的 DOM 状态保留、返回时立刻回来。 */}
+      {scmOpen && lineStage === null && blameFile !== null && (
+        <BlameView
+          file={blameFile}
+          blame={blameData}
+          loading={blameLoading}
+          onRefresh={refreshBlame}
+          onOpenCommit={openGraphAtCommit}
+          onBack={closeBlame}
         />
       )}
       <div className={css.editorMain} ref={editorMainRef} data-editor-main="" data-split-editor={splitEditor || undefined}>

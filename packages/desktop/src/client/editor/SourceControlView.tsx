@@ -37,7 +37,7 @@
  */
 
 import { useState } from 'react'
-import { ArrowLeft, ChevronDown, Ellipsis, Eye, FileCode, GitBranch, History, Minus, Plus, RefreshCw, Undo2 } from 'lucide-react'
+import { ArrowLeft, ChevronDown, Ellipsis, Eye, FileCode, FileUser, GitBranch, History, Minus, Plus, RefreshCw, Undo2 } from 'lucide-react'
 import css from './EditorColumn.module.css'
 import { badgeForCode, splitPathParts, type ScmBadgeTone, type ScmCommitEntry, type ScmPartition } from './source-control-model.ts'
 
@@ -86,6 +86,8 @@ export interface SourceControlActions {
   onOpenBranches: () => void
   /** 进入变更图谱（S12 `Frmwy`）：点头部「变更图谱」钮 / 最近提交区的 history 钮触发。 */
   onOpenGraph: () => void
+  /** 进入逐行 Blame（S16 `q0n0a`）：文件行内的 Blame 钮触发（只读）。 */
+  onOpenBlame: (file: string) => void
 }
 
 export interface SourceControlViewProps {
@@ -166,7 +168,7 @@ function ScmFileRow({
       {dir !== '' && <span className={css.scmFileDir}>{dir}</span>}
       <span className={css.scmFileBase}>{name}</span>
       <div className={css.spacer} />
-      {/* 行内三写操作钮：放弃改动（仅已跟踪、空仓库禁用）/ 暂存·取消暂存 / 查看变更（仍 disabled，缺 diff 接口）。 */}
+      {/* 行内操作钮：放弃改动（仅已跟踪、空仓库禁用）/ 暂存·取消暂存 / 逐行 Blame（S16 只读入口）/ 查看变更（仍 disabled，缺 diff 接口）。 */}
       <button
         type="button"
         className={css.scmRowBtn}
@@ -192,6 +194,16 @@ function ScmFileRow({
         }}
       >
         {kind === 'staged' ? <Minus size={12} strokeWidth={1.8} /> : <Plus size={12} strokeWidth={1.8} />}
+      </button>
+      <button
+        type="button"
+        className={css.scmRowBtn}
+        title={`查看 Blame（逐行归因）：${path}`}
+        aria-label="查看 Blame"
+        data-scm-action="blame"
+        onClick={() => { actions.onOpenBlame(path) }}
+      >
+        <FileUser size={12} strokeWidth={1.8} />
       </button>
       <button type="button" className={css.scmRowBtn} disabled title={SCM_DISABLED_TITLES.openDiff} aria-label="查看变更" data-scm-action="open-diff">
         <Eye size={12} strokeWidth={1.8} />

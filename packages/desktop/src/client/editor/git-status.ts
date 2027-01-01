@@ -12,6 +12,7 @@
  */
 
 import type { CommitGraphData, CommitDetail, GraphCommit } from './commit-graph.ts'
+import type { BlameLine, FileBlame } from './blame.ts'
 
 export interface GitStatusSummary {
   branch: string | null
@@ -740,6 +741,78 @@ export async function fetchCommitFileDiff(projectRoot: string, hash: string, fil
     }
   } catch (error) {
     return { ...EMPTY_COMMIT_FILE_DIFF, file, error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+// ── Blame（S16 `q0n0a`）RPC（`gitCore/fileBlame`，只读）────────────────────
+
+/** 空 Blame（读失败 / 非法参数时的降级形状）。 */
+const EMPTY_FILE_BLAME: FileBlame = {
+  success: false,
+  file: '',
+  rev: '',
+  binary: false,
+  empty: false,
+  lines: [],
+}
+
+/**
+ * 拉某文件的逐行 Blame 归因（S16 Blame 屏，只读）。
+ *
+ * 收 `{ success:false, error }` 这一正常返回（同写接口通道），失败带明确错误文案
+ * （二进制 / 文件不存在 / 未跟踪 / 超行数上限 / path 与 rev 护栏）。`rev` 缺省 =
+ * 归因工作区（未提交行 `isUncommitted:true`）。
+ * @param projectRoot - 工作区根。
+ * @param file - 仓库内相对路径。
+ * @param rev - 可选修订（`HEAD` / 4–64 位十六进制；缺省 = 工作区）。
+ */
+export async function fetchFileBlame(projectRoot: string, file: string, rev?: string): Promise<FileBlame> {
+  try {
+    const rpcId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
+    const endpoint = 'gitCore/fileBlame'
+    const args: Record<string, unknown> = rev === undefined
+      ? { path: projectRoot, file }
+      : { path: projectRoot, file, rev }
+    const res = await fetch(`/api/${endpoint}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'client-request', rpcId, method: endpoint, payload: { args } }),
+    })
+    if (!res.ok) return { ...EMPTY_FILE_BLAME, file, error: `请求失败（HTTP ${res.status}）` }
+    const body = (await res.json()) as { result?: { ok?: boolean; value?: FileBlame; error?: { message?: string } | string } }
+    const result = body.result
+    if (result === undefined) return { ...EMPTY_FILE_BLAME, file, error: '响应缺少 result' }
+    if (result.ok !== true) {
+      const err = result.error
+      return { ...EMPTY_FILE_BLAME, file, error: typeof err === 'string' ? err : (err?.message ?? '读取 Blame 失败') }
+    }
+    const value = result.value
+    if (value === undefined) return { ...EMPTY_FILE_BLAME, file, error: '响应缺少 value' }
+    const rawLines = Array.isArray(value.lines) ? value.lines : []
+    const lines: BlameLine[] = rawLines
+      .filter((line): line is BlameLine => line !== null && typeof line === 'object' && typeof line.content === 'string')
+      .map(line => ({
+        lineNumber: typeof line.lineNumber === 'number' ? line.lineNumber : 0,
+        hash: typeof line.hash === 'string' ? line.hash : '',
+        shortHash: typeof line.shortHash === 'string' ? line.shortHash : '',
+        author: typeof line.author === 'string' ? line.author : '',
+        relativeDate: typeof line.relativeDate === 'string' ? line.relativeDate : '',
+        timestamp: typeof line.timestamp === 'number' ? line.timestamp : 0,
+        subject: typeof line.subject === 'string' ? line.subject : '',
+        content: line.content,
+        isUncommitted: line.isUncommitted === true,
+      }))
+    return {
+      success: value.success === true,
+      ...(value.error === undefined ? {} : { error: value.error }),
+      file: typeof value.file === 'string' && value.file !== '' ? value.file : file,
+      rev: typeof value.rev === 'string' ? value.rev : '',
+      binary: value.binary === true,
+      empty: value.empty === true,
+      lines,
+    }
+  } catch (error) {
+    return { ...EMPTY_FILE_BLAME, file, error: error instanceof Error ? error.message : String(error) }
   }
 }
 

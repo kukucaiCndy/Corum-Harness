@@ -4822,3 +4822,309 @@ body[data-ds-dark-theme] .graphLane4 { color: var(--corum-file-pink, #FF9BC8); }
   font-weight: normal;
   color: var(--dsw-alias-label-tertiary);
 }
+
+/* ── S16 Blame（`编辑器.pen` `q0n0a` → `aL2YC`；2026-12-31 第八阶段）────────────
+   826 全宽独占覆盖层：与 `.scmView` / `.lineStageView` / `.branchView` / `.graphView`
+   / `.commitDiffView` 同一套绝对定位口径。全部 `border-radius: 0`（稿面 chip r999
+   按本项目约定一律 r0）。 */
+
+.blameView {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--corum-bg-deep);
+  font-family: var(--corum-ui-font-family, 'Inter', system-ui, sans-serif);
+}
+/* S16 同属「Git 全家族 826 全宽独占」⇒ 在 `.mainRow` 里也要可见
+   （`.mainRowScmOpen > :not(.scmView)` 会把其它子项一律 hidden）。 */
+.mainRowScmOpen > .blameView {
+  visibility: visible;
+}
+/* S16 打开时把 S8（`.scmView`，z-index 20）藏掉：S16 是 z-index 25 的覆盖层，底层仍在
+   DOM 里（保留状态 ⇒ 返回瞬间恢复）。用 `display:none` 而不是只靠 z-index，避免底层
+   输入框/可点区被无障碍/键盘访问到。 */
+.mainRowBlameOpen > .scmView {
+  display: none;
+}
+/* 头 `ZqeLb`：h36 · bottom 1px `$glass-border` · `$glass-1` · gap 8 · pad[0,12]。 */
+.blameHead {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+  background: var(--corum-glass-1);
+}
+/* 头按钮（返回 / 刷新 / 更多）：26×26 · 图标 14。 */
+.blameHeadBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.blameHeadBtn:disabled { cursor: default; }
+.blameHeadBack { color: var(--dsw-alias-label-secondary); }
+.blameTitle {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(12.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+}
+/* 文件 chip `YJRS4`：h22 · 1px `$glass-border` · `$glass-2` · gap 5 · pad[0,8]（稿面 r999 ⇒ 本项目 r0）。 */
+.blameChip {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  white-space: nowrap;
+}
+.blameChipIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 11px;
+  height: 11px;
+}
+.blameChipText {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+/* filebar `svowk`：h36 · bottom 1px `$glass-border` · `$glass-1` · gap 8 · pad[0,12]。 */
+.blameFileBar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--corum-glass-border);
+  background: var(--corum-glass-1);
+}
+.blameFileIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+.blameFilePath {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+.blameFileName {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+.blameMeta {
+  flex: none;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+/* blame-body `alaD4`：fill · vertical · gap 10 · padding [10,0] · clip（本实现纵向滚动）。 */
+.blameBody {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 10px;
+  box-sizing: border-box;
+  padding: 10px 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.blameGroup {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  min-width: 0;
+}
+/* commit-head：h32 · top/bottom 1px `$glass-border` · `$glass-2` · gap 8 · pad[0,10]。 */
+.blameCommitHead {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: none;
+  border-top: 1px solid var(--corum-glass-border);
+  border-bottom: 1px solid var(--corum-glass-border);
+  border-radius: 0;
+  background: var(--corum-glass-2);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.blameCommitHead:disabled { cursor: default; }
+/* 泳道竖条：2×14（`$file-img` / `$file-jsx` / `$file-violet` 等，按块循环）。 */
+.blameCommitBar { flex: none; width: 2px; height: 14px; }
+/* hash：宽 54 · JetBrains Mono 11/600 `$brand-accent`。 */
+.blameCommitHash {
+  flex: none;
+  width: 54px;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--corum-brand-accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* author：宽 78 · Inter 11 `$label-secondary`。 */
+.blameCommitAuthor {
+  flex: none;
+  width: 78px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* time：宽 58 · Inter 10.5 `$label-tertiary`。 */
+.blameCommitTime {
+  flex: none;
+  width: 58px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* msg：fill · Inter 11 `$label-primary`。 */
+.blameCommitMsg {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.blameCommitChevron { flex: none; width: 11px; height: 11px; color: var(--dsw-alias-label-tertiary); }
+/* 行：h22 · gap 10 · pad[0,10]；行号宽 18 右对齐 10.5 Mono `$label-dimmed`；code 11.5 Mono。 */
+.blameLine {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 10px;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 10px;
+}
+.blameLn {
+  flex: none;
+  width: 18px;
+  text-align: right;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(10.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-dimmed);
+}
+.blameCode {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, monospace;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-primary);
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.blameCodeBlank { color: var(--dsw-alias-label-dimmed); }
+/* blame-hint `G6f773`：h28 · pad[0,12] · Inter 11 `$label-tertiary`。 */
+.blameHint {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-height: 28px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+/* 加载态 / 空文件态 / 错误态（稿面未画；给明确文案，不画假行）。 */
+.blameState {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-height: 32px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-label-secondary);
+}
+.blameError {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-height: 32px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: calc(11.5px * var(--corum-ui-font-scale, 1));
+  font-weight: normal;
+  color: var(--dsw-alias-state-error-primary);
+}
+/* 泳道竖条颜色档（5 档 + 未提交 warn 档）。 */
+.blameBar0 { background: var(--corum-file-img, #15803D); }
+.blameBar1 { background: var(--corum-file-jsx, #B84A12); }
+.blameBar2 { background: var(--corum-file-violet, #6D28D9); }
+.blameBar3 { background: var(--corum-file-teal, #0F766E); }
+.blameBar4 { background: var(--corum-file-pink, #BE185D); }
+.blameBarUncommitted { background: var(--dsw-alias-state-warn-primary); }
+body[data-ds-dark-theme] .blameBar0 { background: var(--corum-file-img, #5FD3A6); }
+body[data-ds-dark-theme] .blameBar1 { background: var(--corum-file-jsx, #FF9C7E); }
+body[data-ds-dark-theme] .blameBar2 { background: var(--corum-file-violet, #B79CFF); }
+body[data-ds-dark-theme] .blameBar3 { background: var(--corum-file-teal, #5EEAD4); }
+body[data-ds-dark-theme] .blameBar4 { background: var(--corum-file-pink, #FF9BC8); }
+
